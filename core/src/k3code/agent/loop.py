@@ -758,7 +758,8 @@ class AgentLoop:
         pre = await self._run_hooks("PreToolUse", tool_call.name, {"tool_input": args})
         if pre.blocked:
             error = f"Blocked by a PreToolUse hook: {pre.reason}"
-            self._audit_deny(tool_call, args, "hook", error)
+            # a hook may block to advise ("read it first"): not a policy refusal, so it does not count toward deny_stop
+            self._audit(tool_call.name, args, "deny", "hook", error)
             return {"error": error}
         if pre.ask and decision.action == "allow":
             # a hook asked for a person: even where the mode, a rule or the classifier would have let the call run
