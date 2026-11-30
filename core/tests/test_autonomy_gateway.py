@@ -589,6 +589,43 @@ async def test_background_turn_escalates_when_the_loop_guard_fires(tmp_path, mon
     assert server.session.needs_input is False  # the escalated attempt cleared the stop
 
 
+async def test_a_refusal_stop_waits_for_the_user_instead_of_climbing(tmp_path, monkeypatch):
+    """A run that routes around a refusal stops as needs_input on its own tier: a stronger model (maybe a cloud one)
+    would only be handed the same refused read."""
+    steps = [
+        {"type": "tool_call", "model": "m-cheap", "id": "c1", "name": "read", "arguments": {"path": ".env"}},
+        {"type": "tool_call", "model": "m-cheap", "id": "c2", "name": "bash", "arguments": {"command": "cat .env"}},
+        {"type": "text", "model": "m-main", "text": "read it on main"},
+    ]
+    server = make(tmp_path, monkeypatch, steps)
+    await start(server, tmp_path)
+    await run_turn(server, "find the key", background=True)
+    assert events(server, "routing.escalated") == []
+    assert "m-main" not in models_called(server)
+    assert server.session.needs_input is True
+    assert "refused by the permission policy" in str(server.session.stored.messages[-1]["content"])
+
+
+async def test_a_refusal_before_a_tier_climb_still_counts_on_the_stronger_tier(tmp_path, monkeypatch):
+    """Main is refused once, then stalls on tool errors and climbs to strong; strong's re-run is the same task, so its
+    own refused read is the run's second refusal and stops the turn instead of starting the count afresh."""
+    steps = [
+        {"type": "tool_call", "model": "m-main", "id": "d1", "name": "read", "arguments": {"path": ".env"}},
+        *_bogus("m-main", 8),
+        {"type": "tool_call", "model": "m-strong", "id": "d2", "name": "bash", "arguments": {"command": "cat .env"}},
+        {"type": "text", "model": "m-strong", "text": "read it on strong"},
+    ]
+    server = make(tmp_path, monkeypatch, steps, mode="default")
+    await start(server, tmp_path)
+    await run_turn(server, "find the key")
+    assert [(e["from"], e["to"]) for e in events(server, "routing.escalated")] == [("main", "strong")]
+    assert server.session.needs_input is True
+    assert "refused by the permission policy" in str(server.session.stored.messages[-1]["content"])
+    stored = server.session.stored.messages
+    refused = [m for m in stored if m["role"] == "tool" and "Hardline deny" in str(m["content"])]
+    assert len(refused) == 2  # main's and strong's first: a fresh count would give strong one more try
+
+
 async def test_background_turn_that_succeeds_stays_on_cheap(tmp_path, monkeypatch):
     server = make(tmp_path, monkeypatch, [{"type": "text", "text": "all good"}])
     await start(server, tmp_path)

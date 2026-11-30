@@ -242,6 +242,8 @@ class Settings(BaseModel):
     #                 session_tokens: 2000000, session_usd: 5.0}
     # retry_forever: never abort on transient/infra errors; park with capped
     # backoff and retry forever (forces max_wait=None).
+    # loop_limits: loop-guard thresholds, e.g. {deny_stop: 2, wander_note: 60, wander_stop: 120, cut_note: 2,
+    # cut_stop: 4}; 0 turns one off (see reliability.loopguard).
     reliability: dict[str, Any] = Field(default_factory=dict)
     # permissions: {<tool>: "allow"|"ask"|"deny" | {<pattern>: action}, hardline: [regex],
     #               classifier: {enabled: bool, timeout_s: 8}}

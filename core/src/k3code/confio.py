@@ -187,6 +187,19 @@ def _validate_reliability(rel: Any) -> None:
                 raise ConfigError(f"reliability.flags.{key}: unknown flag (known: {', '.join(sorted(fknown))})")
             if not isinstance(val, bool):
                 raise ConfigError(f"reliability.flags.{key}: must be true/false")
+    limits = rel.get("loop_limits")
+    if limits is not None:
+        from k3code.reliability.hooks import LOOP_LIMIT_KEYS
+
+        if not isinstance(limits, dict):
+            raise ConfigError("reliability.loop_limits: must be a mapping")
+        for key, val in limits.items():
+            if key not in LOOP_LIMIT_KEYS:
+                raise ConfigError(
+                    f"reliability.loop_limits.{key}: unknown key (known: {', '.join(sorted(LOOP_LIMIT_KEYS))})"
+                )
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                raise ConfigError(f"reliability.loop_limits.{key}: must be a whole number >= 0 (0 turns it off)")
 
 
 def _validate_permissions(perms: Any) -> None:
