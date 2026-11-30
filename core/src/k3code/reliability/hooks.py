@@ -17,7 +17,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -63,13 +63,14 @@ class ReliabilitySettings:
     # so chaos tooling can point the generic internet probe at a local proxy
     # instead of the real internet. Empty means NetWatchConfig defaults.
     netwatch: dict[str, Any] = field(default_factory=dict)
-    # LoopGuard thresholds by field name (deny_stop, wander_note, wander_stop, cut_note, cut_stop, ...); 0 turns one
-    # off. Empty means the LoopGuard defaults.
+    # LoopGuard run-level thresholds (deny_stop, wander_note, wander_stop, cut_note, cut_stop); 0 turns one off.
+    # Empty means the LoopGuard defaults.
     loop_limits: dict[str, Any] = field(default_factory=dict)
 
 
-#: LoopGuard fields ``reliability.loop_limits`` may set
-LOOP_LIMIT_KEYS = frozenset(f.name for f in fields(LoopGuard))
+#: LoopGuard fields ``reliability.loop_limits`` may set: only the run-level ones, where 0 means off (on the older
+#: repeat counts, 0 would fire on every call)
+LOOP_LIMIT_KEYS = frozenset({"deny_stop", "wander_note", "wander_stop", "cut_note", "cut_stop"})
 
 
 def loop_guard_from(limits: dict[str, Any] | None) -> LoopGuard:

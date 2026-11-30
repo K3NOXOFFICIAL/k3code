@@ -140,6 +140,7 @@ def test_loop_limits_come_from_config_and_bad_values_are_skipped(caplog):
         g = loop_guard_from({"wander_stop": -1, "cut_stop": "4", "deny_stop": True, "nope": 1, "cut_note": 0})
     assert (g.wander_stop, g.cut_stop, g.deny_stop, g.cut_note) == (120, 4, 2, 0)
     assert caplog.text.count("ignoring") == 4
+    assert loop_guard_from({"tool_repeats": 0, "failure_repeats": 0}).tool_repeats == 3  # 0 there is not "off"
 
 
 def test_run_level_stops_never_climb_a_tier():
@@ -261,3 +262,14 @@ def test_respelling_a_path_is_not_progress(tmp_path):
     for i, path in enumerate(["a.txt", "./a.txt", str(tmp_path / "a.txt")]):  # progress once, then two respellings
         loop._observe_result(_call(i, "write", path=path, content="x"), {"content": "ok"}, [], object())
     assert loop._guard_stop is not None and loop._guard_stop.key == "wander:"
+
+
+def test_config_validation_rejects_bad_loop_limits():
+    import pytest
+
+    from k3code.confio import ConfigError, validate
+
+    validate({"reliability": {"loop_limits": {"wander_stop": 300, "cut_stop": 0}}})
+    for bad in ({"wander_stopp": 300}, {"deny_stop": -1}, {"cut_stop": True}, {"wander_note": "60"}, [1]):
+        with pytest.raises(ConfigError, match="reliability.loop_limits"):
+            validate({"reliability": {"loop_limits": bad}})
