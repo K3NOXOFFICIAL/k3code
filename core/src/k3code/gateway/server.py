@@ -118,6 +118,7 @@ from k3code.redact import REDACTED, redact, scrub_text, scrub_urls
 from k3code.reliability import BudgetExceeded, DiskGuardFull, Reliability, build_reliability, shared_netwatch
 from k3code.reliability import events as rev
 from k3code.reliability.journal import delete_session_journal, prune_journals
+from k3code.reliability.loopguard import RUN_STOP_KINDS
 from k3code.reliability.persistent_retry import PERMANENT_REASONS, TurnCancelled
 from k3code.research.browser import BrowserManager
 from k3code.research.fetch import WebFetcher
@@ -2564,7 +2565,7 @@ class GatewayServer:
                     )
                 climbs = cheap_start or (main_climbs and tier is Tier.MAIN)
                 # the max_turns cap is the user's limit on the task, not a stall: no tier gets a fresh round of calls
-                stalled = attempt_reason and attempt_reason != "max_turns"
+                stalled = attempt_reason and attempt_reason != "max_turns" and not _run_level_stop(attempt_reason)
                 new_tier = escalation.record(attempt_reason) if climbs and stalled else None
                 if new_tier is None and attempt_reason in ("tool_errors", "max_turns") and not loop.interrupted:
                     # the loop stopped after N failed calls in a row (and listed them) or at the configured max_turns
@@ -2579,7 +2580,7 @@ class GatewayServer:
                 tier = new_tier
                 session.needs_input = False
                 if reliability.loop_guard is not None:
-                    reliability.loop_guard.reset()
+                    reliability.loop_guard.reset(run=False)  # a climb continues the same run
                 history = [m for m in loop.turn_messages if m.role != "system"]
                 prompt = (
                     f"The previous attempt stalled ({reason}). Continue the task from where it left off, "
@@ -3718,6 +3719,13 @@ def _resolve_model_specs(config: Any, key: str) -> list[str | list[str]]:
 #: ``Message.meta`` of a user message the harness wrote to continue a goal (implicit or /goal): stored with it as
 #: ``"meta"``, never sent to a provider. /undo skips these to reach the prompt the user sent.
 CONTINUATION_META: dict[str, Any] = {"continuation": True}
+
+
+def _run_level_stop(reason: str) -> bool:
+    """A loop-guard stop for refusals, wandering or the output cap (``loop_guard:<kind>``): a stronger tier would hit
+    the same wall (and a refused read would go on to a cloud model), so the turn ends as needs_input, no climb."""
+    kind = reason.split(":", 1)[1] if reason.startswith("loop_guard:") else ""
+    return kind in RUN_STOP_KINDS
 
 
 def _serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:

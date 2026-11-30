@@ -17,7 +17,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +63,24 @@ class ReliabilitySettings:
     # so chaos tooling can point the generic internet probe at a local proxy
     # instead of the real internet. Empty means NetWatchConfig defaults.
     netwatch: dict[str, Any] = field(default_factory=dict)
+    # LoopGuard thresholds by field name (deny_stop, wander_note, wander_stop, cut_note, cut_stop, ...); 0 turns one
+    # off. Empty means the LoopGuard defaults.
+    loop_limits: dict[str, Any] = field(default_factory=dict)
+
+
+#: LoopGuard fields ``reliability.loop_limits`` may set
+LOOP_LIMIT_KEYS = frozenset(f.name for f in fields(LoopGuard))
+
+
+def loop_guard_from(limits: dict[str, Any] | None) -> LoopGuard:
+    """A LoopGuard with ``limits`` applied: whole numbers >= 0 for known keys; anything else is logged and skipped."""
+    kwargs: dict[str, int] = {}
+    for key, value in (limits or {}).items():
+        if key not in LOOP_LIMIT_KEYS or isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            logger.warning("reliability.loop_limits: ignoring %s=%r (known: %s)", key, value, sorted(LOOP_LIMIT_KEYS))
+            continue
+        kwargs[key] = value
+    return LoopGuard(**kwargs)
 
 
 class Reliability:
@@ -85,6 +103,7 @@ class Reliability:
         retry_forever: bool = False,
         netwatch_config: dict[str, Any] | None = None,
         netwatch: NetWatch | None = None,
+        loop_limits: dict[str, Any] | None = None,
     ) -> None:
         self.flags = flags or ReliabilityFlags()
         self.session = session
@@ -105,7 +124,7 @@ class Reliability:
         self.governor = (
             Governor(GovernorConfig(), events=self.events, day_ledger=DAY_LEDGER) if self.flags.budget_guard else None
         )
-        self.loop_guard = LoopGuard() if self.flags.loop_guard else None
+        self.loop_guard = loop_guard_from(loop_limits) if self.flags.loop_guard else None
         self.journal: ToolJournal | None = None  # opened lazily in _open_journal
         self.retry: PersistentRetry | None = None  # built in attach_router
         self.unattended = False  # see set_unattended
@@ -143,6 +162,7 @@ class Reliability:
             retry_forever=settings.retry_forever if settings else False,
             netwatch_config=settings.netwatch if settings else None,
             netwatch=netwatch,
+            loop_limits=settings.loop_limits if settings else None,
         )
         if settings and r.governor is not None:
             if settings.session_tokens is not None or settings.session_usd is not None:
@@ -221,7 +241,7 @@ class Reliability:
 
     # ── tool hooks (M2: journal + loop guard) ──
 
-    def begin_turn(self) -> None:
+    def begin_turn(self, *, fresh: bool = True) -> None:
         """Start a fresh run: clear a previous ``/stop`` and judge loop-guard repetition only *within* one run.
 
         ``/stop`` sets the cancel token; the bundle (and its token) lives as long as the session, so without the
@@ -230,10 +250,13 @@ class Reliability:
         The bundle lives as long as the session, so without this an identical reply in two
         separate turns (a ``/loop`` tick that answers "nothing changed" twice) counted as a
         doom loop and escalated a cheap background turn to the main tier.
+
+        ``fresh=False`` (a goal's continuation turn) keeps the guard's run-level counts (refusals, calls without
+        progress, cut-off streak): each continuation used to start them at zero, so a goal could wander for ever.
         """
         self.cancel_token.reset()
         if self.loop_guard is not None:
-            self.loop_guard.reset()
+            self.loop_guard.reset(run=fresh)
 
     def observe_tool_request(self, call: ToolCall) -> GuardOutcome | None:
         """Loop-guard check for a pending tool call (None when the guard is off)."""
@@ -243,11 +266,30 @@ class Reliability:
         self._emit_guard(outcome)
         return outcome
 
-    def observe_tool_result(self, call: ToolCall, failure: str | None, describe: str = "") -> GuardOutcome | None:
-        """Loop-guard check for a finished tool call (``failure``: its error signature, None on success)."""
+    def observe_tool_result(
+        self, call: ToolCall, failure: str | None, describe: str = "", *, changed: str | None = None
+    ) -> GuardOutcome | None:
+        """Loop-guard check for a finished tool call (``failure``: its error signature, None on success; ``changed``:
+        the file a write/edit changed)."""
         if self.loop_guard is None:
             return None
-        outcome = self.loop_guard.observe_tool_result(call.name, call.arguments, failure, describe)
+        outcome = self.loop_guard.observe_tool_result(call.name, call.arguments, failure, describe, changed=changed)
+        self._emit_guard(outcome)
+        return outcome
+
+    def observe_denial(self, reason: str) -> GuardOutcome | None:
+        """Loop-guard check for a call the permission policy refused."""
+        if self.loop_guard is None:
+            return None
+        outcome = self.loop_guard.observe_denial(reason)
+        self._emit_guard(outcome)
+        return outcome
+
+    def observe_cut(self, cut: bool) -> GuardOutcome | None:
+        """Loop-guard check for a model reply (``cut``: it stopped at max_tokens)."""
+        if self.loop_guard is None:
+            return None
+        outcome = self.loop_guard.observe_cut(cut)
         self._emit_guard(outcome)
         return outcome
 
@@ -476,6 +518,7 @@ def reliability_settings(config: Any) -> ReliabilitySettings:
         "day_tokens",
         "day_usd",
         "netwatch",
+        "loop_limits",
     }
     settings = ReliabilitySettings(flags=flags) if flags else ReliabilitySettings()
     for key in known & set(raw):

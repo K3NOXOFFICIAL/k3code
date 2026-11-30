@@ -17,7 +17,7 @@ from k3code.permissions.engine import home_read_only
 from k3code.permissions.state import PermissionState, log_audit
 from k3code.providers.types import INVALID_TOOL_CALL, SYSTEM_CACHE_KEY, Message, StreamEvent, ToolCall
 from k3code.reliability import Reliability, ReliabilitySettings, sandbox
-from k3code.reliability.loopguard import Verdict
+from k3code.reliability.loopguard import RUN_STOP_KINDS, GuardOutcome, Verdict
 from k3code.router import Router, RouterEvent
 from k3code.routing.tiers import TaskKind
 from k3code.toolerrors import Failure, describe_call, failure_of
@@ -38,6 +38,7 @@ CUT_OFF_CONTINUE = (
     "Your previous answer was cut off at the output token limit. Continue exactly where it stopped; "
     "do not repeat what you already wrote."
 )
+GUARD_SKIPPED = "Not run: the loop guard stopped the turn before this call."
 CUT_OFF_CALL = (
     "Your reply hit the output token limit before this call's arguments were complete, so it did not run. "
     "Re-send it; split large content (a long file, a big edit) into several smaller calls."
@@ -160,6 +161,8 @@ class AgentLoop:
         #: Set when the loop stopped before the task was done: "tool_errors" | "loop_guard" (the attempt looks stuck)
         #: or "max_turns" (the configured cap on model calls was reached).
         self.escalation_reason: str | None = None
+        self._denied: dict[str, str] = {}  # see run()
+        self._guard_stop: GuardOutcome | None = None
         self.system_prompt = system_prompt
         #: Model calls one run() may make; 0 (the default) = no cap: a task runs until the model answers without a
         #: tool call. A cap that is reached ends the run with a message saying so (it used to end silently).
@@ -268,7 +271,12 @@ class AgentLoop:
         # The reliability bundle is shared per session; bind its retry wrapper to *this* loop's router
         # (another loop on a different tier may have attached its own since construction).
         self.reliability.attach_router(self.router)
-        self.reliability.begin_turn()
+        # a goal's continuation turn keeps the guard's run-level counts; a prompt the user sent starts them afresh
+        self.reliability.begin_turn(fresh=not (prompt_meta or {}).get("continuation"))
+        #: tool-call id -> refusal reason of the calls the permission policy refused in the current step
+        self._denied: dict[str, str] = {}
+        #: a loop-guard STOP met while the step's tool results were still coming in: applied once they are all in
+        self._guard_stop: GuardOutcome | None = None
         self._tell_home_started()
         self._elided, self._pinned, self._reads, self._step, self._learned = set(), set(), {}, 0, set()
         self._max_tokens = max_tokens
@@ -336,6 +344,7 @@ class AgentLoop:
             tool_calls: list[ToolCall] = []
             final_message: Message | None = None
             text_parts: list[str] = []
+            cut_note = ""  # the loop guard's output-cap note for this step, if any
 
             async for event in stream:
                 if self.interrupted and final_message is None:
@@ -382,16 +391,27 @@ class AgentLoop:
                 )
                 if final_message.tool_calls and self.on_checkpoint:
                     self.on_checkpoint()  # the tool call is about to run (maybe for an hour): persist what exists
+                # loop guard on replies that keep running to the output cap (degenerate output): a note, then a stop
+                cut_guard = self.reliability.observe_cut(cut)
+                cut_note = cut_guard.note if cut_guard is not None and cut_guard.verdict is Verdict.NOTE else ""
                 # The final message's tool_calls is the authoritative list (see note
                 # above); prefer it over whatever was accumulated from live events.
                 if final_message.tool_calls:
                     tool_calls = final_message.tool_calls
+                    if cut_guard is not None and cut_guard.verdict is Verdict.STOP:
+                        self._guard_stop = cut_guard  # after the calls' results: an unanswered call is a 400
                 else:
+                    if cut_guard is not None and cut_guard.verdict is Verdict.STOP:
+                        self.turn_messages = messages
+                        for stop_event in self._stop_for_input(messages, cut_guard):
+                            yield stop_event
+                        return
                     if cut and self._continuations < 3:
                         # the answer hit the output limit: it is not finished, so ask for the rest
                         self._continuations += 1
                         logger.info("Answer cut off at max_tokens: asking the model to continue")
-                        messages.append(Message(role="user", content=CUT_OFF_CONTINUE))
+                        content = f"{CUT_OFF_CONTINUE}\n\n{cut_note}" if cut_note else CUT_OFF_CONTINUE
+                        messages.append(Message(role="user", content=content))
                         continue
                     if self._drain_steer(messages):
                         continue  # the user steered while the model answered: answer that too, in this turn
@@ -413,7 +433,7 @@ class AgentLoop:
             # M2: loop guard on tool calls (corrective note once, then stop). The note is appended after the tool
             # results: a message between an assistant tool_calls message and its results is a 400 on
             # OpenAI-compatible providers.
-            notes: list[Message] = []
+            notes: list[Message] = [Message(role="system", content=cut_note)] if cut_note else []
             stop = await self._guard_tool_calls(tool_calls, notes)
             if stop:
                 for stop_event in self._stop_for_input(messages):
@@ -432,7 +452,9 @@ class AgentLoop:
                 for _ in batch:  # in call order, before dispatch: the "unchanged since the read at step N" pointers
                     self._step += 1
                     steps.append(self._step)
-                if len(batch) == 1:
+                if self._guard_stop is not None:  # the guard stopped the turn: the rest get a result, not a run
+                    results = [{"error": GUARD_SKIPPED} for _ in batch]
+                elif len(batch) == 1:
                     results = [await self._execute_tool(batch[0])]
                 else:
                     results = await asyncio.gather(
@@ -469,6 +491,13 @@ class AgentLoop:
                 # serialisations of an ever-growing transcript
                 self.reliability.save_transcript(messages)
 
+            if self._guard_stop is not None:
+                # a run-level loop-guard stop (refusals, wandering, output cap): every call of the step has its result
+                self.turn_messages = messages
+                for stop_event in self._stop_for_input(messages, self._guard_stop):
+                    yield stop_event
+                self.reliability.save_transcript(messages)
+                return
             messages.extend(notes)
             self.turn_messages = messages
 
@@ -557,6 +586,12 @@ class AgentLoop:
             args=args,
         )
 
+    def _audit_deny(self, tool_call: ToolCall, args: dict[str, Any], source: str, reason: str | None) -> None:
+        """Audit a call the permission policy refused and mark it for the loop guard's refusal count (a person's
+        "no" at the approval prompt is not marked: they are there to steer)."""
+        self._denied[tool_call.id] = reason or "denied"
+        self._audit(tool_call.name, args, "deny", source, reason)
+
     async def _execute_tool(self, tool_call: ToolCall, *, step: int | None = None) -> dict[str, Any]:
         """Execute a single tool call with permission checking."""
         if tool_call.name == INVALID_TOOL_CALL:
@@ -595,11 +630,11 @@ class AgentLoop:
             decision = self._decide(tool_call.name, args)
         if decision.action == "deny":  # hardline and deny rules: no hook can turn these into an allow
             error = decision.message or f"Permission denied: {tool_call.name}"
-            self._audit(tool_call.name, args, "deny", _source(decision), error)
+            self._audit_deny(tool_call, args, _source(decision), error)
             return {"error": error}
         if decision.always_ask and (self.background or self.unattended):  # nobody is there to confirm it
             error = f"Permission denied (unattended run): {decision.message}"
-            self._audit(tool_call.name, args, "deny", _source(decision), error)
+            self._audit_deny(tool_call, args, _source(decision), error)
             return {"error": error}
         # Only what auto mode alone allowed goes to the classifier: it lets the call run, blocks it, or (no verdict)
         # hands it to a person, whom no hook and no mode may answer for; with nobody there it is a deny.
@@ -607,12 +642,12 @@ class AgentLoop:
         if decision.auto_allowed and self.classify_call is not None:
             verdict, decision = await self._classify(tool_call, args, decision)
             if verdict.action == "deny":
-                self._audit(tool_call.name, args, "deny", "classifier", verdict.reason)
+                self._audit_deny(tool_call, args, "classifier", verdict.reason)
                 return {"error": verdict.reason}
         # before the prompt too: approving bash the sandbox refuses runs nothing (the probe runs a subprocess)
         if tool_call.name == "bash" and (refused := await asyncio.to_thread(self._unattended_refusal)) is not None:
             error = self._bash_refusal(refused)
-            self._audit(tool_call.name, args, "deny", "engine", error)
+            self._audit_deny(tool_call, args, "engine", error)
             return {"error": error}
         # the bwrap probe behind _home_rooted/_bwrap_unusable runs a subprocess: off the event loop, like _sandbox_argv
         home_rooted = tool_call.name == "bash" and await asyncio.to_thread(self._home_rooted)
@@ -652,7 +687,7 @@ class AgentLoop:
         ):
             verdict, decision = await self._classify(tool_call, args, decision)
             if verdict.action == "deny":
-                self._audit(tool_call.name, args, "deny", "classifier", verdict.reason)
+                self._audit_deny(tool_call, args, "classifier", verdict.reason)
                 return {"error": verdict.reason}
             if verdict.action == "allow":
                 decision = replace(decision, sandbox_only=False)  # runs as auto runs bash here: on the host, told once
@@ -714,7 +749,7 @@ class AgentLoop:
         pre = await self._run_hooks("PreToolUse", tool_call.name, {"tool_input": args})
         if pre.blocked:
             error = f"Blocked by a PreToolUse hook: {pre.reason}"
-            self._audit(tool_call.name, args, "deny", "hook", error)
+            self._audit_deny(tool_call, args, "hook", error)
             return {"error": error}
         if pre.ask and decision.action == "allow":
             # a hook asked for a person: even where the mode, a rule or the classifier would have let the call run
@@ -727,7 +762,7 @@ class AgentLoop:
             if self.approval_callback is None:
                 why = f": {decision.message}" if decision.message else ""
                 error = f"Permission denied: {tool_call.name} requires approval (no prompter){why}"
-                self._audit(tool_call.name, args, "deny", _source(decision), error)
+                self._audit_deny(tool_call, args, _source(decision), error)
                 return {"error": error}
             answer = await self.approval_callback(tool_call.name, args, decision)
             if not answer.allowed:
@@ -1154,9 +1189,21 @@ class AgentLoop:
             if learned and failure is not None and (tc.name, failure.signature) not in self._learned:
                 self._learned.add((tc.name, failure.signature))
                 notes.append(Message(role="system", content=tag + learned))
+        if result.get("error") == GUARD_SKIPPED:
+            return failure  # never ran: nothing for the guard to judge
+        denied = self._denied.pop(tc.id, None)
+        if denied is not None and (refusal := self.reliability.observe_denial(denied)) is not None:
+            if refusal.verdict is Verdict.STOP:
+                self._guard_stop = refusal
+            elif refusal.verdict is Verdict.NOTE and refusal.note:
+                notes.append(Message(role="system", content=refusal.note))
+        path = tc.arguments.get("path") if tc.name in FILE_TOOLS else None
+        changed = str(path) if failure is None and "error" not in result and path else None
         outcome = self.reliability.observe_tool_result(
-            tc, failure.signature if failure else None, describe_call(tc.name, tc.arguments)
+            tc, failure.signature if failure else None, describe_call(tc.name, tc.arguments), changed=changed
         )
+        if outcome is not None and outcome.verdict is Verdict.STOP:
+            self._guard_stop = self._guard_stop or outcome
         guarded = any(not (n.content or "").startswith(tag) for n in notes)
         if outcome is not None and outcome.verdict is Verdict.NOTE and outcome.note and not guarded:
             notes.append(Message(role="system", content=outcome.note))
@@ -1179,13 +1226,17 @@ class AgentLoop:
         messages.append(stop_msg)
         yield StreamEvent(type="done", message=stop_msg)
 
-    def _stop_for_input(self, messages: list[Message]) -> Any:
-        """Yield a final assistant message marking the turn stopped (needs_input)."""
-        self.escalation_reason = "loop_guard"
-        stop_msg = Message(
-            role="assistant",
-            content="I stopped because I was repeating myself (loop guard). Please give me more input to proceed.",
-        )
+    def _stop_for_input(self, messages: list[Message], outcome: GuardOutcome | None = None) -> Any:
+        """Yield a final assistant message marking the turn stopped (needs_input). A run-level stop (``outcome``:
+        refusals, wandering, output cap) says why and sets ``loop_guard:<kind>``, which the gateway never escalates."""
+        kind = outcome.key.split(":", 1)[0] if outcome is not None else ""
+        if kind in RUN_STOP_KINDS and outcome is not None:
+            self.escalation_reason = f"loop_guard:{kind}"
+            content = outcome.note
+        else:
+            self.escalation_reason = "loop_guard"
+            content = "I stopped because I was repeating myself (loop guard). Please give me more input to proceed."
+        stop_msg = Message(role="assistant", content=content)
         messages.append(stop_msg)
         yield StreamEvent(type="done", message=stop_msg)
 
