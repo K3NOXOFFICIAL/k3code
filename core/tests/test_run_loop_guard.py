@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
-from k3code.agent.loop import GUARD_SKIPPED, AgentLoop
+from k3code.agent.loop import GUARD_SKIPPED, RUN_NOTE_META, AgentLoop
 from k3code.gateway.server import _run_level_stop
 from k3code.providers.types import Message, StreamEvent, ToolCall, ToolSpec, Usage
 from k3code.reliability import Reliability, ReliabilitySettings
@@ -40,7 +40,7 @@ class _Steps:
         pass
 
 
-def _loop(tmp: Path, steps, *, limits: dict | None = None) -> tuple[AgentLoop, _Steps]:
+def _loop(tmp: Path, steps, *, limits: dict | None = None, max_tool_errors: int = 0) -> tuple[AgentLoop, _Steps]:
     provider = _Steps(steps)
     settings = ReliabilitySettings(loop_limits=limits or {})
     settings.flags.netwatch = settings.flags.persistent_retry = settings.flags.journal = False
@@ -50,6 +50,7 @@ def _loop(tmp: Path, steps, *, limits: dict | None = None) -> tuple[AgentLoop, _
         permission_mode="yolo",
         cwd=tmp,
         max_turns=60,
+        max_tool_errors=max_tool_errors,
         reliability=Reliability.from_settings(settings),
     )
 
@@ -223,3 +224,40 @@ async def test_replies_that_keep_running_to_the_cap_stop_instead_of_ending_as_do
     assert "ran to the output token limit" in (loop.turn_messages[-1].content or "")
     continues = [m.content or "" for m in provider.seen[-1] if m.role == "user"][1:]
     assert len(continues) == 3 and "Your last 2 replies all ran to the output limit" in continues[1]
+
+
+async def test_skipped_calls_do_not_turn_a_refusal_stop_into_a_tool_error_climb(tmp_path):
+    """On a cheap tier 3 failed calls in a row stop the turn as tool_errors (which climbs): the guard's "not run"
+    answers must not count, or the 4th call is left unanswered and the stop climbs to a stronger model."""
+    calls = [_call(1, "read", path=".env"), _call(2, "bash", command="cat .env"), _call(3, "probe", n=1)]
+    loop, _ = _loop(tmp_path, [([*calls, _call(4, "probe", n=2)], None, None)], max_tool_errors=3)
+    await _run(loop)
+    assert loop.escalation_reason == "loop_guard:deny"
+    assert _answered(loop.turn_messages)
+    assert "tool calls in a row failed" not in (loop.turn_messages[-1].content or "")
+
+
+async def test_a_tier_climb_keeps_counting_the_same_run(tmp_path):
+    steps = [([_call(i, "probe", n=i)], None, None) if i % 4 != 3 else ([], "turn over", None) for i in range(20)]
+    loop, _ = _loop(tmp_path, steps, limits={"wander_note": 0, "wander_stop": 5})
+    await _run(loop)
+    loop.continues_run = True  # what the gateway sets on the loop that re-runs a stalled task one tier up
+    await _run(loop, "The previous attempt stalled (tool_errors). Continue the task.")
+    assert loop.escalation_reason == "loop_guard:wander"
+
+
+def test_a_run_level_note_does_not_hold_back_a_same_failure_reminder(tmp_path):
+    loop, _ = _loop(tmp_path, [])
+    tc = _call(1, "probe", n=1)
+    notes: list[Message] = []
+    for _ in range(3):
+        notes = [Message(role="system", content="[loop guard] refused", meta=dict(RUN_NOTE_META))]
+        loop._observe_result(tc, {"error": "connection refused"}, notes, object())
+    assert any("failed the same way" in (n.content or "") for n in notes)
+
+
+def test_respelling_a_path_is_not_progress(tmp_path):
+    loop, _ = _loop(tmp_path, [], limits={"wander_note": 0, "wander_stop": 2})
+    for i, path in enumerate(["a.txt", "./a.txt", str(tmp_path / "a.txt")]):  # progress once, then two respellings
+        loop._observe_result(_call(i, "write", path=path, content="x"), {"content": "ok"}, [], object())
+    assert loop._guard_stop is not None and loop._guard_stop.key == "wander:"

@@ -39,6 +39,8 @@ CUT_OFF_CONTINUE = (
     "do not repeat what you already wrote."
 )
 GUARD_SKIPPED = "Not run: the loop guard stopped the turn before this call."
+#: ``Message.meta`` of the loop guard's run-level notes (refusal, output cap): they never hold back a repeat reminder
+RUN_NOTE_META: dict[str, Any] = {"loop_guard": "run"}
 CUT_OFF_CALL = (
     "Your reply hit the output token limit before this call's arguments were complete, so it did not run. "
     "Re-send it; split large content (a long file, a big edit) into several smaller calls."
@@ -162,6 +164,8 @@ class AgentLoop:
         #: or "max_turns" (the configured cap on model calls was reached).
         self.escalation_reason: str | None = None
         self._denied: dict[str, str] = {}  # see run()
+        #: set by the gateway on the loop that re-runs a stalled task one tier up: it keeps the run-level guard counts
+        self.continues_run = False
         self._guard_stop: GuardOutcome | None = None
         self.system_prompt = system_prompt
         #: Model calls one run() may make; 0 (the default) = no cap: a task runs until the model answers without a
@@ -272,7 +276,8 @@ class AgentLoop:
         # (another loop on a different tier may have attached its own since construction).
         self.reliability.attach_router(self.router)
         # a goal's continuation turn keeps the guard's run-level counts; a prompt the user sent starts them afresh
-        self.reliability.begin_turn(fresh=not (prompt_meta or {}).get("continuation"))
+        # (and so does a tier climb's re-run of the same task, ``continues_run``)
+        self.reliability.begin_turn(fresh=not ((prompt_meta or {}).get("continuation") or self.continues_run))
         #: tool-call id -> refusal reason of the calls the permission policy refused in the current step
         self._denied: dict[str, str] = {}
         #: a loop-guard STOP met while the step's tool results were still coming in: applied once they are all in
@@ -433,7 +438,9 @@ class AgentLoop:
             # M2: loop guard on tool calls (corrective note once, then stop). The note is appended after the tool
             # results: a message between an assistant tool_calls message and its results is a 400 on
             # OpenAI-compatible providers.
-            notes: list[Message] = [Message(role="system", content=cut_note)] if cut_note else []
+            notes: list[Message] = (
+                [Message(role="system", content=cut_note, meta=dict(RUN_NOTE_META))] if cut_note else []
+            )
             stop = await self._guard_tool_calls(tool_calls, notes)
             if stop:
                 for stop_event in self._stop_for_input(messages):
@@ -471,6 +478,8 @@ class AgentLoop:
                     # Yield the tool result as a stream event
                     yield StreamEvent(type="done", message=tool_msg)
                     failure = self._observe_result(tc, result, notes, reply)
+                    if result.get("error") == GUARD_SKIPPED:
+                        continue  # never ran: not a failed call (it must not turn the guard's stop into tool_errors)
                     if "error" in result and "content" not in result:
                         self._tool_errors += 1
                         self._failed.append(
@@ -478,7 +487,7 @@ class AgentLoop:
                         )
                     else:
                         self._tool_errors, self._failed = 0, []
-                    if self.max_tool_errors and self._tool_errors >= self.max_tool_errors:
+                    if self.max_tool_errors and self._tool_errors >= self.max_tool_errors and self._guard_stop is None:
                         self.escalation_reason = "tool_errors"
                         if self.tool_error_stop_message:
                             for stop_event in self._stop_for_tool_errors(messages):
@@ -1180,6 +1189,8 @@ class AgentLoop:
         there is one, already says to change approach; a lesson does not count against it)."""
         tag = "[learned] "
         failure = failure_of(tc.name, tc.arguments, result)
+        if result.get("error") == GUARD_SKIPPED:
+            return failure  # never ran: nothing to learn from and nothing for the guard to judge
         if self.on_tool_outcome is not None:
             try:
                 learned = self.on_tool_outcome(tc, result, failure, reply=reply)
@@ -1189,22 +1200,22 @@ class AgentLoop:
             if learned and failure is not None and (tc.name, failure.signature) not in self._learned:
                 self._learned.add((tc.name, failure.signature))
                 notes.append(Message(role="system", content=tag + learned))
-        if result.get("error") == GUARD_SKIPPED:
-            return failure  # never ran: nothing for the guard to judge
         denied = self._denied.pop(tc.id, None)
         if denied is not None and (refusal := self.reliability.observe_denial(denied)) is not None:
             if refusal.verdict is Verdict.STOP:
                 self._guard_stop = refusal
             elif refusal.verdict is Verdict.NOTE and refusal.note:
-                notes.append(Message(role="system", content=refusal.note))
+                notes.append(Message(role="system", content=refusal.note, meta=dict(RUN_NOTE_META)))
         path = tc.arguments.get("path") if tc.name in FILE_TOOLS else None
-        changed = str(path) if failure is None and "error" not in result and path else None
+        # resolved: ``a.txt``, ``./a.txt`` and its absolute path are one file, not three steps of progress
+        changed = str((self.cwd / str(path)).resolve()) if failure is None and "error" not in result and path else None
         outcome = self.reliability.observe_tool_result(
             tc, failure.signature if failure else None, describe_call(tc.name, tc.arguments), changed=changed
         )
         if outcome is not None and outcome.verdict is Verdict.STOP:
             self._guard_stop = self._guard_stop or outcome
-        guarded = any(not (n.content or "").startswith(tag) for n in notes)
+        # a lesson or a run-level note (refusal, output cap) is not a reminder to change approach: it holds none back
+        guarded = any(not (n.content or "").startswith(tag) and n.meta != RUN_NOTE_META for n in notes)
         if outcome is not None and outcome.verdict is Verdict.NOTE and outcome.note and not guarded:
             notes.append(Message(role="system", content=outcome.note))
         return failure

@@ -2597,6 +2597,7 @@ class GatewayServer:
                 )
                 loop.on_text_delta = on_text_delta
                 loop.on_text_reset = on_text_reset
+                loop.continues_run = True  # the same task: refusals and calls without progress keep counting
                 session.loop = loop
             if session.needs_input:
                 # The loop guard stopped the turn (the escalation above clears the flag when a higher tier takes
