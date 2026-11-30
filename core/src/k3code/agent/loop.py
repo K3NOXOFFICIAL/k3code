@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import itertools
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -1208,8 +1209,9 @@ class AgentLoop:
             elif refusal.verdict is Verdict.NOTE and refusal.note:
                 notes.append(Message(role="system", content=refusal.note, meta=dict(RUN_NOTE_META)))
         path = tc.arguments.get("path") if tc.name in FILE_TOOLS else None
-        # resolved: ``a.txt``, ``./a.txt`` and its absolute path are one file, not three steps of progress
-        changed = str((self.cwd / str(path)).resolve()) if failure is None and "error" not in result and path else None
+        # resolved: ``a.txt``, ``./a.txt`` and its absolute path are one file, not three steps of progress; with the
+        # content: an edit/test cycle on one file is progress each time, flipping it back to an old content is not
+        changed = _change_mark(self.cwd / str(path)) if failure is None and "error" not in result and path else None
         outcome = self.reliability.observe_tool_result(
             tc, failure.signature if failure else None, describe_call(tc.name, tc.arguments), changed=changed
         )
@@ -1290,3 +1292,13 @@ def _preview(tool: str, args: dict[str, Any]) -> str:
     if tool == "bash":
         return str(args.get("command", ""))[:200]
     return f"{tool} {args.get('path', '')}".strip()
+
+
+def _change_mark(path: Path) -> str:
+    """``<resolved path>:<content digest>``: the loop guard's progress mark for a successful write/edit."""
+    resolved = path.resolve()
+    try:
+        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()[:16]
+    except OSError:
+        digest = ""
+    return f"{resolved}:{digest}"

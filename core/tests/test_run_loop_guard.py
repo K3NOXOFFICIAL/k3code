@@ -306,3 +306,15 @@ def test_config_validation_rejects_bad_loop_limits():
     for bad in ({"wander_stopp": 300}, {"deny_stop": -1}, {"cut_stop": True}, {"wander_note": "60"}, [1]):
         with pytest.raises(ConfigError, match="reliability.loop_limits"):
             validate({"reliability": {"loop_limits": bad}})
+
+
+async def test_rewriting_one_file_with_new_content_is_progress_but_flipping_back_is_not(tmp_path):
+    new = [([_call(i, "write", path="a.txt", content=f"v{i}")], None, None) for i in range(12)]
+    loop, _ = _loop(tmp_path, new, limits={"wander_note": 0, "wander_stop": 4})
+    await _run(loop)
+    assert loop.escalation_reason is None  # an edit/test cycle on one file keeps going
+    flip = [([_call(i, "write", path="a.txt", content="AB"[i % 2])], None, None) for i in range(12)]
+    (sub := tmp_path / "flip").mkdir()
+    loop, _ = _loop(sub, flip, limits={"wander_stop": 4})
+    await _run(loop)
+    assert loop.escalation_reason == "loop_guard:wander"
