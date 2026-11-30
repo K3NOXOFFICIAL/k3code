@@ -589,6 +589,23 @@ async def test_background_turn_escalates_when_the_loop_guard_fires(tmp_path, mon
     assert server.session.needs_input is False  # the escalated attempt cleared the stop
 
 
+async def test_a_refusal_stop_waits_for_the_user_instead_of_climbing(tmp_path, monkeypatch):
+    """A run that routes around a refusal stops as needs_input on its own tier: a stronger model (maybe a cloud one)
+    would only be handed the same refused read."""
+    steps = [
+        {"type": "tool_call", "model": "m-cheap", "id": "c1", "name": "read", "arguments": {"path": ".env"}},
+        {"type": "tool_call", "model": "m-cheap", "id": "c2", "name": "bash", "arguments": {"command": "cat .env"}},
+        {"type": "text", "model": "m-main", "text": "read it on main"},
+    ]
+    server = make(tmp_path, monkeypatch, steps)
+    await start(server, tmp_path)
+    await run_turn(server, "find the key", background=True)
+    assert events(server, "routing.escalated") == []
+    assert "m-main" not in models_called(server)
+    assert server.session.needs_input is True
+    assert "refused by the permission policy" in str(server.session.stored.messages[-1]["content"])
+
+
 async def test_background_turn_that_succeeds_stays_on_cheap(tmp_path, monkeypatch):
     server = make(tmp_path, monkeypatch, [{"type": "text", "text": "all good"}])
     await start(server, tmp_path)
