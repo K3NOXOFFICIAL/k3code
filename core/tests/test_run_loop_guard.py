@@ -93,9 +93,40 @@ def test_a_refusal_gets_a_note_and_the_second_stops_the_run():
 
 def test_calls_without_a_newly_changed_file_note_then_stop():
     g = LoopGuard(wander_note=3, wander_stop=5)
-    verdicts = [g.observe_tool_result("probe", {"n": i}, None).verdict for i in range(5)]
-    assert verdicts == [Verdict.OK, Verdict.OK, Verdict.NOTE, Verdict.OK, Verdict.STOP]
+    outcomes = [g.observe_tool_result("probe", {"n": i}, None) for i in range(3)]
+    g.delivered(outcomes[-1])  # the caller put the note into the conversation
+    outcomes += [g.observe_tool_result("probe", {"n": i}, None) for i in range(3, 5)]
+    assert [o.verdict for o in outcomes] == [Verdict.OK, Verdict.OK, Verdict.NOTE, Verdict.OK, Verdict.STOP]
     assert g.needs_input
+
+
+def test_a_wandering_note_a_same_failure_reminder_took_the_place_of_still_comes():
+    g = LoopGuard(wander_note=3, wander_stop=50)
+    keys = [g.observe_tool_result("bash", {"command": f"x{i}"}, "exit 1").key for i in range(5)]
+    assert keys[2].startswith("fail:") and "wander:" in keys[3:]  # not lost behind the reminder
+
+
+async def test_a_wandering_note_held_back_by_a_reminder_in_the_same_step_comes_next_time(tmp_path):
+    steps = [([_call(i, "probe", n=i)], None, None) for i in range(12)]
+    loop, provider = _loop(tmp_path, steps, limits={"wander_note": 3, "wander_stop": 40})
+    loop.reliability.loop_guard.observe_tool_result = _shadow_first_note(loop.reliability.loop_guard)
+    await _run(loop)
+    seen = [any("without changing a new file" in (m.content or "") for m in msgs) for msgs in provider.seen]
+    assert any(seen)
+
+
+def _shadow_first_note(guard):
+    """The first wandering NOTE is swallowed (as when a reminder in the same step holds it back)."""
+    real, state = guard.observe_tool_result, {"shadowed": False}
+
+    def observe(*a, **k):
+        out = real(*a, **k)
+        if out.key == "wander:" and not state["shadowed"]:
+            state["shadowed"] = True
+            return type(out)(Verdict.OK, key="ok")
+        return out
+
+    return observe
 
 
 def test_only_a_file_not_changed_before_counts_as_progress():

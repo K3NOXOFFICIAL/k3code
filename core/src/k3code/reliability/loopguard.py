@@ -238,9 +238,14 @@ class LoopGuard:
             self.needs_input = True
             return GuardOutcome(Verdict.STOP, note=WANDER_STOP_NOTE.format(n=n), key="wander:")
         if self.wander_note and n >= self.wander_note and not self._wander_noted:
-            self._wander_noted = True
+            # pending until delivered(): a same-failure/ABAB reminder may win this call, and the note must still come
             return GuardOutcome(Verdict.NOTE, note=WANDER_NOTE_TEXT.format(n=n), key="wander:")
         return GuardOutcome(Verdict.OK)
+
+    def delivered(self, outcome: GuardOutcome) -> None:
+        """The caller put ``outcome``'s note into the conversation: a wandering note is then not repeated."""
+        if outcome.verdict is Verdict.NOTE and outcome.key == "wander:":
+            self._wander_noted = True
 
     def observe_denial(self, reason: str) -> GuardOutcome:
         """Record a call the permission policy refused: a note the first time, STOP at ``deny_stop`` in one run."""

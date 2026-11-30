@@ -1219,6 +1219,7 @@ class AgentLoop:
         guarded = any(not (n.content or "").startswith(tag) and n.meta != RUN_NOTE_META for n in notes)
         if outcome is not None and outcome.verdict is Verdict.NOTE and outcome.note and not guarded:
             notes.append(Message(role="system", content=outcome.note))
+            self.reliability.note_delivered(outcome)
         return failure
 
     def _stop_for_tool_errors(self, messages: list[Message]) -> Any:

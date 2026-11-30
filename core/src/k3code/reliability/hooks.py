@@ -278,6 +278,11 @@ class Reliability:
         self._emit_guard(outcome)
         return outcome
 
+    def note_delivered(self, outcome: GuardOutcome) -> None:
+        """Tell the loop guard a NOTE reached the model (see ``LoopGuard.delivered``)."""
+        if self.loop_guard is not None:
+            self.loop_guard.delivered(outcome)
+
     def observe_denial(self, reason: str) -> GuardOutcome | None:
         """Loop-guard check for a call the permission policy refused."""
         if self.loop_guard is None:
