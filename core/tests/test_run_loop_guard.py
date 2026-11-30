@@ -187,6 +187,8 @@ async def test_wandering_distinct_calls_stop_the_turn(tmp_path):
     assert provider.n == 8 and loop.escalation_reason == "loop_guard:wander"
     assert any("tool calls in this run without changing a new file" in (m.content or "") for m in provider.seen[4])
     assert _answered(loop.turn_messages)
+    stop = loop.turn_messages[-1].content or ""
+    assert "reliability.loop_limits.wander_stop" in stop and "bash do not count" in stop  # the user can lift it
 
 
 async def test_writing_new_files_is_progress(tmp_path):

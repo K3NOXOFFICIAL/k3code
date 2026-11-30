@@ -70,12 +70,13 @@ WANDER_NOTE_TEXT = (
     "progress end the turn."
 )
 WANDER_STOP_NOTE = (
-    "I stopped because I made {n} tool calls without progress (no new file changed). Please tell me what you need "
-    "next, or narrow the task."
+    "I stopped because I made {n} tool calls without progress (no file changed through write/edit; edits made through "
+    "bash do not count). Please tell me what you need next, or narrow the task. The limit is "
+    "reliability.loop_limits.wander_stop (0 turns it off)."
 )
 CUT_NOTE_TEXT = (
-    "[loop guard] Your last {n} replies all ran to the output limit. If you are repeating yourself, stop and give a "
-    "short answer. Write long content with the write tool, not in the reply."
+    "[loop guard] Your last {n} replies all ran to the output limit. If a reply repeats what it already said, stop and "
+    "answer briefly; otherwise continue, and write long content with the write tool, not in the reply."
 )
 CUT_STOP_NOTE = (
     "I stopped because {n} replies in a row ran to the output token limit; the model may be producing degenerate "
