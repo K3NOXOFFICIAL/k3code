@@ -27,6 +27,7 @@ from k3code.tools import (
     MAX_TOOL_RESULT_CHARS,
     SESSION_TOOLS,
     FileStamps,
+    _resolve_path,
     build_registry,
     clip_tool_results,
     format_tool_result,
@@ -1211,7 +1212,8 @@ class AgentLoop:
         path = tc.arguments.get("path") if tc.name in FILE_TOOLS else None
         # resolved: ``a.txt``, ``./a.txt`` and its absolute path are one file, not three steps of progress; with the
         # content: an edit/test cycle on one file is progress each time, flipping it back to an old content is not
-        changed = _change_mark(self.cwd / str(path)) if failure is None and "error" not in result and path else None
+        succeeded = failure is None and "error" not in result
+        changed = _change_mark(_resolve_path(str(path), self.cwd)) if succeeded and path else None
         outcome = self.reliability.observe_tool_result(
             tc, failure.signature if failure else None, describe_call(tc.name, tc.arguments), changed=changed
         )

@@ -318,3 +318,11 @@ async def test_rewriting_one_file_with_new_content_is_progress_but_flipping_back
     loop, _ = _loop(sub, flip, limits={"wander_stop": 4})
     await _run(loop)
     assert loop.escalation_reason == "loop_guard:wander"
+
+
+async def test_a_home_path_is_hashed_where_the_tool_wrote_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    steps = [([_call(i, "write", path="~/notes.md", content=f"v{i}")], None, None) for i in range(10)]
+    loop, _ = _loop(tmp_path, steps, limits={"wander_note": 0, "wander_stop": 3})
+    await _run(loop)
+    assert loop.escalation_reason is None  # each new content of ~/notes.md is progress
