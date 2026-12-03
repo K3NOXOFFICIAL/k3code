@@ -86,6 +86,10 @@ class ProviderEntry(BaseModel):
     #: required fields unchanged). For a local model whose prompt cache is cold on a new session; on Maya/Inkling it
     #: halved the prompt tokens of an agent run with the same pass rate. "full" (default) sends the schemas as they are.
     tool_profile: str = "full"
+    #: openai kind: turn a tool call the model wrote as text (``{"name":"bash","args":{...}}``, or GLM style
+    #: ``<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>``) into a real tool call,
+    #: for a local model that sometimes ends a turn that way. Only a tool the request advertised counts. Off by default.
+    repair_text_calls: bool = False
 
     @field_validator("tool_profile")
     @classmethod

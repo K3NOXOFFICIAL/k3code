@@ -412,6 +412,8 @@ mcp:
 
 `tool_profile: slim` (openai kind) sends every tool with a one-sentence description and no per-parameter prose (tool and parameter names, types and required fields stay), and `context: {prompt_profile: slim}` in the config selects a short base prompt. Together they are meant for a local model such as Maya/Inkling: on a 90-task agent run they cut the prompt tokens by 60% and, with `reasoning_effort: none`, the wall time by 41% with the same pass rate.
 
+Two more options for a local model that ends a turn too early (both off by default). `repair_text_calls: true` (openai kind, on the provider entry) turns a tool call the model wrote as text, either `{"name":"bash","args":{...}}` or `<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>`, into a real tool call; only a tool the request advertised counts. `nudge_stalled_turns: N` (top level of the config) answers a turn that ends empty, as a text call or announcing an action ("Let me check ...") with a "continue" message, at most N times per prompt. On Maya/Inkling in real k3code backlog tasks, about half of the runs ended in one of these ways.
+
 ### Hooks
 
 Hooks run your own commands on agent events, with Claude Code's contract, so existing hook scripts work:
