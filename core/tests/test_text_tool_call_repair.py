@@ -36,12 +36,18 @@ def test_glm_style():
     assert (name, args) == ("bash", {"command": "ls -la"}) and text[:start] == "Let me just wrap up."
 
 
-def test_glm_style_unclosed_and_json_value():
+def test_glm_style_json_value():
     text = (
-        "<tool_call>edit<arg_key>path</arg_key><arg_value>a.py</arg_value><arg_key>n</arg_key><arg_value>3</arg_value>"
+        "<tool_call>edit<arg_key>path</arg_key><arg_value>a.py</arg_value>"
+        "<arg_key>n</arg_key><arg_value>3</arg_value></tool_call>"
     )
     ((name, args, _),) = parse_text_tool_calls(text, NAMES)
     assert (name, args) == ("edit", {"path": "a.py", "n": 3})
+
+
+def test_only_the_last_call_counts():
+    text = '{"name":"read","args":{"path":"a"}}\nthen\n{"name":"bash","args":{"command":"ls"}}'
+    assert [(n, a) for n, a, _ in parse_text_tool_calls(text, NAMES)] == [("bash", {"command": "ls"})]
 
 
 @pytest.mark.parametrize(
@@ -54,6 +60,11 @@ def test_glm_style_unclosed_and_json_value():
         '{"name":"bash"}',  # no arguments
         '{"config": {"name": "bash"}}',  # a JSON example, not a call
         "<tool_call>deploy<arg_key>a</arg_key><arg_value>b</arg_value></tool_call>",
+        "<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value>",  # no closing tag: may be cut off
+        'A call looks like {"name":"bash","args":{"command":"ls"}} and nothing else is needed.',  # quoted in prose
+        '```json\n{"name":"bash","args":{"command":"ls"}}\n```',  # inside a code fence
+        '{"outer": {"name":"bash","args":{"command":"ls"}}}',  # nested inside another object
+        '{"name":"bash","args":{"command":"ls"}} and then it stops',  # text follows the call
     ],
 )
 def test_not_a_call(text):
