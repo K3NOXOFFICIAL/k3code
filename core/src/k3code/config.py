@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +78,20 @@ class ProviderEntry(BaseModel):
     #: base_url is the first-party api.anthropic.com, 5m (no ttl field) everywhere else; ``1h`` forces it for a relay
     #: that takes the field; ``5m`` never sends it. The openai kind never sends a ttl.
     prompt_cache_ttl: str = "auto"
+    #: openai kind: a ``reasoning_effort`` value sent on every request to this entry, for local servers that take one
+    #: (a model served by Maya/Inkling reads none|low|medium|high|max or a number; "none" skips the thinking block and
+    #: answers in about half the time). /effort wins for the turns it sets. None = send nothing (the default).
+    reasoning_effort: str | None = None
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def validate_reasoning_effort(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip().lower()
+        if not re.fullmatch(r"[a-z0-9.]{1,16}", v):
+            raise ValueError("reasoning_effort must be a short word or number such as none, low, high or 0.9")
+        return v
 
     @field_validator("prompt_cache")
     @classmethod

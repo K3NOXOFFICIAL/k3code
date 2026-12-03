@@ -37,6 +37,7 @@ class OpenAICompatProvider(Provider):
         client: httpx.AsyncClient | None = None,
         prompt_cache: str = "auto",
         cache_models: list[str] | None = None,
+        reasoning_effort: str | None = None,
         first_event_timeout: float | None = None,
         idle_timeout: float | None = None,
     ) -> None:
@@ -53,6 +54,8 @@ class OpenAICompatProvider(Provider):
         self._cache_auto = prompt_cache == "auto"
         self._cache_always = prompt_cache == "on"
         self._cache_models = list(cache_models or [])
+        #: static effort for a local server that takes one (ProviderEntry.reasoning_effort); /effort wins per turn
+        self._reasoning_effort = reasoning_effort
         self.prompt_cache = prompt_cache == "on" or (
             self._cache_auto and httpx.URL(self.base_url).host != "api.openai.com"
         )
@@ -110,6 +113,10 @@ class OpenAICompatProvider(Provider):
             payload["temperature"] = temperature
         if effort := openai_effort(model):
             payload["reasoning_effort"] = effort
+        elif self._reasoning_effort:
+            from k3code.providers.effort import current as _current_effort
+
+            payload["reasoning_effort"] = _current_effort() or self._reasoning_effort
         # a local server (llama.cpp) takes the template flag; a hosted API may reject a field it does not know
         if NO_THINKING.get() and httpx.URL(self.base_url).host in ("127.0.0.1", "localhost", "::1"):
             payload["chat_template_kwargs"] = {"enable_thinking": False}
