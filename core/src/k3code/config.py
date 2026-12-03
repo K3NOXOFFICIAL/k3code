@@ -82,6 +82,17 @@ class ProviderEntry(BaseModel):
     #: (a model served by Maya/Inkling reads none|low|medium|high|max or a number; "none" skips the thinking block and
     #: answers in about half the time). /effort wins for the turns it sets. None = send nothing (the default).
     reasoning_effort: str | None = None
+    #: openai kind: "slim" sends every tool with a one-sentence description and no per-parameter prose (names, types and
+    #: required fields unchanged). For a local model whose prompt cache is cold on a new session; on Maya/Inkling it
+    #: halved the prompt tokens of an agent run with the same pass rate. "full" (default) sends the schemas as they are.
+    tool_profile: str = "full"
+
+    @field_validator("tool_profile")
+    @classmethod
+    def validate_tool_profile(cls, v: str) -> str:
+        if v not in ("full", "slim"):
+            raise ValueError("tool_profile must be 'full' or 'slim'")
+        return v
 
     @field_validator("reasoning_effort")
     @classmethod

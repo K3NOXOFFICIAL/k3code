@@ -38,6 +38,7 @@ class OpenAICompatProvider(Provider):
         prompt_cache: str = "auto",
         cache_models: list[str] | None = None,
         reasoning_effort: str | None = None,
+        tool_profile: str = "full",
         first_event_timeout: float | None = None,
         idle_timeout: float | None = None,
     ) -> None:
@@ -56,6 +57,7 @@ class OpenAICompatProvider(Provider):
         self._cache_models = list(cache_models or [])
         #: static effort for a local server that takes one (ProviderEntry.reasoning_effort); /effort wins per turn
         self._reasoning_effort = reasoning_effort
+        self._tool_profile = tool_profile  # "slim": shorter tool schemas (providers/slim.py)
         self.prompt_cache = prompt_cache == "on" or (
             self._cache_auto and httpx.URL(self.base_url).host != "api.openai.com"
         )
@@ -121,6 +123,10 @@ class OpenAICompatProvider(Provider):
         if NO_THINKING.get() and httpx.URL(self.base_url).host in ("127.0.0.1", "localhost", "::1"):
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
+            if self._tool_profile == "slim":
+                from k3code.providers.slim import slim_tool_specs
+
+                tools = slim_tool_specs(tools)
             payload["tools"] = [
                 {
                     "type": "function",

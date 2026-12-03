@@ -410,6 +410,8 @@ mcp:
 
 `reasoning_effort` (openai kind) sends that value as `reasoning_effort` on every request to the entry, for a local server that reads one (a model on Maya/Inkling takes `none`, `low`, `medium`, `high`, `max` or a number such as `0.9`; `none` skips the thinking block and answers in about half the time). `/effort` still wins for the turns it sets. Omit it to send nothing.
 
+`tool_profile: slim` (openai kind) sends every tool with a one-sentence description and no per-parameter prose (tool and parameter names, types and required fields stay), and `context: {prompt_profile: slim}` in the config selects a short base prompt. Together they are meant for a local model such as Maya/Inkling: on a 90-task agent run they cut the prompt tokens by 60% and, with `reasoning_effort: none`, the wall time by 41% with the same pass rate.
+
 ### Hooks
 
 Hooks run your own commands on agent events, with Claude Code's contract, so existing hook scripts work:

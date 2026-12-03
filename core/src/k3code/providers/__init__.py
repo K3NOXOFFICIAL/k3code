@@ -44,6 +44,7 @@ def make_providers(entries: list[ProviderEntry]) -> list[Provider]:
                     prompt_cache=entry.prompt_cache,
                     cache_models=entry.cache_models,
                     reasoning_effort=entry.reasoning_effort,
+                    tool_profile=entry.tool_profile,
                 )
             )
         elif entry.kind == "anthropic":
