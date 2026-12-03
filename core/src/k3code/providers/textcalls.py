@@ -64,8 +64,8 @@ def _json_calls(text: str, names: Collection[str]) -> list[TextCall]:
 def parse_text_tool_calls(text: str | None, names: Collection[str]) -> list[TextCall]:
     """The tool call the model wrote as text at the END of its reply: ``[(name, arguments, start index)]``, at most one.
     Empty when the reply holds none, when text follows the call (a quoted example, a code fence, a nested object),
-    when a GLM call has no closing tag, or when the name or arguments are not ones the request advertised. One call per turn:
-    the model goes on in the next turn."""
+    when a GLM call has no closing tag, or when the name or arguments are not ones the request advertised. One call
+    per turn: the model goes on in the next turn."""
     if not text or not names:
         return []
     found = _glm_calls(text, names) + _json_calls(text, names)
