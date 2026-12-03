@@ -24,6 +24,12 @@ def test_stray_colon_spelling():
     assert [(n, a) for n, a, _ in calls] == [("bash", {"command": 'find /x -name ".venv" | head'})]
 
 
+def test_doubled_quote_spelling():
+    text = 'What I should do instead:{"name":"bash"","args":{"command":"sed -n 80,92p a.py"}}'
+    ((name, args, start),) = parse_text_tool_calls(text, NAMES)
+    assert (name, args) == ("bash", {"command": "sed -n 80,92p a.py"}) and text[:start].endswith("instead:")
+
+
 def test_arguments_key_variants_and_prose_before():
     text = 'Let me look.\n{"name": "read", "arguments": {"path": "a.py"}}'
     ((name, args, start),) = parse_text_tool_calls(text, NAMES)

@@ -1,7 +1,7 @@
 """Tool calls a model wrote as plain text instead of as a tool call (``repair_text_calls`` on an openai provider entry).
 
 A local model (Maya/Inkling in the real-task pilot of 2026-12-03) sometimes ends a turn with its call as text:
-``{"name":"bash","args":{"command":"ls"}}`` (also the broken ``"name":":"bash"``), or GLM style
+``{"name":"bash","args":{"command":"ls"}}`` (also the broken ``"name":":"bash"`` and ``"name":"bash""``), or GLM style
 ``<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>``. Without a repair the turn ends with
 no tool call and the task stops. :func:`parse_text_tool_calls` finds such a call; only one that ends the reply, with a
 name the request advertised and an arguments object, counts, so prose, a quoted example or a code fence is never turned
@@ -18,6 +18,8 @@ from typing import Any
 _ARG_KEYS = ("args", "arguments", "parameters", "input")
 #: ``"name":":"bash"`` (a stray quote after the colon, seen from Maya) -> ``"name":"bash"``
 _STRAY_COLON = re.compile(r'("name"\s*:\s*)":\s*"')
+#: ``"name":"bash""`` (a doubled closing quote, also seen from Maya) -> ``"name":"bash"``
+_DOUBLE_QUOTE = re.compile(r'("name"\s*:\s*"[\w.\-]+)"+')
 _GLM_CALL = re.compile(r"<tool_call>\s*([A-Za-z_][\w.\-]*)\s*(.*?)</tool_call>", re.S)
 _GLM_ARG = re.compile(r"<arg_key>\s*(.*?)\s*</arg_key>\s*<arg_value>(.*?)</arg_value>", re.S)
 
@@ -46,7 +48,8 @@ def _json_calls(text: str, names: Collection[str]) -> list[TextCall]:
     dec, found, i = json.JSONDecoder(), [], 0
     while (i := text.find("{", i)) != -1:
         rest = text[i:]
-        for candidate in (rest, _STRAY_COLON.sub(r'\1"', rest)):  # the stray-colon spelling is decoded repaired
+        repaired = _DOUBLE_QUOTE.sub(r'\1"', _STRAY_COLON.sub(r'\1"', rest))
+        for candidate in (rest, repaired):  # the two broken spellings are decoded repaired
             try:
                 obj, end = dec.raw_decode(candidate)
             except ValueError:
