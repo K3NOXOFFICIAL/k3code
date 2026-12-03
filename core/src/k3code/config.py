@@ -258,6 +258,9 @@ class Settings(BaseModel):
     #: provider block a session's turns try first (/provider <name> --save); "" or an unknown name = the first block
     default_provider: str = ""
     max_turns: int = 0  # model calls per prompt; 0 = no cap (a reached cap stops the turn as needs_input)
+    #: continue-nudges per prompt when a turn ends empty, as a tool call written as text, or announcing an action
+    #: ("Let me check ..."); for local models that stop mid-task. 0 = off
+    nudge_stalled_turns: int = 0
     max_tokens: int = 8192
     temperature: float | None = None
     permission_mode: str = "ask"  # ask | auto-edit | plan | auto | yolo

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import itertools
 import logging
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -40,6 +41,27 @@ CUT_OFF_CONTINUE = (
     "Your previous answer was cut off at the output token limit. Continue exactly where it stopped; "
     "do not repeat what you already wrote."
 )
+STALLED_CONTINUE = (
+    "Your last message ended without a tool call and without a final answer. "
+    "If you were about to act, call the tool now. If the task is done, give your final answer in plain text."
+)
+_ANNOUNCES = re.compile(
+    r"(?:now,? |next,? |first,? |ok,? |okay,? )?(?:let me|let's|i'll|i will|i need to|i should)\b", re.I
+)
+
+
+def looks_stalled(text: str | None) -> bool:
+    """True for a reply that is not a finished answer: empty, a tool call written as text, or one that ends by
+    announcing an action ("Let me check ..."). A local model often stops there; the nudge asks it to go on
+    (``nudge_stalled_turns``)."""
+    t = (text or "").strip()
+    if not t:
+        return True
+    if t.startswith("{") and '"name"' in t[:40]:
+        return True
+    return t.endswith(":") or bool(_ANNOUNCES.match(t.splitlines()[-1].strip()))
+
+
 GUARD_SKIPPED = "Not run: the loop guard stopped the turn before this call."
 #: ``Message.meta`` of the loop guard's run-level notes (refusal, output cap): they never hold back a repeat reminder
 RUN_NOTE_META: dict[str, Any] = {"loop_guard": "run"}
@@ -94,6 +116,7 @@ class AgentLoop:
         *,
         system_prompt: str,
         max_turns: int = 0,
+        nudge_stalled: int = 0,
         permission_mode: str = "ask",
         headless: bool = True,
         on_event: Callable[[RouterEvent], None] | None = None,
@@ -152,6 +175,9 @@ class AgentLoop:
         self._tool_errors = 0
         self._truncated: set[str] = set()  # ids of tool calls cut off by the output limit: never executed
         self._continuations = 0  # "continue" nudges after a text answer cut off by the output limit
+        #: "continue" nudges allowed per run when a turn ends empty or announcing an action (0 = off)
+        self.nudge_stalled = nudge_stalled
+        self._nudges = 0
         #: the consecutive failed calls behind _tool_errors: (call, first error line), listed when the turn stops
         self._failed: list[tuple[str, str]] = []
         #: end a tool-error stop with an assistant message listing the failures (off when a higher tier continues)
@@ -290,6 +316,7 @@ class AgentLoop:
         self._notes, self._notes_at = {}, {}
         # an earlier run's failed calls must not count toward (or be listed in) this run's tool-error stop
         self._tool_errors, self._failed, self._truncated, self._continuations = 0, [], set(), 0
+        self._nudges = 0
         self.escalation_reason = None  # the REPL reuses one loop: a stop in an earlier run is not this run's
         messages: list[Message] = [
             Message(role="system", content=self.system_prompt, meta=self._system_meta()),
@@ -419,6 +446,17 @@ class AgentLoop:
                         logger.info("Answer cut off at max_tokens: asking the model to continue")
                         content = f"{CUT_OFF_CONTINUE}\n\n{cut_note}" if cut_note else CUT_OFF_CONTINUE
                         messages.append(Message(role="user", content=content))
+                        continue
+                    reply = "".join(text_parts) or (
+                        final_message.content if isinstance(final_message.content, str) else ""
+                    )
+                    if self._nudges < self.nudge_stalled and looks_stalled(reply):
+                        # the turn ended empty or announcing an action: it is not finished, so ask the model to go on
+                        self._nudges += 1
+                        logger.info("Turn ended without a tool call or a final answer: asking the model to continue")
+                        if not reply.strip():
+                            final_message.content = "(no reply)"  # some servers reject an empty assistant message
+                        messages.append(Message(role="user", content=STALLED_CONTINUE))
                         continue
                     if self._drain_steer(messages):
                         continue  # the user steered while the model answered: answer that too, in this turn

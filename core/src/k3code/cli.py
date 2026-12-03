@@ -229,6 +229,7 @@ async def _run_headless(
         router,
         system_prompt=system_prompt,
         max_turns=config.max_turns,
+        nudge_stalled=config.nudge_stalled_turns,
         # the config of the project the run applies (--config-dir) is the one its rules come from
         permissions=PermissionState(mode=permission_mode, cwd=Path.cwd(), project_dir=project_dir),
         headless=True,
@@ -570,6 +571,7 @@ async def _run_repl(
         router,
         system_prompt=system_prompt,
         max_turns=config.max_turns,
+        nudge_stalled=config.nudge_stalled_turns,
         # the config of the project the run applies (--config-dir) is the one its rules come from
         permissions=PermissionState(mode=permission_mode, cwd=Path.cwd(), project_dir=project_dir),
         headless=False,
