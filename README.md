@@ -408,6 +408,37 @@ mcp:
 
 `descriptions` is optional on each provider; for a model key that several providers define, the first non-empty description is shown. `prompt_cache_ttl` (per provider: `auto`, `5m` or `1h`) sets the prompt-cache lifetime of the tools and system prompt on an `anthropic` entry: `auto` uses 1 hour when `base_url` is `api.anthropic.com` and 5 minutes elsewhere, the conversation tail always keeps 5 minutes, and a request without tools (titles, summaries) sets no cache breakpoint; `k3code doctor` shows the policy per provider. `ultracode.min_scope` must be one of the five scope names, and an unknown key under `ultracode` or `wake_words` is ignored with a warning. See [Ultracode mode](#ultracode-mode) and [Wake words](#wake-words).
 
+`reasoning_effort` (openai kind) sends that value as `reasoning_effort` on every request to the entry, for a local server that reads one (a model on Maya/Inkling takes `none`, `low`, `medium`, `high`, `max` or a number such as `0.9`; `none` skips the thinking block and answers in about half the time). `/effort` still wins for the turns it sets. Omit it to send nothing.
+
+`tool_profile: slim` (openai kind) sends every tool with a one-sentence description and no per-parameter prose (tool and parameter names, types and required fields stay), and `context: {prompt_profile: slim}` in the config selects a short base prompt. Together they are meant for a local model such as Maya/Inkling: on a 90-task agent run they cut the prompt tokens by 60% and, with `reasoning_effort: none`, the wall time by 41% with the same pass rate.
+
+Two more options for a local model that ends a turn too early (both off by default). `repair_text_calls: true` (openai kind, on the provider entry) turns a tool call the model wrote as text, either `{"name":"bash","args":{...}}` or `<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>`, into a real tool call; only a tool the request advertised counts. `nudge_stalled_turns: N` (top level of the config) answers a turn that ends empty, as a text call or announcing an action ("Let me check ...") with a "continue" message, at most N times per prompt. On Maya/Inkling in real k3code backlog tasks, about half of the runs ended in one of these ways.
+
+Which effort to use: on 48 real maintenance edits (lint findings in one file, each change checked by ruff and the module's tests) a local Inkling model with `reasoning_effort: none` passed 31 of 32 in a median of about 20 s (the 32nd, re-run after a fault in the checking sandbox was fixed, also passed), and with default thinking 11 of 16 in about 4 to 5 times the wall time; the misses were empty final messages and 600 s time-outs after long thinking. On a hard localisation task over 24 files, thinking helped (27 of 30 against 23 of 30). So: `none` for edits, `/effort high` for a hard search. These are small samples on one model.
+
+A starting config for a local Inkling-class model, with all of the above (adapt `base_url` and the key):
+
+```yaml
+providers:
+  - name: local
+    kind: openai
+    base_url: http://127.0.0.1:18000/v1
+    api_key_env: LOCAL_KEY
+    reasoning_effort: none        # /effort high for a hard search
+    tool_profile: slim
+    repair_text_calls: true
+    models: {default: inkling, strong: inkling, cheap: inkling}
+context: {prompt_profile: slim}
+nudge_stalled_turns: 3
+hooks:
+  PreToolUse:                     # send the model to read/grep/glob/edit instead of shell file access
+    - matcher: "bash"
+      command: "python3 /path/to/k3code/docs/examples/hooks/prefer-dedicated-tools.py"
+      timeout: 10
+```
+
+The hook is [docs/examples/hooks/prefer-dedicated-tools.py](docs/examples/hooks/prefer-dedicated-tools.py). In a test on real maintenance edits, this model made almost every call through `bash` and never called `edit`; with the hook (the refusal names the tool to use instead) it used `read`, `grep`, `glob` and `edit` for about a third to half of its calls and kept passing. A plain `deny` rule for `cat`/`sed` made it stop instead, so keep the message.
+
 ### Hooks
 
 Hooks run your own commands on agent events, with Claude Code's contract, so existing hook scripts work:

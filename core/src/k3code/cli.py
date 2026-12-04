@@ -190,7 +190,7 @@ async def _run_headless(
     from k3code.extratools import register_skill_tool
     from k3code.memory import fenced
     from k3code.permissions.state import PermissionState
-    from k3code.prompting import base_prompt, build_system_prompt
+    from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
     from k3code.providers import make_providers
     from k3code.reliability import BudgetExceeded, DiskGuardFull
     from k3code.reliability.events import GAVE_UP
@@ -202,7 +202,9 @@ async def _run_headless(
         return {"error": "unknown_model", "message": err}
     run_id = session or f"{HEADLESS_SESSION}-{uuid.uuid4().hex[:8]}"
     session = session or HEADLESS_SESSION
-    system_prompt = build_system_prompt(base_prompt(), cwd=Path.cwd(), config=config, session_id=run_id)
+    system_prompt = build_system_prompt(
+        base_prompt(prompt_profile(config)), cwd=Path.cwd(), config=config, session_id=run_id
+    )
 
     providers = make_providers(config.providers)
     chain = build_chain(providers, _resolve_model_specs(config))
@@ -227,6 +229,7 @@ async def _run_headless(
         router,
         system_prompt=system_prompt,
         max_turns=config.max_turns,
+        nudge_stalled=config.nudge_stalled_turns,
         # the config of the project the run applies (--config-dir) is the one its rules come from
         permissions=PermissionState(mode=permission_mode, cwd=Path.cwd(), project_dir=project_dir),
         headless=True,
@@ -534,7 +537,7 @@ async def _run_repl(
     from k3code.extratools import register_skill_tool
     from k3code.memory import fenced
     from k3code.permissions.state import PermissionState
-    from k3code.prompting import base_prompt, build_system_prompt
+    from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
     from k3code.providers import make_providers
     from k3code.reliability import BudgetExceeded, DiskGuardFull
     from k3code.reliability.persistent_retry import TurnCancelled
@@ -544,7 +547,7 @@ async def _run_repl(
     if model and (err := _use_model_key(config, model)):
         print(f"[Error] {err}; using {config.default_model}")
         model = None
-    system_prompt = build_system_prompt(base_prompt(), cwd=Path.cwd(), config=config)
+    system_prompt = build_system_prompt(base_prompt(prompt_profile(config)), cwd=Path.cwd(), config=config)
 
     providers = make_providers(config.providers)
     chain = build_chain(providers, _resolve_model_specs(config))
@@ -568,6 +571,7 @@ async def _run_repl(
         router,
         system_prompt=system_prompt,
         max_turns=config.max_turns,
+        nudge_stalled=config.nudge_stalled_turns,
         # the config of the project the run applies (--config-dir) is the one its rules come from
         permissions=PermissionState(mode=permission_mode, cwd=Path.cwd(), project_dir=project_dir),
         headless=False,

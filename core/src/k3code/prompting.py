@@ -17,11 +17,19 @@ from k3code.memory import memory_limit, memory_prompt
 from k3code.skills import PROMPT_LIMIT, skills_prompt
 
 _BASE_PATH = Path(__file__).parent / "prompts" / "system.md"
+_SLIM_PATH = Path(__file__).parent / "prompts" / "system_slim.md"
 
 
-def base_prompt() -> str:
-    if _BASE_PATH.is_file():
-        return _BASE_PATH.read_text(encoding="utf-8")
+def prompt_profile(config: Any) -> str:
+    """``context.prompt_profile``: "slim" = the short base prompt for a local model, anything else = full."""
+    ctx = getattr(config, "context", None) or {}
+    return "slim" if str(ctx.get("prompt_profile", "full")).lower() == "slim" else "full"
+
+
+def base_prompt(profile: str = "full") -> str:
+    path = _SLIM_PATH if profile == "slim" and _SLIM_PATH.is_file() else _BASE_PATH
+    if path.is_file():
+        return path.read_text(encoding="utf-8")
     return "You are a helpful coding assistant."
 
 

@@ -110,7 +110,7 @@ from k3code.permissions import MODE_CYCLE_NAMES, PermissionMode, Rule, permissio
 from k3code.permissions.classifier import classifier_settings
 from k3code.permissions.classifier import classify as classify_permission
 from k3code.permissions.state import PermissionState, persist_rules, project_config_path
-from k3code.prompting import base_prompt, build_system_prompt
+from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
 from k3code.providers import effort as effort_mod
 from k3code.providers import make_providers, provider_signature
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
@@ -245,7 +245,9 @@ class LiveSession:
         self.session_id = session_id
         self.stored = stored
         self.server = server
-        self.system_prompt = base_prompt()  # base prompt; per-turn extras via build_system_prompt
+        self.system_prompt = base_prompt(
+            prompt_profile(server.config)
+        )  # base prompt; per-turn extras via build_system_prompt
         self.loop: AgentLoop | None = None
         self.turn_task: asyncio.Task[None] | None = None
         self._tools_cache: dict[str, list[str]] | None = None  # banner info, see live_info
