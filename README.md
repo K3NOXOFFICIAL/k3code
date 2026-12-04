@@ -416,6 +416,29 @@ Two more options for a local model that ends a turn too early (both off by defau
 
 Which effort to use: on 48 real maintenance edits (lint findings in one file, each change checked by ruff and the module's tests) a local Inkling model with `reasoning_effort: none` passed 31 of 32 in a median of about 20 s (the 32nd, re-run after a fault in the checking sandbox was fixed, also passed), and with default thinking 11 of 16 in about 4 to 5 times the wall time; the misses were empty final messages and 600 s time-outs after long thinking. On a hard localisation task over 24 files, thinking helped (27 of 30 against 23 of 30). So: `none` for edits, `/effort high` for a hard search. These are small samples on one model.
 
+A starting config for a local Inkling-class model, with all of the above (adapt `base_url` and the key):
+
+```yaml
+providers:
+  - name: local
+    kind: openai
+    base_url: http://127.0.0.1:18000/v1
+    api_key_env: LOCAL_KEY
+    reasoning_effort: none        # /effort high for a hard search
+    tool_profile: slim
+    repair_text_calls: true
+    models: {default: inkling, strong: inkling, cheap: inkling}
+context: {prompt_profile: slim}
+nudge_stalled_turns: 3
+hooks:
+  PreToolUse:                     # send the model to read/grep/glob/edit instead of shell file access
+    - matcher: "bash"
+      command: "python3 /path/to/k3code/docs/examples/hooks/prefer-dedicated-tools.py"
+      timeout: 10
+```
+
+The hook is [docs/examples/hooks/prefer-dedicated-tools.py](docs/examples/hooks/prefer-dedicated-tools.py). In a test on real maintenance edits, this model made almost every call through `bash` and never called `edit`; with the hook (the refusal names the tool to use instead) it used `read`, `grep`, `glob` and `edit` for about a third to half of its calls and kept passing. A plain `deny` rule for `cat`/`sed` made it stop instead, so keep the message.
+
 ### Hooks
 
 Hooks run your own commands on agent events, with Claude Code's contract, so existing hook scripts work:
