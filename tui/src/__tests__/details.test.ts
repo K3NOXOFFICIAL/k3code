@@ -79,11 +79,11 @@ describe("sectionMode", () => {
     expect(sectionMode("subagents", "hidden", {})).toBe("hidden");
   });
 
-  it("streams thinking + tools expanded by default for persisted config values", () => {
-    expect(sectionMode("thinking", "collapsed", {})).toBe("expanded");
-    expect(sectionMode("thinking", "hidden", undefined)).toBe("expanded");
-    expect(sectionMode("tools", "collapsed", {})).toBe("expanded");
-    expect(sectionMode("tools", "hidden", undefined)).toBe("expanded");
+  it("lets the persisted global mode govern thinking + tools", () => {
+    expect(sectionMode("thinking", "collapsed", {})).toBe("collapsed");
+    expect(sectionMode("thinking", "hidden", undefined)).toBe("hidden");
+    expect(sectionMode("tools", "collapsed", {})).toBe("collapsed");
+    expect(sectionMode("tools", "hidden", undefined)).toBe("hidden");
   });
 
   it("hides the activity panel by default for persisted config values", () => {

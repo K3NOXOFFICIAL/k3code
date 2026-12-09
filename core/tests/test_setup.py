@@ -179,6 +179,8 @@ def test_settings_hint_and_version_flag() -> None:
         {
             "model_key": "d",
             "model_chain": [],
+            "default_model": "d",
+            "default_provider": "",
             "effort": "",
             "permission_mode": "ask",
             "permission_rules": 0,

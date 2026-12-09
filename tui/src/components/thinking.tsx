@@ -855,8 +855,12 @@ export const ToolTrail = memo(function ToolTrail({
   // label. This only affects the initial mount value; the re-sync effect
   // below deliberately does NOT re-apply it, so a manual collapse still
   // sticks (see the no-OR-at-effect-time warning above, #14968).
+  // Live reasoning under `collapsed` opens on the first paint too (the auto
+  // effect below would only open it one frame later).
   const [openThinking, setOpenThinking] = useState(
-    thinkingDefaultExpanded || reasoningAlwaysVisible,
+    thinkingDefaultExpanded ||
+      reasoningAlwaysVisible ||
+      (visible.thinking === "collapsed" && reasoningActive),
   );
   const [openTools, setOpenTools] = useState(visible.tools === "expanded");
   const [openSubagents, setOpenSubagents] = useState(

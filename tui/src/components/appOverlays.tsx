@@ -310,6 +310,7 @@ export function FloatingOverlays({
               indicators: [...INDICATOR_STYLES],
               mouse: ui.mouseTracking !== "off",
               retryForever: false,
+              sessionStrip: ui.sessionStrip,
               showReasoning: ui.showReasoning,
               statusBar: ui.statusBar,
             }}
