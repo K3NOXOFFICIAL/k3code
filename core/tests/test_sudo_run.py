@@ -26,21 +26,44 @@ FAKE_SUDO = """#!{python}
 import json, os, sys
 rec = {rec!r}
 args = sys.argv[1:]
-marker = args[args.index("-p") + 1]
-line = ""
-if not os.path.exists(os.path.join(rec, "nopasswd")):
-    sys.stderr.write(marker)
-    sys.stderr.flush()
-    line = sys.stdin.readline().rstrip("\\n")
-    if line != {password!r}:
-        sys.stderr.write("Sorry, try again.\\n" + marker)
-        sys.stderr.flush()
-        sys.stdin.readline()
-        sys.stderr.write("sudo: 1 incorrect password attempt\\n")
-        sys.exit(1)
-with open(os.path.join(rec, "call.json"), "w") as f:
+nopasswd = os.path.exists(os.path.join(rec, "nopasswd"))
+ticket = os.path.join(rec, "ticket")
+
+
+def note(name, **kw):
     parent = open(f"/proc/{{os.getppid()}}/cmdline", "rb").read().replace(b"\\0", b" ").decode()
-    json.dump({{"argv": args, "env": dict(os.environ), "stdin": line, "parent": parent}}, f)
+    with open(os.path.join(rec, name), "w") as f:
+        json.dump(
+            {{
+                "argv": args,
+                "env": dict(os.environ),
+                "parent": parent,
+                "stdin_target": os.readlink("/proc/self/fd/0"),
+                **kw,
+            }},
+            f,
+        )
+
+
+if "-K" in args:  # forget the ticket
+    if os.path.exists(ticket):
+        os.remove(ticket)
+    open(os.path.join(rec, "cleared"), "w").close()
+    sys.exit(0)
+if "-v" in args:  # authenticate; the password is read only when one is needed
+    line = ""
+    if not nopasswd:
+        line = sys.stdin.readline().rstrip("\\n")
+        if line != {password!r}:
+            sys.stderr.write("sudo: 1 incorrect password attempt\\n")
+            sys.exit(1)
+    open(ticket, "w").close()
+    note("auth.json", stdin=line)
+    sys.exit(0)
+if not (os.path.exists(ticket) or nopasswd):  # `sudo -n` without a ticket
+    sys.stderr.write("sudo: a password is required\\n")
+    sys.exit(1)
+note("call.json")
 cmd = args[args.index("--") + 1 :]
 os.execvp(cmd[0], cmd)
 """
@@ -55,6 +78,7 @@ def fake_sudo(tmp_path_factory, monkeypatch):
     script.write_text(FAKE_SUDO.format(python=sys.executable, rec=str(rec), password=TYPED))
     script.chmod(0o755)
     monkeypatch.setattr("k3code.sudo_run.SUDO_DIRS", (str(bindir),))
+    monkeypatch.setattr("k3code.sudo_run._is_trusted", lambda p: p.is_file())  # the fake is not root-owned or setuid
     return rec
 
 
@@ -114,13 +138,18 @@ async def test_runs_outside_bwrap_with_the_password_on_stdin_only(tmp_path, monk
         "session_id": server.session.session_id,
         "command": "echo hi-from-root",
     }
-    assert result(server) == "hi-from-root"  # exit 0, and sudo's prompt marker is not shown to the model
+    assert result(server) == "hi-from-root"
+    auth = json.loads((fake_sudo / "auth.json").read_text())
     rec = json.loads((fake_sudo / "call.json").read_text())
-    assert rec["argv"][:3] == ["-S", "-k", "-p"] and rec["argv"][4:] == ["--", "/bin/sh", "-c", "echo hi-from-root"]
-    assert rec["stdin"] == TYPED
+    # call 1 authenticates with the password on stdin and runs no user command; call 2 runs it on the ticket
+    assert auth["argv"] == ["-S", "-p", "", "-v"] and auth["stdin"] == TYPED
+    assert rec["argv"] == ["-n", "--", "/bin/sh", "-c", "echo hi-from-root"]
+    assert rec["stdin_target"] == "/dev/null"  # the command never sees the password pipe
     assert "bwrap" not in rec["parent"]
+    assert (fake_sudo / "cleared").exists() and not (fake_sudo / "ticket").exists()  # `sudo -K` ran
     # the password reached sudo's stdin and nothing else: argv, env, logs, files, frames, the tool result
-    assert TYPED not in json.dumps(rec["argv"]) + json.dumps(rec["env"])
+    leak = json.dumps([auth["argv"], auth["env"], rec["argv"], rec["env"]])
+    assert TYPED not in leak
     assert TYPED not in caplog.text
     assert TYPED not in "\n".join(server._frames)
     assert TYPED not in json.dumps(events(server, "tool.complete"))
@@ -151,6 +180,29 @@ async def test_without_a_sudo_prompt_the_command_never_reads_the_password(tmp_pa
     server = await gateway(tmp_path, monkeypatch, "timeout 1 cat; echo end")
     await turn(server, TYPED)
     assert result(server) == "end"
+    assert json.loads((fake_sudo / "auth.json").read_text())["stdin"] == ""  # sudo never read it
+
+
+async def test_a_command_cannot_recover_a_password_sudo_never_read(tmp_path, monkeypatch, fake_sudo, caplog) -> None:
+    """With NOPASSWD the password stays unread in the pipe. The command is root and tries every way to reach it: the
+    parent's stdin through /proc (the shell closed it), and sudo's argv for a prompt marker (there is none)."""
+    caplog.set_level(logging.DEBUG)
+    (fake_sudo / "nopasswd").write_text("")
+    command = "cat /proc/$PPID/fd/0 2>/dev/null; cat /proc/$PPID/cmdline | tr '\\\\0' ' '; echo end"
+    server = await gateway(tmp_path, monkeypatch, command)
+    await turn(server, TYPED)
+    assert TYPED not in result(server) and TYPED not in caplog.text
+    assert result(server).endswith("end")
+
+
+def test_sudo_is_found_only_when_root_owned_and_setuid(tmp_path, monkeypatch) -> None:
+    """A `sudo` the model could have written (not root-owned, not setuid) never receives the password."""
+    planted = tmp_path / "bin"
+    planted.mkdir()
+    (planted / "sudo").write_text("#!/bin/sh\n")
+    (planted / "sudo").chmod(0o4755)
+    monkeypatch.setattr("k3code.sudo_run.SUDO_DIRS", (str(planted),))
+    assert sudo_run.find_sudo() is None  # owned by the test user, not root
 
 
 async def test_unattended_is_refused_without_any_prompt(tmp_path, monkeypatch, fake_sudo) -> None:
