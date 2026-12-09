@@ -158,6 +158,7 @@ export function PromptZone({
           icon="🔐"
           label="sudo password required"
           onSubmit={onSudoSubmit}
+          sub={overlay.sudo.command}
           t={theme}
         />
       </PromptCell>

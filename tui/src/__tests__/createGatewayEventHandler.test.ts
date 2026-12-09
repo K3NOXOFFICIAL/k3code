@@ -2191,6 +2191,17 @@ describe("createGatewayEventHandler", () => {
     expect(getOverlayState().sudo).toBeNull();
   });
 
+  it("shows which command wants root in the sudo password prompt", () => {
+    serverRequest("sudo", { command: "apt-get install -y ripgrep" }, "sudo-cmd");
+    expect(getOverlayState().sudo).toEqual({
+      command: "apt-get install -y ripgrep",
+      requestId: "sudo-cmd",
+    });
+
+    serverRequest("sudo", {}, "sudo-bare");
+    expect(getOverlayState().sudo?.command).toBeUndefined();
+  });
+
   it("tells the user a timed-out password prompt was withdrawn and the step skipped", () => {
     const ctx = buildCtx([]);
     const onEvent = createGatewayEventHandler(ctx);

@@ -216,6 +216,8 @@ export type SessionInfo = SessionLiveInfo;
 export type { ProjectInfo };
 
 export interface SudoReq {
+  // the command that wants root (credential shapes already masked by core)
+  command?: string;
   requestId: string;
 }
 
