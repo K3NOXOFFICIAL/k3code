@@ -44,6 +44,8 @@ export interface SettingsSnapshot {
   outputStyles: string[];
   permissionMode: string;
   permissionModes: string[];
+  /** Other sessions in the strip below the composer (display.tui_session_strip). */
+  sessionStrip: boolean;
   showReasoning: boolean;
   statusBar: string;
   /** The Status tab: the plain /settings text, one entry per line. */
@@ -183,6 +185,16 @@ export function buildSettingsItems(s: SettingsSnapshot): SettingItem[] {
       ["top", "bottom", "off"],
       (v) => `/statusbar ${v}`,
       "Where the status bar sits",
+    ),
+    item(
+      "Display",
+      "session_strip",
+      "Session strip",
+      onoff(s.sessionStrip),
+      ONOFF,
+      (v) => `/strip ${v}`,
+      "Other sessions below the composer; one that needs input always shows",
+      "bool",
     ),
     item(
       "Display",
@@ -483,6 +495,8 @@ export function settingsSnapshot(
     /** The saved `retention.session_archive_days` (config.get); absent or unreadable = core's default. */
     archiveDays?: number;
     effort?: string;
+    /** display.tui_session_strip; absent = on. */
+    sessionStrip?: boolean;
     /** The saved `display.tui_theme` pin (config.get "theme"); empty = auto. */
     theme?: string;
   },
@@ -500,6 +514,7 @@ export function settingsSnapshot(
         ? Math.floor(local.archiveDays)
         : ARCHIVE_DAYS_DEFAULT,
     retryForever: !!local.retryForever,
+    sessionStrip: local.sessionStrip !== false,
     effort: str(v.effort, local.effort ?? "default"),
     model: str(v.model_key),
     modelKeys: strs(v.model_keys),

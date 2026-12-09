@@ -331,6 +331,30 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
+    help: "show or hide other sessions below the composer",
+    name: "strip",
+    run: (arg, ctx) => {
+      const next = flagFromArg(arg, ctx.ui.sessionStrip);
+
+      if (next === null) {
+        return ctx.transcript.sys("usage: /strip [on|off|toggle]");
+      }
+
+      patchUiState({ sessionStrip: next });
+      ctx.gateway
+        .rpc<ConfigSetResponse>("config.set", {
+          key: "session_strip",
+          value: next ? "on" : "off",
+        })
+        .catch(() => {});
+
+      queueMicrotask(() =>
+        ctx.transcript.sys(`session strip ${next ? "on" : "off"}`),
+      );
+    },
+  },
+
+  {
     help: "start k3code in the agent view on launch",
     name: "agents-view",
     run: (arg, ctx) => {

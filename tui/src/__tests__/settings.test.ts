@@ -26,6 +26,7 @@ const snap: SettingsSnapshot = {
   outputStyles: ["default", "concise"],
   permissionMode: "default",
   permissionModes: ["default", "plan"],
+  sessionStrip: true,
   showReasoning: false,
   statusBar: "top",
   statusLines: ["x", "y"],
@@ -111,6 +112,42 @@ describe("settings panel state", () => {
     expect(settingsKey(s, "", { ctrl: true, escape: true }).action.type).toBe(
       "none",
     );
+  });
+});
+
+describe("settings panel session strip row", () => {
+  it("shows the flag and toggles it with /strip", () => {
+    const strip = buildSettingsItems(snap).find(
+      (i) => i.id === "session_strip",
+    );
+
+    expect(strip?.value).toBe("on");
+    expect(strip?.command("off")).toBe("/strip off");
+    expect(
+      buildSettingsItems({ ...snap, sessionStrip: false }).find(
+        (i) => i.id === "session_strip",
+      )?.value,
+    ).toBe("off");
+  });
+
+  it("reads display.tui_session_strip from the local values, on when absent", () => {
+    const local = {
+      agentsView: false,
+      busy: "queue",
+      compact: false,
+      details: "expanded",
+      indicator: "kaomoji",
+      indicators: ["kaomoji"],
+      mouse: true,
+      retryForever: false,
+      showReasoning: false,
+      statusBar: "top",
+    };
+
+    expect(settingsSnapshot({}, local).sessionStrip).toBe(true);
+    expect(
+      settingsSnapshot({}, { ...local, sessionStrip: false }).sessionStrip,
+    ).toBe(false);
   });
 });
 
