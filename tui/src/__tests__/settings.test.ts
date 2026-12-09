@@ -14,6 +14,8 @@ const snap: SettingsSnapshot = {
   archiveDays: 14,
   busy: "queue",
   compact: false,
+  defaultModel: "a",
+  defaultProvider: "p1",
   details: "collapsed",
   effort: "default",
   indicator: "kaomoji",
@@ -26,6 +28,7 @@ const snap: SettingsSnapshot = {
   outputStyles: ["default", "concise"],
   permissionMode: "default",
   permissionModes: ["default", "plan"],
+  providers: ["p1", "p2"],
   sessionStrip: true,
   showReasoning: false,
   statusBar: "top",
@@ -112,6 +115,55 @@ describe("settings panel state", () => {
     expect(settingsKey(s, "", { ctrl: true, escape: true }).action.type).toBe(
       "none",
     );
+  });
+});
+
+describe("settings panel default model and provider rows", () => {
+  const row = (s: SettingsSnapshot, id: string) =>
+    buildSettingsItems(s).find((i) => i.id === id);
+
+  it("offer the model keys and provider names and save them as the default", () => {
+    const model = row(snap, "default_model");
+    const provider = row(snap, "default_provider");
+
+    expect([model?.value, model?.options]).toEqual(["a", ["a", "b"]]);
+    expect(model?.command("b")).toBe("/tune b --global");
+    expect([provider?.value, provider?.options]).toEqual(["p1", ["p1", "p2"]]);
+    expect(provider?.command("p2")).toBe("/provider p2 --save");
+  });
+
+  it("drop the provider row when no provider is configured", () => {
+    expect(row({ ...snap, providers: [] }, "default_provider")).toBeUndefined();
+  });
+
+  it("read default_model, default_provider and provider names from settings.get", () => {
+    const s = settingsSnapshot(
+      {
+        settings: {
+          default_model: "cheap",
+          default_provider: "b",
+          providers: [{ name: "a" }, { name: "b" }, {}],
+        },
+      },
+      {
+        agentsView: false,
+        busy: "queue",
+        compact: false,
+        details: "expanded",
+        indicator: "kaomoji",
+        indicators: ["kaomoji"],
+        mouse: true,
+        retryForever: false,
+        showReasoning: false,
+        statusBar: "top",
+      },
+    );
+
+    expect([s.defaultModel, s.defaultProvider, s.providers]).toEqual([
+      "cheap",
+      "b",
+      ["a", "b"],
+    ]);
   });
 });
 
