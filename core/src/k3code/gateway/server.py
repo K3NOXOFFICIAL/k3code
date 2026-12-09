@@ -164,6 +164,7 @@ OPEN_METHODS = frozenset(
         "commands.catalog",
         "complete.slash",
         "model.options",
+        "provider.get",
         "tune.get",
         "permissions.get",
         "settings.get",
@@ -4463,6 +4464,7 @@ def _provider_option(entry: Any, active: str) -> dict[str, Any]:
     row: dict[str, Any] = {
         "slug": entry.name,
         "name": entry.name,
+        "kind": entry.kind,  # the TUI offers no edit form for claude-cli
         "models": sorted(entry.models.keys()),  # the keys /model and --provider take
         "model_ids": {k: _first_model_id(spec) for k, spec in entry.models.items()},  # key -> the model id it sends
         "descriptions": {k: v for k, v in entry.descriptions.items() if v},  # key -> config `descriptions` text
@@ -4799,6 +4801,132 @@ async def _provider_add(server: GatewayServer, params: dict[str, Any]) -> dict[s
     logger.info("provider.add: added %s (%s), key variable %s", name, scrub_urls(entry["base_url"]), var or "(keyless)")
     reply = {"provider": _option_for(server, params, name), "key_env": var, "backup": backup}
     return reply | {"warning": warning} if warning else reply
+
+
+#: The context windows (tokens) ``provider.edit`` accepts for ``models.<id>.context_window``.
+_WINDOW_MIN, _WINDOW_MAX = 1_024, 10_000_000
+
+
+def _named_provider(server: GatewayServer, params: dict[str, Any]) -> Any:
+    name = str(_require(params, "name"))
+    entry = next((p for p in server.config.providers if p.name == name), None)
+    if entry is None:
+        valid = ", ".join(p.name for p in server.config.providers) or "none configured"
+        raise _InvalidParams(f"Unknown provider: {name} (valid: {valid})")
+    return entry
+
+
+async def _provider_get(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``provider.get {name}``: one block for the /provider edit form: kind, base URL, its ``models`` (key -> id or
+    fallback list) and each model id's ``models.<id>.context_window`` (None: the default window). Never the key."""
+    entry = _named_provider(server, params)
+    ids = sorted({m for spec in entry.models.values() for m in ([spec] if isinstance(spec, str) else spec)})
+    table = server.config.models or {}
+    windows = {m: (table.get(m) or {}).get("context_window") if isinstance(table.get(m), dict) else None for m in ids}
+    return {
+        "name": entry.name,
+        "kind": entry.kind,
+        "base_url": entry.base_url,
+        "models": dict(entry.models),
+        "context_windows": windows,
+    }
+
+
+def _edit_models(raw: Any) -> dict[str, str | list[str]]:
+    if not isinstance(raw, dict) or not raw:
+        raise _InvalidParams("models: at least one model key -> model id")
+    out: dict[str, str | list[str]] = {}
+    for key, spec in raw.items():
+        ids = [spec] if isinstance(spec, str) else spec
+        bad = not isinstance(ids, list) or not ids or not str(key).strip()
+        if bad or any(not isinstance(m, str) or not m.strip() or any(c.isspace() for c in m) for m in ids):
+            raise _InvalidParams(f"models.{key}: one model id or a list of them, no spaces")
+        out[str(key).strip()] = ids[0] if len(ids) == 1 else list(ids)
+    return out
+
+
+def _edit_windows(raw: Any) -> dict[str, int | None]:
+    if not isinstance(raw, dict):
+        raise _InvalidParams("context_windows: a mapping of model id -> tokens (null clears it)")
+    for model, window in raw.items():
+        whole = isinstance(window, int) and not isinstance(window, bool)
+        if not str(model).strip() or (window is not None and not (whole and _WINDOW_MIN <= window <= _WINDOW_MAX)):
+            raise _InvalidParams(
+                f"context_windows.{model}: a whole number of tokens from {_WINDOW_MIN} to {_WINDOW_MAX}, or null"
+            )
+    return {str(m).strip(): w for m, w in raw.items()}
+
+
+async def _provider_edit(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``provider.edit {name, models?, context_windows?, base_url?}``: the /provider edit form's save.
+
+    ``models`` replaces the block's model keys (a model left out is removed); ``context_windows`` sets
+    ``models.<id>.context_window`` per model id, ``null`` clears the override; ``base_url`` is checked as the add form
+    checks it. One locked read-modify-write of config.yaml (validate, back up, write), then the live providers and the
+    ``models`` table are reloaded, so the next turn's router and context budget use the new windows. The key and its
+    variable are not touched."""
+    from k3code import chain_config
+
+    entry = _named_provider(server, params)
+    name = entry.name
+    models = _edit_models(params["models"]) if params.get("models") is not None else None
+    windows = _edit_windows(params.get("context_windows") or {})
+    url = None
+    if params.get("base_url") is not None:
+        if entry.kind == "claude-cli":
+            raise _InvalidParams(f"{name} uses the Claude Code login: it has no base URL")
+        url = _add_form_endpoint({"kind": entry.kind, "base_url": params["base_url"]})[1]["base_url"]
+    path = chain_config.config_path()
+
+    def commit() -> str:
+        with confio.locked(path):
+            try:
+                data = confio.read_yaml(path)
+            except yaml.YAMLError:
+                raise _InvalidParams(f"cannot read {path}: not valid YAML") from None
+            except (confio.ConfigError, OSError) as e:
+                raise _InvalidParams(f"cannot read {path}: {e}") from None
+            block = next(
+                (p for p in data.get("providers") or [] if isinstance(p, dict) and p.get("name") == name), None
+            )
+            if block is None:
+                raise _InvalidParams(f"{name} is not in {path} (a project config defines it): edit it there")
+            if models is not None:
+                block["models"] = models
+            if url is not None:
+                block["base_url"] = url
+            table = dict(data["models"]) if isinstance(data.get("models"), dict) else {}
+            for model, window in windows.items():
+                spec = dict(table.get(model) or {})
+                if window is None:
+                    spec.pop("context_window", None)
+                else:
+                    spec["context_window"] = window
+                if spec:
+                    table[model] = spec
+                else:
+                    table.pop(model, None)
+            if table:
+                data["models"] = table
+            else:
+                data.pop("models", None)
+            try:
+                confio.validate(data)
+                return str(confio.write_yaml(path, data) or "")
+            except confio.ConfigError as e:
+                raise _InvalidParams(f"could not edit {name}: {e}") from None
+            except OSError as e:
+                raise _InvalidParams(f"could not edit {name}: {e.strerror or type(e).__name__}") from None
+
+    backup = await asyncio.to_thread(commit)
+    reply: dict[str, Any] = {"backup": backup}
+    try:
+        chain_config.reload_providers(server)
+    except Exception as e:  # the edit is written for good: report it, not a failure
+        reply["warning"] = f"providers not reloaded: {type(e).__name__}; run /reload"
+        logger.warning("provider.edit: edited %s but the provider reload failed: %s", name, type(e).__name__)
+    logger.info("provider.edit: edited %s", name)
+    return {"provider": await _provider_get(server, {"name": name}), **reply}
 
 
 async def _model_disconnect(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
@@ -5475,6 +5603,8 @@ _HANDLERS: dict[str, Any] = {
     "provider.presets": _provider_presets,
     "provider.probe": _provider_probe,
     "provider.add": _provider_add,
+    "provider.get": _provider_get,
+    "provider.edit": _provider_edit,
     "config.get": _config_get,
     "config.set": _config_set,
     "setup.status": _setup_status,

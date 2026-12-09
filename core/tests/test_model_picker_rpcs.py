@@ -95,6 +95,7 @@ async def test_options_send_descriptions_capabilities_and_key_state(server):
     assert (b["authenticated"], b["warning"]) == (False, "paste PICKER_B_KEY to activate")
     assert (c["auth_type"], c["authenticated"]) == ("none", True) and "key_env" not in c
     assert (d["auth_type"], d["authenticated"]) == ("none", True)  # a keyless endpoint (Ollama)
+    assert (c["kind"], d["kind"]) == ("claude-cli", "openai")  # same auth_type: kind tells claude-cli apart
     assert "old-a" not in str(rows)  # the key's name only, never its value
 
 

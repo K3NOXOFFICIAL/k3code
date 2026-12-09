@@ -130,6 +130,8 @@ class _ProviderCommand(CommandDef):
             return {"type": "message", "message": "Providers (* = active):\n" + "\n".join(rows)}
         save = "--save" in words
         rest = [w for w in words if w != "--save"]
+        if len(rest) == 2 and rest[0] == "edit" and not save:
+            return self._edit_info(config, rest[1])
         if len(rest) != 1 or rest[0].startswith("--"):
             return {"type": "message", "message": f"Usage: {self._USAGE}"}
         # names are unique regardless of case (Settings checks it), so a case-insensitive match is unambiguous
@@ -156,6 +158,22 @@ class _ProviderCommand(CommandDef):
             ctx.store.save(live.stored)
             live.emit("session.info", live.live_info())
         return {"type": "message", "message": "\n".join(lines)}
+
+    @staticmethod
+    def _edit_info(config: Any, arg: str) -> dict[str, Any]:
+        """``edit <name>``: the block's models, read-only. The TUI catches it first and opens its edit form."""
+        entry = next((p for p in config.providers if p.name.lower() == arg.lower()), None)
+        if entry is None:
+            valid = ", ".join(p.name for p in config.providers) or "none configured"
+            return {"type": "message", "message": f"Unknown provider: {arg} (valid: {valid})"}
+        rows = [f"  {key}: {', '.join(spec) if isinstance(spec, list) else spec}" for key, spec in entry.models.items()]
+        return {
+            "type": "message",
+            "message": "\n".join(
+                [f"Provider {entry.name} ({entry.kind}, {entry.base_url or 'default URL'}):", *rows]
+                + ["Edit its models and context windows in the TUI: /provider edit " + entry.name]
+            ),
+        }
 
 
 class _EffortCommand(CommandDef):

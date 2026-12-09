@@ -368,6 +368,7 @@ export function FloatingOverlays({
       render: (width) => (
         <FloatBox color={theme.color.border}>
           <ProviderPicker
+            edit={overlay.providerEdit || undefined}
             gw={gw}
             maxWidth={width}
             onCancel={() => patchOverlayState({ providerPicker: false })}

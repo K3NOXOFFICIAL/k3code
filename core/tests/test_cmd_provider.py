@@ -95,3 +95,18 @@ async def test_save_writes_default_provider_to_the_user_config(tmp_path, monkeyp
     other = server._session_for(await _session(server, tmp_path))
     server._ensure_router(other.stored.model, other.stored.provider)
     assert server.router.chain[0].provider_name == "b"
+
+
+async def test_provider_edit_name_shows_the_block_read_only(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path, [], monkeypatch)
+    _two_blocks(server)
+    server.config.providers[1].models = {"default": "m-b", "cheap": ["m-c", "m-d"]}
+    sid = await _session(server, tmp_path)
+    assert await _provider(server, sid, "edit B") == (
+        "Provider b (openai, http://127.0.0.1:9):\n  default: m-b\n  cheap: m-c, m-d\n"
+        "Edit its models and context windows in the TUI: /provider edit b"
+    )
+    assert server._session_for(sid).stored.provider != "b"  # read-only: no switch
+    assert await _provider(server, sid, "edit zz") == "Unknown provider: zz (valid: a, b)"
+    # a single word is still a block name
+    assert await _provider(server, sid, "edit") == "Unknown provider: edit (valid: a, b)"
