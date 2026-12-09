@@ -690,6 +690,17 @@ PERMISSION_HELP = (
     "older names for default and accept-edits. Default: permission_mode from the config, or headless_permission "
     "for -p"
 )
+NO_SANDBOX_HELP = (
+    "Run every command on this machine, without the bubblewrap sandbox (also K3CODE_SANDBOX=off, or "
+    "sandbox.enabled: false in the user config). Use it where bubblewrap is unusable"
+)
+
+
+def _no_sandbox(flag: bool) -> None:
+    """``--no-sandbox``: switch the sandbox off for this process and its children (the TUI's gateway) unless
+    ``K3CODE_SANDBOX`` already says otherwise. A daemon already running keeps its own setting."""
+    if flag:
+        os.environ.setdefault("K3CODE_SANDBOX", "off")
 
 
 def _permission_from_config(key: str, value: str) -> PermissionMode:
@@ -716,6 +727,7 @@ def _permission_from_config(key: str, value: str) -> PermissionMode:
     default=None,
     help=PERMISSION_HELP,
 )
+@click.option("--no-sandbox", "no_sandbox", is_flag=True, help=NO_SANDBOX_HELP)
 @click.option("--json", "json_output", is_flag=True, help="Output final result as JSON (headless only)")
 @click.option("--session", "session", default=None, help="Session id (journal + transcript name; default: headless)")
 @click.option("--resume", is_flag=True, help="Resume the session's saved transcript after a crash (headless)")
@@ -739,6 +751,7 @@ def main(
     prompt: str | None,
     model: str | None,
     permission: str | None,
+    no_sandbox: bool,
     json_output: bool,
     session: str | None,
     resume: bool,
@@ -755,6 +768,7 @@ def main(
       git diff | k3code -p "review this"
       k3code  # starts the TUI (or the REPL with --repl / non-tty)
     """
+    _no_sandbox(no_sandbox)
     if stdio_flag:
         # `k3code gateway --stdio` / `k3code --stdio`: JSON-RPC on stdio.
         _run_gateway()
@@ -1033,6 +1047,7 @@ def _print_version(ctx: click.Context, _param: click.Parameter, value: bool) -> 
     default=None,
     help=PERMISSION_HELP,
 )
+@click.option("--no-sandbox", "no_sandbox", is_flag=True, help=NO_SANDBOX_HELP)
 @click.option("--json", "json_output", is_flag=True, help="Output final result as JSON (headless only)")
 @click.option("--session", "session", default=None, help="Session id (journal + transcript name; default: headless)")
 @click.option("--resume", is_flag=True, help="Resume the session's saved transcript after a crash (headless)")
@@ -1051,6 +1066,7 @@ def cli(
     prompt: str | None,
     model: str | None,
     permission: str | None,
+    no_sandbox: bool,
     json_output: bool,
     session: str | None,
     resume: bool,
@@ -1061,6 +1077,7 @@ def cli(
     """k3code — terminal coding agent."""
     from k3code.paths import tighten_home
 
+    _no_sandbox(no_sandbox)
     # Every entry point passes here (the systemd unit runs `k3code daemon`): a $K3CODE_HOME that an older version made
     # 0755 under the usual umask is made 0700 once, before anything reads or writes in it (issue #163).
     if tighten_home():
@@ -1080,6 +1097,7 @@ def cli(
             prompt=prompt,
             model=model,
             permission=permission,
+            no_sandbox=no_sandbox,
             json_output=json_output,
             session=session,
             resume=resume,

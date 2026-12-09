@@ -696,6 +696,13 @@ def _unusable_bwrap_fix(bwrap: str) -> str:
 def check_sandbox(probe: bool = True) -> Check:
     from k3code.reliability import sandbox
 
+    if sandbox.disabled():
+        return Check(
+            "sandbox",
+            WARN,
+            "off by your choice (--no-sandbox, K3CODE_SANDBOX or sandbox.enabled): every command runs on this machine",
+            "remove the switch to sandbox auto/yolo and unattended bash again",
+        )
     path = sandbox.bwrap_path()
     if path:
         # bwrap present is not enough: user namespaces may be blocked, and then every sandboxed command fails. The
@@ -706,7 +713,7 @@ def check_sandbox(probe: bool = True) -> Check:
                 WARN,
                 "bubblewrap is installed but unusable (user namespaces blocked?); unattended bash is refused, "
                 "interactive auto mode asks before each command it would have sandboxed, yolo bash runs unsandboxed",
-                _unusable_bwrap_fix(path),
+                f"{_unusable_bwrap_fix(path)}; {sandbox.OFF_SWITCH_HINT}",
             )
         # bwrap starting is not enough either: a resolver file the sandbox cannot read means no host name resolves
         hidden = sandbox.hidden_name_lookup_files() if probe else []
@@ -725,7 +732,7 @@ def check_sandbox(probe: bool = True) -> Check:
         WARN,
         "bwrap not found: unattended bash (background, goal, sub-agent) is refused; auto mode asks before each "
         "command it would have sandboxed; yolo bash runs WITHOUT a sandbox",
-        "install bubblewrap (dnf/apt install bubblewrap)",
+        f"install bubblewrap (dnf/apt install bubblewrap), {sandbox.OFF_SWITCH_HINT}",
     )
 
 

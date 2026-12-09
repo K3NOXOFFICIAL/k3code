@@ -42,7 +42,9 @@ CUT_OFF_CALL = (
     "Your reply hit the output token limit before this call's arguments were complete, so it did not run. "
     "Re-send it; split large content (a long file, a big edit) into several smaller calls."
 )
-UNATTENDED_BWRAP_REFUSAL = "bubblewrap is unusable here: unattended bash is refused; see /doctor"
+UNATTENDED_BWRAP_REFUSAL = (
+    f"bubblewrap is unusable here: unattended bash is refused; see /doctor, {sandbox.OFF_SWITCH_HINT}"
+)
 #: Follows a refusal of unattended bash only when the cwd itself is the refused root (adding a dir never fixes that).
 PROJECT_ROOT_HINT = (
     "Unattended work needs a project directory as its root: start it there; read, glob and grep still work here"
@@ -670,7 +672,9 @@ class AgentLoop:
             and decision.user_allowed
         )
         if decision.sandbox_only and decision.action == "allow" and not contained and not home_rooted:
-            if await asyncio.to_thread(sandbox.usable):  # bwrap works; it is the root (e.g. $HOME) it refuses
+            if await asyncio.to_thread(sandbox.disabled):
+                why = "the sandbox is off: approve to run this on the host"
+            elif await asyncio.to_thread(sandbox.usable):  # bwrap works; it is the root (e.g. $HOME) it refuses
                 why = (
                     "no sandbox here: approve to run it on the host, or start k3code in a project to run this sandboxed"
                 )
@@ -711,6 +715,12 @@ class AgentLoop:
         elif home_rooted and not readonly_home:
             # yolo, a classifier allow or a rule allow (the first branch took the rest) at a refused root: on the host
             self._tell_unsandboxed()
+        elif (
+            tool_call.name == "bash"
+            and self.permissions.mode in sandbox.SANDBOXED_MODES
+            and await asyncio.to_thread(sandbox.disabled)
+        ):
+            self._tell_unsandboxed()  # the user switched the sandbox off: bash runs on the host, said once
         pre = await self._run_hooks("PreToolUse", tool_call.name, {"tool_input": args})
         if pre.blocked:
             error = f"Blocked by a PreToolUse hook: {pre.reason}"
@@ -1041,7 +1051,7 @@ class AgentLoop:
     def _unattended_refusal(self) -> sandbox.SandboxRefused | None:
         """What :meth:`_sandbox_argv` will raise for this session's bash (bwrap unusable, or a root the sandbox will
         not bind writable), or None. Only unattended sessions are refused; an interactive one falls back or asks."""
-        if not (self.background or self.unattended):
+        if not (self.background or self.unattended) or sandbox.disabled():
             return None
         if not sandbox.usable():
             return sandbox.SandboxUnavailable(UNATTENDED_BWRAP_REFUSAL)
@@ -1056,8 +1066,13 @@ class AgentLoop:
         return f"bash refused: {exc}. {PROJECT_ROOT_HINT}"
 
     def _can_contain(self) -> bool:
-        """The bwrap sandbox can run a bash call here: bwrap is usable and it accepts the session's roots."""
-        return sandbox.usable() and sandbox.root_refusal(self.cwd, self.permissions.add_dirs) is None
+        """The bwrap sandbox can run a bash call here: it is on, bwrap is usable and it accepts the session's
+        roots. Off (:func:`sandbox.disabled`), what the builtin rules allow only sandboxed is asked like any other."""
+        return (
+            not sandbox.disabled()
+            and sandbox.usable()
+            and sandbox.root_refusal(self.cwd, self.permissions.add_dirs) is None
+        )
 
     def _contained_argv(self, git_writable: bool | None = None) -> list[str]:
         """bwrap prefix for a call that is allowed only sandboxed (Decision.sandbox_only), in any permission mode.
