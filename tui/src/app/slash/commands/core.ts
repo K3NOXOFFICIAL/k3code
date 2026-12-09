@@ -446,6 +446,17 @@ export const coreCommands: SlashCommand[] = [
           value: next,
         })
         .catch(() => {});
+      // Save each section too: the config sync after this write (and the next
+      // start) rebuilds `sections` from display.sections, so the view this
+      // command sets must be on disk, not only in this session.
+      for (const section of SECTION_NAMES) {
+        gateway
+          .rpc<ConfigSetResponse>("config.set", {
+            key: `details_mode.${section}`,
+            value: next,
+          })
+          .catch(() => {});
+      }
       transcript.sys(`details: ${next}`);
     },
   },

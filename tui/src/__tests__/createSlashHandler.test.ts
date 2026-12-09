@@ -5,6 +5,8 @@ import { createSlashHandler } from "../app/createSlashHandler.js";
 import { getOverlayState, resetOverlayState } from "../app/overlayStore.js";
 import { DASHBOARD_EXIT_DISABLED_MESSAGE } from "../app/slash/commands/core.js";
 import { getUiState, patchUiState, resetUiState } from "../app/uiStore.js";
+import { applyDisplay } from "../app/useConfigSync.js";
+import { SECTION_NAMES, sectionMode } from "../domain/details.js";
 import type * as EnvModule from "../config/env.js";
 import { TUI_SESSION_MODEL_FLAG } from "../domain/slash.js";
 import * as ClipboardModule from "../lib/clipboard.js";
@@ -585,6 +587,53 @@ describe("createSlashHandler", () => {
       value: "expanded",
     });
   });
+
+  it.each(["collapsed", "expanded", "hidden"] as const)(
+    "keeps /details %s after the config sync that follows the write",
+    (mode) => {
+      const ctx = buildCtx();
+      createSlashHandler(ctx)(`/details ${mode}`);
+
+      const view = () =>
+        SECTION_NAMES.map((s) => {
+          const ui = getUiState();
+
+          return sectionMode(
+            s,
+            ui.detailsMode,
+            ui.sections,
+            ui.detailsModeCommandOverride,
+          );
+        });
+      const before = view();
+
+      // Replay the config.set calls the way core stores them, then sync.
+      const display: Record<string, unknown> = { sections: {} };
+
+      for (const [method, params] of vi.mocked(ctx.gateway.rpc).mock.calls) {
+        const { key, value } = (params ?? {}) as {
+          key?: string;
+          value?: string;
+        };
+
+        if (method !== "config.set" || !key?.startsWith("details_mode")) {
+          continue;
+        }
+
+        if (key === "details_mode") {
+          display.details_mode = value;
+        } else {
+          (display.sections as Record<string, unknown>)[key.split(".")[1]!] =
+            value;
+        }
+      }
+
+      applyDisplay({ config: { display } } as never, () => {});
+
+      expect(view()).toEqual(before);
+      expect(before.every((m) => m === mode)).toBe(true);
+    },
+  );
 
   it("sets a per-section override and persists it under details_mode.<section>", () => {
     const ctx = buildCtx();

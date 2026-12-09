@@ -563,7 +563,7 @@ export function useMainApp(gw: GatewayClient) {
   const toolsDetailsVisible = toolsDetailsMode !== "hidden";
 
   const historyThinkingExpanded =
-    thinkingDetailsVisible &&
+    thinkingDetailsMode === "expanded" &&
     (ui.detailsModeCommandOverride || ui.sections.thinking === "expanded");
 
   const detailsVisible = thinkingDetailsVisible || toolsDetailsVisible;
