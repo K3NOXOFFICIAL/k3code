@@ -136,6 +136,7 @@ def reload_providers(ctx: Any) -> None:
 
     reloaded = load_config(project_dir=default_project_dir())  # the project a config reload applies (--config-dir)
     ctx.config.providers = reloaded.providers
+    ctx.config.models = reloaded.models  # models.<id>.context_window: provider.edit sets them, the budget reads them
     if hasattr(ctx, "_chain_key"):
         ctx._chain_key = None  # rebuild the router on the next turn
 
