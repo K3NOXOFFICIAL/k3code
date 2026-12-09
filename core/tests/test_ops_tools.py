@@ -354,7 +354,10 @@ async def test_unattended_bash_the_sandbox_refuses_is_never_put_to_a_human(tmp_p
     for kwargs in ({"background": True}, {"unattended": True}):
         # bwrap unusable in a project: only the bubblewrap explanation (the cwd is already a fine root)
         err = await refusal(False, proj, [], **kwargs)
-        assert err == "bash refused: bubblewrap is unusable here: unattended bash is refused; see /doctor"
+        assert (
+            err == f"bash refused: bubblewrap is unusable here: unattended bash is refused; "
+            f"see /doctor, {sandbox.OFF_SWITCH_HINT}"
+        )
         # the cwd is $HOME: the project-directory hint, but no add_dirs (adding a dir never unrefuses the cwd)
         err = await refusal(True, home, [], **kwargs)
         assert err.startswith(f"bash refused: refusing to make {home.resolve()} writable") and "add_dirs" not in err
@@ -393,7 +396,10 @@ async def test_unattended_bash_refused_after_its_approval_gives_only_the_bubblew
     monkeypatch.setattr(asyncio, "create_subprocess_exec", refuse_spawn)
     loop = AgentLoop(_R(), system_prompt="x", cwd=tmp_path, headless=False, approval_callback=approve, background=True)  # type: ignore[arg-type]
     result = await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "touch made.txt"}))
-    assert result["error"] == "bash refused: bubblewrap is unusable here: unattended bash is refused; see /doctor"
+    assert (
+        result["error"] == f"bash refused: bubblewrap is unusable here: unattended bash is refused; "
+        f"see /doctor, {sandbox.OFF_SWITCH_HINT}"
+    )
     assert asked == ["touch made.txt"] and spawned == [] and not (tmp_path / "made.txt").exists()
 
 

@@ -175,9 +175,21 @@ def _bash(command: str, id: str = "c1") -> ToolCall:
     return ToolCall(id=id, name="bash", arguments={"command": command})
 
 
-async def test_off_auto_mode_runs_on_the_host_without_a_forced_ask_and_says_so_once(k3home, tmp_path, monkeypatch):
+async def test_off_auto_mode_asks_a_person_for_what_only_auto_mode_allows(k3home, tmp_path, monkeypatch):
+    """Auto mode allows what the sandbox would contain. Off, the command would run on the host, so a human
+    approves it (as for an unusable bwrap); the session is told once."""
     monkeypatch.setenv("K3CODE_SANDBOX", "off")
     loop, asked, ran, told = _loop(tmp_path, monkeypatch, "auto", usable=False)
+    out = await loop._execute_tool(_bash("echo one"))
+    await loop._execute_tool(_bash("echo two", id="c2"))
+    assert "error" in out and not ran and len(asked) == 2 and told == [True]
+    assert asked[0].needs_human and "sandbox is off" in asked[0].message
+    assert loop._sandbox_argv() is None
+
+
+async def test_off_yolo_runs_on_the_host_without_an_ask_and_says_so_once(k3home, tmp_path, monkeypatch):
+    monkeypatch.setenv("K3CODE_SANDBOX", "off")
+    loop, asked, ran, told = _loop(tmp_path, monkeypatch, "yolo", usable=False)
     assert await loop._execute_tool(_bash("echo one")) == {"ok": True}
     assert await loop._execute_tool(_bash("echo two", id="c2")) == {"ok": True}
     assert not asked and len(ran) == 2 and told == [True]

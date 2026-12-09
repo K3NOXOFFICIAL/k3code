@@ -721,6 +721,16 @@ class AgentLoop:
             and await asyncio.to_thread(sandbox.disabled)
         ):
             self._tell_unsandboxed()  # the user switched the sandbox off: bash runs on the host, said once
+            if decision.auto_allowed and not classifier_allowed:
+                # Same rule as no_bwrap: auto mode allows what the sandbox would contain. With the sandbox off the
+                # command runs on the host, so a human approves what only auto mode allowed. yolo keeps its allow.
+                decision = replace(
+                    decision,
+                    action="ask",
+                    needs_human=True,
+                    auto_allowed=False,
+                    message="the sandbox is off: approve to run this on the host",
+                )
         pre = await self._run_hooks("PreToolUse", tool_call.name, {"tool_input": args})
         if pre.blocked:
             error = f"Blocked by a PreToolUse hook: {pre.reason}"
