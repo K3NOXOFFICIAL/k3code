@@ -179,13 +179,41 @@ def _home_readonly_paths(home: Path, entries: Iterable[object], writable: Iterab
     return out
 
 
+#: How to switch the sandbox off, named wherever a missing bwrap refuses or warns.
+OFF_SWITCH_HINT = "or run without a sandbox: --no-sandbox, K3CODE_SANDBOX=off or sandbox.enabled: false"
+_OFF_WORDS = ("off", "false", "0", "no")
+_ON_WORDS = ("on", "true", "1", "yes")
+
+
+def disabled() -> bool:
+    """The user switched the sandbox off: ``K3CODE_SANDBOX`` (off/false/0/no; on/true/1/yes switches it on) wins,
+    else ``sandbox.enabled`` from the user's ``config.yaml`` (never a project's: a repo must not switch it off).
+    Then nothing runs in bwrap and nothing is refused for want of it: it all runs on the host."""
+    env = os.environ.get("K3CODE_SANDBOX", "").strip().lower()
+    if env in _OFF_WORDS:
+        return True
+    if env in _ON_WORDS:
+        return False
+    try:
+        from k3code import config
+
+        section = config.load_user_section("sandbox")
+    except Exception:  # an unreadable config keeps the sandbox on: switching it off must be explicit
+        logger.warning("sandbox: could not read sandbox.enabled from the user config", exc_info=True)
+        return False
+    value = section.get("enabled") if isinstance(section, dict) else None
+    return value is False or (isinstance(value, str) and value.strip().lower() in _OFF_WORDS)
+
+
 def bwrap_path() -> str | None:
     return shutil.which("bwrap")
 
 
 def should_sandbox(mode: PermissionMode | str, background: bool, unattended: bool = False) -> bool:
     """auto/yolo permission modes run sandboxed; so does every unattended session (background run, loop tick,
-    cron job, goal continuation, sub-agent), whatever its permission mode."""
+    cron job, goal continuation, sub-agent), whatever its permission mode. Nothing does when :func:`disabled`."""
+    if disabled():
+        return False
     return background or unattended or PermissionMode(mode) in SANDBOXED_MODES
 
 
@@ -226,11 +254,15 @@ def unattended_prefix(cwd: Path | str, add_dirs: Iterable[Path | str] = (), *, n
     the snapshot/scrub the agent loop takes around a ``git_writable`` bash call, so a ``.git/commondir`` (or a
     ``worktrees/<x>`` admin dir) one of them planted would stay for the next harness git. None of them needs to write
     git metadata.
+
+    Empty (run on the host) when the user switched the sandbox off (:func:`disabled`).
     """
+    if disabled():
+        return []
     if not usable():
         raise SandboxUnavailable(
             "bubblewrap is unusable here (user namespaces blocked?): unattended commands are refused, "
-            "not run unsandboxed; see /doctor"
+            f"not run unsandboxed; see /doctor, {OFF_SWITCH_HINT}"
         )
     return build_argv(cwd, add_dirs, network=network, git_writable=False)
 

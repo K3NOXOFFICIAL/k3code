@@ -449,18 +449,24 @@ class LiveSession:
     def notify_unsandboxed(self) -> None:
         """Tell the clients that this auto/yolo session's bash runs without the sandbox (bwrap is unusable here). The
         notice is sticky: it stays until the mode leaves auto/yolo."""
-        if self.perms.mode == PermissionMode.YOLO:
-            what = "yolo mode runs every command on this machine"
+        from k3code.reliability import sandbox
+
+        if sandbox.disabled():
+            text = "⚠ The sandbox is off (your choice), so every command runs on this machine. See /doctor."
         else:
-            what = "auto mode asks before each command it would have run in the sandbox"
+            if self.perms.mode == PermissionMode.YOLO:
+                what = "yolo mode runs every command on this machine"
+            else:
+                what = "auto mode asks before each command it would have run in the sandbox"
+            text = (
+                "⚠ No sandbox here (bubblewrap is unusable, or the session's root is your home directory or "
+                f"above), so {what}. See /doctor."
+            )
         self.unsandboxed_notice = True
         self.emit(
             "notification.show",
             {
-                "text": (
-                    "⚠ No sandbox here (bubblewrap is unusable, or the session's root is your home directory or "
-                    f"above), so {what}. See /doctor."
-                ),
+                "text": text,
                 "level": "warn",
                 "kind": "sticky",
                 "key": self.UNSANDBOXED_KEY,
@@ -4844,6 +4850,10 @@ async def _config_get(server: GatewayServer, params: dict[str, Any]) -> dict[str
         return {"value": "1" if server.config.display.focus_mode else "0"}
     if tui_display.handles(key):
         return tui_display.get(server.config.display, key)
+    if key == "sandbox.enabled":  # resolved: K3CODE_SANDBOX / --no-sandbox win over the config
+        from k3code.reliability import sandbox
+
+        return {"value": not sandbox.disabled()}
     # Every key is looked up in the redacted JSON dump: provider api_key, mcp server env/headers never go to clients,
     # and a section ("providers", "mcp.servers") is plain JSON. Before, a sub-key returned the pydantic object (the
     # reply failed to encode and never came) or a secret unredacted ("mcp.servers.x.headers").
