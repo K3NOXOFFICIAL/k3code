@@ -672,7 +672,12 @@ class AgentLoop:
             and decision.user_allowed
         )
         if decision.sandbox_only and decision.action == "allow" and not contained and not home_rooted:
-            if await asyncio.to_thread(sandbox.disabled):
+            off = await asyncio.to_thread(sandbox.disabled)
+            if off and (self.background or self.unattended):  # nobody is there to approve running it on the host
+                error = "bash refused: the sandbox is off and nobody can approve this unattended command"
+                self._audit(tool_call.name, args, "deny", "sandbox", error)
+                return {"error": error}
+            if off:
                 why = "the sandbox is off: approve to run this on the host"
             elif await asyncio.to_thread(sandbox.usable):  # bwrap works; it is the root (e.g. $HOME) it refuses
                 why = (
@@ -681,7 +686,7 @@ class AgentLoop:
             else:
                 why = "no sandbox can contain this here (bubblewrap is unusable): approve to run it on the host"
             # no_bwrap (auto/yolo, bwrap unusable): running on the host is a human-only call, as for auto_allowed below
-            decision = replace(decision, action="ask", sandbox_only=False, needs_human=no_bwrap, message=why)
+            decision = replace(decision, action="ask", sandbox_only=False, needs_human=no_bwrap or off, message=why)
         if (
             home_rooted
             and not readonly_home
@@ -724,6 +729,10 @@ class AgentLoop:
             if decision.auto_allowed and not classifier_allowed:
                 # Same rule as no_bwrap: auto mode allows what the sandbox would contain. With the sandbox off the
                 # command runs on the host, so a human approves what only auto mode allowed. yolo keeps its allow.
+                if self.background or self.unattended:  # nobody is there to approve it: refuse, never wait or run
+                    error = "bash refused: the sandbox is off and nobody can approve this unattended command"
+                    self._audit(tool_call.name, args, "deny", "sandbox", error)
+                    return {"error": error}
                 decision = replace(
                     decision,
                     action="ask",

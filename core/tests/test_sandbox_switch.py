@@ -218,3 +218,25 @@ async def test_on_a_sandbox_only_allow_runs_contained(k3home, tmp_path, monkeypa
     loop, asked, ran, _ = _loop(tmp_path, monkeypatch, "accept-edits", usable=True)
     assert await loop._execute_tool(_bash("pytest -q")) == {"ok": True}
     assert not asked and ran and ran[0]["sandbox"]
+
+
+async def test_off_an_unattended_sandbox_only_allow_is_refused_not_asked(k3home, tmp_path, monkeypatch):
+    """Nobody can approve it: refuse, never wait on a callback and never let a hook's approve run it on the host."""
+    monkeypatch.setenv("K3CODE_SANDBOX", "off")
+    loop, asked, ran, _ = _loop(tmp_path, monkeypatch, "accept-edits", usable=True, background=True)
+    out = await loop._execute_tool(_bash("pytest -q"))
+    assert "nobody can approve" in out["error"] and not asked and not ran
+
+
+async def test_off_an_unattended_auto_only_allow_is_refused_not_asked(k3home, tmp_path, monkeypatch):
+    monkeypatch.setenv("K3CODE_SANDBOX", "off")
+    loop, asked, ran, _ = _loop(tmp_path, monkeypatch, "auto", usable=False, background=True)
+    out = await loop._execute_tool(_bash("echo one"))
+    assert "nobody can approve" in out["error"] and not asked and not ran
+
+
+async def test_off_a_sandbox_only_ask_needs_a_human_so_a_hook_cannot_approve_it(k3home, tmp_path, monkeypatch):
+    monkeypatch.setenv("K3CODE_SANDBOX", "off")
+    loop, asked, _, _ = _loop(tmp_path, monkeypatch, "accept-edits", usable=True)
+    await loop._execute_tool(_bash("pytest -q"))
+    assert asked and asked[0].needs_human
