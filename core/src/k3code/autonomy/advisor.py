@@ -10,7 +10,7 @@ import re
 from typing import Any
 
 from k3code.providers.types import Message, ToolSpec
-from k3code.routing.tiers import TaskKind
+from k3code.routing.tiers import TaskKind, Tier, tier_model_specs
 
 ADVISOR_SYSTEM = (
     "You are a senior engineer reviewing a coding agent's work with the user. Be critical and concrete: "
@@ -64,6 +64,11 @@ PROMPT_NOTE = (
     "plan, when you are stuck, and before finishing a risky change; otherwise work on your own. It cannot run tools, "
     "so give it the facts it needs."
 )
+
+
+def strong_is_main(config: Any) -> bool:
+    """The strong tier resolves to the model the session runs on: ``/advisor on`` then asks the same model."""
+    return tier_model_specs(config, Tier.STRONG) == tier_model_specs(config, Tier.MAIN)
 
 
 def session_advisor(meta: dict[str, Any] | None, default: str = "") -> str:
