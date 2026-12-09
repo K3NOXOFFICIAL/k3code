@@ -44,7 +44,7 @@ from typing import Any
 import yaml
 from pydantic import TypeAdapter, ValidationError
 
-from k3code import ask_user, checkpoints, confio, mcpjson, userhooks, wakewords
+from k3code import ask_user, checkpoints, confio, mcpjson, sudo_run, userhooks, wakewords
 from k3code import skills as skills_mod
 from k3code._version import build_version
 from k3code.agent.loop import AgentLoop, ApprovalResult
@@ -2280,6 +2280,7 @@ class GatewayServer:
         register_todo(loop.tools, session.stored.meta)  # the list lives in the session's meta and is saved with it
         self._register_advisor(loop, session)
         ask_user.register(loop.tools, self, session)  # always: whether anyone can answer is decided per call
+        sudo_run.register(loop.tools, self, session)
         loop.hooks = userhooks.load(session.perms.cwd, session.session_id)  # re-read per loop: config edits apply
         loop.tool_error_stop_message = not escalates
         decision = decision_settings(self.config)
@@ -3027,9 +3028,12 @@ class GatewayServer:
                         or arguments.get("path")
                         or arguments.get("pattern")
                         or "",
-                        "choices": ["once", "session", "always", "deny"],
-                        "allow_permanent": True,
-                        "allow_session": True,
+                        # a root command (sudo_run) is confirmed one at a time: no session or permanent rule
+                        "choices": ["once", "deny"]
+                        if tool_name == sudo_run.NAME
+                        else ["once", "session", "always", "deny"],
+                        "allow_permanent": tool_name != sudo_run.NAME,
+                        "allow_session": tool_name != sudo_run.NAME,
                         "tool_name": tool_name,
                         "pattern": pattern,
                         # the rules each choice adds, as /permissions lists them: "always" on `touch a.txt` stores
@@ -3766,7 +3770,7 @@ async def _change_preview(tool_name: str, arguments: dict[str, Any], cwd: Path) 
 
 def _command_for_tool(tool_name: str, arguments: dict[str, Any]) -> str:
     """Human-readable command line shown in the approval prompt."""
-    if tool_name == "bash":
+    if tool_name in ("bash", sudo_run.NAME):
         return str(arguments.get("command", ""))
     if tool_name in ("write", "edit"):
         return f"{tool_name} {arguments.get('path', '')}"
