@@ -150,7 +150,9 @@ export function createServerRequestHandler(
       }
 
       case "sudo":
-        patchOverlayState({ sudo: { requestId: request.id } });
+        patchOverlayState({
+          sudo: { command: str(p.command) || undefined, requestId: request.id },
+        });
         open(request, "sudo password needed");
 
         return true;
