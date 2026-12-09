@@ -6,6 +6,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Added
 
+- **/settings has a Sandbox row.** On/off for the bubblewrap sandbox without editing YAML (it writes `sandbox.enabled` in your user config; `K3CODE_SANDBOX` still wins). Off means auto and yolo bash run on the host, and auto mode still asks you first.
 - **/settings sets the default model and provider.** Two Model rows show what new sessions start on and save a pick through `/tune <key> --global` and `/provider <name> --save`; `/settings` prints the same defaults.
 - **`/strip on|off` hides the other sessions under the composer.** Off keeps only a session that needs input and the current turn's sub-agents; the strip disappears when nothing is left. Saved as `display.tui_session_strip` and settable from /settings (Display, Session strip).
 - **k3code works without a sandbox.** `--no-sandbox`, `K3CODE_SANDBOX=off` or `sandbox.enabled: false` in the user config (never a project's) switches bubblewrap off: yolo and unattended bash (background, goals, fan-out, automations) then run on the host instead of being refused, auto mode asks you before it runs on the host what only auto mode allowed (a classifier or rule allow still runs), the session says so once and `/doctor` reports it. A command the builtin rules allow only sandboxed is then asked like any other. `K3CODE_SANDBOX` wins over the flag and the config; the default stays on.

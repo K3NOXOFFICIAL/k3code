@@ -10,6 +10,7 @@ from k3code.commands._util import reply, session_cwd
 from k3code.memory import project_memory_path, user_memory_path
 from k3code.paths import home, project_config_path, user_config_path
 from k3code.permissions.engine import PermissionMode
+from k3code.reliability import sandbox
 from k3code.routing.tiers import active_provider
 
 
@@ -40,6 +41,8 @@ def build_settings_view(ctx: Any, session_id: str | None) -> dict[str, Any]:
         "effort": (live.reasoning_effort if live else None) or "default",
         "permission_mode": mode,
         "permission_modes": [m.value for m in PermissionMode],
+        # bubblewrap around auto/yolo bash: K3CODE_SANDBOX, then `sandbox.enabled` in the user config (default on)
+        "sandbox_enabled": not sandbox.disabled(),
         "permission_rules": rules,
         "focus_mode": cfg.display.focus_mode,
         "theme": cfg.display.theme or "default",

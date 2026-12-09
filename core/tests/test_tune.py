@@ -904,3 +904,19 @@ def test_descriptions_are_an_optional_provider_field(tmp_path, monkeypatch):
         )
     )
     assert load_config().providers[0].descriptions == {"default": "Everyday coding"}
+
+
+async def test_settings_get_reports_the_sandbox_and_the_panel_row_command_turns_it_off(server, tmp_path, monkeypatch):
+    """The panel's Sandbox row sends `/config set sandbox.enabled false`; settings.get then reports it off."""
+    monkeypatch.delenv("K3CODE_SANDBOX", raising=False)
+    path, _ = _write_config()
+    sid = await _session(server, tmp_path)
+    view = (await m1.rpc(server, "settings.get", {"session_id": sid}))["result"]["settings"]
+    assert view["sandbox_enabled"] is True  # the default is on
+    await m1.cmd(server, "/config set sandbox.enabled false", sid)
+    assert yaml.safe_load(path.read_text())["sandbox"]["enabled"] is False
+    view = (await m1.rpc(server, "settings.get", {"session_id": sid}))["result"]["settings"]
+    assert view["sandbox_enabled"] is False
+    await m1.cmd(server, "/config set sandbox.enabled true", sid)
+    view = (await m1.rpc(server, "settings.get", {"session_id": sid}))["result"]["settings"]
+    assert view["sandbox_enabled"] is True

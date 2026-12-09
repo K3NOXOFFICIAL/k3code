@@ -182,6 +182,24 @@ describe("settings panel session strip row", () => {
     ).toBe("off");
   });
 
+  it("has a Sandbox row that sets sandbox.enabled and reflects settings.get", () => {
+    const row = (s: typeof snap) =>
+      buildSettingsItems(s).find((i) => i.id === "sandbox");
+
+    expect(row(snap)?.value).toBe("on"); // absent = on
+    expect(row({ ...snap, sandbox: false })?.value).toBe("off");
+    expect(row(snap)?.command("off")).toBe("/config set sandbox.enabled false");
+    expect(row(snap)?.command("on")).toBe("/config set sandbox.enabled true");
+
+    const parsed = settingsSnapshot(
+      { settings: { sandbox_enabled: false } },
+      {} as never,
+    );
+
+    expect(parsed.sandbox).toBe(false);
+    expect(settingsSnapshot({ settings: {} }, {} as never).sandbox).toBe(true);
+  });
+
   it("reads display.tui_session_strip from the local values, on when absent", () => {
     const local = {
       agentsView: false,

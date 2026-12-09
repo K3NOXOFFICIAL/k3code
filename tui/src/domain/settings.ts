@@ -51,6 +51,8 @@ export interface SettingsSnapshot {
   providers: string[];
   /** Other sessions in the strip below the composer (display.tui_session_strip). */
   sessionStrip: boolean;
+  /** The sandbox is on (settings.get `sandbox_enabled`); absent = on. */
+  sandbox?: boolean;
   showReasoning: boolean;
   statusBar: string;
   /** The Status tab: the plain /settings text, one entry per line. */
@@ -146,6 +148,16 @@ export function buildSettingsItems(s: SettingsSnapshot): SettingItem[] {
       s.permissionModes,
       (v) => `/permissions mode ${v}`,
       "What runs without asking",
+    ),
+    item(
+      "Model",
+      "sandbox",
+      "Sandbox",
+      onoff(s.sandbox !== false),
+      ONOFF,
+      (v) => `/config set sandbox.enabled ${v === "off" ? "false" : "true"}`,
+      "Contain auto/yolo bash; off runs on the host (auto mode still asks you). K3CODE_SANDBOX overrides",
+      "bool",
     ),
     item(
       "Model",
@@ -542,6 +554,7 @@ export function settingsSnapshot(
         : ARCHIVE_DAYS_DEFAULT,
     retryForever: !!local.retryForever,
     sessionStrip: local.sessionStrip !== false,
+    sandbox: v.sandbox_enabled !== false,
     effort: str(v.effort, local.effort ?? "default"),
     defaultModel: str(v.default_model),
     defaultProvider: str(v.default_provider),
