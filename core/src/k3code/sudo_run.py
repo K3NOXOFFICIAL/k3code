@@ -13,12 +13,16 @@ The client answers ``{"value": "<password>"}``; ``{}`` or an empty value decline
 
 The command runs without the bwrap sandbox (sudo cannot run in it), in two sudo calls made by one throwaway shell
 (``SCRIPT``). The first, ``sudo -S -v``, authenticates with the password on its stdin and runs NO user command: so
-the password is only ever read by sudo itself, never offered to the confirmed command, whatever that command prints
-(a prompt-marker scheme could be tricked by a command that reads sudo's argv and echoes the marker). The shell then
+the password is only ever offered to sudo, never to the confirmed command, whatever that command prints (a
+prompt-marker scheme could be tricked by a command that reads sudo's argv and echoes the marker). The shell then
 closes its stdin, which destroys the password if sudo never read it (a NOPASSWD rule, a cached ticket). The second
-call, ``sudo -n``, runs the command on the ticket the first one made. The ticket belongs to that shell's pid, so no
-other process of ours can use it, and ``sudo -K`` removes it at the end. The password is never logged, stored, put in
-argv or the environment, or returned.
+call, ``sudo -n``, runs the command on the ticket the first one made. With no terminal the ticket belongs to that
+shell's pid, so no other process of ours can use it, and ``sudo -k`` removes it at the end. The password is never
+logged, stored, put in argv or the environment, or returned.
+
+Known limit: until the shell closes its stdin (a few milliseconds, or all of call 1 under NOPASSWD) another process of
+the same user could open ``/proc/<shell>/fd/0`` and read the password first. Such a process already runs as the user
+on the host (the sandbox is off or it escaped it), so it could equally log the keystrokes of the popup's terminal.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import secrets
 import stat
 from pathlib import Path
 from typing import Any
@@ -44,16 +49,16 @@ MAX_REASON = 500
 #: Where sudo is looked for: root-owned system directories only, never ``PATH``. The password goes to this binary, and
 #: a model that can write files could otherwise plant its own ``sudo`` in a directory on ``PATH`` (e.g. ~/.local/bin).
 SUDO_DIRS = ("/usr/bin", "/bin", "/usr/local/bin")
-#: Exit code of ``SCRIPT`` when sudo refused to authenticate (the command did not run).
-AUTH_EXIT = 111
-#: ``$1`` is the sudo binary, ``$2`` the command. Both sudo calls share this shell as their parent, so they share one
-#: throwaway timestamp; ``exec 0</dev/null`` drops the password pipe before the command can run.
+#: ``$1`` is the sudo binary, ``$2`` the command, ``$3`` a random token. Both sudo calls share this shell as their
+#: parent, so they share one throwaway timestamp; ``exec 0</dev/null`` drops the password pipe before the command can
+#: run; when sudo refuses to authenticate, the token on stderr (never an exit code, which the command could also
+#: return) tells the caller that the command did not run; ``sudo -k`` drops only this shell's ticket.
 SCRIPT = (
-    f'"$1" -S -p "" -v || exit {AUTH_EXIT}\n'
+    '"$1" -S -p "" -v || { echo "$3" >&2; exit 1; }\n'
     "exec 0</dev/null\n"
     '"$1" -n -- /bin/sh -c "$2"\n'
     "rc=$?\n"
-    '"$1" -K >/dev/null 2>&1\n'
+    '"$1" -k >/dev/null 2>&1\n'
     "exit $rc\n"
 )
 
@@ -111,14 +116,29 @@ NO_TICKET = (
 )
 
 
+async def _forget(sudo_bin: str) -> None:
+    """After a kill or timeout the shell never reached its own ``sudo -k``: drop every cached ticket of the user."""
+    with contextlib.suppress(Exception):
+        proc = await asyncio.create_subprocess_exec(
+            sudo_bin,
+            "-K",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=child_env(),
+        )
+        await asyncio.wait_for(proc.wait(), 10)
+
+
 async def run_as_root(command: str, password: str, *, cwd: Path, timeout: float) -> dict[str, Any]:
     """Run ``command`` as root: ``SCRIPT`` authenticates with ``password`` on stdin, then runs it with ``sudo -n``."""
     sudo_bin = find_sudo()
     if sudo_bin is None:
         return {"error": f"sudo is not installed in {', '.join(SUDO_DIRS)}; the command did not run"}
+    token = f"k3code-sudo-refused-{secrets.token_hex(8)}"
     try:
         proc = await asyncio.create_subprocess_exec(
-            *("/bin/sh", "-c", SCRIPT, "sh", sudo_bin, command),
+            *("/bin/sh", "-c", SCRIPT, "sh", sudo_bin, command, token),
             cwd=cwd,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -151,6 +171,7 @@ async def run_as_root(command: str, password: str, *, cwd: Path, timeout: float)
             )
         except TimeoutError:
             await _kill_group(proc)
+            await _forget(sudo_bin)
             return {
                 "error": f"The command timed out after {timeout:g}s and was killed",
                 "stdout": out.text(),
@@ -160,13 +181,17 @@ async def run_as_root(command: str, password: str, *, cwd: Path, timeout: float)
     finally:
         if proc.returncode is None:  # /stop (CancelledError) or a daemon shutdown must not leave it running
             await asyncio.shield(_kill_group(proc))
+            await asyncio.shield(_forget(sudo_bin))
         if not proc.stdin.is_closing():
             proc.stdin.close()
     stderr = err.text()
-    if proc.returncode == AUTH_EXIT and "sudo:" in stderr and not out.text():  # the first call refused: nothing ran
-        if "incorrect password attempt" in stderr:
+    if token in stderr:  # the first call refused to authenticate: nothing ran
+        reason = stderr.replace(token, "").strip()
+        if "incorrect password attempt" in reason:
             return {"error": AUTH_FAILED}
-        return {"error": f"sudo refused: {stderr.strip().splitlines()[0][:200]}. The command did not run."}
+        return {
+            "error": f"sudo refused: {(reason.splitlines() or ['no reason given'])[0][:200]}. The command did not run."
+        }
     if proc.returncode == 1 and "a password is required" in stderr and not out.text():
         return {"error": NO_TICKET}
     if out.overflowed or err.overflowed:

@@ -45,10 +45,11 @@ def note(name, **kw):
         )
 
 
-if "-K" in args:  # forget the ticket
+if "-K" in args or "-k" in args:  # forget the ticket (-k: this shell's, -K: every one)
     if os.path.exists(ticket):
         os.remove(ticket)
-    open(os.path.join(rec, "cleared"), "w").close()
+    with open(os.path.join(rec, "cleared"), "a") as f:
+        f.write("-K" if "-K" in args else "-k")
     sys.exit(0)
 if "-v" in args:  # authenticate; the password is read only when one is needed
     line = ""
@@ -146,7 +147,8 @@ async def test_runs_outside_bwrap_with_the_password_on_stdin_only(tmp_path, monk
     assert rec["argv"] == ["-n", "--", "/bin/sh", "-c", "echo hi-from-root"]
     assert rec["stdin_target"] == "/dev/null"  # the command never sees the password pipe
     assert "bwrap" not in rec["parent"]
-    assert (fake_sudo / "cleared").exists() and not (fake_sudo / "ticket").exists()  # `sudo -K` ran
+    # `sudo -k` ran: only this shell's ticket, not every cached login of the user
+    assert (fake_sudo / "cleared").read_text() == "-k" and not (fake_sudo / "ticket").exists()
     # the password reached sudo's stdin and nothing else: argv, env, logs, files, frames, the tool result
     leak = json.dumps([auth["argv"], auth["env"], rec["argv"], rec["env"]])
     assert TYPED not in leak
@@ -193,6 +195,24 @@ async def test_a_command_cannot_recover_a_password_sudo_never_read(tmp_path, mon
     await turn(server, TYPED)
     assert TYPED not in result(server) and TYPED not in caplog.text
     assert result(server).endswith("end")
+
+
+async def test_a_command_exiting_111_with_sudo_text_is_not_mistaken_for_a_refusal(
+    tmp_path, monkeypatch, fake_sudo
+) -> None:
+    """The command ran (exit 111, `sudo:` on stderr, nothing on stdout): it must not be reported as 'did not run'."""
+    server = await gateway(tmp_path, monkeypatch, "echo 'sudo: a password is required' >&2; exit 111")
+    await turn(server, TYPED)
+    assert "did not run" not in result(server) and "111" in result(server)
+
+
+async def test_a_timeout_drops_every_ticket_because_the_shell_never_reached_its_own_cleanup(
+    tmp_path, monkeypatch, fake_sudo
+) -> None:
+    out = await sudo_run.run_as_root("sleep 30", TYPED, cwd=tmp_path, timeout=1)
+    assert "timed out" in out["error"]
+    assert (fake_sudo / "cleared").read_text().endswith("-K")  # the python side ran `sudo -K`
+    assert not (fake_sudo / "ticket").exists()
 
 
 def test_sudo_is_found_only_when_root_owned_and_setuid(tmp_path, monkeypatch) -> None:
