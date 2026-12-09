@@ -17,6 +17,7 @@ import type { Theme } from "../theme.js";
 
 import { OverlayHint, windowItems } from "./overlayControls.js";
 import { ProviderAddForm } from "./providerAddForm.js";
+import { ProviderEditForm } from "./providerEditForm.js";
 import { chipRowProps, clampOverlayWidth } from "./overlayPrimitives.js";
 
 const VISIBLE = 12;
@@ -33,9 +34,10 @@ const MAX_WIDTH = 90;
  * highlighted, to switch to now (Enter) or later (Esc). Stays shut while a
  * prompt waits for an answer.
  */
-type Stage = "add" | "key" | "list";
+type Stage = "add" | "edit" | "key" | "list";
 
 export function ProviderPicker({
+  edit,
   gw,
   maxWidth,
   onCancel,
@@ -49,7 +51,8 @@ export function ProviderPicker({
   const [loading, setLoading] = useState(true);
   const [idx, setIdx] = useState(0);
   const [saveDefault, setSaveDefault] = useState(false);
-  const [stage, setStage] = useState<Stage>("list");
+  const [stage, setStage] = useState<Stage>(edit ? "edit" : "list");
+  const [editName, setEditName] = useState(edit ?? "");
   const [keyInput, setKeyInput] = useState("");
   const [keySaving, setKeySaving] = useState(false);
   const [keyError, setKeyError] = useState("");
@@ -107,7 +110,7 @@ export function ProviderPicker({
   // Key stage (inline API-key paste, ModelPicker pattern): raw useInput,
   // printable append, backspace delete, Ctrl+U clear, Enter submit, Esc back.
   useInput((ch, key) => {
-    if (locked || stage === "add") {
+    if (locked || stage === "add" || stage === "edit") {
       return;
     }
 
@@ -198,6 +201,17 @@ export function ProviderPicker({
 
     if (key.downArrow && idx < rows.length - 1) {
       setIdx((v) => v + 1);
+
+      return;
+    }
+
+    if (ch === "e" && !key.ctrl && !key.meta) {
+      const entry = rows[idx]?.entry;
+
+      if (entry && !isAddProviderRow(entry) && entry.kind !== "claude-cli") {
+        setEditName(entry.slug);
+        setStage("edit");
+      }
 
       return;
     }
@@ -316,6 +330,24 @@ export function ProviderPicker({
     );
   }
 
+  if (stage === "edit") {
+    return (
+      <ProviderEditForm
+        gw={gw}
+        locked={locked}
+        name={editName}
+        onCancel={() => setStage("list")}
+        onClosedNotice={onNotice}
+        onSaved={() => {
+          setStage("list");
+          fetchOptions(editName);
+        }}
+        t={t}
+        width={width}
+      />
+    );
+  }
+
   if (stage === "key" && keyEntry && !isAddProviderRow(keyEntry)) {
     const masked = keyInput
       ? "\u2022".repeat(Math.min(keyInput.length, 40))
@@ -417,13 +449,15 @@ export function ProviderPicker({
         toggle save
       </Text>
       <OverlayHint t={t}>
-        ↑/↓ select · Enter switch/setup · ^g save toggle · Esc/q close
+        ↑/↓ select · Enter switch/setup · e edit · ^g save toggle · Esc/q close
       </OverlayHint>
     </Box>
   );
 }
 
 interface ProviderPickerProps {
+  /** Open straight into the edit form for this provider block (`/provider edit <name>`). */
+  edit?: string;
   gw: GatewayClient;
   maxWidth?: number;
   onCancel: () => void;

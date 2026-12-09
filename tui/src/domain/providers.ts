@@ -18,6 +18,8 @@ export interface ProviderPickerEntry {
   authenticated?: boolean | null;
   auth_type?: string | null;
   key_env?: string | null;
+  /** The block's kind (`openai`, `anthropic`, `claude-cli`, ...); claude-cli has no edit form. */
+  kind?: string | null;
   is_current?: boolean | null;
   isCurrent?: boolean | null;
   models?: string[];

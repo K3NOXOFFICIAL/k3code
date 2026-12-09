@@ -23,8 +23,8 @@ export function openTunePopup(ctx: SlashRunCtx): void {
  * Bare `/provider` opens its own popup (the provider-block switcher, #421),
  * not the /tune popup. Typed `/provider <name> [--save]` goes to the gateway.
  */
-export function openProviderPopup(ctx: SlashRunCtx): void {
-  if (!openProviderPicker()) {
+export function openProviderPopup(ctx: SlashRunCtx, edit = ""): void {
+  if (!openProviderPicker(edit)) {
     ctx.transcript.sys(
       "answer the open prompt first, then run the command again",
     );
@@ -112,12 +112,23 @@ export const tuneCommands: SlashCommand[] = [
   },
 
   {
-    help: "popup: switch this session's provider or add a new one (+ Add new provider); /provider <name> [--save] switches (--save: also the default in config.yaml)",
+    help: "popup: switch this session's provider or add a new one (+ Add new provider); /provider <name> [--save] switches (--save: also the default in config.yaml); /provider edit <name> edits its models and context windows",
     name: "provider",
-    usage: "/provider [<name> [--save]]",
+    usage: "/provider [<name> [--save] | edit <name>]",
     run: (arg, ctx) => {
       if (!arg.trim()) {
         return openProviderPopup(ctx);
+      }
+
+      // `/provider edit <name>`: the popup's edit form for that block (a single word `edit` is still a block name)
+      const words = arg.trim().split(/\s+/);
+
+      if (
+        words.length === 2 &&
+        words[0] === "edit" &&
+        !words[1]?.startsWith("--")
+      ) {
+        return openProviderPopup(ctx, words[1]);
       }
 
       // Setup Required has no session to switch (the popup's "use now" after the first add lands here): the switch

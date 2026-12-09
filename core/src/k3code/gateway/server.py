@@ -4454,6 +4454,7 @@ def _provider_option(entry: Any, active: str) -> dict[str, Any]:
     row: dict[str, Any] = {
         "slug": entry.name,
         "name": entry.name,
+        "kind": entry.kind,  # the TUI offers no edit form for claude-cli
         "models": sorted(entry.models.keys()),  # the keys /model and --provider take
         "model_ids": {k: _first_model_id(spec) for k, spec in entry.models.items()},  # key -> the model id it sends
         "descriptions": {k: v for k, v in entry.descriptions.items() if v},  # key -> config `descriptions` text
