@@ -1798,6 +1798,8 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
     spec = _READONLY_OPTS.get(name)
     if spec and not _opts_ok(spec, args):
         return False
+    if _follows_links(name, args):
+        return False
     if name == "make":
         _, positional = _options(args, *_MAKE_VALUE_OPTS)
         return all("=" in p or p in _MAKE_TARGETS for p in positional)  # `VAR=value` is an assignment
@@ -1819,6 +1821,31 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
     if name in _SYSINSPECT_OPERANDS:
         return _sysinspect_ok(name, _READONLY_OPTS[name], args)
     return not (name in ("jq", "yq") and any(_QUERY_RISKY.search(a) for a in args))
+
+
+def _follows_links(name: str, args: list[str]) -> bool:
+    """``name args`` walks a tree and follows the symlinks it meets below the directory it is given: ``grep -R``,
+    ``ls -R`` with ``-L``, ``du -L`` and ``diff -r`` (diff follows them unless ``--no-dereference``). An in-project link
+    (``docs -> ../../.ssh``, which a clone can ship) takes such a walk outside the roots and onto secrets, where no
+    argument check looks: the arguments name the project only (``grep -R x .`` printed ``~/.ssh/id_rsa``). The walk is
+    not checked link by link, so these ask. A letter in an option's value counts too (stricter, never looser)."""
+    shorts, longs = "", set()
+    for a in args:
+        if a == "--":
+            break
+        if a.startswith("--"):
+            longs.add(a.partition("=")[0])
+        elif a.startswith("-"):
+            shorts += a[1:]
+    if name in ("grep", "egrep", "fgrep"):
+        return "R" in shorts or "--dereference-recursive" in longs
+    if name == "ls":
+        return ("R" in shorts or "--recursive" in longs) and ("L" in shorts or "--dereference" in longs)
+    if name == "du":
+        return "L" in shorts or "--dereference" in longs
+    if name == "diff":
+        return ("r" in shorts or "--recursive" in longs) and "--no-dereference" not in longs
+    return False
 
 
 def _argv(
