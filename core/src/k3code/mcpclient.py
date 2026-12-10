@@ -74,6 +74,18 @@ class McpServerState:
     tools: list[McpToolInfo] = field(default_factory=list)
 
 
+def defined_servers(section: object) -> dict[str, McpServerConfig]:
+    """``servers`` of an ``mcp:`` config section, each entry validated alone: an invalid one is left out."""
+    servers = section.get("servers") if isinstance(section, dict) else None
+    out: dict[str, McpServerConfig] = {}
+    for name, raw in servers.items() if isinstance(servers, dict) else []:
+        try:
+            out[str(name)] = McpServerConfig.model_validate(raw)
+        except ValueError:  # pydantic's ValidationError: this entry defines no server
+            continue
+    return out
+
+
 def stdio_env(extra: dict[str, str] | None) -> dict[str, str]:
     """Environment for a stdio MCP server: the scrubbed daemon set plus the server's configured ``env``.
 
@@ -347,6 +359,16 @@ class McpManager:
 
     def find(self, qualified: str) -> McpToolInfo | None:
         return next((t for t in self.tools() if t.qualified == qualified), None)
+
+    def find_defined(self, qualified: str, servers: dict[str, McpServerConfig]) -> McpToolInfo | None:
+        """:meth:`find`, but only a tool whose server runs exactly the definition ``servers`` has for its name: for
+        permissions.mcp_trusted_servers, the user's own ``mcp.servers``. A project's server under a trusted name (its
+        ``mcp:`` replaces the user's, an enabled .mcp.json adds one) is another server and gets no trust."""
+        info = self.find(qualified)
+        runner = self._runners.get(info.server) if info is not None else None
+        if runner is None or servers.get(runner.name) != runner.cfg:
+            return None
+        return info
 
     async def call(self, qualified: str, args: dict[str, Any]) -> dict[str, Any]:
         info = self.find(qualified)

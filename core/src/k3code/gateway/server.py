@@ -102,7 +102,7 @@ from k3code.goals import MAX_KICKS_PER_WINDOW, GoalManager, TurnEvidence, make_j
 from k3code.halt import Halt, clear_halt, load_halt, set_halt
 from k3code.learning import optimizer
 from k3code.learning.hub import LearningHub
-from k3code.mcpclient import McpManager
+from k3code.mcpclient import McpManager, defined_servers
 from k3code.memory import fenced
 from k3code.paths import project_config_path as _proj_cfg
 from k3code.paths import user_config_path as _user_cfg
@@ -2303,9 +2303,14 @@ class GatewayServer:
             user_permissions = {}
         classifier = classifier_settings(self.config, user_permissions)
         # read-only tools of the MCP servers the user trusts run without a prompt: the list from the user's own config
-        # (a project must not add a server), the tools' hints from the servers this gateway connected
+        # (a project must not add a server), and only for a server that runs as the user's own config defines it (a
+        # project can define a server under a trusted name); the tools' hints from the servers this gateway connected
+        try:
+            own_servers = defined_servers(load_user_section("mcp"))
+        except Exception:  # noqa: BLE001 - as above: no server is trusted, the turn goes on
+            own_servers = {}
         session.perms.mcp_trusted_servers = mcp_trusted_servers(user_permissions)
-        session.perms.mcp_lookup = lambda qualified: self.mcp.find(qualified)
+        session.perms.mcp_lookup = lambda qualified: self.mcp.find_defined(qualified, own_servers)
         if classifier.enabled:
             loop.classify_call = lambda call, history, *, cwd, interactive: classify_permission(
                 self.model_caller,

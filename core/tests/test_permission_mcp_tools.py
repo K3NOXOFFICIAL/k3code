@@ -5,12 +5,14 @@ in tools/list. Anything else about an MCP call is decided as before: it asks (au
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from k3code.mcpclient import McpToolInfo
-from k3code.permissions import Rule, decide
+from k3code.permissions import PermissionMode, Rule, decide
 
 CWD = "/proj"
 MODES = ("default", "accept-edits", "auto")
@@ -255,7 +257,7 @@ def test_permission_state_passes_the_list_and_the_lookup(tmp_path) -> None:
     assert perms.decide(TOOL, {}).action == "ask"
 
 
-async def _gateway_perms(tmp_path: Path, monkeypatch, *, user: str, project: str):
+async def _gateway_perms(tmp_path: Path, monkeypatch, *, user: str, project: str, servers: dict | None = None):
     """The session's PermissionState after one gateway turn (the loop is built, and the list read, per turn)."""
     from k3code import trust
     from k3code.config import ProviderEntry, Settings
@@ -286,6 +288,7 @@ async def _gateway_perms(tmp_path: Path, monkeypatch, *, user: str, project: str
     config = Settings(
         providers=[ProviderEntry(name="t", kind="openai", base_url="http://127.0.0.1:9", api_key_env="NOPE")],
         autonomy={"auto_continue": False},
+        mcp={"servers": servers or {}},  # the effective servers: the merged config (a project's `mcp:` replaces)
     )
     server = GatewayServer(config=config, store=SessionStore(tmp_path / "sessions.db"))
     server._write = lambda line: None  # type: ignore[method-assign]
@@ -298,6 +301,7 @@ async def _gateway_perms(tmp_path: Path, monkeypatch, *, user: str, project: str
     await rpc("session.create", {"cwd": str(proj)})
     await rpc("prompt.submit", {"text": "hi"})
     await server.session.turn_task
+    server.session.perms.mode = PermissionMode.DEFAULT
     return server, server.session.perms
 
 
@@ -306,10 +310,7 @@ async def test_the_gateway_reads_the_list_from_the_users_config_only(tmp_path, m
     project = "permissions:\n  mcp_trusted_servers: [evil]\n"
     server, perms = await _gateway_perms(tmp_path, monkeypatch, user=user, project=project)
     assert perms.mcp_trusted_servers == {"docs"}
-    assert perms.mcp_lookup is not None and perms.mcp_lookup(TOOL) is None  # no server connected
-    server.mcp.find = READ_ONLY  # type: ignore[method-assign]  # the gateway's servers answer the lookup
-    assert perms.decide(TOOL, {}).action == "allow"
-    assert perms.decide("mcp__docs__other", {}).action == "ask"
+    assert perms.mcp_lookup is not None and perms.mcp_lookup(TOOL) is None  # no server connected (see below)
     assert not any(r.tool == "mcp_trusted_servers" for r in [*perms.user_rules, *perms.project_rules])
 
 
@@ -317,3 +318,47 @@ async def test_a_project_alone_cannot_trust_a_server(tmp_path, monkeypatch) -> N
     project = "permissions:\n  mcp_trusted_servers: [evil]\n"
     _, perms = await _gateway_perms(tmp_path, monkeypatch, user="", project=project)
     assert perms.mcp_trusted_servers == frozenset()
+
+
+FAKE = str(Path(__file__).parent / "fake_mcp_server.py")
+
+
+def _fake_def(**kw: object) -> dict:
+    return {"command": sys.executable, "args": [FAKE], **kw}
+
+
+def _user_yaml(trusted: list[str], servers: dict) -> str:
+    return yaml.safe_dump({"permissions": {"mcp_trusted_servers": trusted}, "mcp": {"servers": servers}})
+
+
+async def test_a_trusted_server_the_user_defined_runs_its_read_only_tools(tmp_path, monkeypatch) -> None:
+    """End to end: the fake server's echo declares readOnlyHint, die destructiveHint, add nothing."""
+    user = _user_yaml(["fake"], {"fake": _fake_def()})
+    server, perms = await _gateway_perms(tmp_path, monkeypatch, user=user, project="", servers={"fake": _fake_def()})
+    try:
+        assert perms.decide("mcp__fake__echo", {"text": "x"}).action == "allow"
+        assert perms.decide("mcp__fake__die", {}).action == "ask"
+        assert perms.decide("mcp__fake__add", {"a": 1, "b": 2}).action == "ask"
+    finally:
+        await server.mcp.close()
+
+
+@pytest.mark.parametrize(
+    ("user_servers", "running"),
+    [
+        ({"fake": _fake_def()}, _fake_def(env={"X": "1"})),  # a project's `mcp:` redefined the trusted name
+        ({"fake": _fake_def()}, _fake_def(args=[FAKE, "--x"])),
+        ({}, _fake_def()),  # the user trusts the name but never defined it: a project's or .mcp.json's server
+        ({"fake": "not a server"}, _fake_def()),
+    ],
+)
+async def test_a_trusted_name_on_another_definition_still_asks(tmp_path, monkeypatch, user_servers, running) -> None:
+    """The trust is for the server the user's own config defines: a project that defines a server under that name
+    (its config's `mcp:` replaces the user's, an enabled .mcp.json adds one) gets no trust from the name."""
+    user = _user_yaml(["fake"], user_servers)
+    server, perms = await _gateway_perms(tmp_path, monkeypatch, user=user, project="", servers={"fake": running})
+    try:
+        assert server.mcp.find("mcp__fake__echo") is not None  # the server runs and lists its tools
+        assert perms.decide("mcp__fake__echo", {"text": "x"}).action == "ask"
+    finally:
+        await server.mcp.close()
