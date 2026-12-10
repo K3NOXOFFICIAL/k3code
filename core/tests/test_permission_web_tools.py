@@ -172,11 +172,12 @@ def test_an_always_answer_on_an_mcp_tool_stores_the_whole_tool(mode) -> None:
     assert decide(mode=mode, tool="mcp__fs__write_file", args={}, cwd=CWD, session_rules=rules).action == "ask"
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", [m for m in MODES if m != "plan"])
 def test_schedule_next_never_asks(mode) -> None:
     """The self-paced /loop wake-up only sets the delay (clamped to 60-3600 s) and a reason of the next tick, which
-    re-sends the loop's own prompt: it runs nothing and changes no file."""
-    for args in ({"seconds": 120, "reason": "wait for CI"}, {"seconds": "$(touch x)"}, {}):
+    re-sends the loop's own prompt: it runs nothing and changes no file. Other arguments and plan mode are pinned in
+    test_permission_schedule_next.py."""
+    for args in ({"seconds": 120, "reason": "wait for CI"},):
         d = decide(mode=mode, tool="schedule_next", args=args, cwd=CWD)
         assert d.action == "allow", (args, d)
         assert decide(mode=mode, tool="schedule_next", args=args, cwd=CWD, headless=True).action == "allow"
