@@ -67,7 +67,7 @@ EXPANDED_ARG = [
 
 # no `$` and no brace the shell expands: decided as before (command, {mode: action})
 KEEP = [
-    ("echo hi", {"default": "ask", "auto": "allow"}),
+    ("echo hi", {"default": "allow", "auto": "allow"}),  # echo joined the read-only allowlist (B1a)
     ("ls src", {"default": "allow", "auto": "allow"}),
     ("cat README.md", {"default": "allow", "auto": "allow"}),
     ("grep -n foo src", {"default": "allow", "auto": "allow"}),
@@ -150,7 +150,11 @@ def test_brace_expansion_under_cap_is_judged_like_its_short_form(
     cmd: str, short: str, mode: str, tmp_path: Path
 ) -> None:
     got = _decision_class(cmd, mode, tmp_path)
-    assert got == _decision_class(short, mode, tmp_path), cmd
+    want = _decision_class(short, mode, tmp_path)
+    if mode == "default" and cmd.split()[0] in ("echo", "printf"):
+        # B1a: the short form is a builtin read-only allow, which never covers a word the shell expands (as `ls {a,b}`)
+        want = ("ask", None, False)
+    assert got == want, cmd
     assert got[0] != "deny", cmd
 
 
