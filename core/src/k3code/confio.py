@@ -207,7 +207,7 @@ def _validate_permissions(perms: Any) -> None:
 
     if not isinstance(perms, dict):
         raise ConfigError("permissions: must be a mapping")
-    body = {k: v for k, v in perms.items() if k not in ("hardline", "classifier")}
+    body = {k: v for k, v in perms.items() if k not in ("hardline", "classifier", "mcp_trusted_servers")}
     for tool, value in body.items():
         if tool in ("allow", "ask", "deny") and isinstance(value, list):
             continue  # Claude Code's rule lists: from_config below reads and checks every specifier
@@ -220,6 +220,10 @@ def _validate_permissions(perms: Any) -> None:
     from_config(body)
     if "hardline" in perms and not isinstance(perms["hardline"], list):
         raise ConfigError("permissions.hardline: must be a list of regexes")
+    trusted = perms.get("mcp_trusted_servers")
+    names = trusted if isinstance(trusted, list) else None
+    if trusted is not None and not (names is not None and all(isinstance(n, str) and n.strip() for n in names)):
+        raise ConfigError("permissions.mcp_trusted_servers: must be a list of MCP server names")
     classifier = perms.get("classifier")
     if classifier is not None and not isinstance(classifier, (bool, dict)):
         raise ConfigError("permissions.classifier: must be true/false or {enabled: true/false, timeout_s: seconds}")

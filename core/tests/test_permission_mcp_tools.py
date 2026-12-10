@@ -1,0 +1,319 @@
+"""A read-only tool of an MCP server the user trusts runs without a prompt: the server is listed in the user's own
+``permissions.mcp_trusted_servers`` and declares the tool ``readOnlyHint: true`` (and not ``destructiveHint: true``)
+in tools/list. Anything else about an MCP call is decided as before: it asks (auto mode: the classifier judges it)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from k3code.mcpclient import McpToolInfo
+from k3code.permissions import Rule, decide
+
+CWD = "/proj"
+MODES = ("default", "accept-edits", "auto")
+TOOL = "mcp__docs__search"
+TRUSTED = frozenset({"docs"})
+
+
+def _r(tool: str, pattern: str, action: str) -> Rule:
+    return Rule(tool=tool, pattern=pattern, action=action)  # type: ignore[arg-type]
+
+
+def _hints(read_only: object = None, destructive: object = None, **more: object) -> dict[str, object]:
+    return {"readOnlyHint": read_only, "destructiveHint": destructive, "idempotentHint": None, "openWorldHint": None,
+            **more}  # fmt: skip
+
+
+def _lookup(server: str = "docs", annotations: object = None, name: str = "search"):
+    """A lookup that knows one tool, as McpManager.find does: the qualified name gives the tool (and its server)."""
+    info = McpToolInfo(server, name, "", {})
+    info.annotations = _hints(read_only=True) if annotations is None else annotations  # type: ignore[assignment]
+    return lambda qualified: info if qualified == info.qualified else None
+
+
+READ_ONLY = _lookup()
+
+
+def _decide(mode: str, tool: str = TOOL, lookup=READ_ONLY, trusted=TRUSTED, **kw):
+    return decide(mode=mode, tool=tool, args={"q": "x"}, cwd=CWD, mcp_trusted_servers=trusted, mcp_lookup=lookup, **kw)
+
+
+def _asks(mode: str, dec) -> bool:
+    """What an MCP call no rule decided gets today: a prompt, or in auto mode an allow the classifier judges."""
+    if mode == "auto":
+        return dec.action == "allow" and dec.auto_allowed
+    return dec.action == "ask"
+
+
+# ── allowed ──
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "hints",
+    [
+        _hints(read_only=True),
+        _hints(read_only=True, destructive=False),
+        _hints(read_only=True, destructive=None, openWorldHint=True),  # a search or docs lookup reads the web
+        {"readOnlyHint": True},
+    ],
+)
+def test_a_read_only_tool_of_a_trusted_server_never_asks(mode, hints) -> None:
+    d = _decide(mode, lookup=_lookup(annotations=hints))
+    assert d.action == "allow" and not d.auto_allowed, d  # a plain allow: auto's classifier is skipped
+    assert _decide(mode, lookup=_lookup(annotations=hints), headless=True).action == "allow"
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("args", [{}, {"path": "/etc/shadow"}, {"command": "rm -rf /"}, {"q": "x" * 100_000}])
+def test_the_arguments_do_not_matter(mode, args) -> None:
+    """The server's read-only claim covers the tool, whatever it is called with (the args are the server's to read)."""
+    d = decide(mode=mode, tool=TOOL, args=args, cwd=CWD, mcp_trusted_servers=TRUSTED, mcp_lookup=READ_ONLY)
+    assert d.action == "allow" and not d.auto_allowed, d
+
+
+def test_plan_mode_is_unchanged() -> None:
+    assert _decide("plan").action == "deny"
+    assert decide(mode="plan", tool=TOOL, args={}, cwd=CWD).action == "deny"
+
+
+# ── still asks ──
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "hints",
+    [
+        _hints(read_only=False),
+        _hints(read_only=None),
+        _hints(read_only="true"),  # a string is not a boolean
+        _hints(read_only="True"),
+        _hints(read_only=1),
+        _hints(read_only=[True]),
+        _hints(read_only=True, destructive=True),
+        _hints(read_only=True, destructive="true"),
+        _hints(read_only=True, destructive="false"),  # non-boolean: the hints are not understood
+        _hints(read_only=True, destructive=1),
+        _hints(read_only=True, destructive=0),
+        _hints(read_only=True, destructive=[]),
+        {},
+        {"readonlyhint": True},
+        {"read_only_hint": True},
+        None,  # not a mapping at all
+        [("readOnlyHint", True)],
+        "readOnlyHint",
+    ],
+)
+def test_hints_that_are_not_exactly_read_only_still_ask(mode, hints) -> None:
+    info = McpToolInfo("docs", "search", "", {})
+    info.annotations = hints  # type: ignore[assignment]
+    d = _decide(mode, lookup=lambda q: info if q == TOOL else None)
+    assert _asks(mode, d), (hints, d)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("server", "trusted"),
+    [
+        ("docs", frozenset()),  # nobody trusted
+        ("other", TRUSTED),  # an untrusted server
+        ("github2", frozenset({"github"})),  # the trusted name as a prefix
+        ("my-github", frozenset({"github"})),  # as a substring
+        ("git__hub", frozenset({"github"})),  # the same letters, split
+        ("git__hub", frozenset({"git"})),  # mcp__git__hub__x looks like server "git"; it is server "git__hub"
+        ("github", frozenset({"GitHub"})),  # names are compared exactly
+        ("github", frozenset({"github "})),
+        ("gіthub", frozenset({"github"})),  # Cyrillic і
+        ("", frozenset({""})),
+        ("docs", frozenset({"*"})),  # no wildcards
+        ("docs", frozenset({"doc*"})),
+    ],
+)
+def test_only_a_server_named_exactly_in_the_list_is_trusted(mode, server, trusted) -> None:
+    lookup = _lookup(server=server, name="x")
+    qualified = McpToolInfo(server, "x", "", {}).qualified
+    d = _decide(mode, tool=qualified, lookup=lookup, trusted=trusted)
+    assert _asks(mode, d), (server, trusted, d)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_tool_the_lookup_does_not_know_still_asks(mode) -> None:
+    assert _asks(mode, _decide(mode, tool="mcp__docs__write"))
+    assert _asks(mode, _decide(mode, lookup=lambda q: None))
+    assert _asks(mode, _decide(mode, lookup=None))  # no MCP tools registered: sub-agents, `k3code -p`
+    assert _asks(mode, decide(mode=mode, tool=TOOL, args={}, cwd=CWD))
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_lookup_that_raises_still_asks(mode) -> None:
+    def broken(qualified: str):
+        raise RuntimeError("manager gone")
+
+    assert _asks(mode, _decide(mode, lookup=broken))
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("tool", ["docs", "mcp_docs__search", "MCP__docs__search", "mcp__docs", "task_output"])
+def test_only_mcp_tool_names_are_considered(mode, tool) -> None:
+    """A lookup that answers for any name must not turn another tool into an allow."""
+    info = McpToolInfo("docs", "search", "", {})
+    info.annotations = _hints(read_only=True)
+    d = _decide(mode, tool=tool, lookup=lambda q: info)
+    assert _asks(mode, d), (tool, d)
+
+
+# ── rules still win ──
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("layer", ["user_rules", "project_rules", "session_rules"])
+@pytest.mark.parametrize("rule", [_r(TOOL, "*", "deny"), _r("mcp__docs__*", "*", "deny"), _r("*", "*", "deny")])
+def test_a_deny_rule_wins(mode, layer, rule) -> None:
+    assert _decide(mode, **{layer: [rule]}).action == "deny"
+
+
+@pytest.mark.parametrize("mode", ("default", "accept-edits"))
+@pytest.mark.parametrize("layer", ["user_rules", "project_rules", "session_rules"])
+def test_an_ask_rule_wins(mode, layer) -> None:
+    assert _decide(mode, **{layer: [_r("mcp__docs__*", "*", "ask")]}).action == "ask"
+
+
+def test_an_allow_rule_still_allows_any_mcp_tool() -> None:
+    d = _decide("default", lookup=_lookup(annotations=_hints(read_only=False)), user_rules=[_r(TOOL, "*", "allow")])
+    assert d.action == "allow"
+
+
+# ── headless ──
+
+
+def test_headless_ask_stays_deny() -> None:
+    for mode in ("default", "accept-edits"):
+        assert _decide(mode, trusted=frozenset(), headless=True).action == "deny"
+        assert _decide(mode, lookup=_lookup(annotations=_hints(False)), headless=True).action == "deny"
+        assert _decide(mode, headless=True).action == "allow"
+    assert _decide("plan", headless=True).action == "deny"
+
+
+# ── the trusted list: the user's own config only ──
+
+
+def test_the_trusted_list_is_read_strictly(caplog, monkeypatch) -> None:
+    from k3code.permissions import state
+    from k3code.permissions.state import mcp_trusted_servers
+
+    monkeypatch.setattr(state, "_warned", set())
+
+    assert mcp_trusted_servers({"mcp_trusted_servers": ["docs", "search"]}) == {"docs", "search"}
+    assert mcp_trusted_servers({}) == frozenset()
+    assert mcp_trusted_servers(None) == frozenset()
+    assert mcp_trusted_servers(["docs"]) == frozenset()
+    for bad in ("docs", ["docs", 5], ["docs", None], ["docs", ""], ["docs", "  "], {"docs": True}, True, 1, [["d"]]):
+        assert mcp_trusted_servers({"mcp_trusted_servers": bad}) == frozenset(), bad  # one bad entry voids it all
+    assert "mcp_trusted_servers" in caplog.text  # logged once per process: the gateway reads it every turn
+
+
+def test_the_key_is_not_a_tool_rule() -> None:
+    from k3code.permissions.state import parse_permissions
+
+    rules, hard, problems = parse_permissions("permissions:\n  mcp_trusted_servers: [docs]\n  bash: ask\n")
+    assert [r.tool for r in rules] == ["bash"] and hard == [] and problems == []
+
+
+def test_config_validation_accepts_the_key_and_rejects_a_bad_value() -> None:
+    from k3code.confio import ConfigError, validate
+
+    validate({"permissions": {"mcp_trusted_servers": ["docs", "github"]}})
+    for bad in ("docs", [5], [""], {"docs": True}):
+        with pytest.raises(ConfigError, match="mcp_trusted_servers"):
+            validate({"permissions": {"mcp_trusted_servers": bad}})
+
+
+def test_update_config_cannot_trust_a_server() -> None:
+    """/update-config writes what a model proposed: adding a server would widen what runs unasked."""
+    from k3code.learning.updateconfig import PatchRejected, check_patch
+
+    have = {"permissions": {"mcp_trusted_servers": ["docs"]}}
+    with pytest.raises(PatchRejected, match="mcp_trusted_servers"):
+        check_patch({"permissions": {"mcp_trusted_servers": ["docs", "evil"]}}, have)
+    with pytest.raises(PatchRejected, match="mcp_trusted_servers"):
+        check_patch({"permissions": {"mcp_trusted_servers": ["evil"]}}, {})
+    check_patch({"permissions": {"mcp_trusted_servers": []}}, have)  # removing one narrows: fine
+    check_patch({"permissions": {"mcp_trusted_servers": None}}, have)
+
+
+def test_permission_state_passes_the_list_and_the_lookup(tmp_path) -> None:
+    from k3code.permissions.state import PermissionState
+
+    perms = PermissionState(cwd=tmp_path, user_config=tmp_path / "none.yaml")
+    assert perms.decide(TOOL, {}).action == "ask"  # the defaults: no list, no lookup
+    perms.mcp_trusted_servers, perms.mcp_lookup = TRUSTED, READ_ONLY
+    assert perms.decide(TOOL, {}).action == "allow"
+    perms.mcp_trusted_servers = frozenset({"other"})
+    assert perms.decide(TOOL, {}).action == "ask"
+
+
+async def _gateway_perms(tmp_path: Path, monkeypatch, *, user: str, project: str):
+    """The session's PermissionState after one gateway turn (the loop is built, and the list read, per turn)."""
+    from k3code import trust
+    from k3code.config import ProviderEntry, Settings
+    from k3code.gateway.server import GatewayServer
+    from k3code.gateway.sessions import SessionStore
+    from k3code.providers.types import Message, StreamEvent, Usage
+    from k3code.router import Router, build_chain
+
+    class _Done:
+        name, base_url = "fake", "fake://"
+
+        async def stream(self, messages, tools, model, *, max_tokens=8192, temperature=None):
+            yield StreamEvent(type="text_delta", text="ok")
+            yield StreamEvent(type="done", message=Message(role="assistant", content="ok"), usage=Usage())
+
+        async def aclose(self) -> None:
+            return None
+
+    home = tmp_path / "k3home"
+    home.mkdir()
+    monkeypatch.setenv("K3CODE_HOME", str(home))
+    (home / "config.yaml").write_text(user, encoding="utf-8")
+    proj = tmp_path / "project"
+    (proj / ".k3code").mkdir(parents=True)
+    (proj / ".k3code" / "config.yaml").write_text(project, encoding="utf-8")
+    trust.record(proj, trusted=True)  # even a project the user trusts cannot trust a server for them
+    monkeypatch.setenv("K3CODE_PROJECT_DIR", str(proj))
+    config = Settings(
+        providers=[ProviderEntry(name="t", kind="openai", base_url="http://127.0.0.1:9", api_key_env="NOPE")],
+        autonomy={"auto_continue": False},
+    )
+    server = GatewayServer(config=config, store=SessionStore(tmp_path / "sessions.db"))
+    server._write = lambda line: None  # type: ignore[method-assign]
+    server.router = Router(build_chain([_Done()], [["m"]]), max_retries=0)
+    server._chain_key = config.default_model
+
+    async def rpc(method: str, params: dict) -> None:
+        await server._handle_line(json.dumps({"jsonrpc": "2.0", "id": 7, "method": method, "params": params}))
+
+    await rpc("session.create", {"cwd": str(proj)})
+    await rpc("prompt.submit", {"text": "hi"})
+    await server.session.turn_task
+    return server, server.session.perms
+
+
+async def test_the_gateway_reads_the_list_from_the_users_config_only(tmp_path, monkeypatch) -> None:
+    user = "permissions:\n  mcp_trusted_servers: [docs]\n"
+    project = "permissions:\n  mcp_trusted_servers: [evil]\n"
+    server, perms = await _gateway_perms(tmp_path, monkeypatch, user=user, project=project)
+    assert perms.mcp_trusted_servers == {"docs"}
+    assert perms.mcp_lookup is not None and perms.mcp_lookup(TOOL) is None  # no server connected
+    server.mcp.find = READ_ONLY  # type: ignore[method-assign]  # the gateway's servers answer the lookup
+    assert perms.decide(TOOL, {}).action == "allow"
+    assert perms.decide("mcp__docs__other", {}).action == "ask"
+    assert not any(r.tool == "mcp_trusted_servers" for r in [*perms.user_rules, *perms.project_rules])
+
+
+async def test_a_project_alone_cannot_trust_a_server(tmp_path, monkeypatch) -> None:
+    project = "permissions:\n  mcp_trusted_servers: [evil]\n"
+    _, perms = await _gateway_perms(tmp_path, monkeypatch, user="", project=project)
+    assert perms.mcp_trusted_servers == frozenset()

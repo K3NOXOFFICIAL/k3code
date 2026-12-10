@@ -109,7 +109,7 @@ from k3code.paths import user_config_path as _user_cfg
 from k3code.permissions import MODE_CYCLE_NAMES, PermissionMode, Rule, permission_mode_from_config, suggest_rules
 from k3code.permissions.classifier import classifier_settings
 from k3code.permissions.classifier import classify as classify_permission
-from k3code.permissions.state import PermissionState, persist_rules, project_config_path
+from k3code.permissions.state import PermissionState, mcp_trusted_servers, persist_rules, project_config_path
 from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
 from k3code.providers import effort as effort_mod
 from k3code.providers import make_providers, provider_signature
@@ -2302,6 +2302,10 @@ class GatewayServer:
         except Exception:  # noqa: BLE001 - a config.yaml broken mid-session keeps the default, never fails the turn
             user_permissions = {}
         classifier = classifier_settings(self.config, user_permissions)
+        # read-only tools of the MCP servers the user trusts run without a prompt: the list from the user's own config
+        # (a project must not add a server), the tools' hints from the servers this gateway connected
+        session.perms.mcp_trusted_servers = mcp_trusted_servers(user_permissions)
+        session.perms.mcp_lookup = lambda qualified: self.mcp.find(qualified)
         if classifier.enabled:
             loop.classify_call = lambda call, history, *, cwd, interactive: classify_permission(
                 self.model_caller,

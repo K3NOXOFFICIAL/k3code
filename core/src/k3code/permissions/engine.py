@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import httpx
 
@@ -32,6 +32,9 @@ from k3code.net_guard import literal_refused
 
 from . import hardline
 from .rules import Action, Rule, evaluate, merge
+
+if TYPE_CHECKING:
+    from k3code.mcpclient import McpToolInfo
 
 
 class PermissionMode(StrEnum):
@@ -641,6 +644,8 @@ def decide(
     hardline_extra: list[str] | None = None,
     headless: bool = False,
     plan_for: PermissionMode | str | None = None,
+    mcp_trusted_servers: frozenset[str] = frozenset(),
+    mcp_lookup: Callable[[str], McpToolInfo | None] | None = None,
 ) -> Decision:
     """Decide allow/ask/deny for one tool call.
 
@@ -651,6 +656,9 @@ def decide(
 
     ``plan_for``: in plan mode, the mode of the session the plan is made for (the plan-first planning turn). For an
     auto session, a read outside the roots is decided as that session decides it (see _decide_path).
+
+    ``mcp_trusted_servers`` / ``mcp_lookup``: the user's permissions.mcp_trusted_servers and the connected MCP tool of
+    a qualified name (McpManager.find); see :func:`_trusted_read_only_mcp`.
     """
     if not isinstance(tool, str):
         return Decision(action="deny", message=f"Invalid tool name: {type(tool).__name__} (fail-closed).")
@@ -707,12 +715,43 @@ def decide(
         base: Action = "deny" if mode == PermissionMode.PLAN else "ask"
         if tool in PURE_TOOLS:
             base = "allow"
+        elif mode != PermissionMode.PLAN and _trusted_read_only_mcp(tool, mcp_trusted_servers, mcp_lookup):
+            base = "allow"  # only the default: any user, project or session rule for the tool still decides
         rule = evaluate(tool, "*", ruleset, default=base)
         dec = Decision(action=rule.action, patterns=["*"], rule=rule)
         if mode == PermissionMode.PLAN and tool not in PURE_TOOLS:
             dec.action, dec.message = "deny", PLAN_MSG
 
     return _finish(dec, mode, headless)
+
+
+def _trusted_read_only_mcp(
+    tool: str, trusted: frozenset[str], lookup: Callable[[str], McpToolInfo | None] | None
+) -> bool:
+    """``tool`` (``mcp__<server>__<tool>``) is a tool of a server named exactly in the user's
+    permissions.mcp_trusted_servers that declares it read-only: ``readOnlyHint`` is True and ``destructiveHint`` is
+    absent or False. Anything else (a hint that is not a boolean, an unknown tool, a lookup that fails) is False.
+    The server comes from the lookup, never from the name: ``_`` survives the name's sanitising, so
+    ``mcp__git__hub__x`` may be server ``git__hub``. ``openWorldHint`` does not count: a read-only search or docs
+    tool of a server the user trusts is the case this is for (web_search is allowed, too).
+    The hints are the server's own claim, which it can change later; the trust is the user's list."""
+    if not trusted or lookup is None or not tool.startswith("mcp__"):
+        return False
+    try:
+        info = lookup(tool)
+    except Exception:  # noqa: BLE001 - a lookup that fails asks, as before
+        return False
+    hints = getattr(info, "annotations", None)
+    if info is None or not isinstance(hints, dict) or not isinstance(info.server, str) or not info.server:
+        return False
+    if info.qualified != tool:  # the hints of another tool say nothing about this one
+        return False
+    destructive = hints.get("destructiveHint")
+    return (
+        info.server in trusted
+        and hints.get("readOnlyHint") is True
+        and (destructive is None or destructive is False)  # identity: 0 == False, and 0 is not a boolean
+    )
 
 
 #: A host name as it can be stored in a rule: labels of letters, digits, ``-`` and ``_``; no wildcard characters (``*``

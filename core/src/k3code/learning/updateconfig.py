@@ -82,6 +82,10 @@ def check_patch(patch: dict[str, Any], current: dict[str, Any]) -> None:
             or ("classifier" in perms and classifier is None and was not in (None, False))  # a merge-patch null deletes
         ):
             raise PatchRejected("turning off auto mode's permission classifier would relax the safety rules")
+        trusted = perms.get("mcp_trusted_servers")
+        had = (current.get("permissions") or {}).get("mcp_trusted_servers")
+        if isinstance(trusted, list) and set(map(str, trusted)) - set(map(str, had if isinstance(had, list) else [])):
+            raise PatchRejected("permissions.mcp_trusted_servers: trusting an MCP server would relax the safety rules")
         bash = perms.get("bash")
         if bash == "allow" or (isinstance(bash, dict) and bash.get("*") == "allow"):
             raise PatchRejected("allowing every bash command would relax the safety rules")
