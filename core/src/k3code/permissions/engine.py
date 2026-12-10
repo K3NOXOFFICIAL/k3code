@@ -209,6 +209,12 @@ BUILTIN_BASH_ALLOW = [
     "test *",
     "[ *",
     "sleep *",
+    # job B2: sed and awk run only a script _sed_scripts / _awk_program read in full: no in-place edit, no script file,
+    # no w/e/r command, no system(), pipe, redirect or getline (see _readonly_argv_ok)
+    "sed *",
+    "awk *",
+    "gawk *",
+    "mawk *",
 ]
 
 #: ``rg --pre CMD`` runs CMD on every file; ``git diff|log --output=FILE`` writes FILE; ``--ext-diff``/``--textconv``
@@ -265,6 +271,14 @@ BUILTIN_BASH_ASK = [
     *(f"git tag* {f}*" for f in ("-d", "-a", "-s", "-f", "-m", "-F", "-u", "-e")),
     *(f"git tag* {f}*" for f in ("--delete", "--annotate", "--sign", "--force", "--message", "--file", "--edit")),
     "git tag* --local-user*",
+    # job B2: the best-known spellings of a sed in-place edit or script file and of an awk program file, include or
+    # extension; _sed_scripts and _awk_program catch every other one (``-ni``, ``--in=x``, ``-i.bak``, ``--fi=x``)
+    "sed* -i*",
+    "sed* --in-place*",
+    "sed* -f*",
+    "sed* --file*",
+    *(f"{awk}* {f}*" for awk in ("awk", "gawk", "mawk") for f in ("-f", "--file", "-i", "--include", "-l", "--load")),
+    *(f"{awk}* {f}*" for awk in ("awk", "gawk", "mawk") for f in ("-e", "--source", "-E", "--exec", "-W")),
 ]
 
 #: The builtin read-only programs a session started in ``$HOME`` runs without a person (see :func:`home_read_only`):
@@ -1663,6 +1677,17 @@ _READONLY_OPTS: dict[str, _Opts] = {
     "test": _opts(words=_TEST_WORDS, dashdash=False),
     "[": _opts(words=_TEST_WORDS, dashdash=False),
     "sleep": _opts(),
+    # job B2: exact spellings only (GNU takes any unambiguous prefix: `--in` is `--in-place`). Not -i/--in-place,
+    # -f/--file, -l/--line-length, --debug, --follow-symlinks. _sed_scripts / _awk_program then read every word.
+    "sed": _opts(
+        "nErszu",
+        "e",
+        "quiet silent regexp-extended separate null-data unbuffered posix sandbox help version",
+        "expression",
+    ),
+    "awk": _opts(valued="Fv", longs="sandbox", longs_val="field-separator assign"),
+    "gawk": _opts(valued="Fv", longs="sandbox", longs_val="field-separator assign"),
+    "mawk": _opts(valued="Fv", longs="sandbox", longs_val="field-separator assign"),
 }
 #: The systemctl verbs that only print. Every other one (start, restart, enable, edit, daemon-reload, kill, ...) asks.
 #: Not ``cat``, ``show-environment`` or ``show`` without a property list: they print ``Environment=`` lines, which may
@@ -2154,6 +2179,330 @@ def _shell_builtin_ok(name: str, args: list[str]) -> bool:
     return expr[1] not in _TEST_NUMERIC or all(_ASCII_INT.fullmatch(a) for a in expr[::2])
 
 
+# ── job B2: sed and awk read only when their whole script is read here; any doubt asks ──
+
+#: sed's short options that only change how it reads or prints (see _READONLY_OPTS); ``e`` takes the script.
+_SED_FLAGS = "nErszu"
+_SED_LONGS = frozenset(
+    {"--quiet", "--silent", "--regexp-extended", "--separate", "--null-data", "--unbuffered", "--posix", "--sandbox"}
+    | {"--help", "--version"}
+)
+#: sed commands that print or edit only the pattern and hold space: not a i c (text), r R w W (files), e (runs the
+#: pattern space), F z v L, nor ``l N`` (no argument is read after these).
+_SED_PLAIN = frozenset("pPdDnNgGhHx=l")
+#: The delimiters of an ``s``/``y`` command or a ``\cREc`` address read here: punctuation that is no bracket, escape,
+#: anchor or quote (``s|a|b|``, ``\,x,``). Any other asks.
+_SED_DELIMS = frozenset("/|,:#!@%+=~;._-")
+_SED_LABEL = re.compile(r"[A-Za-z0-9_.-]+")
+_SED_COUNT = re.compile(r"[ \t]*[0-9]*")
+_AWKS = frozenset({"awk", "gawk", "mawk"})
+#: awk words that run a program, read a file or the environment, or reach every variable by its name: with any of
+#: these outside a string the program asks (``getline < F``, ``system()``, ``ARGV[1] = F``, ``SYMTAB["ENVIRON"]``).
+#: ``bindtextdomain`` and ``dcgettext`` read message catalogs from a directory they name.
+_AWK_RISKY = frozenset(
+    {"system", "getline", "close", "fflush", "ENVIRON", "PROCINFO", "SYMTAB", "FUNCTAB", "ARGV"}
+    | {"bindtextdomain", "dcgettext", "dcngettext"}
+)
+_AWK_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_AWK_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+
+
+def _sed_scripts(args: list[str]) -> list[int] | None:
+    """The indexes in ``args`` (sed's arguments) of the words that hold its script (each ``-e``/``--expression`` value,
+    or the first operand when there is none), or None when sed may do more than print: an option not in _SED_FLAGS /
+    _SED_LONGS by its exact spelling, anywhere (GNU reads options after operands too: ``sed p f -i``), or a script
+    _sed_script_ok does not read in full. The ``-e`` parts are joined with newlines, as sed joins them."""
+    scripts: list[int] = []
+    parts: list[str] = []
+    operands: list[int] = []
+    info = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            operands += range(i, len(args))
+            break
+        if a.startswith("--"):
+            key, eq, value = a.partition("=")
+            if key == "--expression":
+                if not eq:
+                    if i == len(args):
+                        return None
+                    value, i = args[i], i + 1
+                scripts.append(i - 1)
+                parts.append(value)
+            elif eq or key not in _SED_LONGS:
+                return None
+            info = info or key in ("--help", "--version")
+            continue
+        if len(a) > 1 and a.startswith("-"):
+            for k, ch in enumerate(a[1:], 1):
+                if ch == "e":
+                    value, at = a[k + 1 :], i - 1
+                    if not value:
+                        if i == len(args):
+                            return None
+                        value, at, i = args[i], i, i + 1
+                    scripts.append(at)
+                    parts.append(value)
+                    break
+                if ch not in _SED_FLAGS:
+                    return None
+            continue
+        operands.append(i - 1)
+    if not parts:
+        if not operands:
+            return [] if info else None
+        scripts.append(operands[0])
+        parts.append(args[operands[0]])
+    return scripts if _sed_script_ok("\n".join(parts)) else None
+
+
+def _sed_script_ok(s: str) -> bool:
+    """``s`` is a sed script of only addresses, _SED_PLAIN commands, ``q``/``Q`` with an exit code, ``y``, ``s`` with
+    the flags g p I i M m and a count, ``b``/``t``/``T``/``:`` labels and balanced ``{}`` blocks, read in full. Not a
+    comment, not a command this does not list, not an ``s`` flag ``w`` or ``e``."""
+    if "\0" in s:
+        return False
+    depth, i, n = 0, 0, len(s)
+    while True:
+        while i < n and s[i] in " \t\n;":
+            i += 1
+        if i >= n:
+            return depth == 0
+        c = s[i]
+        if c == "}":
+            depth -= 1
+            i += 1
+            if depth < 0:
+                return False
+        elif c == ":":
+            m = _SED_LABEL.match(s, i + 1)
+            if not m or s[m.end() : m.end() + 1] not in ("", " ", "\t", "\n", ";"):
+                return False  # sed reads a label up to a blank or `;`: `:a}` is the label `a}`
+            i = m.end()
+        else:
+            i = _sed_address(s, i)
+            if 0 <= i < n and s[i] == "!":
+                i += 1
+            while 0 <= i < n and s[i] in " \t":
+                i += 1
+            if i < 0 or i >= n:
+                return False
+            c = s[i]
+            i += 1
+            if c == "{":
+                depth += 1
+                continue
+            if c in "qQ":
+                m = _SED_COUNT.match(s, i)
+                i = m.end() if m else -1
+            elif c in "btT":
+                while i < n and s[i] in " \t":
+                    i += 1
+                m = _SED_LABEL.match(s, i)
+                if m:
+                    i = m.end()
+                if s[i : i + 1] not in ("", " ", "\t", "\n", ";"):
+                    return False  # `b}`: sed reads `}` as the label
+            elif c == "s":
+                i = _sed_part(s, _sed_part(s, i + 1, s[i : i + 1], True), s[i : i + 1], False)
+                while 0 <= i < n and s[i] in "gpIiMm0123456789":
+                    i += 1
+            elif c == "y":
+                i = _sed_y(s, i)
+            elif c not in _SED_PLAIN:
+                return False
+            if i < 0:
+                return False
+        while i < n and s[i] in " \t":
+            i += 1
+        if i < n and s[i] not in ";\n}":
+            return False
+
+
+def _sed_address(s: str, i: int) -> int:
+    """The index after the address at ``s[i]`` (none, ``N``, ``first~step``, ``$``, ``/re/`` or ``\\cREc`` with I/M
+    flags, and ``,`` with ``N``, ``$``, a regex, ``+N`` or ``~N``), or -1 when it does not parse."""
+    i = _sed_one_address(s, i, True)
+    if i < 0 or s[i : i + 1] != ",":
+        return i
+    if s[i + 1 : i + 2] in ("+", "~"):
+        j = i + 2
+        while j < len(s) and s[j].isdigit():
+            j += 1
+        return j if j > i + 2 else -1
+    j = _sed_one_address(s, i + 1, False)
+    return j if j > i + 1 else -1
+
+
+def _sed_one_address(s: str, i: int, first: bool) -> int:
+    n = len(s)
+    if i < n and s[i].isdigit():
+        while i < n and s[i].isdigit():
+            i += 1
+        if first and s[i : i + 1] == "~":
+            j = i + 1
+            while j < n and s[j].isdigit():
+                j += 1
+            return j if j > i + 1 else -1
+        return i
+    if s[i : i + 1] == "$":
+        return i + 1
+    if s[i : i + 1] in ("/", "\\"):
+        delim, start = ("/", i + 1) if s[i] == "/" else (s[i + 1 : i + 2], i + 2)
+        i = _sed_part(s, start, delim, True)
+        while 0 <= i < n and s[i] in "IM":
+            i += 1
+    return i
+
+
+def _sed_part(s: str, i: int, delim: str, regex: bool) -> int:
+    """The index after the ``delim`` that ends the regex (``regex``) or replacement that starts at ``s[i]``, as GNU sed
+    splits it (a backslash escapes the next character), or -1: no end, a newline in it, a delimiter not in
+    _SED_DELIMS, or a delimiter inside a regex's ``[...]`` (GNU ends the regex there, POSIX does not: none guessed)."""
+    if i < 0 or delim not in _SED_DELIMS:
+        return -1
+    bracket = -1  # where the open bracket expression starts
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\n":
+            return -1
+        if c == "\\":
+            if i + 1 >= n or s[i + 1] == "\n":
+                return -1
+            i += 2
+            continue
+        if c == delim:
+            return -1 if bracket >= 0 else i + 1
+        if regex and bracket < 0 and c == "[":
+            bracket = i
+            i += 1
+            if s[i : i + 1] == "^":
+                i += 1
+            if s[i : i + 1] == "]":
+                i += 1  # a leading `]` is a member, not the end
+            continue
+        if bracket >= 0 and c == "[" and s[i + 1 : i + 2] in (":", ".", "="):
+            end = s.find(s[i + 1] + "]", i + 2)
+            if end < 0:
+                return -1
+            i = end + 2
+            continue
+        if bracket >= 0 and c == "]":
+            bracket = -1
+        i += 1
+    return -1
+
+
+def _sed_y(s: str, i: int) -> int:
+    """The index after ``y/src/dst/`` whose ``y`` is at ``s[i - 1]``, or -1: the two parts must be as long as each
+    other once ``\\\\``, ``\\n`` and an escaped delimiter count one character (any other escape asks)."""
+    delim = s[i : i + 1]
+    lengths = []
+    j = i + 1
+    for _ in range(2):
+        end = _sed_part(s, j, delim, False)
+        if end < 0:
+            return -1
+        part = s[j : end - 1]
+        if re.search(rf"\\[^\\n{re.escape(delim)}]", part.replace("\\\\", "")):
+            return -1
+        lengths.append(len(part) - part.count("\\") + part.count("\\\\"))
+        j = end
+    return j if lengths[0] == lengths[1] else -1
+
+
+def _awk_program(args: list[str]) -> int | None:
+    """The index in ``args`` (awk's arguments) of its program, or None when awk may do more than read: an option but
+    ``-F``/``-v`` (glued or not), ``--field-separator=``, ``--assign=``, ``--sandbox`` and ``--`` (a program file,
+    an include, an extension, ``-W``...), a ``-v`` that is no ``NAME=value``, a word after the program that starts
+    with ``-`` (gawk reads it as a file, another awk may read it as an option), or a program _awk_code_ok refuses."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        if a in ("-F", "-v"):
+            if i == len(args):
+                return None
+            value, i = args[i], i + 1
+        elif a.startswith(("-F", "-v")):
+            value = a[2:]
+        elif a.startswith(("--field-separator=", "--assign=")):
+            value = a.partition("=")[2]
+        elif a == "--sandbox":
+            continue
+        elif a.startswith("-"):
+            return None
+        else:
+            i -= 1
+            break
+        if a.startswith(("-v", "--assign")) and not _AWK_ASSIGN.fullmatch(value):
+            return None
+    if i >= len(args) or args[i].startswith("-") or any(a.startswith("-") and a != "-" for a in args[i + 1 :]):
+        return None
+    return i if _awk_code_ok(args[i]) else None
+
+
+def _awk_code_ok(prog: str) -> bool:
+    """``prog`` (one awk program) holds outside its string literals no ``|`` (a pipe, ``|&``, ``||``), ``>`` (a
+    redirect; a comparison too), ``@`` (``@load``, ``@include``, an indirect call), ``#`` (a comment, whose text may
+    hold a quote), backslash, NUL, non-ASCII character or _AWK_RISKY word. A ``/`` may open a regex, inside which a
+    ``"`` opens no string, and only awk's parser tells a regex from a division: after the first ``/`` no ``"`` is read
+    as a string, so it asks instead (``/re/ {print "x"}`` asks; ``{print $1 "/" $2}`` does not). Its brackets
+    balance (``{print`` asks)."""
+    slash = False
+    opened: list[str] = []
+    i, n = 0, len(prog)
+    while i < n:
+        c = prog[i]
+        if c == '"' and not slash:
+            j = i + 1
+            while j < n and prog[j] != '"':
+                if prog[j] in "\n\0":
+                    return False
+                j += 2 if prog[j] == "\\" else 1
+            if j >= n:
+                return False
+            i = j + 1
+            continue
+        if c in '"|>@#\0' or (c == "\\" and not slash) or not c.isascii():
+            return False
+        if c == "/":
+            slash = True
+        if c in "{([":
+            opened.append(c)
+        elif c in "})]" and (not opened or opened.pop() + c not in ("{}", "()", "[]")):
+            return False
+        m = _AWK_WORD.match(prog, i)
+        if m:
+            if m[0] in _AWK_RISKY:
+                return False
+            i = m.end()
+            continue
+        i += 1
+    return not opened
+
+
+def _script_words(argv: list[str]) -> frozenset[int]:
+    """The indexes in ``argv`` of the sed script or awk program it runs, when _readonly_argv_ok reads it in full: such
+    code reads, writes and runs no file, so its words are no paths (like grep's pattern: ``sed -n '/a|b/p'``,
+    ``awk -F'|' '{print $2}'``). Empty for any other command, or for one that does not parse."""
+    name = os.path.basename(argv[0]) if argv else ""
+    if name == "sed":
+        found = _sed_scripts(argv[1:])
+    elif name in _AWKS:
+        at = _awk_program(argv[1:])
+        found = None if at is None else [at]
+    else:
+        return frozenset()
+    return frozenset(k + 1 for k in found or ())
+
+
 def _readonly_argv_ok(tokens: list[str]) -> bool:
     """``tokens`` (one simple command, as written) uses only the options of a builtin read-only command that are known
     to be safe (see _READONLY_OPTS), and no query or argument that writes or runs something. Other commands pass."""
@@ -2199,6 +2548,10 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
         return bool(_GIT_CONFIG_READ_KEY.fullmatch(key)) and not _GIT_CONFIG_SECRETISH.search(key)
     if name in ("test", "[", "sleep"):
         return _shell_builtin_ok(name, args)
+    if name == "sed":
+        return _sed_scripts(args) is not None
+    if name in _AWKS:
+        return _awk_program(args) is not None
     if name == "make":
         _, positional = _options(args, *_MAKE_VALUE_OPTS)
         return all("=" in p or p in _MAKE_TARGETS for p in positional)  # `VAR=value` is an assignment
@@ -2295,8 +2648,11 @@ def _arg_values(args: list[str]) -> list[str]:
 
 
 def _path_args(sub: str) -> list[str]:
-    """The non-flag arguments of ``sub`` (after sudo/env/... wrappers), plus the values of ``--flag=value``."""
-    return _arg_values(_argv(sub)[1:])
+    """The non-flag arguments of ``sub`` (after sudo/env/... wrappers), plus the values of ``--flag=value``. Not a sed
+    script or awk program read in full (_script_words): it names no file, its operands still count."""
+    argv = _argv(sub)
+    code = _script_words(argv)
+    return _arg_values([a for k, a in enumerate(argv[1:], 1) if k not in code])
 
 
 def _arg_outside(arg: str, roots: list[str], cwd: str) -> bool:
@@ -2581,7 +2937,10 @@ def _reads_secret_outside(
         return False
     line = line or sub
     walker = bool(argv) and _content_walker(argv)
-    args = _path_args(sub) if argv else []
+    # a sed script or awk program is no path (_path_args), but the joined argv splits it into words that are not
+    # (`awk {print $1} f`): those operands are read from the sub as written
+    real = spelled if spelled and _script_words(_argv(spelled)) else sub
+    args = _path_args(real) if argv else []
     sources = _INPUT_REDIRECT.findall(_HARMLESS_REDIRECT.sub("", sub))
     literal = _dollar_literal_words(spelled or sub)
     pattern = 0 if _pattern_first(argv) else -1  # grep's pattern is no path: an unknown one in it forces no one
@@ -2783,6 +3142,11 @@ def _names_secret_outside(
         prog = next((w for w in words if os.path.basename(w) == os.path.basename(argv[0])), None)
         if prog is not None:
             words.remove(prog)
+        # a sed script or awk program read in full names no file (_script_words); one word per script is dropped, so
+        # an operand spelled the same (`awk /etc/shadow /etc/shadow`) is still checked
+        for k in sorted(_script_words(argv)):
+            if argv[k] in words:
+                words.remove(argv[k])
     if _mounts_forced(argv, cwd, line) or _container_takeover(argv):
         return True
     sources = _INPUT_REDIRECT.findall(_HARMLESS_REDIRECT.sub("", sub))

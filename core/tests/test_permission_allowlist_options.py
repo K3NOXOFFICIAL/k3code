@@ -179,3 +179,242 @@ def test_option_parsed_as_the_program_parses_it(command: str, mode: PermissionMo
 )
 def test_glued_optional_value_and_find_dashdash_still_allow(command: str, mode: PermissionMode, project) -> None:
     assert _action(command, mode, project) == "allow", command
+
+
+# ── sed and awk (job B2): only a script read in full, with nothing that writes, runs or reads a file ──
+
+#: sed and awk filters that run without a prompt: every option is listed, and the script parses in full.
+SED_AWK_PLAIN = [
+    "sed -n '1,5p' a.md",
+    "sed -n '$p' a.md",
+    "sed -n '/foo/p' a.md",
+    "sed -n '/| 13[0-4]-GATE/p' a.md",
+    "sed 's/a/b/g' a.md",
+    "sed -n '2,4{p;q}' a.md",
+    "sed -e 's/a/b/' -e 's/c/d/' a.md",
+    "sed 's|/usr|/opt|g' a.md",
+    "sed -n -e '/x/,/y/p' a.md",
+    "grep -n x a.md | sed 's/:.*//' | sort | uniq | tail -5",
+    "sed '/^#/d' a.md",
+    "sed -E 's/(a|b)+/x/g' a.md",
+    "sed 's/a/b/2' a.md",
+    "sed 's/a/b/gI' a.md",
+    "sed 'y/abc/xyz/' a.md",
+    "sed -n '/a/,+2p' a.md",
+    "sed -n '0~3p' a.md",
+    "sed -n '\\,x,p' a.md",
+    "sed '$!d' a.md",
+    "sed -n '/x/Ip' a.md",
+    "sed -n '/x/!p' a.md",
+    "sed 's/[a-z]*/X/' a.md",
+    "sed 's/a\\/b/c/' a.md",
+    "sed ':a;N;$!ba;s/x/ /g' a.md",
+    "sed -s -n '$p' a.md a.md",
+    "sed -z 's/a/b/' a.md",
+    "sed -ne p a.md",
+    "sed -nep a.md",
+    "sed --quiet -e p a.md",
+    "sed --expression=p -n a.md",
+    "sed --expression p -n a.md",
+    "sed -n p a.md --posix",
+    "sed q5 a.md",
+    "sed -n '=' a.md",
+    "sed '' a.md",
+    "sed -n -- p a.md",
+    "sed --sandbox -n p a.md",
+    "awk '{print $1}' a.md",
+    "awk -F'|' '{print $2}' a.md",
+    "awk -F '|' '{print $2}' a.md",
+    "awk -F, '{s+=$2} END{print s}' a.md",
+    "awk 'NR==1' a.md",
+    "awk '/foo/ {n++} END {print n}' a.md",
+    "awk -v x=1 '{print $1, x}' a.md",
+    "awk -vx=1 '{print $1, x}' a.md",
+    "awk --assign=x=1 '{print x}' a.md",
+    "awk --field-separator=: '{print $1}' a.md",
+    "awk -- '{print}' a.md",
+    "awk --sandbox '{print}' a.md",
+    "gawk '{print NF}' a.md",
+    "mawk 'END{print NR}' a.md",
+    "awk '{print $1 \"/\" $2}' a.md",
+]
+
+#: sed spellings that edit in place, write, run, read a script or another file, or that do not parse in full.
+SED_ASK = [
+    "sed -i 's/a/b/' a.md",
+    "sed -i.bak 's/a/b/' a.md",
+    "sed -ni 's/a/b/p' a.md",
+    "sed -n -i p a.md",
+    "sed -in p a.md",
+    "sed -Ei s/a/b/ a.md",
+    "sed --in-place s/a/b/ a.md",
+    "sed --in-place=.b s/a/b/ a.md",
+    "sed --in s/a/b/ a.md",
+    "sed --i s/a/b/ a.md",
+    "sed --in-pl s/a/b/ a.md",
+    "sed p a.md -i",
+    "sed 's/a/b/' a.md --in-place",
+    "sed -e p a.md -i.bak",
+    "sed -- -i a.md",
+    "sed -s -n 'w out.txt' a.md",
+    "sed 's/a/b/w out.txt' a.md",
+    "sed 's/a/b/gw out.txt' a.md",
+    "sed 's|a|b|w out.txt' a.md",
+    "sed 's/a\\/b/c/w out.txt' a.md",
+    "sed 's/[/]/x/w out' a.md",
+    "sed 's/[/]/x/' a.md",
+    "sed 's/a/b/e' a.md",
+    "sed 's/a/b/ge' a.md",
+    "sed '1e id' a.md",
+    "sed e a.md",
+    "sed 'r /etc/passwd' a.md",
+    "sed 'R /etc/passwd' a.md",
+    "sed 'W x' a.md",
+    "sed -f s.sed a.md",
+    "sed -nf s.sed a.md",
+    "sed --file=s.sed a.md",
+    "sed --fi=s.sed a.md",
+    "sed -e p -e 'w x' a.md",
+    "sed --expression 'w x' a.md",
+    "sed 'a foo' a.md",
+    "sed 'i foo' a.md",
+    "sed 'c foo' a.md",
+    "sed F a.md",
+    "sed z a.md",
+    "sed v a.md",
+    "sed --debug p a.md",
+    "sed -l 5 p a.md",
+    "sed --line-length=5 p a.md",
+    "sed -n p ~/.ssh/id_rsa",
+    "sed p /etc/shadow",
+    "sed -e p /etc/shadow",
+    "sed /etc/p /etc/shadow",
+    "sed -n p $(cat x)",
+    'sed -n "$X" a.md',
+    "sed -n 'p;w x' a.md",
+    "sed -n '{p' a.md",
+    "sed -n 'p}' a.md",
+    "sed 'y/abc/xy/' a.md",
+    "sed 's/a/b/ｗ x' a.md",
+    "sed 's/a/b' a.md",
+    "sed -n 'p # w x' a.md",
+    "sed 'p\nw x' a.md",
+    "sed 's/a/b/\\\nw x' a.md",
+    "sed $'p\\nw x' a.md",
+    "sed -e '' -i a.md",
+    "sed '' -i a.md",
+    "sed -e",
+    "sed 's/" + "a" * 5000 + "/b/w x' a.md",
+]
+
+#: awk spellings that write, run, read the environment or a file, load code, or that are not one literal program.
+AWK_ASK = [
+    "awk 'BEGIN{system(\"id\")}'",
+    "awk '{ system (\"id\") }'",
+    "awk '{print > \"x\"}' a.md",
+    "awk '{print>\"x\"}' a.md",
+    "awk '{print >> \"x\"}' a.md",
+    'awk \'{printf "%s", $0 > "x"}\' a.md',
+    "awk '{print | \"sh\"}' a.md",
+    "awk '{print |& \"sh\"}' a.md",
+    "awk '{\"id\" | getline x; print x}'",
+    "awk 'BEGIN{while((\"ls\" | getline l)>0) print l}'",
+    "awk 'BEGIN { getline l < \"/etc/shadow\"; print l }'",
+    "awk 'BEGIN{print ENVIRON[\"HOME\"]}'",
+    "awk 'BEGIN{print PROCINFO[\"pid\"]}'",
+    "awk 'BEGIN{ARGV[1]=\"/etc/shadow\"; ARGC=2} {print}'",
+    "awk 'BEGIN{print SYMTAB[\"x\"]}'",
+    "awk 'BEGIN{close(\"x\")}'",
+    "awk 'BEGIN{fflush()}'",
+    "awk '@load \"x\"'",
+    "awk '@include \"x\"'",
+    "awk 'BEGIN{@f()}'",
+    'awk \'/"/ {print > "x"}\' a.md',
+    'awk \'/x/ {n++} # "\n{print > "y"}\' a.md',
+    "awk 'BEGIN{ѕystem(\"id\")}'",
+    "awk -f p.awk a.md",
+    "awk --file=p.awk a.md",
+    "awk -v x=1 -f p.awk a.md",
+    "awk -F, -f p.awk a.md",
+    "gawk -i inplace '{print}' a.md",
+    "gawk --include=inplace '{print}' a.md",
+    "awk -e '{print}' a.md",
+    "awk --source '{print}' a.md",
+    "awk -l ordchr '{print}'",
+    "awk --load=ordchr '{print}'",
+    "awk -E p.awk a.md",
+    "awk -o '{print}' a.md",
+    "awk -p '{print}' a.md",
+    "awk -d '{print}' a.md",
+    "awk -D '{print}' a.md",
+    "awk -M '{print}' a.md",
+    "awk -N '{print}' a.md",
+    "awk -n '{print}' a.md",
+    "awk -P '{print}' a.md",
+    "awk -s '{print}' a.md",
+    "awk -t '{print}' a.md",
+    "awk -V",
+    "awk --version",
+    "awk --field=: '{print}' a.md",
+    "mawk -W exec p.awk a.md",
+    "awk -W interactive '{print}' a.md",
+    "awk '{print}' -f p.awk",
+    "awk '{print}' a.md -v",
+    "awk -- -f p.awk",
+    "awk '{print $1}' ~/.ssh/id_rsa",
+    "awk '{print}' /etc/shadow",
+    "awk /etc/shadow /etc/shadow",
+    'awk "{print $1}"',
+    "awk '{print $1}' $(cat x)",
+    "awk -v 'x=1' \"$P\" a.md",
+    "awk",
+    "awk -F",
+    "awk '{print' a.md",
+    "awk '{print \"a\\",
+]
+
+
+@pytest.fixture
+def notes(tmp_path):
+    (tmp_path / "a.md").write_text("x\n")
+    return tmp_path
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", SED_AWK_PLAIN)
+def test_sed_awk_filter_allows(command: str, mode: PermissionMode, notes) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", [*SED_ASK, *AWK_ASK])
+def test_sed_awk_write_run_or_unparsed_asks(command: str, mode: PermissionMode, notes) -> None:
+    assert _action(command, mode, notes) in ("ask", "deny"), command
+
+
+def test_sed_awk_script_is_no_path(notes) -> None:
+    """A sed script or awk program that names no file (``/| 13[0-4]-GATE/p``, ``/usr``) is no path to check; a real
+    file operand still is, even spelled as the script is (``awk /etc/shadow /etc/shadow``)."""
+    for command in ("sed -n '/| 13[0-4]-GATE/p' a.md", "awk -F'|' '{print $2}' a.md", "sed -n '/etc/p' a.md"):
+        dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+        assert dec.action == "allow" and not dec.needs_human, (command, dec.message)
+    for command in ("awk /etc/shadow /etc/shadow", "sed /etc/p /etc/shadow", "sed -e /x/p ~/.ssh/id_rsa"):
+        dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+        assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["awk", 'BEGIN{print "a>b|c;d"}'],
+        ["awk", '{print "system getline ENVIRON @x"}'],
+        ["sed", "-n", "s/a/w/p"],  # w is the replacement here, not a flag
+        ["sed", "s/w/e/g"],
+        ["sed", "-e", "1{", "-e", "p}"],  # -e fragments are joined with newlines, as sed joins them
+    ],
+)
+def test_sed_awk_literal_text_is_not_code(argv: list[str]) -> None:
+    from k3code.permissions.engine import _readonly_argv_ok
+
+    assert _readonly_argv_ok(argv), argv
