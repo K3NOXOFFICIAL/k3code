@@ -2145,7 +2145,10 @@ def _xxd_ok(args: list[str]) -> bool:
 def _seq_ok(args: list[str]) -> bool:
     """``seq [OPTS] [FIRST [INCREMENT]] LAST`` with plain numbers that print at most _SEQ_MAX_LINES lines, counted
     exactly (a float takes ``1e30`` and ``1e30+7e13`` for one number; seq counts them apart), a step that moves every
-    number (_SEQ_MAX_SCALE), and a bounded format and separator."""
+    number (_SEQ_MAX_SCALE), and a bounded format and separator. No word expands: ``seq -s {x,-f%.9999999f} 1 100000``
+    becomes a short separator and a format that floods."""
+    if _expands(args):
+        return False
     opts, positional = _options(args, "fs", frozenset({"--format", "--separator"}))
     if any(k in ("-f", "--format") and not _SEQ_FORMAT.fullmatch(v) for k, v in opts):
         return False
