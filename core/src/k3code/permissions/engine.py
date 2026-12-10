@@ -390,6 +390,9 @@ PURE_TOOLS = frozenset(
         # reads the web through SearXNG, DuckDuckGo or a connected MCP search tool and changes nothing: no prompt in
         # any mode, plan included (a user/project/session rule still decides, see _builtin_defaults_cached)
         "web_search",
+        # job M1: the self-paced /loop wake-up (automation/server_runner.py) only sets the delay (clamped to 60-3600 s)
+        # and a reason for the next tick, which re-sends the loop's own prompt: no prompt, command or file of its own
+        "schedule_next",
     }
 )
 #: Tools that read one URL (research/tools.py). A public host is read without a prompt; see _decide_web.

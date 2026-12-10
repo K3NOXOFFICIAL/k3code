@@ -159,3 +159,29 @@ def test_an_mcp_tool_named_like_a_web_tool_keeps_the_generic_decision() -> None:
     for tool in ("mcp__hub__web_fetch", "mcp__hub__web_search"):
         assert decide(mode="accept-edits", tool=tool, args={"url": PUBLIC}, cwd=CWD).action == "ask"
         assert decide(mode="plan", tool=tool, args={"url": PUBLIC}, cwd=CWD).action == "deny"
+
+
+@pytest.mark.parametrize("mode", ("default", "accept-edits"))
+def test_an_always_answer_on_an_mcp_tool_stores_the_whole_tool(mode) -> None:
+    tool = "mcp__fs__read_file"
+    d = decide(mode=mode, tool=tool, args={"path": "/etc/passwd"}, cwd=CWD)
+    assert d.action == "ask" and d.patterns == ["*"], d
+    rules = suggest_rules(tool, d)
+    assert rules == [_r(tool, "*", "allow")]
+    assert decide(mode=mode, tool=tool, args={"path": "/x"}, cwd=CWD, session_rules=rules).action == "allow"
+    assert decide(mode=mode, tool="mcp__fs__write_file", args={}, cwd=CWD, session_rules=rules).action == "ask"
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_schedule_next_never_asks(mode) -> None:
+    """The self-paced /loop wake-up only sets the delay (clamped to 60-3600 s) and a reason of the next tick, which
+    re-sends the loop's own prompt: it runs nothing and changes no file."""
+    for args in ({"seconds": 120, "reason": "wait for CI"}, {"seconds": "$(touch x)"}, {}):
+        d = decide(mode=mode, tool="schedule_next", args=args, cwd=CWD)
+        assert d.action == "allow", (args, d)
+        assert decide(mode=mode, tool="schedule_next", args=args, cwd=CWD, headless=True).action == "allow"
+
+
+def test_a_rule_still_decides_schedule_next() -> None:
+    deny = [_r("schedule_next", "*", "deny")]
+    assert decide(mode="default", tool="schedule_next", args={"seconds": 60}, cwd=CWD, user_rules=deny).action == "deny"
