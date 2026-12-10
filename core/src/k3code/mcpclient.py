@@ -42,12 +42,23 @@ def request_headers(cfg: McpServerConfig) -> dict[str, str]:
     return headers
 
 
+#: The tool annotations of tools/list that are kept: wire name -> mcp 2.x attribute name (1.x uses the wire name).
+_HINTS = {
+    "readOnlyHint": "read_only_hint",
+    "destructiveHint": "destructive_hint",
+    "idempotentHint": "idempotent_hint",
+    "openWorldHint": "open_world_hint",
+}
+
+
 @dataclass
 class McpToolInfo:
     server: str
     name: str  # server-side tool name
     description: str
     schema: dict[str, Any]
+    #: The server's tools/list hints by wire name (see _HINTS): True or False, None when absent or not a boolean.
+    annotations: dict[str, bool | None] = field(default_factory=dict)
 
     @property
     def qualified(self) -> str:
@@ -133,7 +144,11 @@ class _Runner:
                 listed = await asyncio.wait_for(session.list_tools(), CONNECT_TIMEOUT)
                 self.state.tools = [
                     McpToolInfo(
-                        self.name, t.name, t.description or "", dict(_attr(t, "input_schema", "inputSchema") or {})
+                        self.name,
+                        t.name,
+                        t.description or "",
+                        dict(_attr(t, "input_schema", "inputSchema") or {}),
+                        _annotations(t),
                     )
                     for t in listed.tools
                 ]
@@ -209,6 +224,16 @@ def _attr(obj: Any, *names: str) -> Any:
         if hasattr(obj, n):
             return getattr(obj, n)
     return None
+
+
+def _annotations(tool: Any) -> dict[str, bool | None]:
+    """A listed tool's four hints (see _HINTS); anything that is not a boolean is None (the engine never reads it)."""
+    ann = _attr(tool, "annotations")
+    out: dict[str, bool | None] = {}
+    for wire, attr in _HINTS.items():
+        value = _attr(ann, attr, wire) if ann is not None else None
+        out[wire] = value if isinstance(value, bool) else None
+    return out
 
 
 def _is_transport_error(e: BaseException) -> bool:
