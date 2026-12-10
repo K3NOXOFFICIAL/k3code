@@ -62,6 +62,10 @@ READ_ONLY = [
     "go version",
     "cargo --version",
     "git log --oneline | head -3",
+    "sed -n '1,5p' README.md",
+    "sed 's/a/b/g' README.md",
+    "awk '{print $1}' names.txt",
+    "awk -F: '{print $1}' names.txt",
 ]
 
 #: Variants that write, run a program, change refs or read the environment: they ask.
@@ -115,6 +119,13 @@ DANGEROUS = [
     "env",
     "printenv",
     "command ls",
+    "sed -i 's/a/b/' README.md",
+    "sed -n 'w out.txt' README.md",
+    "sed 's/a/b/e' README.md",
+    "sed -f prog.sed README.md",
+    "awk 'BEGIN{system(\"id\")}'",
+    "awk '{print > \"out.txt\"}' names.txt",
+    "awk -f prog.awk names.txt",
 ]
 
 

@@ -39,7 +39,7 @@ RESPLIT = [
 UNCHANGED = [
     ('echo "${IFS}"', {"default": "ask", "auto": "allow", "yolo": "allow"}),
     ('printf %s "$IFS"', {"default": "ask", "auto": "allow", "yolo": "allow"}),
-    ("awk '{print $1}' f", {"default": "ask", "auto": "allow", "yolo": "allow"}),
+    ("awk '{print $1}' f", {"default": "allow", "auto": "allow", "yolo": "allow"}),
     ("find . -name '*.{c,h}'", {"default": "allow", "auto": "allow", "yolo": "allow"}),
     ("git log --format='%h {x,y}'", {"default": "allow", "auto": "allow", "yolo": "allow"}),
     ("ls ${HOME}", {"default": "ask", "auto": "allow", "yolo": "allow"}),
@@ -71,7 +71,7 @@ KEEP = [
     ("ls src", {"default": "allow", "auto": "allow"}),
     ("cat README.md", {"default": "allow", "auto": "allow"}),
     ("grep -n foo src", {"default": "allow", "auto": "allow"}),
-    ("awk '{print $1}' f", {"default": "ask", "auto": "allow"}),
+    ("awk '{print $1}' f", {"default": "allow", "auto": "allow"}),
     ("find . -name '*.{c,h}'", {"default": "allow", "auto": "allow"}),
 ]
 
