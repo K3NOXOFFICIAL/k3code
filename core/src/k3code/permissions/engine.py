@@ -2564,8 +2564,11 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
         return False
     if _follows_links(name, args):
         return False
+    # Not _options: git takes the value of --abbrev, --color, --decorate and others only glued, so the word after the
+    # bare long is an operand. Only a glued --opt=value before `--` is surely no operand.
+    end = args.index("--") if "--" in args else len(args)
     if name in _GIT_TOP_RELATIVE and any(
-        ":" in p for p in _options(args, _READONLY_OPTS[name].valued, _READONLY_OPTS[name].longs_val)[1]
+        ":" in a and not (i < end and a.startswith("--") and "=" in a) for i, a in enumerate(args)
     ):
         return False
     if name == "git stash show" and _STASH_SHOW_FORMATS.isdisjoint(args):

@@ -511,6 +511,56 @@ def test_listing_inside_a_subdirectory_project_still_runs(mode: PermissionMode, 
 @pytest.mark.parametrize(
     "command",
     [
+        # git takes the value of these longs only glued (`--abbrev=8`): the next word is an operand
+        "git ls-tree --abbrev HEAD:proj/..",
+        "git ls-tree -r HEAD --abbrev :/",
+        "git ls-tree -rt --abbrev ':(top)'",
+        "git rev-list HEAD --abbrev :/outside.env",
+        "git reflog --color :/outside.env",
+        "git reflog --decorate HEAD:notes.txt",
+        "git reflog show --decorate ':(top)outside.env'",
+        "git reflog --relative :/outside.env",
+        "git reflog --color-words :/outside.env",
+        "git stash list --pretty :/outside.env",
+        "git stash list --word-diff ':(top)outside.env'",
+        "git stash show --name-only --abbrev :/outside.env",
+        "git shortlog --format :/outside.env",
+        "git shortlog --committer ':(top)outside.env'",
+        "git for-each-ref --color HEAD:notes.txt",
+        "git show-ref --hash :/outside.env",
+        "git show-ref --abbrev ':(top)outside.env'",
+        # after `--`, and glued to a short option
+        "git rev-list HEAD -- --abbrev=:/outside.env",
+        "git rev-list -n:/outside.env HEAD",
+        "git name-rev --refs HEAD :/outside.env",
+    ],
+)
+def test_top_path_after_a_glued_only_long_asks(command: str, mono) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=mono)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git for-each-ref --format='%(refname:short)'",
+        "git for-each-ref --format='%(refname:short) %(objectname)' --sort=-committerdate",
+        "git ls-tree HEAD",
+        "git ls-tree --abbrev=8 HEAD",
+        "git rev-list HEAD",
+        "git rev-list --abbrev HEAD",
+        "git reflog --format=%h:%s",
+        "git reflog --decorate",
+    ],
+)
+def test_glued_value_with_a_colon_still_runs(command: str, mono) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=mono)
+    assert dec.action == "allow", (command, dec.message)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "git cat-file -p HEAD",
         "git cat-file -s HEAD",
         "git grep foo",
