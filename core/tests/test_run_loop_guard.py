@@ -1,0 +1,328 @@
+"""Run-level loop guard: refusals routed around, wandering without progress, replies that keep hitting the output cap.
+
+A session whose tool calls all differed (no exact repeat, no same failure) read a refused file through one tool after
+another, made hundreds of calls toward nothing, and wrote replies of 200k characters that ran to max_tokens every
+time; no guard noticed. These pin the triggers that stop such a run, and that the stop waits for the user."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+
+from k3code.agent.loop import GUARD_SKIPPED, RUN_NOTE_META, AgentLoop
+from k3code.gateway.server import _run_level_stop
+from k3code.providers.types import Message, StreamEvent, ToolCall, ToolSpec, Usage
+from k3code.reliability import Reliability, ReliabilitySettings
+from k3code.reliability.hooks import loop_guard_from, reliability_settings
+from k3code.reliability.loopguard import LoopGuard, Verdict
+from k3code.router import Router, build_chain
+
+
+class _Steps:
+    """Plays one scripted reply per model call: (tool calls, text, stop_reason); then a final "done"."""
+
+    name = "fake"
+    base_url = "https://fake.test"
+
+    def __init__(self, steps: list[tuple[list[ToolCall], str | None, str | None]]) -> None:
+        self.steps, self.n = steps, 0
+        self.seen: list[list[Message]] = []
+
+    async def stream(self, messages, tools, model, *, max_tokens=8192, temperature=None):
+        self.seen.append(list(messages))
+        calls, text, stop = self.steps[self.n] if self.n < len(self.steps) else ([], "done", None)
+        self.n += 1
+        msg = Message(role="assistant", content=text, tool_calls=calls, stop_reason=stop)
+        yield StreamEvent(type="done", message=msg, usage=Usage())
+
+    async def aclose(self) -> None:
+        pass
+
+
+def _loop(tmp: Path, steps, *, limits: dict | None = None, max_tool_errors: int = 0) -> tuple[AgentLoop, _Steps]:
+    provider = _Steps(steps)
+    settings = ReliabilitySettings(loop_limits=limits or {})
+    settings.flags.netwatch = settings.flags.persistent_retry = settings.flags.journal = False
+    loop = AgentLoop(
+        Router(build_chain([provider], [["m"]]), max_retries=0),
+        system_prompt="t",
+        permission_mode="yolo",
+        cwd=tmp,
+        max_turns=60,
+        max_tool_errors=max_tool_errors,
+        reliability=Reliability.from_settings(settings),
+    )
+
+    async def probe(arguments, *, cwd=None):
+        return {"content": f"looked at {arguments['n']}"}
+
+    spec = ToolSpec(
+        name="probe", description="", parameters={"type": "object", "properties": {"n": {"type": "integer"}}}
+    )
+    loop.tools.register(spec, probe)
+    return loop, provider
+
+
+def _call(i: int, name: str, **args) -> ToolCall:
+    return ToolCall(id=f"c{i}", name=name, arguments=args)
+
+
+async def _run(loop: AgentLoop, prompt: str = "go", meta: dict | None = None) -> list[StreamEvent]:
+    return [e async for e in loop.run(prompt, prompt_meta=meta)]
+
+
+def _answered(messages: list[Message]) -> bool:
+    """Every assistant tool call has a tool result (an unanswered one is a 400 on OpenAI-compatible providers)."""
+    asked = {c.id for m in messages if m.role == "assistant" for c in m.tool_calls}
+    return asked <= {m.tool_call_id for m in messages if m.role == "tool"}
+
+
+# ── the guard itself ──
+
+
+def test_a_refusal_gets_a_note_and_the_second_stops_the_run():
+    g = LoopGuard()
+    first = g.observe_denial("Hardline deny (sensitive-path): .env")
+    assert first.verdict is Verdict.NOTE and "Do not try to reach the same thing" in first.note
+    assert ".env" in first.note and not g.needs_input
+    second = g.observe_denial("Hardline deny (dotenv-cat): cat .env")
+    assert second.verdict is Verdict.STOP and second.key == "deny:" and g.needs_input
+    assert "2 calls were refused" in second.note
+
+
+def test_calls_without_a_newly_changed_file_note_then_stop():
+    g = LoopGuard(wander_note=3, wander_stop=5)
+    outcomes = [g.observe_tool_result("probe", {"n": i}, None) for i in range(3)]
+    g.delivered(outcomes[-1])  # the caller put the note into the conversation
+    outcomes += [g.observe_tool_result("probe", {"n": i}, None) for i in range(3, 5)]
+    assert [o.verdict for o in outcomes] == [Verdict.OK, Verdict.OK, Verdict.NOTE, Verdict.OK, Verdict.STOP]
+    assert g.needs_input
+
+
+def test_a_wandering_note_a_same_failure_reminder_took_the_place_of_still_comes():
+    g = LoopGuard(wander_note=3, wander_stop=50)
+    keys = [g.observe_tool_result("bash", {"command": f"x{i}"}, "exit 1").key for i in range(5)]
+    assert keys[2].startswith("fail:") and "wander:" in keys[3:]  # not lost behind the reminder
+
+
+async def test_a_wandering_note_held_back_by_a_reminder_in_the_same_step_comes_next_time(tmp_path):
+    steps = [([_call(i, "probe", n=i)], None, None) for i in range(12)]
+    loop, provider = _loop(tmp_path, steps, limits={"wander_note": 3, "wander_stop": 40})
+    loop.reliability.loop_guard.observe_tool_result = _shadow_first_note(loop.reliability.loop_guard)
+    await _run(loop)
+    seen = [any("without changing a new file" in (m.content or "") for m in msgs) for msgs in provider.seen]
+    assert any(seen)
+
+
+def _shadow_first_note(guard):
+    """The first wandering NOTE is swallowed (as when a reminder in the same step holds it back)."""
+    real, state = guard.observe_tool_result, {"shadowed": False}
+
+    def observe(*a, **k):
+        out = real(*a, **k)
+        if out.key == "wander:" and not state["shadowed"]:
+            state["shadowed"] = True
+            return type(out)(Verdict.OK, key="ok")
+        return out
+
+    return observe
+
+
+def test_only_a_file_not_changed_before_counts_as_progress():
+    g = LoopGuard(wander_note=0, wander_stop=3)
+    g.observe_tool_result("probe", {"n": 1}, None)
+    g.observe_tool_result("probe", {"n": 2}, None)
+    assert g.observe_tool_result("write", {"path": "a"}, None, changed="a").verdict is Verdict.OK  # progress: resets
+    g.observe_tool_result("probe", {"n": 3}, None)
+    g.observe_tool_result("write", {"path": "a"}, None, changed="a")  # the same file again is not progress
+    assert g.observe_tool_result("probe", {"n": 4}, None).verdict is Verdict.STOP
+
+
+def test_replies_cut_off_in_a_row_note_then_stop_and_a_full_reply_resets():
+    g = LoopGuard()
+    assert [g.observe_cut(True).verdict for _ in range(2)] == [Verdict.OK, Verdict.NOTE]
+    assert g.observe_cut(False).verdict is Verdict.OK  # a reply that ended on its own breaks the streak
+    assert [g.observe_cut(True).verdict for _ in range(4)] == [Verdict.OK, Verdict.NOTE, Verdict.OK, Verdict.STOP]
+
+
+def test_a_zero_threshold_turns_a_trigger_off():
+    g = LoopGuard(deny_stop=0, cut_stop=0, cut_note=0, wander_note=0, wander_stop=0)
+    assert all(g.observe_denial("x").verdict is Verdict.OK for _ in range(5))
+    assert all(g.observe_cut(True).verdict is Verdict.OK for _ in range(9))
+    assert all(g.observe_tool_result("probe", {"n": i}, None).verdict is Verdict.OK for i in range(300))
+
+
+def test_a_continuation_turn_keeps_the_run_counts_and_a_fresh_prompt_clears_them():
+    g = LoopGuard(deny_stop=2)
+    g.observe_denial("x")
+    g.reset(run=False)  # a goal's next turn: the same run
+    assert g.observe_denial("y").verdict is Verdict.STOP
+    g.reset()  # the user's next prompt
+    assert g.observe_denial("z").verdict is Verdict.NOTE and not g.needs_input
+
+
+def test_loop_limits_come_from_config_and_bad_values_are_skipped(caplog):
+    settings = reliability_settings(SimpleNamespace(reliability={"loop_limits": {"wander_stop": 40, "deny_stop": 3}}))
+    assert settings.loop_limits == {"wander_stop": 40, "deny_stop": 3}
+    guard = Reliability.from_settings(settings).loop_guard
+    assert (guard.wander_stop, guard.deny_stop, guard.cut_stop) == (40, 3, 4)
+    with caplog.at_level(logging.WARNING):
+        g = loop_guard_from({"wander_stop": -1, "cut_stop": "4", "deny_stop": True, "nope": 1, "cut_note": 0})
+    assert (g.wander_stop, g.cut_stop, g.deny_stop, g.cut_note) == (120, 4, 2, 0)
+    assert caplog.text.count("ignoring") == 4
+    assert loop_guard_from({"tool_repeats": 0, "failure_repeats": 0}).tool_repeats == 3  # 0 there is not "off"
+
+
+def test_run_level_stops_never_climb_a_tier():
+    assert all(_run_level_stop(f"loop_guard:{kind}") for kind in ("deny", "wander", "cut"))
+    assert not _run_level_stop("loop_guard")  # an exact repeat may still climb, as before
+    assert not _run_level_stop("tool_errors") and not _run_level_stop("")
+
+
+# ── in the agent loop ──
+
+
+async def test_a_refused_read_tried_again_through_another_tool_stops_the_turn(tmp_path):
+    steps = [
+        ([_call(1, "read", path=".env")], None, None),
+        ([_call(2, "bash", command="cat .env")], None, None),  # the same secret, another route
+        ([_call(3, "bash", command="head .env")], None, None),
+    ]
+    loop, provider = _loop(tmp_path, steps)
+    await _run(loop)
+    messages = loop.turn_messages
+    assert provider.n == 2  # the third route was never asked for
+    assert loop.escalation_reason == "loop_guard:deny" and loop.reliability.needs_input
+    assert messages[-1].role == "assistant" and "refused by the permission policy" in (messages[-1].content or "")
+    assert any("Do not try to reach the same thing" in (m.content or "") for m in provider.seen[1])
+    assert _answered(messages)
+
+
+async def test_a_stop_inside_a_step_answers_the_steps_other_calls(tmp_path):
+    steps = [
+        ([_call(1, "read", path=".env"), _call(2, "bash", command="cat .env"), _call(3, "probe", n=1)], None, None)
+    ]
+    loop, provider = _loop(tmp_path, steps)
+    await _run(loop)
+    results = {m.tool_call_id: m.content or "" for m in loop.turn_messages if m.role == "tool"}
+    assert loop.escalation_reason == "loop_guard:deny" and provider.n == 1
+    assert GUARD_SKIPPED in results["c3"]  # answered, not run
+    assert _answered(loop.turn_messages)
+
+
+async def test_wandering_distinct_calls_stop_the_turn(tmp_path):
+    steps = [([_call(i, "probe", n=i)], None, None) for i in range(30)]
+    loop, provider = _loop(tmp_path, steps, limits={"wander_note": 4, "wander_stop": 8})
+    await _run(loop)
+    assert provider.n == 8 and loop.escalation_reason == "loop_guard:wander"
+    assert any("tool calls in this run without changing a new file" in (m.content or "") for m in provider.seen[4])
+    assert _answered(loop.turn_messages)
+    stop = loop.turn_messages[-1].content or ""
+    assert "reliability.loop_limits.wander_stop" in stop and "bash do not count" in stop  # the user can lift it
+
+
+async def test_writing_new_files_is_progress(tmp_path):
+    steps = []
+    for i in range(12):
+        steps.append(([_call(2 * i, "probe", n=i)], None, None))
+        steps.append(([_call(2 * i + 1, "write", path=f"f{i}.txt", content="x")], None, None))
+    loop, provider = _loop(tmp_path, steps, limits={"wander_note": 0, "wander_stop": 3})
+    await _run(loop)
+    assert loop.escalation_reason is None and provider.n == len(steps) + 1  # ran to the final answer
+
+
+async def test_a_goal_cannot_reset_wandering_by_starting_a_continuation_turn(tmp_path):
+    steps = [([_call(i, "probe", n=i)], None, None) if i % 4 != 3 else ([], "turn over", None) for i in range(20)]
+    loop, _ = _loop(tmp_path, steps, limits={"wander_note": 0, "wander_stop": 5})
+    await _run(loop)  # 3 calls, then an answer
+    assert loop.escalation_reason is None
+    await _run(loop, "keep going", meta={"continuation": True})  # 3 more: 6 >= 5
+    assert loop.escalation_reason == "loop_guard:wander"
+
+
+async def test_a_fresh_user_prompt_starts_the_counts_again(tmp_path):
+    steps = [([_call(i, "probe", n=i)], None, None) if i % 4 != 3 else ([], "turn over", None) for i in range(20)]
+    loop, _ = _loop(tmp_path, steps, limits={"wander_note": 0, "wander_stop": 5})
+    await _run(loop)
+    await _run(loop, "next question")  # the user's own prompt: 3 calls, under the limit
+    assert loop.escalation_reason is None
+
+
+async def test_replies_that_keep_running_to_the_cap_stop_instead_of_ending_as_done(tmp_path):
+    steps = [([], "repeat повтор rép " * 50, "max_tokens") for _ in range(8)]
+    loop, provider = _loop(tmp_path, steps)
+    await _run(loop)
+    # 3 continuations, then the 4th cut reply used to be accepted as the finished answer
+    assert provider.n == 4 and loop.escalation_reason == "loop_guard:cut" and loop.reliability.needs_input
+    assert "ran to the output token limit" in (loop.turn_messages[-1].content or "")
+    continues = [m.content or "" for m in provider.seen[-1] if m.role == "user"][1:]
+    assert len(continues) == 3 and "Your last 2 replies all ran to the output limit" in continues[1]
+
+
+async def test_skipped_calls_do_not_turn_a_refusal_stop_into_a_tool_error_climb(tmp_path):
+    """On a cheap tier 3 failed calls in a row stop the turn as tool_errors (which climbs): the guard's "not run"
+    answers must not count, or the 4th call is left unanswered and the stop climbs to a stronger model."""
+    calls = [_call(1, "read", path=".env"), _call(2, "bash", command="cat .env"), _call(3, "probe", n=1)]
+    loop, _ = _loop(tmp_path, [([*calls, _call(4, "probe", n=2)], None, None)], max_tool_errors=3)
+    await _run(loop)
+    assert loop.escalation_reason == "loop_guard:deny"
+    assert _answered(loop.turn_messages)
+    assert "tool calls in a row failed" not in (loop.turn_messages[-1].content or "")
+
+
+async def test_a_tier_climb_keeps_counting_the_same_run(tmp_path):
+    steps = [([_call(i, "probe", n=i)], None, None) if i % 4 != 3 else ([], "turn over", None) for i in range(20)]
+    loop, _ = _loop(tmp_path, steps, limits={"wander_note": 0, "wander_stop": 5})
+    await _run(loop)
+    loop.continues_run = True  # what the gateway sets on the loop that re-runs a stalled task one tier up
+    await _run(loop, "The previous attempt stalled (tool_errors). Continue the task.")
+    assert loop.escalation_reason == "loop_guard:wander"
+
+
+def test_a_run_level_note_does_not_hold_back_a_same_failure_reminder(tmp_path):
+    loop, _ = _loop(tmp_path, [])
+    tc = _call(1, "probe", n=1)
+    notes: list[Message] = []
+    for _ in range(3):
+        notes = [Message(role="system", content="[loop guard] refused", meta=dict(RUN_NOTE_META))]
+        loop._observe_result(tc, {"error": "connection refused"}, notes, object())
+    assert any("failed the same way" in (n.content or "") for n in notes)
+
+
+def test_respelling_a_path_is_not_progress(tmp_path):
+    loop, _ = _loop(tmp_path, [], limits={"wander_note": 0, "wander_stop": 2})
+    for i, path in enumerate(["a.txt", "./a.txt", str(tmp_path / "a.txt")]):  # progress once, then two respellings
+        loop._observe_result(_call(i, "write", path=path, content="x"), {"content": "ok"}, [], object())
+    assert loop._guard_stop is not None and loop._guard_stop.key == "wander:"
+
+
+def test_config_validation_rejects_bad_loop_limits():
+    import pytest
+
+    from k3code.confio import ConfigError, validate
+
+    validate({"reliability": {"loop_limits": {"wander_stop": 300, "cut_stop": 0}}})
+    for bad in ({"wander_stopp": 300}, {"deny_stop": -1}, {"cut_stop": True}, {"wander_note": "60"}, [1]):
+        with pytest.raises(ConfigError, match="reliability.loop_limits"):
+            validate({"reliability": {"loop_limits": bad}})
+
+
+async def test_rewriting_one_file_with_new_content_is_progress_but_flipping_back_is_not(tmp_path):
+    new = [([_call(i, "write", path="a.txt", content=f"v{i}")], None, None) for i in range(12)]
+    loop, _ = _loop(tmp_path, new, limits={"wander_note": 0, "wander_stop": 4})
+    await _run(loop)
+    assert loop.escalation_reason is None  # an edit/test cycle on one file keeps going
+    flip = [([_call(i, "write", path="a.txt", content="AB"[i % 2])], None, None) for i in range(12)]
+    (sub := tmp_path / "flip").mkdir()
+    loop, _ = _loop(sub, flip, limits={"wander_stop": 4})
+    await _run(loop)
+    assert loop.escalation_reason == "loop_guard:wander"
+
+
+async def test_a_home_path_is_hashed_where_the_tool_wrote_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    steps = [([_call(i, "write", path="~/notes.md", content=f"v{i}")], None, None) for i in range(10)]
+    loop, _ = _loop(tmp_path, steps, limits={"wander_note": 0, "wander_stop": 3})
+    await _run(loop)
+    assert loop.escalation_reason is None  # each new content of ~/notes.md is progress
