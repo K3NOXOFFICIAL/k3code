@@ -522,3 +522,20 @@ def test_sed_awk_glob_over_planted_file_names_asks(names: list[str], command: st
     for mode in MODES:
         dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=notes)
         assert dec.action in ("ask", "deny"), (command, mode, dec.action)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "awk /etc/sha* a.md",
+        "gawk /root/* a.md",
+        "awk /etc/[s]hadow a.md",
+        "mawk /etc/shado? a.md",
+        "sed /etc/sha* a.md",
+    ],
+)
+def test_sed_awk_glob_in_the_script_slot_is_still_a_path(command: str, notes) -> None:
+    """The shell expands a glob where the script goes into file names before awk sees it, so the word is checked as
+    a path: a person answers it, in auto mode too."""
+    dec = decide(mode=PermissionMode.AUTO, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.needs_human)

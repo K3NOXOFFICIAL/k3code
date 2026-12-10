@@ -2156,7 +2156,11 @@ def _path_args(sub: str, argv: list[str] | None = None, code: frozenset[int] | N
     script or awk program read in full (_script_words): it names no file, its operands still count. ``argv`` and
     ``code``: ``_argv(sub)`` and its _script_words, when the caller has them (each is a pass over the whole line)."""
     argv = _argv(sub) if argv is None else argv
-    code = _script_words(argv) if code is None else code
+    if code is None:
+        code = _script_words(argv)
+        # a word the shell rewrites is no script read here (`awk /etc/sha* f` reads what the glob matches): every word
+        # is a path then
+        code = frozenset() if code and _shell_rewrites(sub) else code
     return _arg_values([a for k, a in enumerate(argv[1:], 1) if k not in code])
 
 
@@ -2445,7 +2449,11 @@ def _reads_secret_outside(
     scripted = bool(argv) and os.path.basename(argv[0]) in _AWKS | {"sed"}
     spelled_argv = _argv(spelled) if spelled and scripted else []
     code = _script_words(spelled_argv)
-    args = (_path_args(spelled, spelled_argv, code) if code else _path_args(sub, argv)) if argv else []
+    args: list[str] = []
+    if argv and code and _shell_rewrites(spelled):
+        args = _path_args(sub, argv, frozenset())  # as written, the script is a glob or `$'...'`: every word is a path
+    elif argv:
+        args = _path_args(spelled, spelled_argv, code) if code else _path_args(sub, argv)
     sources = _INPUT_REDIRECT.findall(_HARMLESS_REDIRECT.sub("", sub))
     literal = _dollar_literal_words(spelled or sub)
     pattern = 0 if _pattern_first(argv) else -1  # grep's pattern is no path: an unknown one in it forces no one
@@ -2648,8 +2656,10 @@ def _names_secret_outside(
         if prog is not None:
             words.remove(prog)
         # a sed script or awk program read in full names no file (_script_words); one word per script is dropped, so
-        # an operand spelled the same (`awk /etc/shadow /etc/shadow`) is still checked
-        for k in sorted(_script_words(argv)):
+        # an operand spelled the same (`awk /etc/shadow /etc/shadow`) is still checked, and none when the shell rewrites
+        # a word as written (`awk /etc/sha* f`: the glob gives file names)
+        code = _script_words(argv)
+        for k in sorted(code if code and not _shell_rewrites(sub) else ()):
             if argv[k] in words:
                 words.remove(argv[k])
     if _mounts_forced(argv, cwd, line) or _container_takeover(argv):
