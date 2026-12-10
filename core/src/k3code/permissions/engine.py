@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from fractions import Fraction
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1465,6 +1466,8 @@ _SYSTEMCTL_SAFE_PROPS = frozenset(
 #: (``journalctl *`` with a file ``-f`` follows forever, ``lsblk *`` with ``-H``), so none of them allows one.
 _GLOB_GUARDED = frozenset({"free", "uptime", "ps", "top", "lscpu", "lsusb", "lspci", "sensors", "hostname", "ip"})
 _GLOB_GUARDED |= frozenset({"ss", "nvidia-smi", "lsblk", "systemctl", "journalctl", "findmnt"})
+#: hexdump too: with a file ``-f.env``, ``hexdump *`` reads ``.env`` as its format file and prints it in the error.
+_GLOB_GUARDED |= frozenset({"hexdump"})
 #: jq/yq programs that read the environment (``env``, ``$ENV``, ``strenv``), load files or modules (``import``,
 #: ``modulemeta``), or run a command.
 #: yq's ``eval`` runs a string built at runtime (``eval("lo"+"ad_str(...)")``): no other spelling reaches those.
@@ -1774,10 +1777,21 @@ _VIEWER_OPERANDS = frozenset({"xxd", "strings", "seq", "getconf", "nproc", "arch
 #: The xxd options that take the next word as their value (xxd reads ``-cols``/``-len`` so too; _opts_ok reads those
 #: as a glued value, so the next word counts as an operand and the command asks).
 _XXD_VALUED = frozenset({"-c", "-g", "-l", "-o", "-s"})
-#: A ``seq`` operand: a plain decimal number (not ``inf``, ``nan`` or hex, which seq also reads: no end, or no bound).
-_SEQ_NUMBER = re.compile(r"\+?[0-9]+(?:\.[0-9]+)?")
+#: A ``seq`` operand: a plain decimal number (not ``inf``, ``nan`` or hex, which seq also reads: no end, or no bound) of
+#: at most 20 digits on each side of the point, so its exact value is cheap to compute.
+_SEQ_NUMBER = re.compile(r"\+?[0-9]{1,20}(?:\.[0-9]{1,20})?")
 #: The most lines ``seq`` prints unasked: more only floods the output.
 _SEQ_MAX_LINES = 100_000
+#: A ``seq -f`` format: one float directive with a width and a precision of at most 2 digits, and a short text around
+#: it (``%.999999999f`` prints a gigabyte for one number, and so does a long text on each of 100000 lines).
+_SEQ_FORMAT = re.compile(r"[^%]{0,16}%[-+ #0']*[0-9]{0,2}(?:\.[0-9]{0,2})?[aAeEfFgG][^%]{0,16}")
+#: The width options of nl, expand and unexpand: each pads a line or a tab to that many columns (``nl -w 2147483647``
+#: prints gigabytes for a two-line file), so its value is a short number, or a list of them for the tab stops.
+_VIEWER_WIDTHS = {
+    "nl": (frozenset({"-w", "--number-width"}), re.compile(r"[0-9]{1,2}")),
+    "expand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
+    "unexpand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
+}
 #: A ``getconf`` variable name (``PAGESIZE``, ``_NPROCESSORS_ONLN``): no ``=``, no path (``getconf PATH_MAX /etc``).
 _GETCONF_VAR = re.compile(r"_?[A-Z][A-Z0-9_]*")
 
@@ -1802,13 +1816,25 @@ def _xxd_ok(args: list[str]) -> bool:
 
 
 def _seq_ok(args: list[str]) -> bool:
-    """``seq [OPTS] [FIRST [INCREMENT]] LAST`` with plain numbers that print at most _SEQ_MAX_LINES lines."""
-    _, positional = _options(args, "fs", frozenset({"--format", "--separator"}))
+    """``seq [OPTS] [FIRST [INCREMENT]] LAST`` with plain numbers that print at most _SEQ_MAX_LINES lines, counted
+    exactly (a float takes ``1e30`` and ``1e30+7e13`` for one number; seq counts them apart), and a bounded format."""
+    opts, positional = _options(args, "fs", frozenset({"--format", "--separator"}))
+    if any(k in ("-f", "--format") and not _SEQ_FORMAT.fullmatch(v) for k, v in opts):
+        return False
     if not 1 <= len(positional) <= 3 or not all(_SEQ_NUMBER.fullmatch(p) for p in positional):
         return False
-    nums = [float(p) for p in positional]
-    first, step, last = [1.0, 1.0, *nums] if len(nums) == 1 else [nums[0], 1.0, nums[1]] if len(nums) == 2 else nums
+    nums = [Fraction(p) for p in positional]
+    one = Fraction(1)
+    first, step, last = [one, one, *nums] if len(nums) == 1 else [nums[0], one, nums[1]] if len(nums) == 2 else nums
     return step > 0 and (last - first) / step < _SEQ_MAX_LINES
+
+
+def _widths_ok(name: str, args: list[str]) -> bool:
+    """``nl``/``expand``/``unexpand ARGS`` (after _opts_ok): each width option of _VIEWER_WIDTHS has a short value, and
+    no word expands (a file ``-w2147483647`` would make ``nl *`` one)."""
+    keys, value = _VIEWER_WIDTHS[name]
+    opts, _ = _options(args, _READONLY_OPTS[name].valued, _READONLY_OPTS[name].longs_val)
+    return not _expands(args) and all(value.fullmatch(v) for k, v in opts if k in keys)
 
 
 def _viewer_ok(name: str, args: list[str]) -> bool:
@@ -1874,6 +1900,8 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
         return _sysinspect_ok(name, _READONLY_OPTS[name], args)
     if name in _VIEWER_OPERANDS:
         return _viewer_ok(name, args)
+    if name in _VIEWER_WIDTHS:
+        return _widths_ok(name, args)
     return not (name in ("jq", "yq") and any(_QUERY_RISKY.search(a) for a in args))
 
 
@@ -1905,9 +1933,13 @@ def _cut_redirects(sub: str) -> str:
 
 
 def _arg_values(args: list[str]) -> list[str]:
-    """The non-flag arguments in ``args``, plus the values of ``--flag=value``."""
+    """The non-flag arguments in ``args``, plus the values of ``--flag=value``. After ``--`` every word is an operand:
+    ``cat -- -x/../../etc/f`` reads ``-x/../../etc/f``, so the path checks see it."""
     out: list[str] = []
-    for t in args:
+    for k, t in enumerate(args):
+        if t == "--":
+            out += args[k + 1 :]
+            break
         if t.startswith("-"):
             if "=" in t:
                 out.append(t.split("=", 1)[1])

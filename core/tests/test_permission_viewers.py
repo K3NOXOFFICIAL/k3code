@@ -80,6 +80,18 @@ ALLOW = [
     "cat a.md | od -c",
     "sort a.md | uniq | rev | tac",
     "cut -d, -f1 a.md | paste -sd, -",
+    "nl --number-width=6 a.md",
+    "nl -w 99 a.md",
+    "expand -t 4,8 a.md",
+    "expand --tabs=2 a.md",
+    "unexpand -t 8 a.md",
+    "seq -f %g 1 3",
+    "seq -f %.2f 0 0.5 2",
+    "seq -f n%03g 1 3",
+    "seq --format=%e 1 3",
+    "seq 99999999999999999990 99999999999999999999",
+    "cat -- a.md",
+    "od -c -- a.md",
 ]
 
 
@@ -202,6 +214,54 @@ ASK = [
     "getconf `id`",
     "paste a.md <(id)",
     "column -t a.md | tee out",
+    # hexdump: a glob may become -f FILE (with a file `-f.env`, `hexdump *` prints .env in its format error)
+    "hexdump *",
+    "hexdump -C *",
+    "hexdump -C a.m?",
+    "hexdump -C [a]*",
+    # seq: the line count is exact (a float takes 1e30 and 1e30+7e13 for one number); at most 20 digits per number
+    f"seq {10**40} {10**40 + 10**20}",
+    f"seq {10**40} 1 {10**40 + 10**20}",
+    "seq 1000000000000000000000000000000 1000000000000000070000000000000",
+    "seq 100000000000000000 0.0000000001 100000000000000007",
+    "seq 100000000000000000 0.00001 100000000000000007",
+    "seq 100000000000000000 1 100000000000000000000",
+    "seq 1 " + "1" * 21,
+    # seq -f: a wide or precise format prints gigabytes for one number
+    "seq -f %.999999999f 1",
+    "seq -f %999999999g 1 3",
+    "seq -f %9999999f 1 1000",
+    "seq -f %.100f 1",
+    "seq -f%999g 1",
+    "seq --format=%.999f 1",
+    "seq --format %999g 1",
+    "seq -w -f %999g 1",
+    "seq -f " + "x" * 5000 + "%g 1 100000",
+    "seq -f %g%g 1",
+    "seq -f %s 1",
+    "seq -f '' 1",
+    "seq -f",
+    # nl -w and expand/unexpand -t: a huge width turns a two-line file into gigabytes; a glob may become one
+    "nl -w 2147483647 a.md",
+    "nl -w2147483647 a.md",
+    "nl -ba -w999 a.md",
+    "nl --number-width=2147483647 a.md",
+    "nl --number-width 999 a.md",
+    "nl -w '' a.md",
+    "nl -w -5 a.md",
+    "nl a.md -w",
+    "nl *",
+    "nl -w 2 a.m?",
+    "expand -t 2147483647 a.md",
+    "expand -t99999999 a.md",
+    "expand -t 4,99999999 a.md",
+    "expand --tabs=2147483647 a.md",
+    "expand --tabs 999 a.md",
+    "expand -t '4 8' a.md",
+    "expand -2147483647 a.md",
+    "expand -t 4 *",
+    "unexpand -t 2147483647 a.md",
+    "unexpand --tabs=999 a.md",
 ]
 
 
@@ -210,3 +270,39 @@ def test_viewer_spelling_that_writes_or_reaches_further_asks(command: str, tmp_p
     (tmp_path / "a.md").write_text("a|b\nc|d\n")
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
     assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+DASHED_OPERAND = [
+    "od -c -- {up}out/note.txt",
+    "base64 -- {up}out/note.txt",
+    "xxd -- {up}out/note.txt",
+    "nl -- {up}out/note.txt",
+    "cat -- {up}out/note.txt",
+    "head -- {up}out/note.txt",
+    "cat a.md -- {up}out/note.txt",
+    "od -c -- {root}dev/zero",
+    "strings -- {root}dev/zero",
+    "cat -- {root}home",
+]
+
+
+@pytest.mark.parametrize("template", DASHED_OPERAND)
+def test_operand_after_dashdash_that_starts_with_a_dash_is_a_path(template: str, tmp_path) -> None:
+    """After ``--`` a word that starts with ``-`` is an operand, so it passes the outside-the-roots checks: with a
+    folder ``-x`` in the project, ``-x/../../out/note.txt`` is a file outside it."""
+    proj = tmp_path / "proj"
+    (proj / "-x").mkdir(parents=True)
+    (proj / "a.md").write_text("a\n")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "note.txt").write_text("OUTSIDE\n")
+    command = template.format(up="-x/../../", root="-x/" + "../" * (len(proj.parts) + 1))
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=proj)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+def test_dashed_operand_inside_the_project_still_allows(tmp_path) -> None:
+    (tmp_path / "-x").mkdir()
+    (tmp_path / "a.md").write_text("a\n")
+    for command in ("od -c -- -x/../a.md", "cat -- -x/../a.md"):
+        dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+        assert dec.action == "allow", (command, dec.message)
