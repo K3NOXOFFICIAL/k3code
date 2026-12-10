@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -157,6 +158,28 @@ BUILTIN_BASH_ALLOW = [
     "node --version",
     "go version",
     "cargo --version",
+    # B1b: text and binary viewers. They print to stdout only (``xxd`` with one operand, see _viewer_ok); none takes
+    # an option that writes or runs something unless _READONLY_OPTS lists it, and it lists none.
+    "xxd *",
+    "od *",
+    "hexdump *",
+    "strings *",
+    "nl *",
+    "tac *",
+    "rev *",
+    "column *",
+    "paste *",
+    "comm *",
+    "join *",
+    "fold *",
+    "fmt *",
+    "expand *",
+    "unexpand *",
+    "base64 *",
+    "seq *",
+    "nproc *",
+    "getconf *",
+    "arch *",
 ]
 
 #: ``rg --pre CMD`` runs CMD on every file; ``git diff|log --output=FILE`` writes FILE; ``--ext-diff``/``--textconv``
@@ -1435,6 +1458,64 @@ _READONLY_OPTS: dict[str, _Opts] = {
         extra=r"-\d+",
         glued="nb",
     ),
+    # B1b: the text and binary viewers (options as their --help lists them; xxd from its source).
+    # xxd matches an option by its first letters (`-ps` is -p, `-revert` and `--r` are -r) and never clusters, so its
+    # flags are whole words; not -r (writes), -R, -n, -t, -v.
+    "xxd": _opts(valued="cglos", words="-a -b -C -d -E -e -i -p -ps -u"),
+    "od": _opts(
+        "abcdfilosxv",
+        "AjNSt",
+        "output-duplicates traditional",
+        "address-radix endian skip-bytes read-bytes strings format width",
+        glued="w",
+    ),
+    # not -f/--format-file (reads the file it names) or -e/--format
+    "hexdump": _opts(
+        "bXcCdoxv",
+        "ns",
+        "one-byte-octal one-byte-hex one-byte-char canonical two-bytes-decimal two-bytes-octal two-bytes-hex"
+        " no-squeezing",
+        "length skip color",
+        glued="L",
+    ),
+    # not -T/--target; an `@FILE` operand is checked in _viewer_ok
+    "strings": _opts(
+        "adfwo" + _DIGITS,
+        "ntesU",
+        "all data print-file-name include-all-whitespace",
+        "bytes radix encoding unicode output-separator",
+    ),
+    "nl": _opts(
+        "p",
+        "bdfhilnsvw",
+        "no-renumber",
+        "body-numbering section-delimiter footer-numbering header-numbering line-increment join-blank-lines"
+        " number-format number-separator starting-line-number number-width",
+    ),
+    "tac": _opts("br", "s", "before regex", "separator"),
+    "rev": _opts("0", longs="zero"),
+    # not -c/--output-width
+    "column": _opts(
+        "tdmeLJx",
+        "nOCNlEHRTWriposS",
+        "table table-noheadings table-maxout table-header-repeat keep-empty-lines json fillrows",
+        "table-name table-order table-column table-columns table-columns-limit table-noextreme table-hide table-right"
+        " table-truncate table-wrap tree tree-id tree-parent output-separator separator use-spaces",
+    ),
+    "paste": _opts("sz", "d", "serial zero-terminated", "delimiters"),
+    "comm": _opts("123z", longs="check-order nocheck-order total zero-terminated", longs_val="output-delimiter"),
+    "join": _opts("iz", "aejotv12", "ignore-case check-order nocheck-order header zero-terminated"),
+    "fold": _opts("bcs", "w", "bytes characters spaces", "width"),
+    "fmt": _opts("cstu", "pwg", "crown-margin split-only tagged-paragraph uniform-spacing", "prefix width goal"),
+    "expand": _opts("i", "t", "initial", "tabs"),
+    "unexpand": _opts("a", "t", "all first-only", "tabs"),
+    # it has no output file: it writes to stdout only, decoded (-d) too
+    "base64": _opts("di", "w", "decode ignore-garbage", "wrap"),
+    "seq": _opts("w", "fs", "equal-width", "format separator"),
+    "nproc": _opts(longs="all", longs_val="ignore"),
+    # not -v (runs the getconf of another environment)
+    "getconf": _opts("a"),
+    "arch": _opts(),
 }
 #: The systemctl verbs that only print. Every other one (start, restart, enable, edit, daemon-reload, kill, ...) asks.
 #: Not ``cat``, ``show-environment`` or ``show`` without a property list: they print ``Environment=`` lines, which may
@@ -1472,6 +1553,8 @@ _SYSTEMCTL_SAFE_PROPS = frozenset(
 #: (``journalctl *`` with a file ``-f`` follows forever, ``lsblk *`` with ``-H``), so none of them allows one.
 _GLOB_GUARDED = frozenset({"free", "uptime", "ps", "top", "lscpu", "lsusb", "lspci", "sensors", "hostname", "ip"})
 _GLOB_GUARDED |= frozenset({"ss", "nvidia-smi", "lsblk", "systemctl", "journalctl", "findmnt"})
+#: hexdump too: with a file ``-f.env``, ``hexdump *`` reads ``.env`` as its format file and prints it in the error.
+_GLOB_GUARDED |= frozenset({"hexdump"})
 #: jq/yq programs that read the environment (``env``, ``$ENV``, ``strenv``), load files or modules (``import``,
 #: ``modulemeta``), or run a command.
 #: yq's ``eval`` runs a string built at runtime (``eval("lo"+"ad_str(...)")``): no other spelling reaches those.
@@ -1776,6 +1859,96 @@ def _unit_env_dump(sub: str) -> bool:
     return verb in ("show-environment", "cat") or (verb == "show" and not _systemctl_show_ok(opts))
 
 
+#: B1b: the viewers whose operands _viewer_ok checks beyond their options.
+_VIEWER_OPERANDS = frozenset({"xxd", "strings", "seq", "getconf", "nproc", "arch"})
+#: The xxd options that take the next word as their value (xxd reads ``-cols``/``-len`` so too; _opts_ok reads those
+#: as a glued value, so the next word counts as an operand and the command asks).
+_XXD_VALUED = frozenset({"-c", "-g", "-l", "-o", "-s"})
+#: A ``seq`` operand: a plain decimal number (not ``inf``, ``nan`` or hex, which seq also reads: no end, or no bound) of
+#: at most 20 digits on each side of the point, so its exact value is cheap to compute.
+_SEQ_NUMBER = re.compile(r"\+?[0-9]{1,20}(?:\.[0-9]{1,20})?")
+#: The most lines ``seq`` prints unasked: more only floods the output.
+_SEQ_MAX_LINES = 100_000
+#: A ``seq -f`` format: one float directive with a width and a precision of at most 2 digits, and a short text around
+#: it (``%.999999999f`` prints a gigabyte for one number, and so does a long text on each of 100000 lines).
+_SEQ_FORMAT = re.compile(r"[^%]{0,16}%[-+ #0']*[0-9]{0,2}(?:\.[0-9]{0,2})?[aAeEfFgG][^%]{0,16}")
+#: The longest ``seq -s`` separator: it is printed between every two numbers, like the text of a format.
+_SEQ_MAX_SEPARATOR = 16
+#: The largest number over step a ``seq`` may count: seq adds the step in floating point, and a step below the precision
+#: of the number (``seq 100000000000000000 0.0000000001 100000000000000000.000001``) prints that number millions of
+#: times. Below a double's 2**52, so it holds in any precision seq uses.
+_SEQ_MAX_SCALE = 10**15
+#: The width options of nl, expand and unexpand: each pads a line or a tab to that many columns (``nl -w 2147483647``
+#: prints gigabytes for a two-line file), so its value is a short number, or a list of them for the tab stops.
+_VIEWER_WIDTHS = {
+    "nl": (frozenset({"-w", "--number-width"}), re.compile(r"[0-9]{1,2}")),
+    "expand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
+    "unexpand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
+}
+#: A ``getconf`` variable name (``PAGESIZE``, ``_NPROCESSORS_ONLN``): no ``=``, no path (``getconf PATH_MAX /etc``).
+_GETCONF_VAR = re.compile(r"_?[A-Z][A-Z0-9_]*")
+
+
+def _xxd_ok(args: list[str]) -> bool:
+    """``xxd [OPTS] [INFILE]`` (after _opts_ok): a second operand is the file xxd writes (``xxd a.md out``), and xxd
+    reads no option after its first operand, so any word after it is that file (``xxd a.md -p`` writes ``-p``). A glob
+    may expand to either."""
+    if _expands(args):
+        return False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            return len(args) - i <= 1
+        if a in _XXD_VALUED:
+            i += 1  # its value, as _opts_ok skipped it
+        elif a == "-" or not a.startswith("-"):
+            return i == len(args)  # the input, and nothing after it
+    return True
+
+
+def _seq_ok(args: list[str]) -> bool:
+    """``seq [OPTS] [FIRST [INCREMENT]] LAST`` with plain numbers that print at most _SEQ_MAX_LINES lines, counted
+    exactly (a float takes ``1e30`` and ``1e30+7e13`` for one number; seq counts them apart), a step that moves every
+    number (_SEQ_MAX_SCALE), and a bounded format and separator."""
+    opts, positional = _options(args, "fs", frozenset({"--format", "--separator"}))
+    if any(k in ("-f", "--format") and not _SEQ_FORMAT.fullmatch(v) for k, v in opts):
+        return False
+    if any(k in ("-s", "--separator") and len(v) > _SEQ_MAX_SEPARATOR for k, v in opts):
+        return False
+    if not 1 <= len(positional) <= 3 or not all(_SEQ_NUMBER.fullmatch(p) for p in positional):
+        return False
+    nums = [Fraction(p) for p in positional]
+    one = Fraction(1)
+    first, step, last = [one, one, *nums] if len(nums) == 1 else [nums[0], one, nums[1]] if len(nums) == 2 else nums
+    return step > 0 and (last - first) / step < _SEQ_MAX_LINES and max(first, last) / step < _SEQ_MAX_SCALE
+
+
+def _widths_ok(name: str, args: list[str]) -> bool:
+    """``nl``/``expand``/``unexpand ARGS`` (after _opts_ok): each width option of _VIEWER_WIDTHS has a short value, and
+    no word expands (a file ``-w2147483647`` would make ``nl *`` one)."""
+    keys, value = _VIEWER_WIDTHS[name]
+    opts, _ = _options(args, _READONLY_OPTS[name].valued, _READONLY_OPTS[name].longs_val)
+    return not _expands(args) and all(value.fullmatch(v) for k, v in opts if k in keys)
+
+
+def _viewer_ok(name: str, args: list[str]) -> bool:
+    """The operands of the B1b viewers (see _VIEWER_OPERANDS) after _opts_ok: one input for ``xxd``, no ``@FILE`` for
+    ``strings`` (binutils reads more options and file names from it, outside the roots too; a glob may become one),
+    bounded numbers for ``seq``, one variable name (or ``-a`` alone) for ``getconf`` and none for ``nproc``/``arch``."""
+    if name == "xxd":
+        return _xxd_ok(args)
+    if name == "strings":
+        return not _expands(args) and not any(a.startswith("@") for a in args)
+    if name == "seq":
+        return _seq_ok(args)
+    if name == "getconf":
+        return args == ["-a"] or (len(args) == 1 and _GETCONF_VAR.fullmatch(args[0]) is not None)
+    _, positional = _options(args, "", _READONLY_OPTS[name].longs_val)
+    return not positional
+
+
 def _readonly_argv_ok(tokens: list[str]) -> bool:
     """``tokens`` (one simple command, as written) uses only the options of a builtin read-only command that are known
     to be safe (see _READONLY_OPTS), and no query or argument that writes or runs something. Other commands pass."""
@@ -1823,6 +1996,10 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
         return _ps_ok(_READONLY_OPTS["ps"], args)
     if name in _SYSINSPECT_OPERANDS:
         return _sysinspect_ok(name, _READONLY_OPTS[name], args)
+    if name in _VIEWER_OPERANDS:
+        return _viewer_ok(name, args)
+    if name in _VIEWER_WIDTHS:
+        return _widths_ok(name, args)
     return not (name in ("jq", "yq") and any(_QUERY_RISKY.search(a) for a in args))
 
 
@@ -1879,9 +2056,13 @@ def _cut_redirects(sub: str) -> str:
 
 
 def _arg_values(args: list[str]) -> list[str]:
-    """The non-flag arguments in ``args``, plus the values of ``--flag=value``."""
+    """The non-flag arguments in ``args``, plus the values of ``--flag=value``. After ``--`` every word is an operand:
+    ``cat -- -x/../../etc/f`` reads ``-x/../../etc/f``, so the path checks see it."""
     out: list[str] = []
-    for t in args:
+    for k, t in enumerate(args):
+        if t == "--":
+            out += args[k + 1 :]
+            break
         if t.startswith("-"):
             if "=" in t:
                 out.append(t.split("=", 1)[1])

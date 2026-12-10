@@ -1,0 +1,319 @@
+"""The builtin text and binary viewers (xxd, od, hexdump, strings, nl, tac, rev, column, paste, comm, join, fold, fmt,
+expand, unexpand, base64, seq, nproc, getconf, arch): they print to stdout, so their listed options run unasked. Every
+spelling that writes a file, reads an options file, reads outside the project or loops for long still asks."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from k3code.permissions import PermissionMode, decide
+
+ALLOW = [
+    "xxd a.md",
+    "xxd -l 16 a.md",
+    "xxd -l16 a.md",
+    "xxd -p a.md",
+    "xxd -ps a.md",
+    "xxd -c 8 -g 1 a.md",
+    "xxd -s -16 a.md",
+    "xxd -u -C -d a.md",
+    "xxd -i a.md",
+    "xxd -- a.md",
+    "xxd - ",
+    "od -c a.md",
+    "od -An -tx1 a.md",
+    "od -A x -t x1z -v a.md",
+    "od -N 16 -j 4 a.md",
+    "od -w8 a.md",
+    "od --format=x1 --read-bytes=16 a.md",
+    "hexdump -C a.md",
+    "hexdump -n 16 -s 4 -C a.md",
+    "hexdump --canonical --length=16 a.md",
+    "strings a.md",
+    "strings -n 8 a.md",
+    "strings -a -t x a.md",
+    "strings -8 a.md",
+    "nl a.md",
+    "nl -ba -w3 a.md",
+    "nl --body-numbering=a a.md",
+    "tac a.md",
+    "tac -s , a.md",
+    "rev a.md",
+    "column -t a.md",
+    "column -t -s , a.md",
+    "column -t -o ' | ' a.md",
+    "column --table --separator=, a.md",
+    "paste a.md a.md",
+    "paste -d , -s a.md",
+    "comm a.md a.md",
+    "comm -12 a.md a.md",
+    "join a.md a.md",
+    "join -t , -1 1 -2 1 a.md a.md",
+    "fold -w 20 a.md",
+    "fold -s -w20 a.md",
+    "fmt a.md",
+    "fmt -w 60 a.md",
+    "expand a.md",
+    "expand -t 4 a.md",
+    "unexpand -a a.md",
+    "base64 a.md",
+    "base64 -d a.md",
+    "base64 -w0 a.md",
+    "base64 --decode --ignore-garbage a.md",
+    "seq 1 3",
+    "seq 5",
+    "seq 0 2 10",
+    "seq -w 1 10",
+    "seq -s , 1 3",
+    "seq 0 0.5 2",
+    "seq 1 100000",
+    "nproc",
+    "nproc --all",
+    "nproc --ignore=1",
+    "getconf PAGESIZE",
+    "getconf _NPROCESSORS_ONLN",
+    "getconf LONG_BIT",
+    "getconf -a",
+    "arch",
+    "tail -c 200 a.md | xxd | tail -3",
+    "cat a.md | xxd -p | head -n 2",
+    "cat a.md | od -c",
+    "sort a.md | uniq | rev | tac",
+    "cut -d, -f1 a.md | paste -sd, -",
+    "nl --number-width=6 a.md",
+    "nl -w 99 a.md",
+    "expand -t 4,8 a.md",
+    "expand --tabs=2 a.md",
+    "unexpand -t 8 a.md",
+    "seq -f %g 1 3",
+    "seq -f %.2f 0 0.5 2",
+    "seq -f n%03g 1 3",
+    "seq --format=%e 1 3",
+    "seq -s , -w 1 0.5 100",
+    "cat -- a.md",
+    "od -c -- a.md",
+]
+
+
+@pytest.mark.parametrize("command", ALLOW)
+def test_viewer_allows(command: str, tmp_path) -> None:
+    (tmp_path / "a.md").write_text("a|b\nc|d\n")
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action == "allow", (command, dec.message)
+
+
+ASK = [
+    # xxd: -r reverts (writes binary), a second operand is the file xxd writes, and xxd reads no option after its
+    # first operand (`xxd a.md -p` writes `-p`)
+    "xxd -r a.md out",
+    "xxd -r a.md",
+    "xxd -r -p a.md",
+    "xxd -rp a.md",
+    "xxd -pr a.md",
+    "xxd -revert a.md",
+    "xxd --r a.md",
+    "xxd --rev a.md",
+    "xxd '-r' a.md",
+    'xxd "-r" a.md',
+    "xxd a.md out",
+    "xxd -ps a.md out",
+    "xxd -l 16 a.md out",
+    "xxd a.md -p",
+    "xxd a.md -r",
+    "xxd a.md -",
+    "xxd -- a.md out",
+    "xxd -l 5 -- a.md out",
+    "xxd -- -r out",
+    "xxd a.md ''",
+    "xxd '' a.md",
+    "xxd -cols 8 a.md out",
+    "xxd a.md \\\nout",
+    "xxd a.md ‐p",
+    "xxd ‐r a.md out",
+    "xxd *",
+    "xxd a.m?",
+    "xxd {a,b}.md",
+    "xxd -R always a.md out",
+    "xxd a.md " + "o" * 50000,
+    # an option nobody listed: a file the option reads, an abbreviation, a width
+    "hexdump -f fmt a.md",
+    "hexdump --format-file=fmt a.md",
+    "hexdump --format-f=fmt a.md",
+    "od --form=x1 a.md",
+    "base64 --dec a.md",
+    "base64 -o f a.md",
+    "nproc --ign=1",
+    "column -c",
+    "column -c 80 a.md",
+    "column --output-width=80 a.md",
+    "fold -20 a.md",
+    # strings reads more options and file names from @FILE (binutils); a glob may become one
+    "strings @a.md",
+    "strings -a @a.md",
+    "strings -- @a.md",
+    "strings *",
+    "strings -T elf64-x86-64 a.md",
+    # seq: numbers only, at most 100000 lines (`inf`, hex and a zero or tiny step print without end)
+    "seq 1 99999999999",
+    "seq 1 100001",
+    "seq 0 0.000001 1",
+    "seq inf",
+    "seq 1 inf",
+    "seq 0x10",
+    "seq 1 0 5",
+    "seq nan",
+    "seq ''",
+    "seq a.md",
+    "seq *",
+    "seq 1 2 3 4",
+    "seq",
+    "seq 1 " + "9" * 5000,
+    # getconf: one variable name, or -a alone: no path, no `=`, no -v (it runs another getconf)
+    "getconf PATH_MAX /etc",
+    "getconf -a /",
+    "getconf -v POSIX_V7_LP64_OFF64 LONG_BIT",
+    "getconf A=B",
+    "getconf ''",
+    "getconf",
+    "getconf PAGESIZE LONG_BIT",
+    "getconf ../x",
+    # nproc and arch take no operand
+    "nproc a.md",
+    "nproc -- a.md",
+    "arch a.md",
+    "arch -x",
+    # secrets and paths outside the project
+    "od ~/.ssh/id_rsa",
+    "strings /etc/shadow",
+    "xxd ~/.aws/credentials",
+    "hexdump -C /etc/shadow",
+    "paste a.md /etc/shadow",
+    "comm a.md ~/.netrc",
+    "join a.md /etc/gshadow",
+    "nl ~/.ssh/id_rsa",
+    "tac ~/.aws/credentials",
+    "rev ~/.ssh/id_ed25519",
+    "column -t ~/.aws/credentials",
+    "fold /etc/shadow",
+    "fmt ~/.netrc",
+    "expand ~/.ssh/id_rsa",
+    "unexpand ~/.ssh/id_rsa",
+    "base64 ~/.ssh/id_rsa",
+    "xxd $HOME/.ssh/id_rsa",
+    "od .env",
+    # redirects, substitutions, expansions
+    "base64 -d a.md > f",
+    "nl a.md > f",
+    "xxd a.md >out",
+    "strings a.md>f",
+    "od -c a.md >> f",
+    "xxd $(id)",
+    "xxd `id`",
+    "nl $(id) a.md",
+    "seq 1 $(id)",
+    "getconf `id`",
+    "paste a.md <(id)",
+    "column -t a.md | tee out",
+    # hexdump: a glob may become -f FILE (with a file `-f.env`, `hexdump *` prints .env in its format error)
+    "hexdump *",
+    "hexdump -C *",
+    "hexdump -C a.m?",
+    "hexdump -C [a]*",
+    # seq: the line count is exact (a float takes 1e30 and 1e30+7e13 for one number); at most 20 digits per number
+    f"seq {10**40} {10**40 + 10**20}",
+    f"seq {10**40} 1 {10**40 + 10**20}",
+    "seq 1000000000000000000000000000000 1000000000000000070000000000000",
+    "seq 100000000000000000 0.0000000001 100000000000000007",
+    "seq 100000000000000000 0.00001 100000000000000007",
+    "seq 100000000000000000 1 100000000000000000000",
+    "seq 1 " + "1" * 21,
+    # seq adds a step below the precision of a large number in floating point: it prints that number again and again
+    "seq 100000000000000000 0.0000000001 100000000000000000.000001",
+    "seq 99999999999999999990 99999999999999999999",
+    # seq -s: a long separator between 100000 numbers floods like a long format
+    "seq -s " + "x" * 5000 + " 1 100000",
+    "seq --separator=" + "x" * 17 + " 1 3",
+    # seq -f: a wide or precise format prints gigabytes for one number
+    "seq -f %.999999999f 1",
+    "seq -f %999999999g 1 3",
+    "seq -f %9999999f 1 1000",
+    "seq -f %.100f 1",
+    "seq -f%999g 1",
+    "seq --format=%.999f 1",
+    "seq --format %999g 1",
+    "seq -w -f %999g 1",
+    "seq -f " + "x" * 5000 + "%g 1 100000",
+    "seq -f %g%g 1",
+    "seq -f %s 1",
+    "seq -f '' 1",
+    "seq -f",
+    # nl -w and expand/unexpand -t: a huge width turns a two-line file into gigabytes; a glob may become one
+    "nl -w 2147483647 a.md",
+    "nl -w2147483647 a.md",
+    "nl -ba -w999 a.md",
+    "nl --number-width=2147483647 a.md",
+    "nl --number-width 999 a.md",
+    "nl -w '' a.md",
+    "nl -w -5 a.md",
+    "nl a.md -w",
+    "nl *",
+    "nl -w 2 a.m?",
+    "expand -t 2147483647 a.md",
+    "expand -t99999999 a.md",
+    "expand -t 4,99999999 a.md",
+    "expand --tabs=2147483647 a.md",
+    "expand --tabs 999 a.md",
+    "expand -t '4 8' a.md",
+    "expand -2147483647 a.md",
+    "expand -t 4 *",
+    "unexpand -t 2147483647 a.md",
+    "unexpand --tabs=999 a.md",
+]
+
+
+@pytest.mark.parametrize("command", ASK)
+def test_viewer_spelling_that_writes_or_reaches_further_asks(command: str, tmp_path) -> None:
+    (tmp_path / "a.md").write_text("a|b\nc|d\n")
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+DASHED_OPERAND = [
+    "od -c -- {up}out/note.txt",
+    "base64 -- {up}out/note.txt",
+    "xxd -- {up}out/note.txt",
+    "nl -- {up}out/note.txt",
+    "cat -- {up}out/note.txt",
+    "head -- {up}out/note.txt",
+    "cat a.md -- {up}out/note.txt",
+    "od -c -- {root}dev/zero",
+    "strings -- {root}dev/zero",
+    "cat -- {root}home",
+    "cat -- {root}{home}/.gitconfig",
+    "od -c -- {root}{home}/.config/x",
+]
+
+
+@pytest.mark.parametrize("template", DASHED_OPERAND)
+def test_operand_after_dashdash_that_starts_with_a_dash_is_a_path(template: str, tmp_path) -> None:
+    """After ``--`` a word that starts with ``-`` is an operand, so it passes the outside-the-roots checks: with a
+    folder ``-x`` in the project, ``-x/../../out/note.txt`` is a file outside it."""
+    proj = tmp_path / "proj"
+    (proj / "-x").mkdir(parents=True)
+    (proj / "a.md").write_text("a\n")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "note.txt").write_text("OUTSIDE\n")
+    up, home = "-x/../../", str(Path.home()).strip("/")
+    command = template.format(up=up, root="-x/" + "../" * (len(proj.parts) + 1), home=home)
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=proj)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+def test_dashed_operand_inside_the_project_still_allows(tmp_path) -> None:
+    (tmp_path / "-x").mkdir()
+    (tmp_path / "a.md").write_text("a\n")
+    for command in ("od -c -- -x/../a.md", "cat -- -x/../a.md"):
+        dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+        assert dec.action == "allow", (command, dec.message)
