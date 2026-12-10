@@ -154,6 +154,9 @@ BUILTIN_BASH_ALLOW = [
     "node --version",
     "go version",
     "cargo --version",
+    # job B3: `cd` into a directory inside the roots only (_cd_ok); the argument checks of the commands after it
+    # judge their paths from where it went (_sub_dirs)
+    "cd *",
 ]
 
 #: ``rg --pre CMD`` runs CMD on every file; ``git diff|log --output=FILE`` writes FILE; ``--ext-diff``/``--textconv``
@@ -1001,6 +1004,7 @@ def _voids_allow(
     heredocs: list[hardline.Heredoc] | None = None,
     depth: int = 0,
     where: _Where | None = None,
+    dirs: list[str] | None = None,
 ) -> bool:
     """A redirect or a substitution turns an allowed prefix into something else (``ls > ~/.bashrc``, ``git commit -m
     "$(evil)"``, ``ls <(rm -rf x)``). Builtin read-only allows never cover either. A rule the user approved (session /
@@ -1010,7 +1014,8 @@ def _voids_allow(
     allowed ``git commit > ~/.bashrc`` and ``git commit -m "$(evil)"``, and an "always allow echo" ``echo >(rm x)``.
     The substitutions in the body of an unquoted heredoc (``cat <<EOF``) run too: they count like those on the command
     line (``sub`` has no body). ``where``: the directories a ``cd`` on the line can move the command to (a redirect is
-    judged from each); without it, ``cwd`` alone."""
+    judged from each); without it, ``cwd`` alone. ``dirs``: the directories this command may run in (_sub_dirs), from
+    each of which its paths are judged; without it, ``cwd`` alone."""
     # the shell expands `$X`, `${X:-y}`, `$IFS` and `{a,b}` after the rule matched the words as written: `cat a$x` and
     # `cat {x,/etc/passwd}` read what no rule saw, so no allow covers a word the shell expands (in double quotes too)
     if hardline.shell_expands(sub):
@@ -1023,11 +1028,27 @@ def _voids_allow(
         # the builtin read-only allowlist covers the project, and outside it only literal paths that hold no secret
         # (`cat /etc/os-release`, `du -sh ~/Downloads`; see _outside_reads_ok): `cat /etc/shadow`, `grep -r k ~`, `ls
         # $DIR` and the test runners (_SANDBOXED) ask. A nested command (depth > 0) covers the project only
-        outside = any(_arg_outside(a, roots, cwd) for a in _path_args(sub))
+        bases = dirs or [cwd]
+        if rule.pattern == "cd *":
+            # a cd reads nothing, but every later command runs where it went: only a directory inside the roots,
+            # never one _outside_reads_ok takes (`cd /usr`)
+            return has_redirect or has_subst or not _cd_ok(sub, roots, bases, where)
+        args = _path_args(sub)
+        if where is not None and where.unknown and any(_relative_word(a) for a in args):
+            return True  # `cd $DIR && cat x`: a relative path from a directory nobody knows could be anywhere
+        # a relative path is judged from each directory the command may run in: `cd sub && cat ../../x` reads above sub
+        outside = any(_arg_outside(a, roots, d) for d in bases for a in args)
         return (
             has_redirect
             or has_subst
-            or (outside and not (depth == 0 and rule.pattern not in _SANDBOXED and _outside_reads_ok(sub, roots, cwd)))
+            or (
+                outside
+                and not (
+                    depth == 0
+                    and rule.pattern not in _SANDBOXED
+                    and all(_outside_reads_ok(sub, roots, d) for d in bases)
+                )
+            )
             or not _readonly_argv_ok(hardline.tokens(sub))
         )
     if has_redirect and not _redirects_ok(plain, mask, roots, _where_dirs(where) if where else [cwd]):
@@ -1040,7 +1061,7 @@ def _voids_allow(
         return False
     # nested is flat (`$(a $(b))` gives both); a substitution the parser did not take apart is vouched for by nobody
     nested = [*hardline.parse(sub).nested, *body_payloads]
-    return not nested or not all(_nested_allowed(n, ruleset, roots, cwd, depth + 1, where) for n in nested)
+    return not nested or not all(_nested_allowed(n, ruleset, roots, cwd, depth + 1, where, dirs) for n in nested)
 
 
 #: How deep :func:`_nested_allowed` follows commands inside commands (``$(a $(b $(c)))``); deeper asks.
@@ -1048,7 +1069,13 @@ _NESTED_MAX_DEPTH = 4
 
 
 def _nested_allowed(
-    command: str, ruleset: list[Rule], roots: list[str], cwd: str, depth: int, where: _Where | None = None
+    command: str,
+    ruleset: list[Rule],
+    roots: list[str],
+    cwd: str,
+    depth: int,
+    where: _Where | None = None,
+    dirs: list[str] | None = None,
 ) -> bool:
     """Every simple command of the nested ``command`` (a ``$(...)``/``<(...)``/``>(...)``/``bash -c`` payload) is
     allowed on its own: a rule allows it, nothing voids that allow (:func:`_voids_allow`, its own nested commands
@@ -1066,7 +1093,7 @@ def _nested_allowed(
             or (rule.layer == 0 and rule.pattern in _SANDBOXED)
             or hardline.is_launcher(sub)
             or inner.code_heredoc[k]
-            or _voids_allow(sub, rule, ruleset, roots, cwd, inner.heredocs[k], depth, where)
+            or _voids_allow(sub, rule, ruleset, roots, cwd, inner.heredocs[k], depth, where, dirs)
         ):
             return False
     return True
@@ -1348,6 +1375,8 @@ _READONLY_OPTS: dict[str, _Opts] = {
         extra=r"-\d+",
         glued="nb",
     ),
+    # job B3: no option (`-P`, `-L`, `-e`, `-@` ask); _cd_ok checks the one directory
+    "cd": _opts(),
 }
 #: The systemctl verbs that only print. Every other one (start, restart, enable, edit, daemon-reload, kill, ...) asks.
 #: Not ``cat``, ``show-environment`` or ``show`` without a property list: they print ``Environment=`` lines, which may
@@ -1909,7 +1938,8 @@ def _runs_builtin_read(sub: str, ruleset: list[Rule]) -> bool:
     if not argv:
         return False
     rule = evaluate("bash", " ".join(argv), [r for r in ruleset if r.layer == 0], default="ask")
-    return rule.action == "allow" and rule.pattern not in _SANDBOXED
+    # a cd reads nothing: the reads after it are judged from where it went (_where)
+    return rule.action == "allow" and rule.pattern not in _SANDBOXED and rule.pattern != "cd *"
 
 
 def _glob_reaches_secret(arg: str, cwd: str, budget: _GlobBudget | None = None) -> bool:
@@ -3237,6 +3267,77 @@ def _where(parsed: hardline.Parsed, base: str | _Where, home: str) -> _Where:
     return _Where(tuple(dirs), unknown, home_moved, replaces, links)
 
 
+def _plain_cd(sub: str) -> str | None:
+    """The directory of ``sub`` when it is ``cd DIR`` or ``cd -- DIR`` spelled with no quote, escape or prefix (the
+    words as the shell sees them), else None."""
+    tokens = hardline.tokens(sub)
+    if tokens[:1] != ["cd"] or " ".join(tokens) != sub:
+        return None
+    operands = tokens[2:] if tokens[1:2] == ["--"] else tokens[1:]
+    return operands[0] if len(operands) == 1 else None
+
+
+def _cd_ok(sub: str, roots: list[str], bases: list[str], where: _Where | None) -> bool:
+    """``sub`` is a ``cd`` the builtin allowlist covers: a plain ``cd DIR`` (_plain_cd) with a literal DIR (no variable,
+    substitution, glob, brace or ``~user``; not ``-``, which is ``$OLDPWD`` even after ``--``) that is a directory
+    inside the roots from each directory the command may run in (``bases``), both as the shell spells it and resolved
+    through its symlinks, and the two agree: bash falls back to the resolved ``link/..`` (the parent of the link's
+    target) when the spelled one fails. A bare ``cd`` (the home directory), an option, a line whose directories are
+    unclear (``CDPATH=x``, ``HOME=x``) and a relative DIR the environment's ``CDPATH`` may take elsewhere ask."""
+    op = _plain_cd(sub)
+    if op is None or op.startswith("-") or not _literal_word(op):
+        return False
+    if where is not None and (where.unknown or where.home_moved):
+        return False
+    if os.environ.get("CDPATH") and op not in (".", "..") and not op.startswith(("/", "~", "./", "../")):
+        return False
+    target = hardline.expand_user(op)
+    for base in bases:
+        spelled = os.path.join(base, target)
+        if not os.path.isdir(spelled) or _real(os.path.normpath(spelled)) != _real(spelled):
+            return False
+        if not _inside(spelled, roots):
+            return False
+    return True
+
+
+#: Operators that start a new list: a command after one runs whether the ``cd`` before it worked or not.
+_LIST_SEPS = frozenset(";\n")
+
+
+def _sub_dirs(parsed: hardline.Parsed, where: _Where, home: str) -> list[list[str]]:
+    """Per sub of ``parsed``: the directories it may run in, each as written and with its symlinks resolved. Exact
+    where the line's only directory changes are its own plain ``cd DIR`` commands (_plain_cd), each a command of the
+    current shell (not a pipeline stage), on a line with no ``||``, ``&``, parentheses, loop or function: after ``cd
+    sub &&`` a command runs in sub, after ``cd sub;`` in sub or (the cd failed) where it was. Any other line, or one
+    whose directories cannot be worked out: every directory the line can reach (_where_dirs), for every sub."""
+    every = [_where_dirs(where)] * len(parsed.subs)
+    seps = parsed.seps
+    if where.unknown or where.home_moved or where.links or where.replaces or _loops(parsed):
+        return every
+    if len(seps) != len(parsed.subs) + 1 or any(s not in ("", "&&", "|", "|&") and set(s) - _LIST_SEPS for s in seps):
+        return every
+    plain = [_plain_cd(sub) for sub in parsed.subs]
+    if sum(op is not None for op in plain) != len(_cd_commands(parsed).found):
+        return every  # a cd in a nested command, a wrapper's directory, `pushd`: not followed here
+    here, seen = [where.dirs[0]], [where.dirs[0]]
+    out: list[list[str]] = []
+    for k, op in enumerate(plain):
+        if seps[k] and seps[k] not in ("&&", "|", "|&"):
+            here = seen
+        out.append(list(dict.fromkeys(d for w in here for d in (w, _real(w)))))
+        if op is None:
+            continue
+        if {seps[k], seps[k + 1]} & {"|", "|&"}:
+            return every  # a pipeline stage runs in a subshell: its cd moves nothing after it
+        targets = _cd_targets(op, tuple(here), home, False)
+        if targets is None:
+            return every
+        here = list(dict.fromkeys(targets))
+        seen = list(dict.fromkeys([*seen, *here]))
+    return out
+
+
 def _sub_secret_access(
     sub: str, piped: bool, where: _Where, home: str, budget: _GlobBudget | None = None
 ) -> str | None:
@@ -3395,6 +3496,8 @@ def _decide_bash(
         return _too_large(mode, command, f"{words:,} words", f"{len(where.dirs):,} directories")
     # a relative path is read from every directory the line can be in: `cd /etc && cat shadow` reads /etc/shadow
     dirs = list(dict.fromkeys((cwd, *_where_dirs(where))))
+    # and the argument checks of each command judge its paths from the directories it may run in: after `cd sub &&`, sub
+    sub_dirs = _sub_dirs(parsed, where, home)
     budget = _GlobBudget()  # one for every glob walk of the decision: ten deep globs cost what one does
     secret = _secret_access(parsed, where, home, budget=budget)
     if secret == "deny":
@@ -3427,7 +3530,7 @@ def _decide_bash(
             # sandbox-bound), an ask is kept; only a bare `*` catch-all is less specific than this allowlist
             mine = evaluate("bash", sub, [r for r in ruleset if r.layer > 0], default="ask")
             rule = mine if mine.layer > 0 and mine.pattern != "*" else rule
-        if rule.action == "allow" and rule.layer == 0 and _home_dot_path(sub, roots, cwd):
+        if rule.action == "allow" and rule.layer == 0 and any(_home_dot_path(sub, roots, d) for d in sub_dirs[k]):
             home_dot = True  # a person answers it, in auto mode too (see below)
             rule = Rule(tool="bash", pattern="*", action="ask")
         # the forced check goes by the program that runs, not the allow pattern the spelling matched (`/bin/cat`,
@@ -3444,7 +3547,8 @@ def _decide_bash(
         # no rule vouches for a program fed to an interpreter through a heredoc (`bash <<EOF`, `cat <<EOF | sh`): the
         # command line does not say what runs
         if rule.action == "allow" and (
-            parsed.code_heredoc[k] or _voids_allow(sub, rule, ruleset, roots, cwd, parsed.heredocs[k], where=where)
+            parsed.code_heredoc[k]
+            or _voids_allow(sub, rule, ruleset, roots, cwd, parsed.heredocs[k], where=where, dirs=sub_dirs[k])
         ):
             rule = Rule(tool="bash", pattern="*", action="ask")
         if rule.action == "allow" and rule.layer == 0 and "\n" in sub:
