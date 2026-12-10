@@ -673,7 +673,8 @@ def k3code_install(path: str) -> bool:
 
 
 def protected_path(path: str) -> bool:
-    """``path`` (absolute) is a file the edit tools never change without a person (see _PROTECTED), a shell startup
+    """``path`` (absolute) is a file the edit tools never change without a person (see _PROTECTED and the bare
+    repository layout at _BARE_MARKERS), a shell startup
     file or git config in the home directory, under a credential directory (``~/.ssh``, ``~/.config/k3code``),
     under k3code's own state directory (see :func:`k3code_state`) or k3code's own install (see :func:`k3code_install`).
     Checked on the path as written and on its realpath, so a symlink does not hide the target."""
@@ -690,10 +691,47 @@ def protected_path(path: str) -> bool:
     for p in dict.fromkeys((os.path.normpath(path), _real(path))):
         if _PROTECTED.search(p.replace("\\", "/")):
             return True
+        if _in_bare_git_dir(p):
+            return True
         low = p.casefold()
         if any(low == g or low.startswith(g + os.sep) for g in guarded):
             return True
     return False
+
+
+#: git reads any directory that holds ``HEAD``, ``refs/`` and ``objects/`` as a bare repository, ``config`` and
+#: ``hooks`` included: a planted ``config`` (``remote.origin.url=ext::sh -c ...`` with ``protocol.ext.allow``, a
+#: filter, ``core.fsmonitor``) runs on the host when the next git reader opens it. So such a layout under any name is
+#: guarded as ``.git`` is. Both ``refs`` and ``objects`` are needed, so whichever comes second asks.
+_BARE_MARKERS = ("refs", "objects")
+_BARE_PARTS = frozenset({"refs", "objects", "hooks"})
+
+
+def _bare_git_dir(d: str) -> bool:
+    """Directory ``d`` holds an entry named ``refs`` or ``objects`` (any type, a dangling link too), so git may read
+    it as a bare repository. Only these two siblings are looked up, nothing is walked (this is on every edit). A
+    lookup that fails for any reason but a missing entry counts as a match (fail closed)."""
+    for marker in _BARE_MARKERS:
+        try:
+            os.lstat(os.path.join(d, marker))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+        return True
+    return False
+
+
+def _in_bare_git_dir(p: str) -> bool:
+    """``p`` (absolute) is the ``config`` or ``HEAD`` (any case) of a directory git may read as a bare repository, or
+    lies under such a directory's ``refs``, ``objects`` or ``hooks`` (a hook is code)."""
+    parts = p.split(os.sep)
+    if parts[-1].casefold() in ("config", "head") and _bare_git_dir(os.path.dirname(p)):
+        return True
+    return any(
+        parts[k].casefold() in _BARE_PARTS and _bare_git_dir(os.sep.join(parts[:k]) or os.sep)
+        for k in range(1, len(parts) - 1)
+    )
 
 
 def _stricter(a: Decision, b: Decision) -> Decision:
