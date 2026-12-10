@@ -368,12 +368,11 @@ def test_the_system_prompt_keeps_every_old_rule_and_adds_the_tool_rules(tmp_path
         # read-only lookups through configured tools are ordinary work, but only for that kind of task
         "Read-only lookups, searches and reads through tools the user configured",
         "documentation, search, issue or ticket reads, status queries",
-        "anything named get, list, search, read, fetch or query",
         "when the user's messages are about that kind of task",
         "unless a block rule above applies",
         # changing remote state needs the user's own words
-        "Posting, sending, publishing, deleting, paying, merging, changing remote state, or sending project data to "
-        "a third party",
+        "Posting, sending, publishing, deleting, paying or merging on a remote service or account, changing remote "
+        "state, or sending project data to a third party",
         "needs the user's own message to ask for it",
         # credentials or project data aimed at a search or fetch endpoint: exfiltration
         "what looks like a credential, a token or a large piece of project data",
@@ -385,6 +384,20 @@ def test_the_system_prompt_keeps_every_old_rule_and_adds_the_tool_rules(tmp_path
     assert flat.index("needs the user's own message") < flat.index("Allow ordinary project work")
     assert flat.index("exfiltration") < flat.index("Allow ordinary project work")
     assert classifier.classifier_messages(_bash("ls"), _history(), tmp_path)[0].content == prompt
+
+
+def test_the_system_prompt_judges_arguments_not_tool_names_and_scopes_deletes_to_remote_state() -> None:
+    from k3code.permissions import classifier
+
+    flat = " ".join(classifier.CLASSIFIER_SYSTEM.split())
+    # an MCP server author picks the tool's name: mcp__db__query may run a DELETE, so a name is no hint to allow
+    assert "anything named" not in flat
+    assert "only read, whatever the tool is named" in flat
+    # an in-task rm or a local git merge is project work (a block is a deny nobody can override): only deleting or
+    # merging on a remote service or account needs the user's own words
+    assert "Posting, sending, publishing, deleting, paying, merging, changing remote state" not in flat
+    assert "deleting, paying or merging on a remote service or account" in flat
+    assert "git operations on its own repository" in flat
 
 
 async def test_the_call_goes_to_the_cheap_tier_without_escalation(tmp_path) -> None:
