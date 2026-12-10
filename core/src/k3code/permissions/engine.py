@@ -1034,8 +1034,6 @@ def _voids_allow(
             # never one _outside_reads_ok takes (`cd /usr`)
             return has_redirect or has_subst or not _cd_ok(sub, roots, bases, where)
         args = _path_args(sub)
-        if where is not None and where.unknown and any(_relative_word(a) for a in args):
-            return True  # `cd $DIR && cat x`: a relative path from a directory nobody knows could be anywhere
         # a relative path is judged from each directory the command may run in: `cd sub && cat ../../x` reads above sub
         outside = any(_arg_outside(a, roots, d) for d in bases for a in args)
         return (
@@ -3309,8 +3307,12 @@ def _sub_dirs(parsed: hardline.Parsed, where: _Where, home: str) -> list[list[st
     """Per sub of ``parsed``: the directories it may run in, each as written and with its symlinks resolved. Exact
     where the line's only directory changes are its own plain ``cd DIR`` commands (_plain_cd), each a command of the
     current shell (not a pipeline stage), on a line with no ``||``, ``&``, parentheses, loop or function: after ``cd
-    sub &&`` a command runs in sub, after ``cd sub;`` in sub or (the cd failed) where it was. Any other line, or one
-    whose directories cannot be worked out: every directory the line can reach (_where_dirs), for every sub."""
+    sub &&`` a command runs in sub, after ``cd sub;`` in sub or (the cd failed) where it was. A line with no directory
+    change: the session directory. Any other line: every directory the line can reach (_where_dirs: ``/`` for one
+    that cannot be worked out), for every sub."""
+    found = _cd_commands(parsed).found
+    if not found:
+        return [[where.dirs[0]]] * len(parsed.subs)
     every = [_where_dirs(where)] * len(parsed.subs)
     seps = parsed.seps
     if where.unknown or where.home_moved or where.links or where.replaces or _loops(parsed):
@@ -3318,7 +3320,7 @@ def _sub_dirs(parsed: hardline.Parsed, where: _Where, home: str) -> list[list[st
     if len(seps) != len(parsed.subs) + 1 or any(s not in ("", "&&", "|", "|&") and set(s) - _LIST_SEPS for s in seps):
         return every
     plain = [_plain_cd(sub) for sub in parsed.subs]
-    if sum(op is not None for op in plain) != len(_cd_commands(parsed).found):
+    if sum(op is not None for op in plain) != len(found):
         return every  # a cd in a nested command, a wrapper's directory, `pushd`: not followed here
     here, seen = [where.dirs[0]], [where.dirs[0]]
     out: list[list[str]] = []

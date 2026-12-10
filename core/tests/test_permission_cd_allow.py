@@ -128,6 +128,16 @@ MUST_ASK = [
     "if cd sub; then cat ../../outside.txt; fi",
     "for f in a; do cd sub; done; cat ../../outside.txt",
     "cd sub && bash -c 'cat ../../outside.txt'",
+    # inside from sub, outside from the project: asks only if the cd is not followed past `&`, `|` or a subshell
+    "cd sub & cat ../outside.txt",
+    "(cd sub) && cat ../outside.txt",
+    "(cd sub && ls) && cat ../outside.txt",
+    # loops keep asking
+    "for f in $(ls); do cat $f; done",
+    "for f in *; do cat $f; done",
+    "while true; do ls; done",
+    "for f in a b; do rm $f; done",
+    "for f in a.md; do cd sub; done",
 ]
 
 
@@ -135,6 +145,19 @@ MUST_ASK = [
 def test_a_cd_out_of_the_roots_or_a_read_after_it_asks(project: Path, c: str) -> None:
     dec = _decide(c, project)
     assert dec.action in ("ask", "deny"), (c, dec.action)
+
+
+@pytest.mark.parametrize("c", ["grep -n DIRSTACK a.md", "grep cdable_vars a.md", "cat a.md"])
+def test_a_line_with_no_directory_change_is_judged_from_the_session_directory(project: Path, c: str) -> None:
+    """The words the directory scan treats as unclear (``DIRSTACK``) move nothing on a line without a ``cd``."""
+    dec = _decide(c, project)
+    assert dec.action == "allow", (c, dec.message)
+
+
+def test_a_loop_whose_glob_matches_a_secret_asks(project: Path) -> None:
+    (project / "id_rsa").write_text("fake\n")
+    dec = _decide("for f in *; do cat $f; done", project)
+    assert dec.action in ("ask", "deny"), (dec.action, dec.message)
 
 
 def test_cdpath_in_the_environment_makes_a_relative_cd_ask(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
