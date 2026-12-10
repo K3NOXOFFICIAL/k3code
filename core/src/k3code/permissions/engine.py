@@ -30,7 +30,7 @@ import httpx
 from k3code import paths
 from k3code.net_guard import literal_refused
 
-from . import hardline
+from . import hardline, wildcard
 from .rules import Action, Rule, evaluate, merge
 
 if TYPE_CHECKING:
@@ -715,7 +715,11 @@ def decide(
         base: Action = "deny" if mode == PermissionMode.PLAN else "ask"
         if tool in PURE_TOOLS:
             base = "allow"
-        elif mode != PermissionMode.PLAN and _trusted_read_only_mcp(tool, mcp_trusted_servers, mcp_lookup):
+        elif (
+            mode != PermissionMode.PLAN
+            and _trusted_read_only_mcp(tool, mcp_trusted_servers, mcp_lookup)
+            and not _unmatched_stop_rule(tool, ruleset)
+        ):
             base = "allow"  # only the default: any user, project or session rule for the tool still decides
         rule = evaluate(tool, "*", ruleset, default=base)
         dec = Decision(action=rule.action, patterns=["*"], rule=rule)
@@ -751,6 +755,23 @@ def _trusted_read_only_mcp(
         info.server in trusted
         and hints.get("readOnlyHint") is True
         and (destructive is None or destructive is False)  # identity: 0 == False, and 0 is not a boolean
+    )
+
+
+def _unmatched_stop_rule(tool: str, ruleset: list[Rule]) -> bool:
+    """A user, project or session ``deny``/``ask`` rule may mean ``tool`` but is never matched by the ``*`` it is
+    decided with: an argument specifier (``mcp__fs__read(secret*)``, ``{"*": {"x*": deny}}``; the args of such a tool
+    are no path to match) or a server rule that does not end in ``__*`` (``mcp__git__hub`` for server ``git__hub``,
+    the mapping form ``mcp__docs: deny``). Such a rule fell through to the default, which asked; with a default that
+    allows it would let through what the user meant to stop, so the default stays ``ask`` (fails closed)."""
+    return any(
+        r.layer > 0
+        and r.action != "allow"
+        and (
+            (r.pattern != "*" and wildcard.match(tool, r.tool))
+            or wildcard.match(tool, r.tool + "__*")  # also a tool that a server name with `__` sits in front of
+        )
+        for r in ruleset
     )
 
 

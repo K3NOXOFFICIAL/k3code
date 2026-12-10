@@ -183,6 +183,78 @@ def test_an_ask_rule_wins(mode, layer) -> None:
     assert _decide(mode, **{layer: [_r("mcp__docs__*", "*", "ask")]}).action == "ask"
 
 
+#: Rules whose pattern is not ``*`` (an argument specifier: never matched for an MCP tool, the args are not a path) or
+#: that name a server whose name holds ``__``, or a server in the mapping form: each one stops the trusted allow, so
+#: the call asks as it did before the server was trusted. (server, tool, config)
+_UNMATCHED_RULES = [
+    ("fs", "mcp__fs__read", {"deny": ["mcp__fs__read(secret*)"]}),
+    ("fs", "mcp__fs__read", {"ask": ["mcp__fs__read(secret*)"]}),
+    ("fs", "mcp__fs__read", {"mcp__fs__read": {"/etc/*": "ask"}}),
+    ("fs", "mcp__fs__read", {"mcp__fs__read": {"secret*": "deny"}}),
+    ("fs", "mcp__fs__read", {"deny": ["mcp__fs(x)"]}),
+    ("fs", "mcp__fs__read", {"*": {"x*": "deny"}}),
+    ("docs", "mcp__docs__search", {"deny": ["mcp__docs__search(secret*)"]}),
+    ("docs", "mcp__docs__search", {"mcp__docs__search": {"secret*": "deny"}}),
+    ("docs", "mcp__docs__search", {"mcp__docs": "deny"}),
+    ("docs", "mcp__docs__search", {"mcp__docs": {"*": "ask"}}),
+    ("git__hub", "mcp__git__hub__read", {"deny": ["mcp__git__hub"]}),
+    ("git__hub", "mcp__git__hub__read", {"ask": ["mcp__git__hub"]}),
+    ("git__hub", "mcp__git__hub__read", {"mcp__git__hub": "deny"}),
+    ("git__hub", "mcp__git__hub__read", {"deny": ["mcp__git(x)"]}),
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("layer", ["user_rules", "project_rules", "session_rules"])
+@pytest.mark.parametrize(("server", "tool", "config"), _UNMATCHED_RULES)
+def test_a_deny_or_ask_rule_the_default_cannot_match_stops_the_trust(mode, layer, server, tool, config) -> None:
+    """A deny or ask rule for the tool that evaluate() never matches against ``*`` fell through to the default; with
+    the trusted default that was an allow, against the user's deny (it asked before the trust)."""
+    from k3code.permissions.rules import from_config
+
+    lookup = _lookup(server=server, name=tool.removeprefix(f"mcp__{server}__"))
+    rules = from_config(config)
+    for args in ({"path": "secret.txt", "q": "secret-x"}, {"q": "x"}):
+        d = decide(mode=mode, tool=tool, args=args, cwd=CWD, mcp_trusted_servers=frozenset({server}),
+                   mcp_lookup=lookup, **{layer: rules})  # fmt: skip
+        assert d.action == "deny" or _asks(mode, d), (config, d)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("server", "tool", "config"),
+    [
+        ("docs", "mcp__docs__search", {"deny": ["mcp__docs"]}),
+        ("git__hub", "mcp__git__hub__read", {"mcp__git__hub__*": "deny"}),
+        ("git__hub", "mcp__git__hub__read", {"deny": ["mcp__git__hub__read"]}),
+    ],
+)
+def test_a_rule_that_matches_the_tool_still_denies(mode, server, tool, config) -> None:
+    from k3code.permissions.rules import from_config
+
+    lookup = _lookup(server=server, name=tool.removeprefix(f"mcp__{server}__"))
+    d = decide(mode=mode, tool=tool, args={"q": "x"}, cwd=CWD, mcp_trusted_servers=frozenset({server}),
+               mcp_lookup=lookup, user_rules=from_config(config))  # fmt: skip
+    assert d.action == "deny", d
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"allow": ["mcp__docs__search(x*)"]},  # an allow opens nothing new: the trust stays
+        {"mcp__other": "deny"},
+        {"deny": ["mcp__docsx__search(x)"]},
+        {"bash": {"rm *": "deny"}},
+    ],
+)
+def test_rules_for_other_tools_keep_the_trust(mode, config) -> None:
+    from k3code.permissions.rules import from_config
+
+    d = _decide(mode, user_rules=from_config(config))
+    assert d.action == "allow" and not d.auto_allowed, (config, d)
+
+
 def test_an_allow_rule_still_allows_any_mcp_tool() -> None:
     d = _decide("default", lookup=_lookup(annotations=_hints(read_only=False)), user_rules=[_r(TOOL, "*", "allow")])
     assert d.action == "allow"
