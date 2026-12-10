@@ -397,6 +397,8 @@ WEB_URL_TOOLS = frozenset({"web_fetch", "web_browse"})
 EDIT_TOOLS = frozenset({"write", "edit"})
 READ_TOOLS = frozenset({"read", "grep", "glob"})  # path-taking read-only tools
 EXIT_PLAN_TOOL = "exit_plan"
+#: A self-paced /loop tick's own tool (automation/server_runner.py): it sets when the loop's prompt runs again.
+SCHEDULE_NEXT_TOOL = "schedule_next"
 PLAN_MSG = "Plan mode is read-only; present the plan with exit_plan."
 
 
@@ -721,6 +723,13 @@ def decide(
             and not _unmatched_stop_rule(tool, ruleset)
         ):
             base = "allow"  # only the default: any user, project or session rule for the tool still decides
+        elif (
+            tool == SCHEDULE_NEXT_TOOL
+            and mode != PermissionMode.PLAN
+            and _schedule_next_ok(args)
+            and not _unmatched_stop_rule(tool, ruleset)
+        ):
+            base = "allow"  # as above: a rule for the tool still decides
         rule = evaluate(tool, "*", ruleset, default=base)
         dec = Decision(action=rule.action, patterns=["*"], rule=rule)
         if mode == PermissionMode.PLAN and tool not in PURE_TOOLS:
@@ -756,6 +765,21 @@ def _trusted_read_only_mcp(
         and hints.get("readOnlyHint") is True
         and (destructive is None or destructive is False)  # identity: 0 == False, and 0 is not a boolean
     )
+
+
+def _schedule_next_ok(args: dict) -> bool:
+    """``args`` of ``schedule_next`` can do nothing but set when the loop's own prompt runs again: ``seconds`` is a
+    finite number (the tool clamps it to 60-3600 s) and ``reason`` is absent or text, which the tool only stores.
+    Anything else (a string the tool would parse, a bool, NaN, an argument the tool does not take) asks: what it does
+    is not known."""
+    seconds, reason = args.get("seconds"), args.get("reason", "")
+    if not set(args) <= {"seconds", "reason"} or isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return False
+    try:
+        finite = math.isfinite(seconds)
+    except OverflowError:  # an int no float holds
+        return False
+    return finite and isinstance(reason, str)
 
 
 def _unmatched_stop_rule(tool: str, ruleset: list[Rule]) -> bool:
@@ -1774,6 +1798,8 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
     spec = _READONLY_OPTS.get(name)
     if spec and not _opts_ok(spec, args):
         return False
+    if _follows_links(name, args):
+        return False
     if name == "make":
         _, positional = _options(args, *_MAKE_VALUE_OPTS)
         return all("=" in p or p in _MAKE_TARGETS for p in positional)  # `VAR=value` is an assignment
@@ -1795,6 +1821,31 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
     if name in _SYSINSPECT_OPERANDS:
         return _sysinspect_ok(name, _READONLY_OPTS[name], args)
     return not (name in ("jq", "yq") and any(_QUERY_RISKY.search(a) for a in args))
+
+
+def _follows_links(name: str, args: list[str]) -> bool:
+    """``name args`` walks a tree and follows the symlinks it meets below the directory it is given: ``grep -R``,
+    ``ls -R`` with ``-L``, ``du -L`` and ``diff -r`` (diff follows them unless ``--no-dereference``). An in-project link
+    (``docs -> ../../.ssh``, which a clone can ship) takes such a walk outside the roots and onto secrets, where no
+    argument check looks: the arguments name the project only (``grep -R x .`` printed ``~/.ssh/id_rsa``). The walk is
+    not checked link by link, so these ask. A letter in an option's value counts too (stricter, never looser)."""
+    shorts, longs = "", set()
+    for a in args:
+        if a == "--":
+            break
+        if a.startswith("--"):
+            longs.add(a.partition("=")[0])
+        elif a.startswith("-"):
+            shorts += a[1:]
+    if name in ("grep", "egrep", "fgrep"):
+        return "R" in shorts or "--dereference-recursive" in longs
+    if name == "ls":
+        return ("R" in shorts or "--recursive" in longs) and ("L" in shorts or "--dereference" in longs)
+    if name == "du":
+        return "L" in shorts or "--dereference" in longs
+    if name == "diff":
+        return ("r" in shorts or "--recursive" in longs) and "--no-dereference" not in longs
+    return False
 
 
 def _argv(
