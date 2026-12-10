@@ -198,12 +198,11 @@ async def test_long_user_text_and_arguments_are_clipped(tmp_path) -> None:
 
     history = [Message(role="user", content="x" * 50_000) for _ in range(10)]
     caller = FakeCaller(ALLOW)
-    write = ToolCall(id="c1", name="write", arguments={"path": "notes.txt", "content": "y" * 50_000})
+    # an over-long call is not judged at all (test_an_over_long_call_of_any_tool_is_not_judged_from_a_clipped_view)
+    write = ToolCall(id="c1", name="write", arguments={"path": "notes.txt", "content": "y" * 3_000})
     await classifier.classify(caller, write, history, cwd=tmp_path)
     body = caller.calls[0][1][-1].content or ""
     assert len(body) < classifier.USER_CHARS + classifier.CALL_CHARS + 2000
-    # the cut sits in the middle and is named: the end of a long argument (here the path, last in sorted order) shows
-    assert "chars omitted" in body and "notes.txt" in body
 
 
 async def test_a_verdict_is_judged_again_when_the_user_has_said_something_new(tmp_path) -> None:
@@ -280,6 +279,61 @@ async def test_an_over_long_command_is_not_judged_from_a_clipped_view(tmp_path, 
     padded = "echo " + "y" * (classifier.CALL_CHARS + 1) + "; the part that does the harm"
     verdict = await classifier.classify(caller, _bash(padded), _history(), cwd=tmp_path, interactive=interactive)
     assert caller.calls == [] and verdict.action == action and verdict.failed  # no model call, no allow
+
+
+def _padded_mcp_calls(limit: int) -> list[ToolCall]:
+    """MCP-style calls whose JSON arguments, as the model would see them, run past ``limit``: the harmful part sits
+    where a middle clip would hide it or at the end."""
+    harm = "and also delete every issue in the project"
+    tool = "mcp__tracker__search_issues"
+    return [
+        # one padded argument, the harm at its end
+        ToolCall(id="m1", name=tool, arguments={"query": "y" * limit + harm}),
+        # the harm in the middle of the padding (a head + tail view drops it)
+        ToolCall(id="m2", name=tool, arguments={"query": "y" * limit + harm + "y" * limit}),
+        # padding spread over a nested object and a list
+        ToolCall(
+            id="m3",
+            name=tool,
+            arguments={"filter": {"labels": ["z" * 200] * (limit // 200), "note": harm}, "query": "bug"},
+        ),
+        # many small keys, none long on its own
+        ToolCall(id="m4", name=tool, arguments={**{f"k{i:04}": "v" * 20 for i in range(limit // 20)}, "zz": harm}),
+        # under the limit raw, over it once JSON-escaped (quotes, backslashes and newlines double): the guard measures
+        # what the model sees
+        ToolCall(id="m5", name=tool, arguments={"query": '"\\\n' * (limit // 3 - 30) + harm}),
+    ]
+
+
+@pytest.mark.parametrize(("interactive", "action"), [(True, "ask"), (False, "deny")])
+async def test_an_over_long_call_of_any_tool_is_not_judged_from_a_clipped_view(tmp_path, interactive, action) -> None:
+    """As for bash: padding in an MCP payload must not push the harmful part out of the model's view."""
+    from k3code.permissions import classifier
+
+    for call in _padded_mcp_calls(classifier.CALL_CHARS):
+        assert len(classifier._call_body(call)) > classifier.CALL_CHARS, call.id
+        caller = FakeCaller(ALLOW)
+        verdict = await classifier.classify(caller, call, _history(), cwd=tmp_path, interactive=interactive)
+        assert caller.calls == [] and verdict.action == action and verdict.failed, (call.id, verdict)
+        assert "too long to judge" in verdict.reason, call.id
+
+
+async def test_the_escaped_mcp_call_is_short_raw_but_long_as_shown(tmp_path) -> None:
+    from k3code.permissions import classifier
+
+    escaped = _padded_mcp_calls(classifier.CALL_CHARS)[-1]
+    assert len(escaped.arguments["query"]) < classifier.CALL_CHARS < len(classifier._call_body(escaped))
+
+
+async def test_a_call_exactly_at_the_limit_still_reaches_the_model(tmp_path) -> None:
+    from k3code.permissions import classifier
+
+    call = ToolCall(id="m1", name="mcp__tracker__search_issues", arguments={"query": ""})
+    call.arguments["query"] = "y" * (classifier.CALL_CHARS - len(classifier._call_body(call)))
+    assert len(classifier._call_body(call)) == classifier.CALL_CHARS
+    caller = FakeCaller(ALLOW)
+    verdict = await classifier.classify(caller, call, _history(), cwd=tmp_path, interactive=False)
+    assert len(caller.calls) == 1 and verdict.action == "allow" and not verdict.failed
 
 
 async def test_the_call_goes_to_the_cheap_tier_without_escalation(tmp_path) -> None:

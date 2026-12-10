@@ -242,9 +242,11 @@ async def classify(
     key = cache_key(call, cwd, session_id, history)
     if cache is not None and (hit := cache.get(key)) is not None:
         return _verdict(*hit, cached=True)
-    if call.name == "bash" and len(_call_body(call)) > CALL_CHARS:  # as shown (JSON-escaped when it has other keys)
-        # the model would see a clipped command: padding must not hide the part that does the harm
-        return _no_verdict("the command is too long to judge", interactive)
+    if len(_call_body(call)) > CALL_CHARS:  # as shown (JSON-escaped when it has other keys)
+        # the model would see a clipped call: padding (a command, an MCP payload) must not hide the part that does
+        # the harm
+        what = "command" if call.name == "bash" else "call"
+        return _no_verdict(f"the {what} is too long to judge", interactive)
     no_thinking = NO_THINKING.set(True)  # a verdict is a few tokens: a reasoning block only spends time and the cap
     try:
         res = await asyncio.wait_for(
