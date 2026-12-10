@@ -823,5 +823,6 @@ def test_a_container_command_binding_no_secret_keeps_its_decision(
     (value_home / "src").mkdir()
     rules = [Rule(tool="bash", pattern="docker *", action="allow", layer=1)] if ruled else []
     dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=value_home, user_rules=rules)
-    want = "allow" if mode == PermissionMode.AUTO else under_rule if ruled else "ask"
+    # `docker ps` is on the builtin read-only allowlist: it runs without a rule too
+    want = "allow" if mode == PermissionMode.AUTO or command == "docker ps" else under_rule if ruled else "ask"
     assert (dec.action, dec.needs_human) == (want, False), (command, mode, ruled, dec.action, dec.message)

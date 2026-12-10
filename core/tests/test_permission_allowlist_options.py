@@ -48,6 +48,10 @@ ABBREVIATED_OR_GLUED = [
     "git show -O/MARK",
     "git diff -O/MARK",
     "git ls-files -X/MARK",
+    "git grep -Oless foo",
+    "git grep --open-files foo",
+    "git stash show --out=MARK",
+    "pip list --out",
 ]
 
 #: Options that write a file or run a program, missing from the old risky list (K3NOX-660), and the low ones.
@@ -64,6 +68,9 @@ WRITE_OR_RUN_OPTIONS = [
     "diff --paginate MARK MARK",
     "git describe --dirty",
     "git describe --broken",
+    "git grep --open-files-in-pager=sh foo",
+    "git cat-file --filters HEAD:MARK",
+    "pip show --python=./MARK pip",
 ]
 
 #: The plain forms keep running without a prompt.
@@ -116,6 +123,11 @@ PLAIN = [
     "git describe --tags --abbrev=7",
     "git rev-parse --abbrev-ref HEAD",
     "git remote -v",
+    "git grep -n foo",
+    "git stash list",
+    "git cat-file -t HEAD",
+    "pip list",
+    "docker ps -a",
 ]
 
 
