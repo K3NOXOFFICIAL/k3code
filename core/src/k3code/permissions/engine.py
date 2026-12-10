@@ -2630,10 +2630,12 @@ def _follows_links(name: str, args: list[str]) -> bool:
     ``ls -R`` with ``-L``, ``du -L`` and ``diff -r`` (diff follows them unless ``--no-dereference``). An in-project link
     (``docs -> ../../.ssh``, which a clone can ship) takes such a walk outside the roots and onto secrets, where no
     argument check looks: the arguments name the project only (``grep -R x .`` printed ``~/.ssh/id_rsa``). The walk is
-    not checked link by link, so these ask. A letter in an option's value counts too (stricter, never looser)."""
+    not checked link by link, so these ask. A letter in an option's value counts too (stricter, never looser). A
+    ``--`` that is an option's value ends nothing (``grep -e -- -R KEY .`` walks); without a spec none does."""
+    spec = _READONLY_OPTS.get(name)
     shorts, longs = "", set()
-    for a in args:
-        if a == "--":
+    for k, a in enumerate(args):
+        if a == "--" and spec is not None and (k == 0 or not _takes_next(spec, args[k - 1])):
             break
         if a.startswith("--"):
             longs.add(a.partition("=")[0])
