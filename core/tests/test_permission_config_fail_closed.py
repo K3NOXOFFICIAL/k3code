@@ -444,6 +444,7 @@ def test_an_allow_with_an_argument_does_not_drop_the_other_entries(tmp_path):
 def test_the_strict_parser_reads_a_deny_or_ask_with_an_argument_as_the_whole_tool():
     assert rules.from_config({"deny": ["mcp__fs__read_file(/etc/*)"], "ask": ["Task(x)"]}) == [
         rules.Rule(tool=MCP_TOOL, pattern="*", action="deny"),
+        rules.Rule(tool=MCP_TOOL + "__*", pattern="*", action="deny"),  # or a server `fs__read_file`
         rules.Rule(tool="task", pattern="*", action="ask"),
     ]
 
@@ -472,3 +473,106 @@ def test_the_argument_tools_are_the_ones_the_engine_matches_by_argument():
     from k3code.permissions import engine
 
     assert {"bash", "read", "edit"} | engine.WEB_URL_TOOLS == rules.ARGUMENT_TOOLS
+
+
+# --- mcp__a__b: one tool, or a whole server whose name holds `__`
+
+SERVER_SETS = [[], ["engineering"], ["engineering__slack"], ["engineering", "engineering__slack"]]
+
+
+def _mcp_config(servers: list[str], key: str, specs: list[str]) -> str:
+    import json
+
+    lines = ["mcp:", "  servers:"] + [f"    {json.dumps(s)}: {{command: x}}" for s in servers]
+    return "\n".join([*lines, "permissions:", f"  {key}: {json.dumps(specs)}", ""]) if servers else _list(key, specs)
+
+
+def _list(key: str, specs: list[str]) -> str:
+    import json
+
+    return f"permissions:\n  {key}: {json.dumps(specs)}\n"
+
+
+@pytest.mark.parametrize("spec", ["mcp__engineering__slack", "mcp__engineering__slack(*)", " mcp__engineering__slack "])
+def test_an_allow_of_a_configured_server_whose_name_holds_a_separator_allows_its_tools(tmp_path, spec):
+    body = _mcp_config(["engineering__slack", "engineering__linear", "github"], "allow", [spec])
+    st = _state(tmp_path, body, PermissionMode.DEFAULT)
+    assert st.decide("mcp__engineering__slack__post_message", {"text": "hi"}).action == "allow"
+    assert st.decide("mcp__engineering__slack__list_channels", {}).action == "allow"
+    assert parse_permissions(body)[2] == []
+    for other in ("mcp__engineering__linear__create_issue", "mcp__github__get_issue", "mcp__engineering__slackbot__x"):
+        assert st.decide(other, {}).action == "ask", other
+
+
+def test_the_server_names_are_read_as_the_mcp_client_names_the_tools(tmp_path):
+    from k3code.mcpclient import qualified_name
+
+    body = _mcp_config(["eng__my.slack"], "allow", ["mcp__eng__my_slack"])
+    st = _state(tmp_path, body, PermissionMode.DEFAULT)
+    assert st.decide(qualified_name("eng__my.slack", "post"), {}).action == "allow"
+
+
+@pytest.mark.parametrize(
+    "servers",
+    [
+        pytest.param(["github"], id="server"),
+        pytest.param([], id="no-server-list"),
+        pytest.param(["github", "github__get_issue_beta"], id="lookalike-server"),
+    ],
+)
+def test_an_allow_of_one_tool_stays_that_tool(tmp_path, servers):
+    st = _state(tmp_path, _mcp_config(servers, "allow", ["mcp__github__get_issue"]), PermissionMode.DEFAULT)
+    assert st.decide("mcp__github__get_issue", {"number": 1}).action == "allow"
+    for other in ("mcp__github__create_issue", "mcp__github__get_issue__x", "mcp__github__get_issues"):
+        assert st.decide(other, {}).action == "ask", other
+
+
+@pytest.mark.parametrize(
+    ("servers", "spec"),
+    [
+        pytest.param([], "mcp__engineering__slack", id="no-server-list"),
+        pytest.param(["engineering"], "mcp__engineering__slack", id="only-the-shorter-server"),
+        pytest.param(["engineering", "engineering__slack"], "mcp__engineering__slack", id="both-readings-configured"),
+        pytest.param(["engineering__slack", "engineering__slack__beta"], "mcp__engineering__slack", id="longer-server"),
+        pytest.param(["engineering__slack"], "mcp__Engineering__slack", id="case"),
+        pytest.param(["engineering__slack"], "mcp__engineering__slаck", id="cyrillic-a"),
+        pytest.param(["engineering__slack"], "mcp__engineering___slack", id="extra-underscore"),
+        pytest.param(["engineering__slack"], "mcp__engineering__slack__", id="trailing-separator"),
+    ],
+)
+def test_an_allow_that_does_not_name_exactly_one_configured_server_never_widens(tmp_path, servers, spec):
+    """Without a configured server of exactly that name, or with another server whose tools carry the same prefix,
+    the allow keeps the one tool it spells: never more than what was written."""
+    st = _state(tmp_path, _mcp_config(servers, "allow", [spec]), PermissionMode.DEFAULT)
+    assert st.decide("mcp__engineering__slack__post_message", {}).action == "ask"
+    assert st.decide("mcp__engineering__slack__beta__x", {}).action == "ask"
+
+
+@pytest.mark.parametrize("servers", SERVER_SETS)
+@pytest.mark.parametrize("key", ["deny", "ask"])
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_deny_or_ask_of_mcp_a_b_stops_both_readings(tmp_path, servers, key, mode):
+    st = _state(tmp_path, _mcp_config(servers, key, ["mcp__engineering__slack"]), mode)
+    (tmp_path / "whole").mkdir()
+    whole = _state(tmp_path / "whole", _list(key, ["mcp__engineering__slack__post_message"]), mode)
+    for tool in ("mcp__engineering__slack", "mcp__engineering__slack__post_message"):
+        dec, want = st.decide(tool, {}), whole.decide("mcp__engineering__slack__post_message", {})
+        assert (dec.action, dec.auto_allowed) == (want.action, want.auto_allowed), (tool, dec)
+    other = "mcp__engineering__linear__x"
+    assert st.decide(other, {}).action == whole.decide(other, {}).action
+
+
+def test_a_deny_of_the_server_still_wins_over_an_allow_of_it(tmp_path):
+    body = _mcp_config(["engineering__slack"], "allow", ["mcp__engineering__slack"]).replace(
+        "permissions:\n", 'permissions:\n  deny: ["mcp__engineering__slack__post_message"]\n'
+    )
+    for mode in (PermissionMode.DEFAULT, PermissionMode.AUTO):
+        st = _state(tmp_path, body, mode)
+        assert st.decide("mcp__engineering__slack__post_message", {}).action == "deny"
+        assert st.decide("mcp__engineering__slack__list_channels", {}).action == "allow"
+
+
+@pytest.mark.parametrize("mcp", ["mcp: 5\n", "mcp:\n  servers: [engineering__slack]\n", "mcp:\n  servers:\n"])
+def test_a_server_list_that_is_not_a_mapping_resolves_nothing(tmp_path, mcp):
+    st = _state(tmp_path, mcp + _list("allow", ["mcp__engineering__slack"]), PermissionMode.DEFAULT)
+    assert st.decide("mcp__engineering__slack__post_message", {}).action == "ask"

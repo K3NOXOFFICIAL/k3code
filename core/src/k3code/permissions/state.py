@@ -99,7 +99,11 @@ def parse_permissions(text: str | None) -> tuple[list[Rule], list[str], list[str
     section.pop("classifier", None)  # auto mode's classifier settings (permissions.classifier), not a tool's rules
     problems: list[str] = []
     hard = _hardline(section.pop("hardline", None), problems)
-    return from_config(section, problems), hard, problems
+    # the MCP servers this same file configures tell a server `mcp__engineering__slack` from one tool (_mcp_readings)
+    mcp = (data or {}).get("mcp")
+    servers = mcp.get("servers") if isinstance(mcp, dict) else None
+    names = [str(s) for s in servers] if isinstance(servers, dict) else None
+    return from_config(section, problems, servers=names), hard, problems
 
 
 def _hardline(value: object, problems: list[str]) -> list[str]:

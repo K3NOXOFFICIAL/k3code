@@ -70,6 +70,8 @@ _PATH_TOOLS = frozenset({"read", "edit"})
 #: The tools whose rules the engine matches against an argument: the command (bash), the path (read, edit), the host
 #: (web_fetch, web_browse). engine.decide matches every other tool (MCP tools included) with the pattern ``*`` only.
 ARGUMENT_TOOLS = frozenset({"bash", "read", "edit", "web_fetch", "web_browse"})
+#: What mcpclient.qualified_name replaces with ``_`` in a server name.
+_MCP_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 _SPECIFIER = re.compile(r"^\s*([A-Za-z_][\w.*-]*)\s*(?:\((.*)\))?\s*$", re.DOTALL)
 #: Claude Code's rule lists in a ``permissions:`` mapping.
 RULE_LISTS = ("allow", "ask", "deny")
@@ -117,7 +119,27 @@ def _anchored(tool: str, pattern: str, action: str) -> str | None:
     return pattern if pattern.startswith("*") else "*/" + pattern.lstrip("/").removeprefix("./")
 
 
-def from_config(permissions: dict[str, Any], problems: list[str] | None = None) -> list[Rule]:
+def _mcp_readings(tool: str, action: str, servers: frozenset[str]) -> list[str]:
+    """The tools a ``mcp__a__b`` rule names. Tool names are ``mcp__<server>__<tool>`` and a server name may hold
+    ``__`` itself, so ``mcp__engineering__slack`` is the tool ``slack`` of the server ``engineering`` or the whole
+    server ``engineering__slack`` (Claude Code's ``mcp__server``). ``servers`` are the server names configured in the
+    same file (``mcp.servers``, as mcpclient names them): an allow means the whole server only when it names one of
+    them and no other one's tools can carry the same prefix (``engineering`` with tool ``slack__x``,
+    ``engineering__slack__beta``); otherwise, and with no server list, it stays the one tool it spells, never more
+    than what was written. An ask or deny stops both readings (stricter, never looser)."""
+    if not tool.startswith("mcp__") or tool.count("__") < 2 or "*" in tool:
+        return [tool]
+    name = tool[len("mcp__") :]
+    if action != "allow":
+        return [tool, tool + "__*"]
+    if name in servers and not any(s.startswith(name + "__") or name.startswith(s + "__") for s in servers):
+        return [tool + "__*"]
+    return [tool]
+
+
+def from_config(
+    permissions: dict[str, Any], problems: list[str] | None = None, *, servers: list[str] | None = None
+) -> list[Rule]:
     """Parse a ``permissions:`` config mapping into a ruleset.
 
     ``{bash: "ask"}`` -> rule with pattern ``*``; ``{bash: {"git *": "allow"}}``
@@ -130,8 +152,13 @@ def from_config(permissions: dict[str, Any], problems: list[str] | None = None) 
     over everything it could have meant (its pattern; the whole tool when the pattern or the tool's value cannot be
     read), one line naming it (never its pattern, which may hold a secret) goes to ``problems``, and the other entries
     are kept (dropping them dropped the user's deny rules, and auto/yolo then allowed what they denied).
+
+    ``servers``: the MCP server names configured in the same file, which tell a whole server from one tool in a list
+    entry ``mcp__a__b`` (see :func:`_mcp_readings`). Only the same file's: another file's server list must not change
+    what this file's allow means.
     """
     ruleset: list[Rule] = []
+    known = frozenset(_MCP_UNSAFE.sub("_", s) for s in servers or ())
 
     def invalid(tool: str, pattern: str, where: str, why: str) -> None:
         if problems is None:
@@ -162,7 +189,8 @@ def from_config(permissions: dict[str, Any], problems: list[str] | None = None) 
                     parsed = (parsed[0], "*")
                 anchored = _anchored(parsed[0], parsed[1], tool) if parsed else None  # before ~ becomes a path
                 if parsed is not None and anchored is not None:
-                    ruleset.append(Rule(tool=parsed[0], pattern=expand(anchored), action=cast(Action, tool)))
+                    for name in _mcp_readings(parsed[0], tool, known):
+                        ruleset.append(Rule(tool=name, pattern=expand(anchored), action=cast(Action, tool)))
                     if (
                         tool != "allow"
                         and parsed[0] in _PATH_TOOLS
