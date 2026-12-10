@@ -4,6 +4,8 @@ spelling that writes a file, reads an options file, reads outside the project or
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from k3code.permissions import PermissionMode, decide
@@ -89,7 +91,7 @@ ALLOW = [
     "seq -f %.2f 0 0.5 2",
     "seq -f n%03g 1 3",
     "seq --format=%e 1 3",
-    "seq 99999999999999999990 99999999999999999999",
+    "seq -s , -w 1 0.5 100",
     "cat -- a.md",
     "od -c -- a.md",
 ]
@@ -227,6 +229,12 @@ ASK = [
     "seq 100000000000000000 0.00001 100000000000000007",
     "seq 100000000000000000 1 100000000000000000000",
     "seq 1 " + "1" * 21,
+    # seq adds a step below the precision of a large number in floating point: it prints that number again and again
+    "seq 100000000000000000 0.0000000001 100000000000000000.000001",
+    "seq 99999999999999999990 99999999999999999999",
+    # seq -s: a long separator between 100000 numbers floods like a long format
+    "seq -s " + "x" * 5000 + " 1 100000",
+    "seq --separator=" + "x" * 17 + " 1 3",
     # seq -f: a wide or precise format prints gigabytes for one number
     "seq -f %.999999999f 1",
     "seq -f %999999999g 1 3",
@@ -283,6 +291,8 @@ DASHED_OPERAND = [
     "od -c -- {root}dev/zero",
     "strings -- {root}dev/zero",
     "cat -- {root}home",
+    "cat -- {root}{home}/.gitconfig",
+    "od -c -- {root}{home}/.config/x",
 ]
 
 
@@ -295,7 +305,8 @@ def test_operand_after_dashdash_that_starts_with_a_dash_is_a_path(template: str,
     (proj / "a.md").write_text("a\n")
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "note.txt").write_text("OUTSIDE\n")
-    command = template.format(up="-x/../../", root="-x/" + "../" * (len(proj.parts) + 1))
+    up, home = "-x/../../", str(Path.home()).strip("/")
+    command = template.format(up=up, root="-x/" + "../" * (len(proj.parts) + 1), home=home)
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=proj)
     assert dec.action in ("ask", "deny"), (command, dec.action)
 

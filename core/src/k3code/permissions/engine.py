@@ -1785,6 +1785,12 @@ _SEQ_MAX_LINES = 100_000
 #: A ``seq -f`` format: one float directive with a width and a precision of at most 2 digits, and a short text around
 #: it (``%.999999999f`` prints a gigabyte for one number, and so does a long text on each of 100000 lines).
 _SEQ_FORMAT = re.compile(r"[^%]{0,16}%[-+ #0']*[0-9]{0,2}(?:\.[0-9]{0,2})?[aAeEfFgG][^%]{0,16}")
+#: The longest ``seq -s`` separator: it is printed between every two numbers, like the text of a format.
+_SEQ_MAX_SEPARATOR = 16
+#: The largest number over step a ``seq`` may count: seq adds the step in floating point, and a step below the precision
+#: of the number (``seq 100000000000000000 0.0000000001 100000000000000000.000001``) prints that number millions of
+#: times. Below a double's 2**52, so it holds in any precision seq uses.
+_SEQ_MAX_SCALE = 10**15
 #: The width options of nl, expand and unexpand: each pads a line or a tab to that many columns (``nl -w 2147483647``
 #: prints gigabytes for a two-line file), so its value is a short number, or a list of them for the tab stops.
 _VIEWER_WIDTHS = {
@@ -1817,16 +1823,19 @@ def _xxd_ok(args: list[str]) -> bool:
 
 def _seq_ok(args: list[str]) -> bool:
     """``seq [OPTS] [FIRST [INCREMENT]] LAST`` with plain numbers that print at most _SEQ_MAX_LINES lines, counted
-    exactly (a float takes ``1e30`` and ``1e30+7e13`` for one number; seq counts them apart), and a bounded format."""
+    exactly (a float takes ``1e30`` and ``1e30+7e13`` for one number; seq counts them apart), a step that moves every
+    number (_SEQ_MAX_SCALE), and a bounded format and separator."""
     opts, positional = _options(args, "fs", frozenset({"--format", "--separator"}))
     if any(k in ("-f", "--format") and not _SEQ_FORMAT.fullmatch(v) for k, v in opts):
+        return False
+    if any(k in ("-s", "--separator") and len(v) > _SEQ_MAX_SEPARATOR for k, v in opts):
         return False
     if not 1 <= len(positional) <= 3 or not all(_SEQ_NUMBER.fullmatch(p) for p in positional):
         return False
     nums = [Fraction(p) for p in positional]
     one = Fraction(1)
     first, step, last = [one, one, *nums] if len(nums) == 1 else [nums[0], one, nums[1]] if len(nums) == 2 else nums
-    return step > 0 and (last - first) / step < _SEQ_MAX_LINES
+    return step > 0 and (last - first) / step < _SEQ_MAX_LINES and max(first, last) / step < _SEQ_MAX_SCALE
 
 
 def _widths_ok(name: str, args: list[str]) -> bool:
