@@ -127,14 +127,22 @@ def _mcp_readings(tool: str, action: str, servers: frozenset[str]) -> list[str]:
     them and no other one's tools can carry the same prefix (``engineering`` with tool ``slack__x``,
     ``engineering__slack__beta``); otherwise, and with no server list, it stays the one tool it spells, never more
     than what was written. An ask or deny stops both readings (stricter, never looser)."""
-    if not tool.startswith("mcp__") or tool.count("__") < 2 or "*" in tool:
+    if not tool.startswith("mcp__") or "*" in tool:
         return [tool]
-    name = tool[len("mcp__") :]
     if action != "allow":
-        return [tool, tool + "__*"]
+        return [tool, tool + "__*"]  # `mcp__fs` (a mapping key) is the whole server `fs` as well
+    name = tool[len("mcp__") :]
+    if "__" not in name:
+        return [tool]  # `mcp__fs`: the server `fs` only as Claude Code's list entry spells it (`mcp__fs__*`)
     if name in servers and not any(s.startswith(name + "__") or name.startswith(s + "__") for s in servers):
         return [tool + "__*"]
     return [tool]
+
+
+def _whole_only(tool: str) -> bool:
+    """True for a rule's tool (a name or a wildcard) that names none of :data:`ARGUMENT_TOOLS`: the engine matches
+    it with the pattern ``*`` only."""
+    return not any(wildcard.match(t, tool) for t in ARGUMENT_TOOLS)
 
 
 def from_config(
@@ -164,7 +172,10 @@ def from_config(
         if problems is None:
             raise ValueError(f"permissions.{where}: {why}")
         problems.append(f"permissions.{where}: {why}; enforced as deny")
-        ruleset.append(Rule(tool=tool, pattern=pattern, action="deny"))
+        # as a valid deny of the entry would be: the whole tool when the engine never sees its argument, and both
+        # readings of an MCP name (`mcp__fs: block` stops the server `fs`)
+        for name in _mcp_readings(tool, "deny", known):
+            ruleset.append(Rule(tool=name, pattern="*" if _whole_only(tool) else pattern, action="deny"))
 
     for key, value in permissions.items():
         tool = str(key)
@@ -219,7 +230,23 @@ def from_config(
             elif action not in ("allow", "ask", "deny"):
                 invalid(tool, expand(pattern), where, "the action is not allow, ask or deny")
             else:
-                ruleset.append(Rule(tool=tool, pattern=expand(pattern), action=action))
+                if pattern != "*" and _whole_only(tool):
+                    # as in the lists above: the engine never sees this tool's argument (`mcp__fs__read_file:
+                    # {/etc/*: deny}`), so the rule never matched and auto allowed what it denied. An ask or deny stops
+                    # the whole tool; an allow is dropped, never widened to the whole tool.
+                    why = "a pattern for a tool that is only matched as a whole (an MCP tool)"
+                    if action == "allow":
+                        if problems is None:
+                            raise ValueError(f"permissions.{where}: {why}")
+                        problems.append(f"permissions.{where}: {why}; ignored")
+                        continue
+                    if problems is not None:
+                        problems.append(f"permissions.{where}: {why}; enforced for the whole tool")
+                    pattern = "*"
+                # `mcp__fs: deny` is the whole server, as `deny: [mcp__fs]` is; an allow keeps the one name it spells
+                # (it matched nothing more before, and must not now)
+                for name in _mcp_readings(tool, action, known) if action != "allow" else [tool]:
+                    ruleset.append(Rule(tool=name, pattern=expand(pattern), action=action))
     return ruleset
 
 

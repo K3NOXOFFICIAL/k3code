@@ -576,3 +576,155 @@ def test_a_deny_of_the_server_still_wins_over_an_allow_of_it(tmp_path):
 def test_a_server_list_that_is_not_a_mapping_resolves_nothing(tmp_path, mcp):
     st = _state(tmp_path, mcp + _list("allow", ["mcp__engineering__slack"]), PermissionMode.DEFAULT)
     assert st.decide("mcp__engineering__slack__post_message", {}).action == "ask"
+
+
+# --- the same rules in the native mapping syntax (`permissions: {tool: {pattern: action}}`)
+
+#: Patterns other than exactly `*` for a tool the engine matches with `*` only; none of them was ever matched.
+MAPPING_PATTERNS = [
+    pytest.param(p, id=i)
+    for p, i in [("/etc/*", "abs"), ("**", "stars"), ("?", "one"), ("", "empty"), (" ", "space"), ("/etc/*\n", "nl")]
+    + [("* ", "star-space"), ("a" * 5000, "long")]
+]
+
+
+def _mapping(tool: str, pattern: str, action: str) -> str:
+    import json
+
+    # an explicit key (`? k`): YAML refuses an implicit key longer than 1024 characters
+    return f"permissions:\n  {json.dumps(tool)}:\n    ? {json.dumps(pattern)}\n    : {action}\n"
+
+
+@pytest.mark.parametrize("pattern", MAPPING_PATTERNS)
+@pytest.mark.parametrize("key", [MCP_TOOL, "mcp__fs__*", "mcp__*"])
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_mapping_deny_with_a_pattern_for_an_mcp_tool_denies_the_whole_tool(tmp_path, pattern, key, mode):
+    """`mcp__fs__read_file: {/etc/*: deny}` never matched (the engine decides an MCP tool with `*`), and auto
+    allowed `/etc/passwd`: it denies the whole tool, as `deny: [mcp__fs__read_file(/etc/*)]` does."""
+    st = _state(tmp_path, _mapping(key, pattern, "deny"), mode)
+    for args in ({}, {"path": "/etc/passwd"}, {"path": "/tmp/x"}):
+        dec = st.decide(MCP_TOOL, args)
+        assert dec.action == "deny", (key, pattern, args, dec)
+        assert not dec.auto_allowed
+
+
+@pytest.mark.parametrize(
+    ("servers", "body", "tool"),
+    [
+        pytest.param([], "permissions:\n  mcp__fs: deny\n", MCP_TOOL, id="server"),
+        pytest.param([], "permissions:\n  mcp__fs:\n    '*': deny\n", MCP_TOOL, id="server-mapping"),
+        pytest.param(["eng__slack"], "permissions:\n  mcp__eng__slack: deny\n", "mcp__eng__slack__post", id="a__b"),
+        pytest.param([], "permissions:\n  mcp__eng__slack: deny\n", "mcp__eng__slack__post", id="a__b-no-servers"),
+        pytest.param([], "permissions:\n  mcp__eng__slack: deny\n", "mcp__eng__slack", id="a__b-one-tool"),
+    ],
+)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_mapping_deny_of_a_server_denies_its_tools(tmp_path, servers, body, tool, mode):
+    """`mcp__fs: deny` is the whole server, as `deny: [mcp__fs]` is; `mcp__eng__slack: deny` stops both of its
+    readings (the tool `slack` of `eng`, the server `eng__slack`)."""
+    lines = ["mcp:", "  servers:"] + [f"    {s}: {{command: x}}" for s in servers] if servers else []
+    st = _state(tmp_path, "\n".join([*lines, ""]) + body if lines else body, mode)
+    dec = st.decide(tool, {})
+    assert dec.action == "deny", (body, tool, dec)
+    assert not dec.auto_allowed
+    assert st.decide("mcp__other__x", {}).action != "deny"
+
+
+@pytest.mark.parametrize("pattern", MAPPING_PATTERNS)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_mapping_ask_with_a_pattern_for_an_mcp_tool_asks_for_the_whole_tool(tmp_path, pattern, mode):
+    (tmp_path / "whole").mkdir()
+    whole = _state(tmp_path / "whole", f"permissions:\n  {MCP_TOOL}: ask\n", mode)
+    st = _state(tmp_path, _mapping(MCP_TOOL, pattern, "ask"), mode)
+    for args in ({}, {"path": "/tmp/x"}):
+        dec, want = st.decide(MCP_TOOL, args), whole.decide(MCP_TOOL, args)
+        assert (dec.action, dec.auto_allowed, dec.always_ask) == (want.action, want.auto_allowed, want.always_ask)
+    if mode == PermissionMode.DEFAULT:
+        assert st.decide(MCP_TOOL, {}).action == "ask"
+
+
+def test_a_mapping_deny_with_a_pattern_beats_the_same_tools_allow(tmp_path):
+    body = f"permissions:\n  {MCP_TOOL}:\n    '/etc/*': deny\n    '*': allow\n"
+    for mode in (PermissionMode.DEFAULT, PermissionMode.AUTO):
+        assert _state(tmp_path, body, mode).decide(MCP_TOOL, {"path": "/etc/passwd"}).action == "deny"
+
+
+@pytest.mark.parametrize("pattern", MAPPING_PATTERNS)
+def test_a_mapping_allow_with_a_pattern_for_an_mcp_tool_is_dropped_and_reported(tmp_path, pattern):
+    """An allow is never widened to the whole tool: dropped, named in problems (never its pattern), and the strict
+    parser of config validation refuses it."""
+    rules_, _, problems = parse_permissions(_mapping(MCP_TOOL, pattern, "allow"))
+    assert rules_ == []
+    assert problems and all(f"permissions.{MCP_TOOL} entry 1" in p and "ignored" in p for p in problems)
+    assert all("/etc" not in p and "aaaa" not in p for p in problems)
+    st = _state(tmp_path, _mapping(MCP_TOOL, pattern, "allow"), PermissionMode.DEFAULT)
+    assert st.decide(MCP_TOOL, {"path": "/tmp/x"}).action == "ask"
+    with pytest.raises(ValueError):
+        rules.from_config({MCP_TOOL: {pattern: "allow"}})
+
+
+def test_a_mapping_allow_with_a_pattern_does_not_drop_the_other_entries(tmp_path):
+    body = f"permissions:\n  {MCP_TOOL}:\n    '/tmp/*': allow\n  mcp__fs__list_dir: allow\n"
+    body += "  mcp__fs__write_file: deny\n"
+    st = _state(tmp_path, body, PermissionMode.DEFAULT)
+    assert st.decide(MCP_TOOL, {}).action == "ask"
+    assert st.decide("mcp__fs__list_dir", {}).action == "allow"
+    assert st.decide("mcp__fs__write_file", {}).action == "deny"
+
+
+@pytest.mark.parametrize("servers", SERVER_SETS)
+@pytest.mark.parametrize("key", ["mcp__fs", "mcp__engineering__slack"])
+def test_a_mapping_allow_keeps_the_one_name_it_spells(tmp_path, servers, key):
+    """Before, `mcp__fs: allow` matched no tool at all; it is not widened to the server (never looser)."""
+    lines = ["mcp:", "  servers:"] + [f"    {s}: {{command: x}}" for s in servers] if servers else []
+    body = "\n".join([*lines, ""]) + f"permissions:\n  {key}: allow\n" if lines else f"permissions:\n  {key}: allow\n"
+    st = _state(tmp_path, body, PermissionMode.DEFAULT)
+    assert st.decide(key + "__x", {}).action == "ask"
+
+
+def test_the_strict_parser_reads_a_mapping_deny_or_ask_with_a_pattern_as_the_whole_tool():
+    assert rules.from_config({MCP_TOOL: {"/etc/*": "deny"}, "mcp__fs": "deny", "task": {"x": "ask"}}) == [
+        rules.Rule(tool=MCP_TOOL, pattern="*", action="deny"),
+        rules.Rule(tool=MCP_TOOL + "__*", pattern="*", action="deny"),  # or a server `fs__read_file`
+        rules.Rule(tool="mcp__fs", pattern="*", action="deny"),
+        rules.Rule(tool="mcp__fs__*", pattern="*", action="deny"),
+        rules.Rule(tool="task", pattern="*", action="ask"),
+    ]
+
+
+def test_mapping_patterns_of_the_tools_the_engine_matches_by_argument_are_kept(tmp_path):
+    """`*` and `b*` name bash too: their patterns are commands and stay as written (a `*` deny of every tool would
+    be stricter, but it is not what was written)."""
+    perms = {
+        "*": {"rm *": "deny"},
+        "b*": {"shred *": "deny"},
+        "bash": {"git status *": "allow"},
+        "web_fetch": {"example.com": "allow"},
+        "read": {"/etc/*": "deny"},
+    }
+    assert rules.from_config(perms) == [
+        rules.Rule(tool=tool, pattern=pattern, action=action)
+        for tool, entries in perms.items()
+        for pattern, action in entries.items()
+    ]
+    body = "permissions:\n  '*':\n    'rm *': deny\n"
+    st = _state(tmp_path, body, PermissionMode.DEFAULT)
+    assert _bash(st, "ls") == "allow"
+    assert _bash(st, "rm x") == "deny"
+
+
+@pytest.mark.parametrize(
+    ("body", "tool"),
+    [
+        pytest.param(f"permissions:\n  {MCP_TOOL}:\n    '/etc/*': block\n", MCP_TOOL, id="bad-action-pattern"),
+        pytest.param("permissions:\n  mcp__fs: block\n", MCP_TOOL, id="bad-action-server"),
+        pytest.param("permissions:\n  mcp__fs:\n    5: deny\n", MCP_TOOL, id="pattern-not-text-server"),
+        pytest.param("permissions:\n  mcp__fs: 5\n", MCP_TOOL, id="not-a-mapping-server"),
+    ],
+)
+def test_an_invalid_mapping_entry_for_an_mcp_tool_or_server_denies_it(tmp_path, body, tool):
+    """The fail-closed deny of an invalid entry covers what the entry could have meant, as a valid deny would."""
+    for mode in (PermissionMode.DEFAULT, PermissionMode.AUTO):
+        dec = _state(tmp_path, body, mode).decide(tool, {"path": "/etc/passwd"})
+        assert dec.action == "deny", (body, dec)
+        assert not dec.auto_allowed
