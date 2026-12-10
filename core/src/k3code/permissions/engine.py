@@ -1426,6 +1426,8 @@ _GLOB_GUARDED = frozenset({"free", "uptime", "ps", "top", "lscpu", "lsusb", "lsp
 _GLOB_GUARDED |= frozenset({"ss", "nvidia-smi", "lsblk", "systemctl", "journalctl", "findmnt"})
 # job B1a: `printf *` with files `-v`, `PATH` and `tmp` is `printf -v PATH tmp`, which sets a variable
 _GLOB_GUARDED |= frozenset({"printf"})
+# `test *` with files `-v` and `z[$(id)]` is `test -v 'z[$(id)]'`: bash evaluates the subscript, which runs `id`
+_GLOB_GUARDED |= frozenset({"test", "["})
 #: jq/yq programs that read the environment (``env``, ``$ENV``, ``strenv``), load files or modules (``import``,
 #: ``modulemeta``), or run a command.
 #: yq's ``eval`` runs a string built at runtime (``eval("lo"+"ad_str(...)")``): no other spelling reaches those.

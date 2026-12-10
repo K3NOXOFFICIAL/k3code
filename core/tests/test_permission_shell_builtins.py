@@ -212,6 +212,35 @@ def test_a_printf_glob_that_could_become_minus_v_asks(command: str, tmp_path) ->
 @pytest.mark.parametrize(
     "command",
     [
+        "test *",
+        "[ * ]",
+        "test ! *",
+        "[ ! * ]",
+        "test * = x",
+        "test ?*",
+        "[ ?? ]",
+        "test [!C]*",
+        "[ [!C]* ]",
+        "[ ! [!C]* ]",
+        "[ * ] && echo ok",
+        "test -f *",
+        "[ -f a.md ] && test *",
+        "test {a,b}",
+        "test '*' && test *",
+    ],
+)
+def test_a_test_glob_that_could_become_minus_v_asks(command: str, tmp_path) -> None:
+    """``test *`` in a folder with files ``-v`` and ``z[$(id)]`` runs ``test -v 'z[$(id)]'``: bash evaluates the array
+    subscript as arithmetic, which runs the command substitution."""
+    for name in ("-v", "z[$(id)]", "a.md"):
+        (tmp_path / name).write_text("")
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "echo $X",
         "echo $PATH",
         'printf %s "$IFS"',
