@@ -20,7 +20,7 @@ import string
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path
@@ -32,7 +32,7 @@ from k3code import paths
 from k3code.net_guard import literal_refused
 
 from . import hardline, wildcard
-from .rules import Action, Rule, evaluate, merge
+from .rules import Action, Rule, _mcp_readings, _whole_only, evaluate, merge
 
 if TYPE_CHECKING:
     from k3code.mcpclient import McpToolInfo
@@ -814,7 +814,7 @@ def decide(
             and not _unmatched_stop_rule(tool, ruleset)
         ):
             base = "allow"  # as above: a rule for the tool still decides
-        rule = evaluate(tool, "*", ruleset, default=base)
+        rule = evaluate(tool, "*", _whole_tool_stops(ruleset), default=base)
         dec = Decision(action=rule.action, patterns=["*"], rule=rule)
         if mode == PermissionMode.PLAN and tool not in PURE_TOOLS:
             dec.action, dec.message = "deny", PLAN_MSG
@@ -864,6 +864,22 @@ def _schedule_next_ok(args: dict) -> bool:
     except OverflowError:  # an int no float holds
         return False
     return finite and isinstance(reason, str)
+
+
+def _whole_tool_stops(ruleset: list[Rule]) -> list[Rule]:
+    """``ruleset`` with each user, project or session ``deny``/``ask`` rule for a tool that is only matched as a whole
+    (an MCP tool) read as rules.from_config reads one: for the whole tool, and ``mcp__a__b`` also as the server
+    ``a__b``. A rule built without from_config (``/permissions deny mcp__fs__read_file /etc/* --session``) never
+    matched the ``*`` such a tool is decided with, and auto allowed what it denied. A ``*`` tool is left alone (it
+    names every tool, and the argument tools match its pattern), and so are the read and edit tools: their arguments
+    are matched."""
+    stops: list[Rule] = []
+    for r in ruleset:
+        if r.layer > 0 and r.action != "allow" and _whole_only(r.tool) and r.tool not in READ_TOOLS | EDIT_TOOLS:
+            stops += [replace(r, tool=name, pattern="*") for name in _mcp_readings(r.tool, r.action, frozenset())]
+        else:
+            stops.append(r)
+    return stops
 
 
 def _unmatched_stop_rule(tool: str, ruleset: list[Rule]) -> bool:

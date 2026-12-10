@@ -251,8 +251,36 @@ def test_a_rule_that_matches_the_tool_still_denies(mode, server, tool, config) -
 def test_rules_for_other_tools_keep_the_trust(mode, config) -> None:
     from k3code.permissions.rules import from_config
 
-    d = _decide(mode, user_rules=from_config(config))
+    d = _decide(mode, user_rules=from_config(config, []))  # an allow from_config refuses is reported, not raised
     assert d.action == "allow" and not d.auto_allowed, (config, d)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("layer", ["user_rules", "project_rules", "session_rules"])
+@pytest.mark.parametrize("trusted", [TRUSTED, frozenset()])
+@pytest.mark.parametrize(
+    ("tool", "rule"),
+    [
+        ("mcp__docs__search", _r("mcp__docs__search", "/etc/*", "deny")),
+        ("mcp__docs__search", _r("mcp__docs__search", "secret*", "deny")),
+        ("mcp__docs__search", _r("mcp__docs", "x", "deny")),  # the whole server, as `deny: [mcp__docs(x)]` is
+        ("mcp__docs__search", _r("mcp__*", "x*", "deny")),
+    ],
+)
+def test_a_deny_rule_with_an_argument_built_without_config_denies(mode, layer, trusted, tool, rule) -> None:
+    """`/permissions deny mcp__docs__search /etc/* --session` builds the Rule itself, without from_config: the pattern
+    was never matched by the ``*`` the tool is decided with, so it asked, and auto allowed what the user denied."""
+    for args in ({"path": "/etc/passwd", "q": "secret-x"}, {"q": "x"}):
+        d = decide(mode=mode, tool=tool, args=args, cwd=CWD, mcp_trusted_servers=trusted, mcp_lookup=READ_ONLY,
+                   **{layer: [rule]})  # fmt: skip
+        assert d.action == "deny" and not d.auto_allowed, (rule, d)
+
+
+def test_a_star_tool_rule_with_an_argument_still_does_not_deny_other_tools() -> None:
+    """A ``*`` tool rule names every tool: read for the whole tool it would deny every tool that takes no argument."""
+    deny = [_r("*", "x*", "deny")]
+    assert decide(mode="default", tool="todo", args={}, cwd=CWD, user_rules=deny).action == "allow"
+    assert _asks("default", _decide("default", user_rules=deny))  # fails closed for the trusted tool, as before
 
 
 def test_an_allow_rule_still_allows_any_mcp_tool() -> None:
