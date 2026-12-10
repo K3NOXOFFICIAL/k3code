@@ -597,3 +597,19 @@ def test_home_sandbox_keeps_git_content_readers_out(command: str) -> None:
 )
 def test_home_sandbox_still_runs_git_listings(command: str) -> None:
     assert home_read_only(command), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"git {cmd} {opt}"
+        for cmd in ("log", "reflog", "stash list")
+        for opt in ("--check", "--chec", "--word-diff", "--word-diff=plain", "--color-words", "--color-words=x")
+        + ("-L1,2:a", "-L 1,2:a", "-L:main:a", "-nL1,2:a", "-Sfoo", "-Gfoo", "--pickaxe-regex", "--stat")
+        + ("--numstat", "--follow a", "--cherry-pick", "--find-renames", "-M")
+    ],
+)
+def test_home_sandbox_keeps_every_git_content_printer_out(command: str) -> None:
+    """``--check`` prints the lines it flags, ``-L`` the hunks of a line range, ``--word-diff``/``--color-words`` the
+    changed words, ``-S``/``-G`` search the contents: each shows a tracked dotfile of a $HOME repository."""
+    assert not home_read_only(command), command

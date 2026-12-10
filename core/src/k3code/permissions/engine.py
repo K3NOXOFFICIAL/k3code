@@ -317,11 +317,11 @@ _HOME_FIND_RISKY = frozenset(
 #: git subcommands that print file contents (a $HOME repo tracking dotenv or .bashrc would show them unprompted), the
 #: ones whose ``-p`` does (``git log``, ``git reflog``, ``git stash list``), and the options that turn them into a
 #: patch dump. A long option matches a name it abbreviates (``--pat``) or one it extends (``--patch-with-stat``,
-#: ``--unified=3``, ``--diff-merges=on``).
+#: ``--unified=3``, ``--diff-merges=on``). The longs are _HOME_GIT_PATCH_LONG, below _GIT_LOG_READS_CONTENT. The
+#: shorts: a patch (-p/-u/-c/-U), a search through it (-S/-G), rename scoring (-M/-C/-B), a line range's hunks (-L).
 _HOME_GIT_CONTENT = frozenset({"show", "diff", "blame", "cat-file", "grep"})
 _HOME_GIT_LOGS = frozenset({"log", "reflog", "stash"})
-_HOME_GIT_PATCH_SHORT = "pucU"
-_HOME_GIT_PATCH_LONG = ("patch", "cc", "dd", "remerge-diff", "diff", "textconv", "ext-diff", "unified", "binary")
+_HOME_GIT_PATCH_SHORT = "pucUSGMCBL"
 
 
 def _home_split(sub: str) -> list[str] | None:
@@ -1321,6 +1321,12 @@ _GIT_LOG_VAL = (
 _GIT_LOG_READS_CONTENT = frozenset(
     {"patch", "patch-with-stat", "check", "pickaxe-regex", "unified", "stat", "shortstat", "numstat", "dirstat"}
     | {"follow", "cherry-pick", "find-renames", "find-copies"}
+)
+#: The home sandbox's long patch options (see _HOME_GIT_LOGS): every content reader above, so the two cannot drift, the
+#: other patch spellings, and the changed words (``--word-diff``, ``--color-words``).
+_HOME_GIT_PATCH_LONG = tuple(
+    sorted(_GIT_LOG_READS_CONTENT | {"cc", "dd", "remerge-diff", "diff", "textconv", "ext-diff", "binary"})
+    + ["word-diff", "color-words"]
 )
 #: The ``git log`` options ``git reflog`` and ``git stash list|show`` take unasked: no -p/-u/-U/-c (a patch, a tracked
 #: dotenv in it), -S/-G (a search through it), -M/-C/-B (rename scoring reads the blobs), nor the longs above. ``--``
