@@ -290,6 +290,14 @@ MUST_ASK = [
     "docker version --kubeconfig x",
     "docker images --format '{{json .}}'",
     "DOCKER_HOST=ssh://x docker ps",
+    # `--` before the verb or the key
+    "git stash -- a.md",
+    "git stash list -- ; git stash drop",
+    "git reflog -- expire",
+    "git config --get -- remote.origin.url",
+    "git config -- --get user.name",
+    "pip -- install x",
+    "docker -- run x",
 ]
 
 
