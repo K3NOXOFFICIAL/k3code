@@ -159,3 +159,14 @@ def test_an_mcp_tool_named_like_a_web_tool_keeps_the_generic_decision() -> None:
     for tool in ("mcp__hub__web_fetch", "mcp__hub__web_search"):
         assert decide(mode="accept-edits", tool=tool, args={"url": PUBLIC}, cwd=CWD).action == "ask"
         assert decide(mode="plan", tool=tool, args={"url": PUBLIC}, cwd=CWD).action == "deny"
+
+
+@pytest.mark.parametrize("mode", ("default", "accept-edits"))
+def test_an_always_answer_on_an_mcp_tool_stores_the_whole_tool(mode) -> None:
+    tool = "mcp__fs__read_file"
+    d = decide(mode=mode, tool=tool, args={"path": "/etc/passwd"}, cwd=CWD)
+    assert d.action == "ask" and d.patterns == ["*"], d
+    rules = suggest_rules(tool, d)
+    assert rules == [_r(tool, "*", "allow")]
+    assert decide(mode=mode, tool=tool, args={"path": "/x"}, cwd=CWD, session_rules=rules).action == "allow"
+    assert decide(mode=mode, tool="mcp__fs__write_file", args={}, cwd=CWD, session_rules=rules).action == "ask"

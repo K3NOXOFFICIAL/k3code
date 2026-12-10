@@ -367,3 +367,108 @@ async def test_doctor_runs_every_check_with_a_bad_hardline_value(tmp_path, monke
     assert checks[-1].name == "worktrees"  # the last check ran
     (permissions,) = [c for c in checks if c.name == "permissions"]
     assert permissions.status == doctor.FAIL and "permissions.hardline" in permissions.detail
+
+
+# --- Tool(argument) rules for tools the engine matches with `*` only (MCP tools and the rest)
+
+MCP_TOOL = "mcp__fs__read_file"
+#: Spellings of a rule with an argument for an MCP tool; the engine never sees that argument.
+MCP_ARG_SPECS = [
+    "mcp__fs__read_file(/etc/*)",
+    "mcp__fs__read_file( /etc/* )",
+    "mcp__fs__read_file(/etc/*\n)",
+    "mcp__fs__read_file(\\\n/etc/*)",
+    "mcp__fs__read_file(?)",
+    "mcp__fs__read_file(**)",
+    "mcp__fs__read_file(" + "a" * 5000 + ")",
+    "mcp__fs__*(/etc/*)",
+    "mcp__fs(/etc/*)",
+]
+
+
+def _yaml_list(key: str, spec: str) -> str:
+    import json
+
+    return f"permissions:\n  {key}: [{json.dumps(spec)}]\n"
+
+
+@pytest.mark.parametrize("spec", MCP_ARG_SPECS)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO, PermissionMode.ACCEPT_EDITS])
+@pytest.mark.parametrize("args", [{}, {"path": "/etc/passwd"}, {"path": "/tmp/x"}])
+def test_a_deny_with_an_argument_for_an_mcp_tool_denies_the_whole_tool(tmp_path, spec, mode, args):
+    """The engine decides an MCP tool with the pattern `*`: a deny of `mcp__fs__read_file(/etc/*)` never matched, and
+    auto allowed the call. The strictest reading is a deny of the whole tool, whatever the arguments."""
+    st = _state(tmp_path, _yaml_list("deny", spec), mode)
+    dec = st.decide(MCP_TOOL, args)
+    assert dec.action == "deny", (spec, mode, dec)
+    assert not dec.auto_allowed
+
+
+@pytest.mark.parametrize("spec", MCP_ARG_SPECS)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_an_ask_with_an_argument_for_an_mcp_tool_asks_for_the_whole_tool(tmp_path, spec, mode):
+    (tmp_path / "whole").mkdir()
+    whole = _state(tmp_path / "whole", _yaml_list("ask", MCP_TOOL), mode)
+    st = _state(tmp_path, _yaml_list("ask", spec), mode)
+    for args in ({}, {"path": "/tmp/x"}):
+        dec, want = st.decide(MCP_TOOL, args), whole.decide(MCP_TOOL, args)
+        assert (dec.action, dec.auto_allowed, dec.always_ask) == (want.action, want.auto_allowed, want.always_ask)
+    if mode == PermissionMode.DEFAULT:
+        assert st.decide(MCP_TOOL, {}).action == "ask"
+
+
+@pytest.mark.parametrize("spec", MCP_ARG_SPECS)
+def test_an_allow_with_an_argument_for_an_mcp_tool_is_dropped_and_reported(tmp_path, spec):
+    """An allow is never widened to the whole tool: it is dropped, named in problems (never its pattern), and the
+    call asks as it did without it."""
+    rules_, _, problems = parse_permissions(_yaml_list("allow", spec))
+    assert rules_ == []
+    assert problems and all("permissions.allow entry 1" in p and "ignored" in p for p in problems)
+    assert all("/etc" not in p and "aaaa" not in p for p in problems)
+    st = _state(tmp_path, _yaml_list("allow", spec), PermissionMode.DEFAULT)
+    assert st.decide(MCP_TOOL, {"path": "/tmp/x"}).action == "ask"
+    with pytest.raises(ValueError):
+        rules.from_config({"allow": [spec]})
+
+
+def test_an_allow_with_an_argument_does_not_drop_the_other_entries(tmp_path):
+    body = (
+        'permissions:\n  allow: ["mcp__fs__read_file(/tmp/*)", "mcp__fs__list_dir"]\n  deny: ["mcp__fs__write_file"]\n'
+    )
+    st = _state(tmp_path, body, PermissionMode.DEFAULT)
+    assert st.decide(MCP_TOOL, {}).action == "ask"
+    assert st.decide("mcp__fs__list_dir", {}).action == "allow"
+    assert st.decide("mcp__fs__write_file", {}).action == "deny"
+
+
+def test_the_strict_parser_reads_a_deny_or_ask_with_an_argument_as_the_whole_tool():
+    assert rules.from_config({"deny": ["mcp__fs__read_file(/etc/*)"], "ask": ["Task(x)"]}) == [
+        rules.Rule(tool=MCP_TOOL, pattern="*", action="deny"),
+        rules.Rule(tool="task", pattern="*", action="ask"),
+    ]
+
+
+def test_a_whole_tool_deny_still_wins_over_an_allow_of_the_server(tmp_path):
+    body = 'permissions:\n  allow: ["mcp__fs"]\n  deny: ["mcp__fs__read_file"]\n'
+    for mode in (PermissionMode.DEFAULT, PermissionMode.AUTO):
+        st = _state(tmp_path, body, mode)
+        assert st.decide(MCP_TOOL, {}).action == "deny"
+        assert st.decide("mcp__fs__list_dir", {}).action == "allow"
+
+
+def test_argument_rules_of_the_tools_the_engine_matches_by_argument_are_kept():
+    parsed = rules.from_config(
+        {"allow": ["Bash(git status:*)", "Read(~/proj/**)", "WebFetch(domain:example.com)"], "deny": ["Edit(//etc/**)"]}
+    )
+    assert [(r.tool, r.pattern) for r in parsed][:3] == [
+        ("bash", "git status *"),
+        ("read", os.path.expanduser("~") + "/proj/**"),
+        ("web_fetch", "example.com"),
+    ]
+    assert ("edit", "/etc/**") in [(r.tool, r.pattern) for r in parsed]
+
+
+def test_the_argument_tools_are_the_ones_the_engine_matches_by_argument():
+    from k3code.permissions import engine
+
+    assert {"bash", "read", "edit"} | engine.WEB_URL_TOOLS == rules.ARGUMENT_TOOLS

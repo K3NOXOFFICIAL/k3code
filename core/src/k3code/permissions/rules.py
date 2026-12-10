@@ -67,6 +67,9 @@ _CLAUDE_TOOLS = {
 }
 #: Tools whose rules match absolute paths.
 _PATH_TOOLS = frozenset({"read", "edit"})
+#: The tools whose rules the engine matches against an argument: the command (bash), the path (read, edit), the host
+#: (web_fetch, web_browse). engine.decide matches every other tool (MCP tools included) with the pattern ``*`` only.
+ARGUMENT_TOOLS = frozenset({"bash", "read", "edit", "web_fetch", "web_browse"})
 _SPECIFIER = re.compile(r"^\s*([A-Za-z_][\w.*-]*)\s*(?:\((.*)\))?\s*$", re.DOTALL)
 #: Claude Code's rule lists in a ``permissions:`` mapping.
 RULE_LISTS = ("allow", "ask", "deny")
@@ -141,6 +144,22 @@ def from_config(permissions: dict[str, Any], problems: list[str] | None = None) 
         if tool in RULE_LISTS and isinstance(value, list):
             for n, spec in enumerate(value, 1):
                 parsed = parse_specifier(spec) if isinstance(spec, str) else None
+                if parsed and parsed[1] != "*" and not any(wildcard.match(t, parsed[0]) for t in ARGUMENT_TOOLS):
+                    # The engine never sees this tool's argument (`mcp__fs__read_file(/etc/*)`): the rule never
+                    # matched, and auto allowed what it denied. An ask or deny stops the whole tool (the strictest
+                    # reading); an allow is dropped, never widened to the whole tool.
+                    if tool == "allow":
+                        why = "an argument rule for a tool that is only matched as a whole (an MCP tool)"
+                        if problems is None:
+                            raise ValueError(f"permissions.allow entry {n}: {why}")
+                        problems.append(f"permissions.allow entry {n}: {why}; ignored")
+                        continue
+                    if problems is not None:
+                        problems.append(
+                            f"permissions.{tool} entry {n}: an argument rule for a tool that is only matched as a "
+                            "whole (an MCP tool); enforced for the whole tool"
+                        )
+                    parsed = (parsed[0], "*")
                 anchored = _anchored(parsed[0], parsed[1], tool) if parsed else None  # before ~ becomes a path
                 if parsed is not None and anchored is not None:
                     ruleset.append(Rule(tool=parsed[0], pattern=expand(anchored), action=cast(Action, tool)))
