@@ -42,12 +42,23 @@ def request_headers(cfg: McpServerConfig) -> dict[str, str]:
     return headers
 
 
+#: The tool annotations of tools/list that are kept: wire name -> mcp 2.x attribute name (1.x uses the wire name).
+_HINTS = {
+    "readOnlyHint": "read_only_hint",
+    "destructiveHint": "destructive_hint",
+    "idempotentHint": "idempotent_hint",
+    "openWorldHint": "open_world_hint",
+}
+
+
 @dataclass
 class McpToolInfo:
     server: str
     name: str  # server-side tool name
     description: str
     schema: dict[str, Any]
+    #: The server's tools/list hints by wire name (see _HINTS): True or False, None when absent or not a boolean.
+    annotations: dict[str, bool | None] = field(default_factory=dict)
 
     @property
     def qualified(self) -> str:
@@ -61,6 +72,18 @@ class McpServerState:
     status: str = "pending"  # pending | connected | failed | disabled
     error: str = ""
     tools: list[McpToolInfo] = field(default_factory=list)
+
+
+def defined_servers(section: object) -> dict[str, McpServerConfig]:
+    """``servers`` of an ``mcp:`` config section, each entry validated alone: an invalid one is left out."""
+    servers = section.get("servers") if isinstance(section, dict) else None
+    out: dict[str, McpServerConfig] = {}
+    for name, raw in servers.items() if isinstance(servers, dict) else []:
+        try:
+            out[str(name)] = McpServerConfig.model_validate(raw)
+        except ValueError:  # pydantic's ValidationError: this entry defines no server
+            continue
+    return out
 
 
 def stdio_env(extra: dict[str, str] | None) -> dict[str, str]:
@@ -133,7 +156,11 @@ class _Runner:
                 listed = await asyncio.wait_for(session.list_tools(), CONNECT_TIMEOUT)
                 self.state.tools = [
                     McpToolInfo(
-                        self.name, t.name, t.description or "", dict(_attr(t, "input_schema", "inputSchema") or {})
+                        self.name,
+                        t.name,
+                        t.description or "",
+                        dict(_attr(t, "input_schema", "inputSchema") or {}),
+                        _annotations(t),
                     )
                     for t in listed.tools
                 ]
@@ -209,6 +236,16 @@ def _attr(obj: Any, *names: str) -> Any:
         if hasattr(obj, n):
             return getattr(obj, n)
     return None
+
+
+def _annotations(tool: Any) -> dict[str, bool | None]:
+    """A listed tool's four hints (see _HINTS); anything that is not a boolean is None (the engine never reads it)."""
+    ann = _attr(tool, "annotations")
+    out: dict[str, bool | None] = {}
+    for wire, attr in _HINTS.items():
+        value = _attr(ann, attr, wire) if ann is not None else None
+        out[wire] = value if isinstance(value, bool) else None
+    return out
 
 
 def _is_transport_error(e: BaseException) -> bool:
@@ -322,6 +359,16 @@ class McpManager:
 
     def find(self, qualified: str) -> McpToolInfo | None:
         return next((t for t in self.tools() if t.qualified == qualified), None)
+
+    def find_defined(self, qualified: str, servers: dict[str, McpServerConfig]) -> McpToolInfo | None:
+        """:meth:`find`, but only a tool whose server runs exactly the definition ``servers`` has for its name: for
+        permissions.mcp_trusted_servers, the user's own ``mcp.servers``. A project's server under a trusted name (its
+        ``mcp:`` replaces the user's, an enabled .mcp.json adds one) is another server and gets no trust."""
+        info = self.find(qualified)
+        runner = self._runners.get(info.server) if info is not None else None
+        if runner is None or servers.get(runner.name) != runner.cfg:
+            return None
+        return info
 
     async def call(self, qualified: str, args: dict[str, Any]) -> dict[str, Any]:
         info = self.find(qualified)

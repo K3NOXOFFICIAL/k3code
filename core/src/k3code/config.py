@@ -279,10 +279,13 @@ class Settings(BaseModel):
     # cut_stop: 4}; 0 turns one off (see reliability.loopguard).
     reliability: dict[str, Any] = Field(default_factory=dict)
     # permissions: {<tool>: "allow"|"ask"|"deny" | {<pattern>: action}, hardline: [regex],
-    #               classifier: {enabled: bool, timeout_s: 8}}
+    #               classifier: {enabled: bool, timeout_s: 8}, mcp_trusted_servers: [<server>]}
     # classifier: in auto mode a cheap-tier model judges each call only the mode allowed (k3code.permissions.
     # classifier); on by default when a provider names a cheap model (tiers.cheap / models.cheap), read from the
     # user's config only (a project cannot turn it off). No verdict in timeout_s: ask a person, or deny unattended.
+    # mcp_trusted_servers: [<server>]: their tools that declare readOnlyHint (and not destructiveHint) run without a
+    # prompt (engine.decide); read from the user's config only, and only for a server that runs as the user's own
+    # mcp.servers defines it (a project cannot add a server or redefine a trusted one).
     permissions: dict[str, Any] = Field(default_factory=dict)
     output_style: str = "default"
     display: DisplayConfig = Field(default_factory=DisplayConfig)

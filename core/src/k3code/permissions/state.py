@@ -7,9 +7,10 @@ import logging
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -18,6 +19,9 @@ from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
 
 from .engine import Decision, PermissionMode, decide
 from .rules import Rule, from_config
+
+if TYPE_CHECKING:
+    from k3code.mcpclient import McpToolInfo
 
 MODE_CYCLE = [
     PermissionMode.DEFAULT,
@@ -97,9 +101,24 @@ def parse_permissions(text: str | None) -> tuple[list[Rule], list[str], list[str
         return _unreadable("permissions: is not a mapping")
     section = dict(section)
     section.pop("classifier", None)  # auto mode's classifier settings (permissions.classifier), not a tool's rules
+    section.pop("mcp_trusted_servers", None)  # read from the user's own config only (mcp_trusted_servers), no rules
     problems: list[str] = []
     hard = _hardline(section.pop("hardline", None), problems)
     return from_config(section, problems), hard, problems
+
+
+def mcp_trusted_servers(section: object) -> frozenset[str]:
+    """``mcp_trusted_servers`` of the user's own ``permissions:`` section (config.load_user_section: a project config
+    must never add a server): the MCP servers whose read-only tools run without a prompt (see engine.decide). Absent
+    is empty; a value that is not a list of non-blank names is logged and empty as a whole (fails closed, never
+    raises: the gateway reads it on every turn)."""
+    raw = section.get("mcp_trusted_servers") if isinstance(section, dict) else None
+    if raw is None:
+        return frozenset()
+    if not isinstance(raw, list) or not all(isinstance(n, str) and n.strip() for n in raw):
+        _warn_once("permissions", ["mcp_trusted_servers: must be a list of MCP server names; ignored"])
+        return frozenset()
+    return frozenset(raw)
 
 
 def _hardline(value: object, problems: list[str]) -> list[str]:
@@ -267,6 +286,10 @@ class PermissionState:
     classifier_cache: dict[tuple[str, str, str, str, str], tuple[str, str]] = field(
         default_factory=dict, init=False, repr=False
     )
+    #: The user's permissions.mcp_trusted_servers and the connected MCP tool of a qualified name (McpManager.find),
+    #: both set by the gateway per turn. Unset (a sub-agent, `k3code -p`: no MCP tools) every MCP call asks.
+    mcp_trusted_servers: frozenset[str] = field(default_factory=frozenset, repr=False)
+    mcp_lookup: Callable[[str], McpToolInfo | None] | None = field(default=None, repr=False)
 
     def reload(self) -> None:
         """Re-read user + project config (cheap; called per turn)."""
@@ -316,6 +339,8 @@ class PermissionState:
             hardline_extra=self.hardline_extra,
             headless=headless,
             plan_for=self.plan_for,
+            mcp_trusted_servers=self.mcp_trusted_servers,
+            mcp_lookup=self.mcp_lookup,
         )
 
     def cycle_mode(self) -> PermissionMode:
