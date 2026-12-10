@@ -1,8 +1,7 @@
 """The builtin read-only allowlist runs the git queries that only list what the repository holds (``git stash list``,
-``git reflog``, ``git ls-tree`` ...), ``git config --get`` for a few non-secret keys, and the local package and
-container listings (``pip freeze``, ``docker ps``) unasked. Every verb or option that writes, runs a program, prints
-file contents, reads a file outside the repository or reaches the network keeps asking: ``git grep``, ``git cat-file``
-and ``pip list`` are not builtin."""
+``git reflog``, ``git ls-tree`` ...), ``git config --get`` for a few non-secret keys, and the container listings
+(``docker ps``) unasked. Every verb or option that writes, runs a program, prints file contents, reads a file outside
+the repository or reaches the network keeps asking: ``git grep``, ``git cat-file`` and pip are not builtin."""
 
 from __future__ import annotations
 
@@ -70,14 +69,6 @@ ALLOWED = [
     "git config --get core.editor",
     "git config --get init.defaultBranch",
     "git config --get branch.main.remote",
-    "pip show pip",
-    "pip show -f pip",
-    "pip freeze",
-    "pip freeze --all",
-    "pip --version",
-    "pip3 show pip",
-    "pip3 freeze",
-    "pip3 --version",
     "docker ps",
     "docker ps -a",
     "docker ps -aq --no-trunc",
@@ -321,8 +312,16 @@ MUST_ASK = [
     "git rev-list --stdin",
     "git merge-base --output=x HEAD HEAD",
     "git cherry --output=x",
-    # pip: listings only, no index, no file, no other interpreter. `pip list` asks the index for a newer pip and
-    # writes the answer to its cache
+    # pip: none of it. pip starts Python, whose site setup runs the .pth files and sitecustomize the project can plant;
+    # `pip list` also asks the index for a newer pip and writes the answer to its cache
+    "pip show pip",
+    "pip show -f pip",
+    "pip freeze",
+    "pip freeze --all",
+    "pip --version",
+    "pip3 show pip",
+    "pip3 freeze",
+    "pip3 --version",
     "pip list",
     "pip3 list",
     "pip list --format=json",
@@ -395,6 +394,36 @@ MUST_ASK = [
 def test_writing_running_or_secret_form_still_asks(command: str, mode: PermissionMode, repo) -> None:
     dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
     assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pip show pip",
+        "pip3 freeze",
+        "pip --version",
+        "python3 -m pip list",
+        "python -m pip show pip",
+        "python3 -m pip --version",
+        "pip3 show -f pip",
+        "pip freeze --all",
+        "pip3 --version",
+        "/usr/bin/pip show pip",
+        "pip3.12 show pip",
+        "command pip show pip",
+        "env pip freeze",
+        "PIP_NO_INPUT=1 pip show pip",
+        "pip show pip; ls",
+        "ls && pip3 freeze",
+    ],
+)
+def test_pip_never_runs_unsandboxed_unasked(command: str, mode: PermissionMode, repo) -> None:
+    """pip starts Python: its site setup runs every ``.pth`` file in site-packages and imports any ``sitecustomize``
+    on ``sys.path`` (an editable install puts the project's ``src/`` there), so files the edit tool may write run on
+    the host."""
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
+    assert not (dec.action == "allow" and not dec.sandbox_only), (command, dec.action)
 
 
 @pytest.mark.parametrize(

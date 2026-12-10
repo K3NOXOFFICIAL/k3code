@@ -155,7 +155,8 @@ BUILTIN_BASH_ALLOW = [
     "git describe *",
     # not `git grep` or `git cat-file`: they print what a tracked dotenv holds without naming it (`git grep -h -e .`,
     # `git cat-file -p SHA`), so no secret-path check sees the read; nor `git cherry` (its patch ids read the blobs a
-    # partial clone fetches) or `pip list` (it asks the index for a newer pip and writes the answer to its cache)
+    # partial clone fetches) or `pip list` (it asks the index for a newer pip and writes the answer to its cache). No
+    # pip at all: it starts Python, whose site setup runs every .pth file and sitecustomize the project can plant
     "git stash list *",
     "git stash show *",
     "git reflog *",
@@ -168,7 +169,6 @@ BUILTIN_BASH_ALLOW = [
     "git count-objects *",
     "git show-ref *",
     "git config --get *",
-    *(f"{pip} {verb}" for pip in ("pip", "pip3") for verb in ("--version", "show *", "freeze *")),
     "docker ps *",
     "docker images *",
     "docker version *",
@@ -1605,17 +1605,6 @@ _READONLY_OPTS: dict[str, _Opts] = {
     ),
     # `--get KEY` only, for a key _GIT_CONFIG_READ_KEY names (see _readonly_argv_ok)
     "git config": _opts(longs="get"),
-    # the installed packages. Not --python (runs another interpreter), --log (writes), the index options (the
-    # network), --path or -r/--requirement (another tree, a file)
-    **{
-        f"{pip}{verb}": spec
-        for pip in ("pip", "pip3")
-        for verb, spec in (
-            ("", _opts(longs="version", dashdash=False)),
-            (" show", _opts("fv", longs="files verbose", dashdash=False)),
-            (" freeze", _opts("l", longs="local user all exclude-editable", longs_val="exclude", dashdash=False)),
-        )
-    },
     # the daemon's listings. Not -H/--host or --context (another daemon), nor inspect/logs/exec/run (other verbs)
     "docker": _opts(dashdash=False),
     "docker ps": _opts("aqsl", "nf", "all quiet size latest no-trunc", "format filter last", dashdash=False),
@@ -1760,17 +1749,15 @@ _GLOB_GUARDED = frozenset({"free", "uptime", "ps", "top", "lscpu", "lsusb", "lsp
 _GLOB_GUARDED |= frozenset({"ss", "nvidia-smi", "lsblk", "systemctl", "journalctl", "findmnt"})
 #: hexdump too: with a file ``-f.env``, ``hexdump *`` reads ``.env`` as its format file and prints it in the error.
 _GLOB_GUARDED |= frozenset({"hexdump"})
-#: The git readers added with them, pip and docker too: ``git stash list *`` with a file ``--output=x`` writes x,
-#: ``pip show *`` with a file ``--python=x`` runs that interpreter. (A quoted pattern such as ``'a.*b'`` asks as well:
-#: the words checked here have their quotes removed.)
+#: The git readers added with them, docker too: ``git stash list *`` with a file ``--output=x`` writes x. (A quoted
+#: pattern such as ``'a.*b'`` asks as well: the words checked here have their quotes removed.)
 _GLOB_GUARDED |= frozenset(
     {"git stash", "git reflog", "git shortlog", "git ls-tree", "git for-each-ref", "git merge-base"}
-    | {"git rev-list", "git name-rev", "git count-objects", "git show-ref", "git config"}
-    | {"pip", "pip3", "docker"}
+    | {"git rev-list", "git name-rev", "git count-objects", "git show-ref", "git config", "docker"}
 )
-#: Programs whose builtin allows name a verb (``git stash list``, ``pip show``, ``docker ps``): the verb picks the
-#: option spec, and a verb without one asks (``git stash drop``, ``pip install``, ``docker run``).
-_VERB_PROGRAMS = frozenset({"git stash", "git reflog", "pip", "pip3", "docker"})
+#: Programs whose builtin allows name a verb (``git stash list``, ``docker ps``): the verb picks the option spec, and
+#: a verb without one asks (``git stash drop``, ``docker run``).
+_VERB_PROGRAMS = frozenset({"git stash", "git reflog", "docker"})
 #: The git readers whose operands may name a path from the top of the repository (``:/x``, ``:(top)x``, ``HEAD:x``),
 #: which may lie above the project: the path checks read an operand from the working directory, so one with a ``:``
 #: asks.
