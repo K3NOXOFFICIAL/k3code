@@ -123,10 +123,9 @@ PLAIN = [
     "git describe --tags --abbrev=7",
     "git rev-parse --abbrev-ref HEAD",
     "git remote -v",
-    "git grep -n foo",
     "git stash list",
-    "git cat-file -t HEAD",
-    "pip list",
+    "git ls-tree --name-only HEAD",
+    "pip freeze",
     "docker ps -a",
 ]
 
