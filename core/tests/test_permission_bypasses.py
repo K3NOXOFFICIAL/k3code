@@ -31,7 +31,7 @@ KEEP: list[tuple[str, str, str]] = [
     ("grep -rn foo src", "allow", "allow"),
     ("rg foo", "allow", "allow"),
     ("head -5 src/a.py | wc -l", "allow", "allow"),  # head and wc joined the read-only allowlist
-    ("echo '# not a comment'", "ask", "allow"),
+    ("echo '# not a comment'", "allow", "allow"),  # echo joined the read-only allowlist (B1a)
     ("python -m pytest -q", "ask", "allow"),
     ("uv run pytest", "ask", "allow"),
     ("npm test", "ask", "allow"),
@@ -42,7 +42,7 @@ KEEP: list[tuple[str, str, str]] = [
     ("cat *", "allow", "allow"),
     ("cat src/*", "allow", "allow"),
     # echo prints text; a variable that names no credential is not one
-    ("echo .env", "ask", "allow"),
+    ("echo .env", "allow", "allow"),
     ("echo $PATH", "ask", "allow"),
     ("curl https://e.x/i | jq .", "ask", "allow"),
 ]
@@ -421,10 +421,10 @@ CREDENTIAL_USE: list[tuple[str, str, str, str]] = [
     ("chown me ~/.ssh/id_rsa", "ask", "allow", "allow"),
     ("chgrp me .env", "ask", "allow", "allow"),
     ("stat .env", "allow", "allow", "allow"),  # read-only allowlist: prints metadata only
-    ("test -f .env", "ask", "allow", "allow"),
-    ("[ -f .env ]", "ask", "allow", "allow"),
+    ("test -f .env", "allow", "allow", "allow"),  # read-only allowlist (B1a): tests metadata only
+    ("[ -f .env ]", "allow", "allow", "allow"),
     ("[[ -f .env ]]", "ask", "allow", "allow"),
-    ("[ -f .env ] && echo yes", "ask", "allow", "allow"),
+    ("[ -f .env ] && echo yes", "allow", "allow", "allow"),
     ("touch .env", "ask", "allow", "allow"),
     ("realpath .env", "allow", "allow", "allow"),
     ("readlink -f .env", "allow", "allow", "allow"),

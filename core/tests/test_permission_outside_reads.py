@@ -487,7 +487,7 @@ GLUED_AND_WRAPPED_KEEP = [
     ("ls >&2", "allow", "allow"),
     ("ls 1>/dev/null", "allow", "allow"),
     ("ls &>/dev/null", "allow", "allow"),
-    ("echo hi 2>/dev/null", "ask", "allow"),
+    ("echo hi 2>/dev/null", "allow", "allow"),  # echo joined the read-only allowlist (B1a), as `ls 1>/dev/null`
     ("make 2>&1 | tail", "ask", "allow"),
     ("cat f1>out2", "ask", "allow"),
     ("watch -n1 df", "ask", "allow"),

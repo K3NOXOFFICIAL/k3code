@@ -154,6 +154,16 @@ BUILTIN_BASH_ALLOW = [
     "node --version",
     "go version",
     "cargo --version",
+    # job B1a: shell builtins that only print, test or wait. Their options are checked like every other builtin's
+    # (_READONLY_OPTS; ``printf -v`` assigns a variable and asks), ``test``/``[`` and ``sleep`` by _shell_builtin_ok
+    "echo *",
+    "printf *",
+    "true *",
+    "false *",
+    ": *",
+    "test *",
+    "[ *",
+    "sleep *",
 ]
 
 #: ``rg --pre CMD`` runs CMD on every file; ``git diff|log --output=FILE`` writes FILE; ``--ext-diff``/``--textconv``
@@ -1122,6 +1132,24 @@ _GIT_LOG_VAL = (
     " decorate relative word-diff word-diff-regex color-words find-renames find-copies diff-algorithm stat dirstat"
 )
 
+#: job B1a: the ``test``/``[`` operators that only look at a string, a number or the type and mode of a file: none
+#: runs or reads anything. Not ``-v`` (whether a variable is set), ``-o`` (a shell option), ``-a``/``-o`` as and/or,
+#: ``-nt``/``-ot``/``-ef``: they ask (see _shell_builtin_ok).
+_TEST_UNARY = frozenset({"-e", "-f", "-d", "-r", "-w", "-x", "-s", "-L", "-h", "-p", "-S", "-b", "-c", "-t"})
+_TEST_UNARY |= frozenset({"-z", "-n"})
+_TEST_NUMERIC = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+_TEST_BINARY = frozenset({"=", "==", "!=", "<", ">"}) | _TEST_NUMERIC
+_TEST_WORDS = " ".join(sorted(_TEST_UNARY | _TEST_BINARY | {"!", "(", ")"}))
+_ASCII_INT = re.compile(r"[0-9]{1,18}")  # not str.isdigit: it takes "²" and "١"
+#: A ``sleep`` duration: a short plain number with an optional unit; not ``inf``, ``1e9``, ``0x10`` or a negative one.
+_SLEEP_ARG = re.compile(r"([0-9]{1,6}(?:\.[0-9]{0,6})?|\.[0-9]{1,6})([smhd]?)")
+_SLEEP_UNIT = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+#: A longer sleep stalls the agent: it asks.
+_SLEEP_MAX_SECONDS = 600
+#: The B1a builtins print their words, test a name or wait: none reads what a file holds, so the forced secret-read
+#: check (_runs_builtin_read) leaves them as it did before they were builtins (``echo $X`` is no read of a secret).
+_READS_NO_FILE = frozenset({"echo", "printf", "true", "false", ":", "test", "[", "sleep"})
+
 #: The options of the builtin read-only commands (BUILTIN_BASH_ALLOW) that are known to be safe: they print, filter or
 #: format and name no file. Every other argument that starts with ``-`` makes the command ask, so an option nobody
 #: listed (a list file: ``sort --files0-from=F``, ``sha256sum -c F``; a program or a write: ``jq --run-tests``,
@@ -1348,6 +1376,17 @@ _READONLY_OPTS: dict[str, _Opts] = {
         extra=r"-\d+",
         glued="nb",
     ),
+    # job B1a: echo only changes how it prints; printf has no option but -v (assigns a variable), so none is listed;
+    # true/false/: and sleep take none. test/[ list their operators as words: any other dashed word (-v reads the
+    # environment, -o a shell option, -nt/-a/-o) asks; _shell_builtin_ok checks the expression and sleep's duration
+    "echo": _opts("neE"),
+    "printf": _opts(),
+    "true": _opts(),
+    "false": _opts(),
+    ":": _opts(),
+    "test": _opts(words=_TEST_WORDS, dashdash=False),
+    "[": _opts(words=_TEST_WORDS, dashdash=False),
+    "sleep": _opts(),
 }
 #: The systemctl verbs that only print. Every other one (start, restart, enable, edit, daemon-reload, kill, ...) asks.
 #: Not ``cat``, ``show-environment`` or ``show`` without a property list: they print ``Environment=`` lines, which may
@@ -1385,6 +1424,8 @@ _SYSTEMCTL_SAFE_PROPS = frozenset(
 #: (``journalctl *`` with a file ``-f`` follows forever, ``lsblk *`` with ``-H``), so none of them allows one.
 _GLOB_GUARDED = frozenset({"free", "uptime", "ps", "top", "lscpu", "lsusb", "lspci", "sensors", "hostname", "ip"})
 _GLOB_GUARDED |= frozenset({"ss", "nvidia-smi", "lsblk", "systemctl", "journalctl", "findmnt"})
+# job B1a: `printf *` with files `-v`, `PATH` and `tmp` is `printf -v PATH tmp`, which sets a variable
+_GLOB_GUARDED |= frozenset({"printf"})
 #: jq/yq programs that read the environment (``env``, ``$ENV``, ``strenv``), load files or modules (``import``,
 #: ``modulemeta``), or run a command.
 #: yq's ``eval`` runs a string built at runtime (``eval("lo"+"ad_str(...)")``): no other spelling reaches those.
@@ -1689,6 +1730,35 @@ def _unit_env_dump(sub: str) -> bool:
     return verb in ("show-environment", "cat") or (verb == "show" and not _systemctl_show_ok(opts))
 
 
+def _shell_builtin_ok(name: str, args: list[str]) -> bool:
+    """job B1a: ``test``/``[`` hold one expression: ``!``/``(`` in front, a plain string, a unary test or a binary
+    comparison, and as many ``)`` behind as ``(`` in front; ``[`` ends with ``]``. A numeric comparison takes plain
+    integers only (``[[`` would evaluate ``a[$(id)]`` as arithmetic; nothing that is no number passes). ``sleep``
+    waits one duration of at most _SLEEP_MAX_SECONDS."""
+    if name == "sleep":
+        m = _SLEEP_ARG.fullmatch(args[0]) if len(args) == 1 else None
+        return m is not None and float(m[1]) * _SLEEP_UNIT[m[2]] <= _SLEEP_MAX_SECONDS
+    if name == "[":
+        if args[-1:] != ["]"]:
+            return False
+        args = args[:-1]
+    i = opened = 0
+    while i < len(args) and args[i] in ("!", "("):
+        opened += args[i] == "("
+        i += 1
+    end = len(args) - opened
+    if end <= i or any(a != ")" for a in args[end:]):
+        return False
+    expr = args[i:end]
+    if len(expr) == 1:
+        return not expr[0].startswith("-")
+    if len(expr) == 2:
+        return expr[0] in _TEST_UNARY
+    if len(expr) != 3 or expr[1] not in _TEST_BINARY:
+        return False
+    return expr[1] not in _TEST_NUMERIC or all(_ASCII_INT.fullmatch(a) for a in expr[::2])
+
+
 def _readonly_argv_ok(tokens: list[str]) -> bool:
     """``tokens`` (one simple command, as written) uses only the options of a builtin read-only command that are known
     to be safe (see _READONLY_OPTS), and no query or argument that writes or runs something. Other commands pass."""
@@ -1714,6 +1784,8 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
     spec = _READONLY_OPTS.get(name)
     if spec and not _opts_ok(spec, args):
         return False
+    if name in ("test", "[", "sleep"):
+        return _shell_builtin_ok(name, args)
     if name == "make":
         _, positional = _options(args, *_MAKE_VALUE_OPTS)
         return all("=" in p or p in _MAKE_TARGETS for p in positional)  # `VAR=value` is an assignment
@@ -1908,6 +1980,8 @@ def _runs_builtin_read(sub: str, ruleset: list[Rule]) -> bool:
     argv = _argv(sub)
     if not argv:
         return False
+    if os.path.basename(argv[0]) in _READS_NO_FILE:
+        return False  # job B1a: no file content to read; their allow still passes _voids_allow's path checks
     rule = evaluate("bash", " ".join(argv), [r for r in ruleset if r.layer == 0], default="ask")
     return rule.action == "allow" and rule.pattern not in _SANDBOXED
 
