@@ -3834,6 +3834,9 @@ class Parsed:
     #: so it does not count as comment_quote at the top level (see _scan; a nested payload's still counts, see parse)
     tail_comment_quote: bool = False
     pipelines: list[list[str]] = field(default_factory=list)  # the subs grouped by | and |&
+    #: per sub: the operators between it and the sub before it (``&&``, ``;``, ``(``, ``|`` ..., run together); one
+    #: more entry for those after the last sub
+    seps: list[str] = field(default_factory=list)
     clean: str = ""  # the line without comments, line continuations and heredoc bodies (what the regexes see)
     #: $(...)/`...`/<(...) payloads per sub, those of its unquoted heredoc bodies included
     sub_payloads: list[list[str]] = field(default_factory=list)
@@ -3968,10 +3971,14 @@ def _scan(text: str, budget: list[int] | None = None, _depth: int = 0) -> Parsed
         cur.append(s)
         clean.append(s)
 
+    seps: list[str] = []  # the operators since the last sub (Parsed.seps)
+
     def flush(sep: str, piped: bool = False) -> None:
         nonlocal pipe
         part = "".join(cur).strip()
         if part:
+            out.seps.append("".join(seps))
+            seps.clear()
             out.subs.append(part)
             out.sub_payloads.append(list(cur_payloads))
             out.heredocs.append([])
@@ -3984,6 +3991,7 @@ def _scan(text: str, budget: list[int] | None = None, _depth: int = 0) -> Parsed
             out.pipelines.append(pipe)
             pipe = []
         clean.append(sep)
+        seps.append(sep)
 
     def subst(at: int, open_len: int) -> tuple[int, str]:
         """``$(``, ``<(`` or ``>(`` at ``at``: (index after the closing paren, cleaned text)."""
@@ -4191,6 +4199,7 @@ def _scan(text: str, budget: list[int] | None = None, _depth: int = 0) -> Parsed
             emit(c)
             i += 1
     flush("")
+    out.seps.append("".join(seps))
     out.open_heredoc = bool(heredocs)
     out.open_bracket = any(kind != "((" or end >= n for kind, end in ctx)
     out.clean = "".join(clean)

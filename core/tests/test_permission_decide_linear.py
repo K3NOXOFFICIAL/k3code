@@ -176,7 +176,7 @@ def test_a_call_too_large_to_check_is_never_allowed(tmp_path: Path, name: str, m
 
 
 SMALL = [
-    ("cd src && cat README.md", "default", "ask", False),
+    ("cd src && cat README.md", "default", "allow", False),  # a cd inside the roots is allowed (job B3)
     ("cd src && cat README.md", "auto", "allow", False),
     ("cd /etc && cat shadow", "default", "ask", True),
     ("cd /etc && cat shadow", "auto", "ask", True),
