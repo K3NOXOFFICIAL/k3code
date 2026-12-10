@@ -159,6 +159,11 @@ BUILTIN_BASH_ALLOW = [
     "cd *",
 ]
 
+#: The builtin-allowed programs whose behaviour depends on config in the directory they start in (a git repository
+#: found from there, a go.mod/rust-toolchain.toml/.python-version/package.json pin a toolchain or version manager runs
+#: or downloads): allowed only in the session directory, never after a ``cd`` (_voids_allow).
+_DIR_CONFIG_PROGRAMS = frozenset({"git", "go", "cargo", "python", "python3", "node"})
+
 #: ``rg --pre CMD`` runs CMD on every file; ``git diff|log --output=FILE`` writes FILE; ``--ext-diff``/``--textconv``
 #: run configured external programs; ``find -exec``/``-delete``/``-fprint``, ``sort -o``, ``tree -o``, ``file -C``
 #: run or write; ``date -s`` sets the clock; ``git branch``/``git tag`` with these flags change refs. Longer patterns
@@ -1033,6 +1038,12 @@ def _voids_allow(
             # a cd reads nothing, but every later command runs where it went: only a directory inside the roots,
             # never one _outside_reads_ok takes (`cd /usr`)
             return has_redirect or has_subst or not _cd_ok(sub, roots, bases, where)
+        argv = _argv(sub)
+        if argv and os.path.basename(argv[0]) in _DIR_CONFIG_PROGRAMS and set(bases) - {cwd, _real(cwd)}:
+            # these read the directory they start in (a repository's config: `core.fsmonitor`, a textconv driver; a
+            # go.mod toolchain line; a version manager's pin) and run or fetch what it names: the builtin allow covers
+            # them in the session directory only, as `git -C sub status` asks
+            return True
         args = _path_args(sub)
         # a relative path is judged from each directory the command may run in: `cd sub && cat ../../x` reads above sub
         outside = any(_arg_outside(a, roots, d) for d in bases for a in args)

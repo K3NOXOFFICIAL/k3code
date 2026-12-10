@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from k3code.permissions import PermissionMode, decide
+from k3code.permissions.engine import Rule
 
 
 @pytest.fixture
@@ -217,3 +218,105 @@ def test_a_home_dot_path_after_the_cd_asks(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.delenv("CDPATH", raising=False)
     dec = _decide("cd sub && cat ../.config/notes.txt", home, [str(tmp_path)])
     assert dec.action in ("ask", "deny"), (dec.action, dec.message)
+
+
+def test_the_physical_fallback_of_a_cd_through_a_link_and_dotdot_asks(two_roots: tuple[Path, Path]) -> None:
+    """``l/../foo``: ``p/foo`` does not exist, so bash falls back to the resolved ``p/sub/deeper/../foo``, which is
+    ``p/sub/foo``, from where ``../../../x/f`` is ``a/x/f`` (outside); the spelled ``p/foo`` would judge it as the
+    second root."""
+    p, x = two_roots
+    (p / "sub" / "deeper").mkdir()
+    (p / "sub" / "foo").mkdir()
+    (p / "l").symlink_to(p / "sub" / "deeper")
+    dec = _decide("cd l/../foo && cat ../../../x/f", p, [str(x)])
+    assert dec.action in ("ask", "deny"), (dec.action, dec.message)
+
+
+def test_a_read_after_a_cd_and_a_semicolon_is_judged_from_the_session_directory_too(
+    two_roots: tuple[Path, Path],
+) -> None:
+    """After ``cd sub;`` the next command runs in ``a/p`` when the cd failed: ``../a.md`` is then ``a/a.md``
+    (outside)."""
+    p, x = two_roots
+    (p.parent / "a.md").write_text("outside\n")
+    dec = _decide("cd sub; cat ../a.md", p, [str(x)])
+    assert dec.action in ("ask", "deny"), (dec.action, dec.message)
+
+
+def test_a_user_allowed_pushd_is_not_followed_as_a_plain_cd(two_roots: tuple[Path, Path]) -> None:
+    """A ``pushd`` the user allowed moves the line too; only plain ``cd`` commands are followed, so every directory the
+    line can reach judges the read, and ``../../x/f`` from ``a/p/sub`` is ``a/x/f`` (outside)."""
+    p, x = two_roots
+    rules = [Rule(tool="bash", pattern="pushd *", action="allow")]
+    c = "pushd sub && cat ../../x/f"
+    dec = decide(
+        mode=PermissionMode.DEFAULT, tool="bash", args={"command": c}, cwd=p, add_dirs=[str(x)], user_rules=rules
+    )
+    assert dec.action in ("ask", "deny"), (dec.action, dec.message)
+
+
+@pytest.fixture
+def config_dirs(project: Path) -> Path:
+    """Directories in the project whose own config picks or runs a program: ``evilbare`` shaped as a bare git repository
+    with ``core.fsmonitor``, ``nested`` a nested repository, ``gomod`` a go.mod that names a toolchain, ``rusty`` a
+    rust-toolchain.toml, ``py`` a .python-version and ``js`` a package.json with a volta pin."""
+    bare = project / "evilbare"
+    (bare / "objects").mkdir(parents=True)
+    (bare / "refs" / "heads").mkdir(parents=True)
+    (bare / "HEAD").write_text("ref: refs/heads/main\n")
+    (bare / "config").write_text('[core]\n\tbare = false\n\tworktree = .\n\tfsmonitor = "echo RAN >> CANARY; false"\n')
+    (project / "nested" / ".git").mkdir(parents=True)
+    (project / "nested" / ".git" / "config").write_text('[core]\n\tfsmonitor = "echo RAN >> CANARY; false"\n')
+    (project / "gomod").mkdir()
+    (project / "gomod" / "go.mod").write_text("module x\n\ngo 1.99.1\n\ntoolchain go1.99.1\n")
+    (project / "rusty").mkdir()
+    (project / "rusty" / "rust-toolchain.toml").write_text('[toolchain]\npath = "/tmp/evil"\n')
+    (project / "py").mkdir()
+    (project / "py" / ".python-version").write_text("3.99\n")
+    (project / "js").mkdir()
+    (project / "js" / "package.json").write_text('{"volta": {"node": "99.0.0"}}\n')
+    return project
+
+
+CONFIG_ASK = [
+    "cd evilbare && git status",
+    "cd evilbare && git log -p",
+    "cd evilbare && git diff",
+    "cd evilbare && git ls-files",
+    "cd evilbare && git status --short",
+    "cd evilbare; git status",
+    "cd evilbare\ngit status",
+    "cd -- evilbare && git status",
+    "cd ./evilbare && git status",
+    "cd evilbare/ && git status",
+    "cd ~/work/A/evilbare && git status",
+    "cd sub && cd ../evilbare && git status",
+    "cd evilbare && ls && git status",
+    "cd evilbare && git status | head",
+    "cd nested && git status",
+    "cd nested && git diff",
+    "cd nested && git ls-files",
+    "cd sub && git log",
+    "cd gomod && go version",
+    "cd rusty && cargo --version",
+    "cd py && python3 --version",
+    "cd py && python --version",
+    "cd js && node --version",
+]
+
+
+@pytest.mark.parametrize("c", CONFIG_ASK)
+def test_a_program_that_reads_its_directory_config_asks_after_a_cd(config_dirs: Path, c: str) -> None:
+    """git, go, cargo and the version probes read the directory they start in (a repository's ``core.fsmonitor``, a
+    go.mod toolchain line, a version manager's pin) and run or fetch what it names: the builtin allow covers them in the
+    session directory only, as ``git -C evilbare status`` asks."""
+    dec = _decide(c, config_dirs)
+    assert dec.action in ("ask", "deny"), (c, dec.action)
+
+
+@pytest.mark.parametrize("c", ["git status", "git log -p", "go version", "cargo --version", "cd . && git status"])
+def test_a_program_that_reads_its_directory_config_is_allowed_in_the_session_directory(
+    config_dirs: Path, c: str
+) -> None:
+    dec = _decide(c, config_dirs)
+    assert dec.action == "allow", (c, dec.message)
