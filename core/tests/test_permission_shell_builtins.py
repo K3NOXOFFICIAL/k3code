@@ -227,6 +227,21 @@ def test_a_printf_glob_that_could_become_minus_v_asks(command: str, tmp_path) ->
         "[ -f a.md ] && test *",
         "test {a,b}",
         "test '*' && test *",
+        # other spellings of the name, partly quoted globs, odd separators
+        '"test" *',
+        "'test' *",
+        "\\test *",
+        "te''st *",
+        "'[' * ']'",
+        "\\[ * ]",
+        "! test *",
+        "test * || :",
+        'test *""',
+        'test ""*',
+        'test "a"*',
+        "[ *'' ]",
+        "test \\\n*",
+        "test\t*",
     ],
 )
 def test_a_test_glob_that_could_become_minus_v_asks(command: str, tmp_path) -> None:
