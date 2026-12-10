@@ -1815,6 +1815,21 @@ _REF_LIST: dict[str, tuple[frozenset[str], str]] = {
 }
 
 
+def _takes_next(spec: _Opts, a: str) -> bool:
+    """Option word ``a`` may take the next word as its value under ``spec``: a short cluster that ends in a valued
+    letter (``-e``, ``-ie``) or a valued long without ``=`` (``--unit``). That next word may be ``--``, which then
+    ends no options (``journalctl --unit -- -f`` follows forever)."""
+    if a.startswith("--"):
+        return a in spec.longs_val
+    if len(a) > 1 and a.startswith("-"):
+        for k, ch in enumerate(a[1:], 1):
+            if ch in spec.valued:
+                return k == len(a) - 1
+            if ch in spec.glued:
+                return False
+    return False
+
+
 def _opts_ok(spec: _Opts, args: list[str]) -> bool:
     """Every option in ``args`` is one ``spec`` lists, spelled exactly as listed."""
     i = 0
@@ -1829,6 +1844,10 @@ def _opts_ok(spec: _Opts, args: list[str]) -> bool:
             continue
         if a.startswith("--"):
             name, eq, _ = a.partition("=")
+            if _takes_next(spec, a) and args[i : i + 1] == ["--"]:
+                # a required value takes the `--` and the options go on, an optional one leaves it as the end: which
+                # one is not listed, so this asks (skipping the next word would let `--lines --rotate` through)
+                return False
             if name in spec.longs_val or (name in spec.longs and not eq):
                 continue
             return False
