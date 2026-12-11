@@ -1768,12 +1768,16 @@ _GIT_TOP_RELATIVE = frozenset(
     {"git stash list", "git stash show", "git reflog", "git reflog show", "git shortlog", "git ls-tree"}
     | {"git for-each-ref", "git merge-base", "git rev-list", "git name-rev", "git count-objects", "git show-ref"}
 )
-#: The keys ``git config --get`` reads unasked: who commits, the editor, line endings, the default branch, the pull and
-#: push modes, a branch's upstream. Not ``remote.*.url``, ``url.*``, ``http.*`` or ``credential.*`` (a token or a
-#: helper), nor a key that reads like one (``user.signingkey``, ``core.askpass``). ``--get`` reads the global and
-#: system files too, for these keys only; ``--global``/``--file``/``--show-origin``, ``--list`` and ``--get-regexp``
-#: ask.
-_GIT_CONFIG_READ_KEY = re.compile(r"(?:user|core|init|pull|push|branch)(?:\.[A-Za-z0-9_/-]+)+")
+#: The keys ``git config --get`` reads unasked, spelled exactly: who commits, line endings and file modes, the default
+#: branch, the pull and push modes, a branch's upstream. Listed one by one: other ``core.*`` and ``push.*`` keys hold
+#: commands and arguments that may carry a secret (``core.sshCommand``, ``core.askpass``, ``core.gitProxy``,
+#: ``push.pushOption``), and so do ``remote.*.url``, ``url.*``, ``http.*`` and ``credential.*``. A key that still reads
+#: like a secret (``branch.my-token.remote``) asks too. ``--get`` reads the global and system files too, for these keys
+#: only; ``--global``/``--file``/``--show-origin``, ``--list`` and ``--get-regexp`` ask.
+_GIT_CONFIG_READ_KEY = re.compile(
+    r"user\.(?:name|email)|init\.defaultBranch|core\.(?:autocrlf|filemode|ignorecase|bare|eol)|pull\.(?:rebase|ff)"
+    r"|push\.(?:default|autoSetupRemote)|branch\.(?!.*\.\.)[A-Za-z0-9_./-]+\.(?:remote|merge|rebase|pushRemote)"
+)
 _GIT_CONFIG_SECRETISH = re.compile(r"url|credential|token|pass|secret|auth|key|helper|cookie|header", re.IGNORECASE)
 # job B1a: `printf *` with files `-v`, `PATH` and `tmp` is `printf -v PATH tmp`, which sets a variable
 _GLOB_GUARDED |= frozenset({"printf"})

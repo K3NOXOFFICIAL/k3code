@@ -66,7 +66,6 @@ ALLOWED = [
     "git show-ref",
     "git show-ref --heads",
     "git config --get user.name",
-    "git config --get core.editor",
     "git config --get init.defaultBranch",
     "git config --get branch.main.remote",
     "docker ps",
@@ -709,3 +708,79 @@ def test_listing_diff_without_no_renames_asks(command: str, mode: PermissionMode
 def test_listing_diff_with_no_renames_runs(command: str, mode: PermissionMode, repo) -> None:
     dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
     assert dec.action == "allow", (command, dec.message)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "key",
+    [
+        "user.name",
+        "user.email",
+        "init.defaultBranch",
+        "core.autocrlf",
+        "core.filemode",
+        "core.ignorecase",
+        "core.bare",
+        "core.eol",
+        "pull.rebase",
+        "pull.ff",
+        "push.default",
+        "push.autoSetupRemote",
+        "branch.main.remote",
+        "branch.main.merge",
+        "branch.main.rebase",
+        "branch.main.pushRemote",
+        "branch.feat/x-1.2_y.remote",
+    ],
+)
+def test_config_key_on_the_list_is_read(key: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": f"git config --get {key}"}, cwd=repo)
+    assert dec.action == "allow", (key, dec.message)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "key",
+    [
+        # a command, its arguments or a credential: any of them may carry a secret
+        "core.sshCommand",
+        "core.askpass",
+        "core.gitProxy",
+        "core.pager",
+        "core.editor",
+        "core.hooksPath",
+        "core.fsmonitor",
+        "core.excludesFile",
+        "push.pushOption",
+        "push.recurseSubmodules",
+        "user.signingkey",
+        "http.proxy",
+        "remote.origin.url",
+        "pull.twohead",
+        "init.templateDir",
+        "branch.main.description",
+        "branch.main.vscode-merge-base",
+        "branch..remote",
+        "branch.a..b.remote",
+        "branch.../x.remote",
+        "branch.remote",
+        "branch.main.remote.x",
+        "branch.my-token.remote",
+        # spelled otherwise than listed: git reads section and name in any case, the list does not
+        "USER.NAME",
+        "User.Name",
+        "user.Name",
+        "init.defaultbranch",
+        "CORE.autocrlf",
+        "core.AutoCRLF",
+        "push.autosetupremote",
+        "Branch.main.remote",
+        "branch.main.REMOTE",
+        "branch.main.pushremote",
+        "user.name ",
+        "user.nameX",
+    ],
+)
+def test_config_key_off_the_list_asks(key: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": f"git config --get '{key}'"}, cwd=repo)
+    assert dec.action in ("ask", "deny"), (key, dec.action)
