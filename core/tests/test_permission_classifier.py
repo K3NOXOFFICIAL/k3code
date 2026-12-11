@@ -205,6 +205,19 @@ async def test_long_user_text_and_arguments_are_clipped(tmp_path) -> None:
     assert len(body) < classifier.USER_CHARS + classifier.CALL_CHARS + 2000
 
 
+def test_a_long_call_shown_to_the_model_is_cut_in_the_middle_and_names_the_cut(tmp_path) -> None:
+    """classify() never sends a call past CALL_CHARS, so the view is built here directly: its cut sits in the middle
+    and is named, and the end of a long argument (the path, last in sorted order) still shows."""
+    from k3code.permissions import classifier
+
+    write = ToolCall(id="c1", name="write", arguments={"path": "notes.txt", "content": "y" * 5_000})
+    shown = classifier.call_text(write)
+    assert len(shown) < classifier.CALL_CHARS + 100
+    assert "chars omitted" in shown and shown.rstrip().endswith('"path": "notes.txt"}')
+    body = classifier.classifier_messages(write, [], tmp_path)[-1].content or ""
+    assert "chars omitted" in body and "notes.txt" in body
+
+
 async def test_a_verdict_is_judged_again_when_the_user_has_said_something_new(tmp_path) -> None:
     """The verdict depends on what you asked for: a block stuck to the call would deny `rm -rf build` after you said
     "please run rm -rf build now" (a block has no human path), and an allow would outlive the task it was given for."""
