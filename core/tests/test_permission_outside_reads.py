@@ -826,3 +826,127 @@ def test_a_container_command_binding_no_secret_keeps_its_decision(
     # `docker ps` is on the builtin read-only allowlist: it runs without a rule too
     want = "allow" if mode == PermissionMode.AUTO or command == "docker ps" else under_rule if ruled else "ask"
     assert (dec.action, dec.needs_human) == (want, False), (command, mode, ruled, dec.action, dec.message)
+
+
+#: Each reads ``above.txt`` (or the tree above the project) through a tilde word the shell expands to a directory k3code
+#: cannot know: ``~+`` is $PWD, ``~-`` is $OLDPWD, ``~N``/``~+N``/``~-N`` an entry of the directory stack. Read as a
+#: relative path (a folder named ``~+`` in the project) they looked inside the project.
+TILDE_ESCAPES = [
+    "cat ~+/../above.txt",
+    "head ~-/../above.txt",
+    "head ~-/..",
+    "xxd ~+/../above.txt",
+    "od -c ~+/../above.txt",
+    "hexdump -C ~+/../above.txt",
+    "strings ~+/../above.txt",
+    "nl ~+/../above.txt",
+    "base64 ~+/../above.txt",
+    "tac ~+/../above.txt",
+    "sed -n p ~+/../above.txt",
+    "awk 1 ~+/../above.txt",
+    "grep x ~+/../above.txt",
+    "grep -r x ~+/..",
+    "cat ~+1/../above.txt",
+    "cat ~-1/../above.txt",
+    "cat ~0/../above.txt",
+    "cat ~+0/../above.txt",
+    "cat a.txt ~+/../above.txt",
+    "head -n1 -- ~+/../above.txt",
+    "cat ~-",
+]
+
+
+@pytest.fixture
+def tilde_proj(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project ``home/work/proj`` with ``a.txt``, a secret-free ``home/work/above.txt`` above it, and the HOME,
+    PWD and OLDPWD a shell in the project would have."""
+    proj = tmp_path / "home" / "work" / "proj"
+    proj.mkdir(parents=True)
+    (proj / "a.txt").write_text("a")
+    (proj.parent / "above.txt").write_text("above")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PWD", str(proj))
+    monkeypatch.setenv("OLDPWD", str(proj.parent))
+    return proj
+
+
+@pytest.mark.parametrize("command", TILDE_ESCAPES)
+def test_a_tilde_word_the_shell_expands_to_an_unknown_directory_asks(tilde_proj: Path, command: str) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tilde_proj)
+    assert dec.action == "ask", (command, dec.action, dec.message)
+    # it may be any path, a credential file too: auto mode's classifier does not answer for the person
+    dec = decide(mode=PermissionMode.AUTO, tool="bash", args={"command": command}, cwd=tilde_proj)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize("command", ["cat a.txt", "cat ~/work/proj/a.txt", "xxd ~/work/proj/a.txt", "head ~/work/proj"])
+def test_home_tilde_paths_inside_the_project_stay_allowed(tilde_proj: Path, command: str) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tilde_proj)
+    assert dec.action == "allow", (command, dec.action, dec.message)
+
+
+#: Each reads ``~/.config/tool/x.txt`` from a session whose project is $HOME, through a word after ``--`` that starts
+#: with a dash (a real folder ``--``, ``-`` or ``--x=y`` in $HOME): ``--`` ends the options, so the word is a path.
+DASHDASH_HOME_DOT = [
+    "cat -- --/../.config/tool/x.txt",
+    "head -- --/../.config/tool/x.txt",
+    "head -n1 -- --/../.config/tool/x.txt",
+    "xxd -- --/../.config/tool/x.txt",
+    "od -c -- --/../.config/tool/x.txt",
+    "hexdump -C -- --/../.config/tool/x.txt",
+    "strings -- --/../.config/tool/x.txt",
+    "nl -- --/../.config/tool/x.txt",
+    "base64 -- --/../.config/tool/x.txt",
+    "tac -- --/../.config/tool/x.txt",
+    "sed -n p -- --/../.config/tool/x.txt",
+    "awk 1 -- --/../.config/tool/x.txt",
+    "grep -- x --/../.config/tool/x.txt",
+    "cat a.txt -- --/../.config/tool/x.txt",
+    "cat -- -- --/../.config/tool/x.txt",
+    "cat -- --x=y/../.config/tool/x.txt",
+    "cat -- -/../.config/tool/x.txt",
+]
+
+
+@pytest.fixture
+def home_proj(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """$HOME as the project, with a dot folder file ``.config/tool/x.txt``, ``a.txt`` and ``--plain.txt``, and the
+    folders ``--``, ``-`` and ``--x=y``."""
+    home = tmp_path / "home"
+    (home / ".config" / "tool").mkdir(parents=True)
+    (home / ".config" / "tool" / "x.txt").write_text("x")
+    for name in ("--", "-", "--x=y"):
+        (home / name).mkdir()
+    (home / "a.txt").write_text("a")
+    (home / "--plain.txt").write_text("p")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+@pytest.mark.parametrize("command", DASHDASH_HOME_DOT)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_dash_word_after_dashdash_into_a_home_dot_folder_asks_a_person(
+    home_proj: Path, command: str, mode: PermissionMode
+) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=home_proj)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize("command", ["cat -- a.txt", "cat -- --plain.txt", "xxd -- --plain.txt", "head -- a.txt"])
+def test_a_dash_word_after_dashdash_in_the_project_stays_allowed(home_proj: Path, command: str) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=home_proj)
+    assert dec.action == "allow", (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat l*", "cat lx*", "head l?", "xxd lx*", "base64 l[x]", "grep x lx*", "cat ldo*/tool/x.txt", "cat ldo?/tool/*"],
+)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_glob_that_matches_a_link_into_a_home_dot_folder_asks_a_person(
+    home_proj: Path, command: str, mode: PermissionMode
+) -> None:
+    (home_proj / "lx").symlink_to(home_proj / ".config" / "tool" / "x.txt")
+    (home_proj / "ldot").symlink_to(home_proj / ".config")
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=home_proj)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
