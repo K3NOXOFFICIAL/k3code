@@ -1171,3 +1171,14 @@ def test_a_ruled_program_with_a_glob_over_project_files_stays_allowed(up_links: 
     rules = [Rule(tool="bash", pattern="uv run *", action="allow", layer=1)]
     dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
     assert dec.action == "allow", (command, dec.message)
+
+
+@pytest.mark.parametrize(
+    "command", ["docker run -v ./hm:/h img", "docker run -v ./et:/h img", "docker run -v ./et/:/h img"]
+)
+def test_a_container_mount_of_an_in_project_link_to_a_forced_tree_asks_a_person(up_links: Path, command: str) -> None:
+    (up_links / "hm").symlink_to(up_links.parent)
+    (up_links / "et").symlink_to("/etc")
+    rules = [Rule(tool="bash", pattern="docker run *", action="allow", layer=1)]
+    dec = decide(mode="auto", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
