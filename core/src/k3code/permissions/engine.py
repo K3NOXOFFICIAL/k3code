@@ -155,7 +155,8 @@ BUILTIN_BASH_ALLOW = [
     "git describe *",
     # not `git grep` or `git cat-file`: they print what a tracked dotenv holds without naming it (`git grep -h -e .`,
     # `git cat-file -p SHA`), so no secret-path check sees the read; nor `git cherry` (its patch ids read the blobs a
-    # partial clone fetches) or `pip list` (it asks the index for a newer pip and writes the answer to its cache)
+    # partial clone fetches) or `pip list` (it asks the index for a newer pip and writes the answer to its cache). No
+    # pip at all: it starts Python, whose site setup runs every .pth file and sitecustomize the project can plant
     "git stash list *",
     "git stash show *",
     "git reflog *",
@@ -168,7 +169,6 @@ BUILTIN_BASH_ALLOW = [
     "git count-objects *",
     "git show-ref *",
     "git config --get *",
-    *(f"{pip} {verb}" for pip in ("pip", "pip3") for verb in ("--version", "show *", "freeze *")),
     "docker ps *",
     "docker images *",
     "docker version *",
@@ -322,11 +322,11 @@ _HOME_FIND_RISKY = frozenset(
 #: git subcommands that print file contents (a $HOME repo tracking dotenv or .bashrc would show them unprompted), the
 #: ones whose ``-p`` does (``git log``, ``git reflog``, ``git stash list``), and the options that turn them into a
 #: patch dump. A long option matches a name it abbreviates (``--pat``) or one it extends (``--patch-with-stat``,
-#: ``--unified=3``, ``--diff-merges=on``).
+#: ``--unified=3``, ``--diff-merges=on``). The longs are _HOME_GIT_PATCH_LONG, below _GIT_LOG_READS_CONTENT. The
+#: shorts: a patch (-p/-u/-c/-U), a search through it (-S/-G), rename scoring (-M/-C/-B), a line range's hunks (-L).
 _HOME_GIT_CONTENT = frozenset({"show", "diff", "blame", "cat-file", "grep"})
 _HOME_GIT_LOGS = frozenset({"log", "reflog", "stash"})
-_HOME_GIT_PATCH_SHORT = "pucU"
-_HOME_GIT_PATCH_LONG = ("patch", "cc", "dd", "remerge-diff", "diff", "textconv", "ext-diff", "unified", "binary")
+_HOME_GIT_PATCH_SHORT = "pucUSGMCBL"
 
 
 def _home_split(sub: str) -> list[str] | None:
@@ -1377,6 +1377,12 @@ _GIT_LOG_READS_CONTENT = frozenset(
     {"patch", "patch-with-stat", "check", "pickaxe-regex", "unified", "stat", "shortstat", "numstat", "dirstat"}
     | {"follow", "cherry-pick", "find-renames", "find-copies"}
 )
+#: The home sandbox's long patch options (see _HOME_GIT_LOGS): every content reader above, so the two cannot drift, the
+#: other patch spellings, and the changed words (``--word-diff``, ``--color-words``).
+_HOME_GIT_PATCH_LONG = tuple(
+    sorted(_GIT_LOG_READS_CONTENT | {"cc", "dd", "remerge-diff", "diff", "textconv", "ext-diff", "binary"})
+    + ["word-diff", "color-words"]
+)
 #: The ``git log`` options ``git reflog`` and ``git stash list|show`` take unasked: no -p/-u/-U/-c (a patch, a tracked
 #: dotenv in it), -S/-G (a search through it), -M/-C/-B (rename scoring reads the blobs), nor the longs above. ``--``
 #: does not end them: ``git stash list -- --output=x`` hands both words to ``git log``, which reads them as options.
@@ -1654,17 +1660,6 @@ _READONLY_OPTS: dict[str, _Opts] = {
     ),
     # `--get KEY` only, for a key _GIT_CONFIG_READ_KEY names (see _readonly_argv_ok)
     "git config": _opts(longs="get"),
-    # the installed packages. Not --python (runs another interpreter), --log (writes), the index options (the
-    # network), --path or -r/--requirement (another tree, a file)
-    **{
-        f"{pip}{verb}": spec
-        for pip in ("pip", "pip3")
-        for verb, spec in (
-            ("", _opts(longs="version", dashdash=False)),
-            (" show", _opts("fv", longs="files verbose", dashdash=False)),
-            (" freeze", _opts("l", longs="local user all exclude-editable", longs_val="exclude", dashdash=False)),
-        )
-    },
     # the daemon's listings. Not -H/--host or --context (another daemon), nor inspect/logs/exec/run (other verbs)
     "docker": _opts(dashdash=False),
     "docker ps": _opts("aqsl", "nf", "all quiet size latest no-trunc", "format filter last", dashdash=False),
@@ -1809,17 +1804,15 @@ _GLOB_GUARDED = frozenset({"free", "uptime", "ps", "top", "lscpu", "lsusb", "lsp
 _GLOB_GUARDED |= frozenset({"ss", "nvidia-smi", "lsblk", "systemctl", "journalctl", "findmnt"})
 #: hexdump too: with a file ``-f.env``, ``hexdump *`` reads ``.env`` as its format file and prints it in the error.
 _GLOB_GUARDED |= frozenset({"hexdump"})
-#: The git readers added with them, pip and docker too: ``git stash list *`` with a file ``--output=x`` writes x,
-#: ``pip show *`` with a file ``--python=x`` runs that interpreter. (A quoted pattern such as ``'a.*b'`` asks as well:
-#: the words checked here have their quotes removed.)
+#: The git readers added with them, docker too: ``git stash list *`` with a file ``--output=x`` writes x. (A quoted
+#: pattern such as ``'a.*b'`` asks as well: the words checked here have their quotes removed.)
 _GLOB_GUARDED |= frozenset(
     {"git stash", "git reflog", "git shortlog", "git ls-tree", "git for-each-ref", "git merge-base"}
-    | {"git rev-list", "git name-rev", "git count-objects", "git show-ref", "git config"}
-    | {"pip", "pip3", "docker"}
+    | {"git rev-list", "git name-rev", "git count-objects", "git show-ref", "git config", "docker"}
 )
-#: Programs whose builtin allows name a verb (``git stash list``, ``pip show``, ``docker ps``): the verb picks the
-#: option spec, and a verb without one asks (``git stash drop``, ``pip install``, ``docker run``).
-_VERB_PROGRAMS = frozenset({"git stash", "git reflog", "pip", "pip3", "docker"})
+#: Programs whose builtin allows name a verb (``git stash list``, ``docker ps``): the verb picks the option spec, and
+#: a verb without one asks (``git stash drop``, ``docker run``).
+_VERB_PROGRAMS = frozenset({"git stash", "git reflog", "docker"})
 #: The git readers whose operands may name a path from the top of the repository (``:/x``, ``:(top)x``, ``HEAD:x``),
 #: which may lie above the project: the path checks read an operand from the working directory, so one with a ``:``
 #: asks.
@@ -2213,7 +2206,10 @@ def _xxd_ok(args: list[str]) -> bool:
 def _seq_ok(args: list[str]) -> bool:
     """``seq [OPTS] [FIRST [INCREMENT]] LAST`` with plain numbers that print at most _SEQ_MAX_LINES lines, counted
     exactly (a float takes ``1e30`` and ``1e30+7e13`` for one number; seq counts them apart), a step that moves every
-    number (_SEQ_MAX_SCALE), and a bounded format and separator."""
+    number (_SEQ_MAX_SCALE), and a bounded format and separator. No word expands: ``seq -s {x,-f%.9999999f} 1 100000``
+    becomes a short separator and a format that floods."""
+    if _expands(args):
+        return False
     opts, positional = _options(args, "fs", frozenset({"--format", "--separator"}))
     if any(k in ("-f", "--format") and not _SEQ_FORMAT.fullmatch(v) for k, v in opts):
         return False
@@ -2660,8 +2656,11 @@ def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
         return False
     if _follows_links(name, args):
         return False
+    # Not _options: git takes the value of --abbrev, --color, --decorate and others only glued, so the word after the
+    # bare long is an operand. Only a glued --opt=value before `--` is surely no operand.
+    end = args.index("--") if "--" in args else len(args)
     if name in _GIT_TOP_RELATIVE and any(
-        ":" in p for p in _options(args, _READONLY_OPTS[name].valued, _READONLY_OPTS[name].longs_val)[1]
+        ":" in a and not (i < end and a.startswith("--") and "=" in a) for i, a in enumerate(args)
     ):
         return False
     if name == "git stash show" and _STASH_SHOW_FORMATS.isdisjoint(args):

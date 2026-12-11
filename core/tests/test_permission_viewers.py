@@ -280,6 +280,30 @@ def test_viewer_spelling_that_writes_or_reaches_further_asks(command: str, tmp_p
     assert dec.action in ("ask", "deny"), (command, dec.action)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # brace expansion splits the separator value: `seq -s x -f%.9999999f 1 100000` prints a terabyte
+        "seq -s {x,-f%.9999999f} 1 100000",
+        "seq --separator={x,-f%.999999f} 1 3",
+        "seq -s{x,-f%.99999f} 1 3",
+        "seq -w -s {,-f%.999999f} 1 3",
+        "seq 1 3 -s {x,-f%.99999f}",
+        # a glob may become a file named `-f%.999999999f`
+        "seq -s * 1 3",
+        "seq -s ? 1 3",
+        "seq -s [ab] 1 3",
+        "seq -s, -w 1 3 *",
+        "seq -f %g* 1 3",
+        "seq -f %g{,x} 1 3",
+        "seq -f %g? 1 3",
+    ],
+)
+def test_seq_word_the_shell_expands_asks(command: str, tmp_path) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
 DASHED_OPERAND = [
     "od -c -- {up}out/note.txt",
     "base64 -- {up}out/note.txt",

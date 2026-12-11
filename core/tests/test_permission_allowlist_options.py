@@ -125,7 +125,6 @@ PLAIN = [
     "git remote -v",
     "git stash list",
     "git ls-tree --name-only HEAD",
-    "pip freeze",
     "docker ps -a",
 ]
 
