@@ -2504,8 +2504,10 @@ def _sed_script_ok(s: str) -> bool:
     """``s`` is a sed script of only addresses, _SED_PLAIN commands, ``q``/``Q`` with an exit code, ``y``, ``s`` with
     the flags g p I i M m and a count, ``b``/``t``/``T``/``:`` labels and balanced ``{}`` blocks, read in full. Not a
     comment, not a command this does not list, not an ``s`` flag ``w`` or ``e``, not a branch back to a label before
-    it (``:a;ba`` never ends), and not one that may grow without bound (_sed_grow, _SED_MAX_GROWTH)."""
-    if "\0" in s:
+    it (``:a;ba`` never ends), and not one that may grow without bound (_sed_grow, _SED_MAX_GROWTH). ASCII only:
+    in a GBK-like locale sed reads a byte pair that ends in a backslash as one character, so an ``s`` command would
+    end elsewhere than read here, and its flags could be ``e``."""
+    if "\0" in s or not s.isascii():
         return False
     labels: set[str] = set()
     sizes = ((1, 0), (0, 1))  # the pattern and hold space, as copies of (the lines read, the hold space before)

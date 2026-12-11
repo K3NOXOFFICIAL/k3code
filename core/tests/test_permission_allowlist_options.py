@@ -818,3 +818,31 @@ AWK_FORMAT_PLAIN = [
 def test_awk_plain_printf_and_field_reads_still_allow(command: str, notes) -> None:
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
     assert dec.action == "allow", (command, dec.message)
+
+
+#: A sed script with a non-ASCII character asks: in a GBK-like locale (zh_CN.gbk, gb18030) GNU sed reads a byte pair
+#: that ends in 0x5C (a backslash) as one character, so the ``s`` command ends elsewhere than read here and its flags
+#: become ``e`` (run the pattern space as a command).
+SED_NON_ASCII = [
+    "echo '井\\' | sed 's/井\\/echo PWNED-$(whoami)/e;s|x|/;\\|x|p'",
+    "sed 's/井\\/echo PWNED/e;s|x|/;\\|x|p' a.md",
+    "sed 's/ü/u/g' a.md",
+    "sed -n '/é/p' a.md",
+    "sed -e 's/a/b/' -e 's/€/E/' a.md",
+    "sed --expression='y/ä/a/' a.md",
+    "sed 's/a/b/;s/ / /' a.md",
+    "sed -n '1p;/日本/p' a.md",
+    "sed 'y/abc/xÿz/' a.md",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", SED_NON_ASCII)
+def test_sed_script_with_a_non_ascii_character_asks(command: str, mode: PermissionMode, notes) -> None:
+    assert _action(command, mode, notes) in ("ask", "deny"), command
+
+
+@pytest.mark.parametrize("command", ["sed 's/a/b/g' a.md", "sed -n '/x/p' a.md", "sed 's/\\\\/x/' a.md"])
+def test_sed_ascii_script_still_allows(command: str, notes) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)
