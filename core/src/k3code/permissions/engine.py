@@ -2404,9 +2404,20 @@ _AWK_RISKY = frozenset(
     {"system", "getline", "close", "fflush", "ENVIRON", "PROCINFO", "SYMTAB", "FUNCTAB", "ARGV"}
     | {"bindtextdomain", "dcgettext", "dcngettext"}
     | {"while", "for", "do", "function", "func"}
+    # the format of every number print or a concatenation turns into text (`OFMT="%.999999999f"` pads a gigabyte)
+    | {"OFMT", "CONVFMT"}
 )
 _AWK_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _AWK_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+#: The awk variables no ``-v`` or operand assignment may set: ``NF=2000000000`` makes that many fields.
+_AWK_SIZED = frozenset({"NF", "OFMT", "CONVFMT"})
+#: The format of a printf/sprintf: one string literal with no escape awk decodes to a ``%`` (``\045``, ``\x25``), right
+#: before its first argument or the end of the call (``printf "%" n "d"`` builds one at runtime); see _wide_format.
+_AWK_FORMAT = re.compile(r'[ \t]*\(?[ \t]*"((?:[^"\\\n]|\\[ntrfvab\\"/])*)"[ \t]*(?=[,);}\n]|$)')
+#: A field with a literal index of at most _FORMAT_MAX_DIGITS digits (``$2``, ``$ 10``): any other one is checked.
+_AWK_SMALL_FIELD = re.compile(rf"\$[ \t]*[0-9]{{1,{_FORMAT_MAX_DIGITS}}}(?![0-9A-Za-z_.])")
+#: What makes the variable or field before it an assignment target: ``=`` (not ``==``), ``op=``, ``++``, ``--``.
+_AWK_ASSIGNED = re.compile(r"[ \t]*(?:=(?!=)|[-+*/%^]=|\*\*=|\+\+|--)")
 
 
 def _sed_scripts(args: list[str]) -> list[int] | None:
@@ -2692,10 +2703,14 @@ def _awk_program(args: list[str]) -> int | None:
         else:
             i -= 1
             break
-        if a.startswith(("-v", "--assign")) and not _AWK_ASSIGN.fullmatch(value):
+        if a.startswith(("-v", "--assign")) and (
+            not _AWK_ASSIGN.fullmatch(value) or value.partition("=")[0] in _AWK_SIZED
+        ):
             return None
     if i >= len(args) or args[i].startswith("-") or any(a.startswith("-") and a != "-" for a in args[i + 1 :]):
         return None
+    if any(_AWK_ASSIGN.fullmatch(a) and a.partition("=")[0] in _AWK_SIZED for a in args[i + 1 :]):
+        return None  # an operand `NAME=value` is an assignment, made when awk reaches it
     return i if _awk_code_ok(args[i]) else None
 
 
@@ -2705,8 +2720,10 @@ def _awk_code_ok(prog: str) -> bool:
     hold a quote), backslash, NUL, non-ASCII character or _AWK_RISKY word. A ``/`` may open a regex, inside which a
     ``"`` opens no string, and only awk's parser tells a regex from a division: after the first ``/`` no ``"`` is read
     as a string, so it asks instead (``/re/ {print "x"}`` asks; ``{print $1 "/" $2}`` does not). Its brackets
-    balance (``{print`` asks)."""
-    slash = False
+    balance (``{print`` asks). Nothing pads or adds fields without bound: a printf/sprintf format is one literal with
+    no wide directive (_AWK_FORMAT, _wide_format), and neither ``NF`` nor a field with no small literal index
+    (_awk_field_ok) is assigned, nor named in a program that calls ``sub``/``gsub`` (their third argument is one)."""
+    slash = sized = subs = False
     opened: list[str] = []
     i, n = 0, len(prog)
     while i < n:
@@ -2725,6 +2742,11 @@ def _awk_code_ok(prog: str) -> bool:
             return False
         if c == "/":
             slash = True
+        if c == "$" and not _AWK_SMALL_FIELD.match(prog, i):
+            ok, field = _awk_field_ok(prog, i)
+            if not ok:
+                return False
+            sized = sized or field
         if c in "{([":
             opened.append(c)
         elif c in "})]" and (not opened or opened.pop() + c not in ("{}", "()", "[]")):
@@ -2733,10 +2755,58 @@ def _awk_code_ok(prog: str) -> bool:
         if m:
             if m[0] in _AWK_RISKY:
                 return False
+            if m[0] in ("printf", "sprintf") and not _awk_format_ok(prog, m.end()):
+                return False
+            if m[0] == "NF" and _awk_assigned(prog, i, m.end()):
+                return False
+            sized = sized or m[0] == "NF"
+            subs = subs or m[0] in ("sub", "gsub")
             i = m.end()
             continue
         i += 1
-    return not opened
+    return not opened and not (sized and subs)
+
+
+def _awk_format_ok(prog: str, i: int) -> bool:
+    """The printf/sprintf that ends at ``prog[i]`` takes one string literal as its format (_AWK_FORMAT), with no
+    directive _wide_format refuses."""
+    m = _AWK_FORMAT.match(prog, i)
+    return m is not None and not _wide_format(m[1])
+
+
+def _awk_assigned(prog: str, start: int, end: int) -> bool:
+    """The variable or field at ``prog[start:end]`` is assigned: ``=``, ``op=``, ``++``/``--`` after it or before."""
+    return _AWK_ASSIGNED.match(prog, end) is not None or prog[:start].rstrip(" \t").endswith(("++", "--"))
+
+
+def _awk_field_ok(prog: str, i: int) -> tuple[bool, bool]:
+    """The ``$`` at ``prog[i]`` (no _AWK_SMALL_FIELD) as (allowed, a field it names): a literal index of more digits
+    (``$1e9``, ``$0x3B9ACA00``) or one awk computes with ``+``, ``-``, ``!`` or ``$`` in front is not; a variable,
+    array element or parenthesised index (no ``/``, quote or backslash inside: a regex or string there could hide a
+    bracket) is, unless it is assigned (``$i = 1``, ``$(NF+1e9)++``). Anything else after the ``$`` (``/a$/``) is no
+    field."""
+    j = i + 1
+    while j < len(prog) and prog[j] in " \t":
+        j += 1
+    rest = prog[j : j + 1]
+    if not rest or rest.isdigit() or rest in "+-!$":
+        return False, True
+    m = _AWK_WORD.match(prog, j)
+    if m:
+        j = m.end()
+    elif rest != "(":
+        return True, False
+    while prog[j : j + 1] in ("(", "["):  # `$a[1][2]`: each subscript
+        depth = 0
+        while j < len(prog):
+            depth += prog[j] in "(["
+            depth -= prog[j] in ")]"
+            if prog[j] in '/"\\' or depth < 0:
+                return False, True
+            j += 1
+            if depth == 0:
+                break
+    return not _awk_assigned(prog, i, j), True
 
 
 def _script_words(argv: list[str]) -> frozenset[int]:

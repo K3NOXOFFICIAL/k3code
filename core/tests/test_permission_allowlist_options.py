@@ -639,3 +639,84 @@ def test_sed_script_that_grows_without_bound_asks(command: str, mode: Permission
 def test_sed_script_with_bounded_growth_still_allows(command: str, notes) -> None:
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
     assert dec.action == "allow", (command, dec.message)
+
+
+#: awk programs that pad, add fields or format without bound: a printf width or precision of more than 3 digits or a
+#: ``*`` (``%2000000000d``), a format that is no plain string literal (built at runtime, from input or ``-v``, or with
+#: an octal or hex escape awk decodes to ``%``), ``OFMT``/``CONVFMT`` (the format of every printed number), and an
+#: assignment to ``NF`` or to a field whose index is no literal of at most 3 digits (``$1000000000 = 1`` makes a
+#: billion fields). Each asks.
+AWK_UNBOUNDED = [
+    "awk 'BEGIN{printf \"%2000000000d\", 1}'",
+    "awk 'BEGIN{ NF=2000000000; print }'",
+    "awk '{ $1000000000 = 1; print }' a.md",
+    'awk \'BEGIN{ x = sprintf("%*s", 2000000000, "") }\'',
+    "awk 'BEGIN{printf \"%.2000000000f\", 1}'",
+    "awk 'BEGIN{printf(\"%0100000d\", 1)}'",
+    "awk 'BEGIN{printf \"%+*d\", 2000000000, 1}'",
+    "awk 'BEGIN{printf \"%1$*2$d\", 1, 2000000000}'",
+    "awk 'BEGIN{printf \"%5d %9999d\", 1, 2}'",
+    'awk \'BEGIN{printf "%" "2000000000d", 1}\'',
+    'awk \'BEGIN{printf "%" 2000000000 "d", 1}\'',
+    "awk -v f=%2000000000d 'BEGIN{printf f, 1}'",
+    "awk '{printf $0}' a.md",
+    "awk 'BEGIN{printf \"\\0452000000000d\", 1}'",
+    "awk 'BEGIN{printf \"\\x252000000000d\", 1}'",
+    "awk 'BEGIN{OFMT=\"%.999999999f\"; print 1.5}'",
+    'awk \'BEGIN{CONVFMT="%.999999999f"; x = 1.5 ""}\'',
+    "awk -v OFMT=%.99999999f 'BEGIN{print 1.5}'",
+    "awk -v NF=2000000000 'BEGIN{print}'",
+    "awk --assign=NF=2000000000 'BEGIN{print}'",
+    "awk '{print}' NF=2000000000 a.md",
+    "awk '{print}' OFMT=%.99999999f a.md",
+    "awk 'BEGIN{NF+=2000000000; print}'",
+    "awk '{NF++; print}' a.md",
+    "awk '{++NF; print}' a.md",
+    "awk '{NF = $1; print}' a.md",
+    "awk '{ $1e9 = 1; print }' a.md",
+    "awk '{ $ 1000000000 = 1; print }' a.md",
+    "awk '{ $(1e9) = 1; print }' a.md",
+    "awk '{ $0x3B9ACA00 = 1; print }' a.md",
+    "awk '{ $(NF+1000000000) = 1; print }' a.md",
+    "awk '{ $i = 1; print }' a.md",
+    "awk '{ $NF++; print }' a.md",
+    "awk '{ ++$(1e9); print }' a.md",
+    "awk '{ $(1e9) += 1; print }' a.md",
+    "awk '{ $a[1] = 1 }' a.md",
+    "awk '{ x = $1000000000 }' a.md",
+    'awk \'{ sub("a", "b", $(1e9)) }\' a.md',
+    'awk \'{ gsub("a", "b", NF) }\' a.md',
+    "awk '{ $( /\\)/ * 1e9 + /\\(/ ) = 1 }' a.md",
+    "gawk 'BEGIN{printf \"%2000000000d\", 1}'",
+    "mawk '{ $1000000000 = 1 }' a.md",
+]
+
+#: Ordinary programs still allow: small fields and widths, reading ``$NF`` or ``NF``, a sum over a field.
+AWK_BOUNDED = [
+    "awk '{$2=\"\"; print}' a.md",
+    "awk '{printf \"%-20s %5d\\n\", $1, $2}' a.md",
+    "awk '{print $NF}' a.md",
+    "awk '{print $NF, NF}' a.md",
+    "awk 'NF==1' a.md",
+    "awk 'NF' a.md",
+    "awk '{s += $NF} END{print s}' a.md",
+    "awk '{printf(\"%d\\n\", NF)}' a.md",
+    "awk '{x = sprintf(\"%05.2f\", $1); print x}' a.md",
+    "awk '{$3 = $1 + $2; print}' a.md",
+    'awk \'{ sub("a", "b"); print }\' a.md',
+    "awk '{printf \"%s\\n\", $0}' a.md",
+    "awk 'BEGIN{printf \"%%1000\\n\"}'",
+    "awk '{ $999 = 1; print }' a.md",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", AWK_UNBOUNDED)
+def test_awk_program_that_pads_or_adds_fields_without_bound_asks(command: str, mode: PermissionMode, notes) -> None:
+    assert _action(command, mode, notes) in ("ask", "deny"), command
+
+
+@pytest.mark.parametrize("command", AWK_BOUNDED)
+def test_awk_program_with_bounded_fields_and_widths_still_allows(command: str, notes) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)
