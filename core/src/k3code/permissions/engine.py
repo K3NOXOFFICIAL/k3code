@@ -2425,8 +2425,10 @@ _AWK_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 #: The awk variables no ``-v`` or operand assignment may set: ``NF=2000000000`` makes that many fields.
 _AWK_SIZED = frozenset({"NF", "OFMT", "CONVFMT"})
 #: The format of a printf/sprintf: one string literal with no escape awk decodes to a ``%`` (``\045``, ``\x25``), right
-#: before its first argument or the end of the call (``printf "%" n "d"`` builds one at runtime); see _wide_format.
-_AWK_FORMAT = re.compile(r'[ \t]*\(?[ \t]*"((?:[^"\\\n]|\\[ntrfvab\\"/])*)"[ \t]*(?=[,);}\n]|$)')
+#: before its first argument or the end of the call (``printf "%" n "d"`` builds one at runtime); see _awk_format.
+_AWK_FORMAT = re.compile(r'[ \t]*(\()?[ \t]*"((?:[^"\\\n]|\\[ntrfvab\\"/])*)"[ \t]*')
+#: What may follow the ``)`` of ``printf (...)``: anything else joins the list to more format (``printf ("%5d") $1``).
+_AWK_PRINTF_END = re.compile(r"[ \t]*(?:[;}\n]|$)")
 #: A field with a literal index of at most _FORMAT_MAX_DIGITS digits (``$2``, ``$ 10``): any other one is checked.
 _AWK_SMALL_FIELD = re.compile(rf"\$[ \t]*[0-9]{{1,{_FORMAT_MAX_DIGITS}}}(?![0-9A-Za-z_.])")
 #: What makes the variable or field before it an assignment target: ``=`` (not ``==``), ``op=``, ``++``, ``--``.
@@ -2734,9 +2736,10 @@ def _awk_code_ok(prog: str) -> bool:
     redirect; a comparison too), ``@`` (``@load``, ``@include``, an indirect call), ``#`` (a comment, whose text may
     hold a quote), backslash, NUL, non-ASCII character or _AWK_RISKY word. A ``/`` may open a regex, inside which a
     ``"`` opens no string, and only awk's parser tells a regex from a division: after the first ``/`` no ``"`` is read
-    as a string, so it asks instead (``/re/ {print "x"}`` asks; ``{print $1 "/" $2}`` does not). Its brackets
-    balance (``{print`` asks). Nothing pads or adds fields without bound: a printf/sprintf format is one literal with
-    no wide directive (_AWK_FORMAT, _wide_format), and neither ``NF`` nor a field with no small literal index
+    as a string, so it asks instead (``/re/ {print "x"}`` asks; ``{print $1 "/" $2}`` does not), and a backslash
+    may follow, but never before a line break (a continuation hides an ``=`` or ``++``: ``NF \\<newline>= 1e9``). Its
+    brackets balance (``{print`` asks). Nothing pads or adds fields without bound: a printf/sprintf format is one
+    literal with no wide directive (_awk_format), and neither ``NF`` nor a field with no small literal index
     (_awk_field_ok) is assigned, nor named in a program that calls ``sub``/``gsub`` (their third argument is one)."""
     slash = sized = subs = False
     opened: list[str] = []
@@ -2753,7 +2756,7 @@ def _awk_code_ok(prog: str) -> bool:
                 return False
             i = j + 1
             continue
-        if c in '"|>@#\0' or (c == "\\" and not slash) or not c.isascii():
+        if c in '"|>@#\0' or (c == "\\" and (not slash or prog[i + 1 : i + 2] in ("\n", "\r"))) or not c.isascii():
             return False
         if c == "/":
             slash = True
@@ -2764,14 +2767,22 @@ def _awk_code_ok(prog: str) -> bool:
             sized = sized or field
         if c in "{([":
             opened.append(c)
-        elif c in "})]" and (not opened or opened.pop() + c not in ("{}", "()", "[]")):
-            return False
+        elif c in "})]":
+            top = opened.pop() if opened else ""
+            if top + c not in ("{}", "()", "[]", "p)") or (top == "p" and not _AWK_PRINTF_END.match(prog, i + 1)):
+                return False
         m = _AWK_WORD.match(prog, i)
         if m:
             if m[0] in _AWK_RISKY:
                 return False
-            if m[0] in ("printf", "sprintf") and not _awk_format_ok(prog, m.end()):
-                return False
+            if m[0] in ("printf", "sprintf"):
+                f = _awk_format(prog, m.end())
+                if f is None:
+                    return False
+                if m[0] == "printf" and f[1]:
+                    opened.append("p")  # printf's own `(`, checked at its `)`
+                    i = f.end(1)
+                    continue
             if m[0] == "NF" and _awk_assigned(prog, i, m.end()):
                 return False
             sized = sized or m[0] == "NF"
@@ -2782,11 +2793,17 @@ def _awk_code_ok(prog: str) -> bool:
     return not opened and not (sized and subs)
 
 
-def _awk_format_ok(prog: str, i: int) -> bool:
-    """The printf/sprintf that ends at ``prog[i]`` takes one string literal as its format (_AWK_FORMAT), with no
-    directive _wide_format refuses."""
+def _awk_format(prog: str, i: int) -> re.Match[str] | None:
+    """The format of the printf/sprintf that ends at ``prog[i]``: one string literal (_AWK_FORMAT) with no directive
+    _wide_format refuses, that is the whole first argument. Only ``,`` or ``)`` may follow it, and without a ``(``
+    also ``;``, ``}``, a line break or the end; anything else joins it to more format (``printf "%5d" "%2000000000d"``).
+    A string after the argument list of ``printf (...)`` is checked at its ``)`` (_AWK_PRINTF_END); one after
+    ``sprintf(...)`` joins its result, which is text."""
     m = _AWK_FORMAT.match(prog, i)
-    return m is not None and not _wide_format(m[1])
+    if m is None or _wide_format(m[2]):
+        return None
+    after = prog[m.end() : m.end() + 1]
+    return m if after in ((",", ")") if m[1] else (",", ")", ";", "}", "\n", "")) else None
 
 
 def _awk_assigned(prog: str, start: int, end: int) -> bool:
@@ -2815,8 +2832,13 @@ def _awk_field_ok(prog: str, i: int) -> tuple[bool, bool]:
         j = m.end()
     elif rest != "(":
         return False, True
-    while prog[j : j + 1] in ("(", "["):  # `$a[1][2]`: each subscript
-        depth = 0
+    while True:  # `$a[1][2]`: each subscript, after blanks too (`$a [1]`, `$int (1e9)` is a call)
+        k = j
+        while prog[k : k + 1] in (" ", "\t"):
+            k += 1
+        if prog[k : k + 1] not in ("(", "["):
+            break
+        j, depth = k, 0
         while j < len(prog):
             depth += prog[j] in "(["
             depth -= prog[j] in ")]"

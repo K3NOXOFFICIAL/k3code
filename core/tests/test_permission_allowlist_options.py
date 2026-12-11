@@ -727,3 +727,94 @@ def test_awk_program_that_pads_or_adds_fields_without_bound_asks(command: str, m
 def test_awk_program_with_bounded_fields_and_widths_still_allows(command: str, notes) -> None:
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
     assert dec.action == "allow", (command, dec.message)
+
+
+#: A printf format literal followed by more than ``,`` or its ``)``: awk joins what follows to the format, so it may
+#: grow a directive (``printf ("%5d") "%2000000000d"`` prints with ``%5d%2000000000d``), from the input too (``$1``).
+AWK_FORMAT_TAIL = [
+    'awk \'{printf ("%5d") "%2000000000d"}\' a.md',
+    'awk \'{printf("%5d") ("%2000000000d")}\' a.md',
+    'awk \'{printf ("%5d")("%2000000000d")}\' a.md',
+    'awk \'{printf ("%5d") x "%2000000000d"}\' a.md',
+    'awk \'{printf ("%5d", 1) "%2000000000d"}\' a.md',
+    "awk '{printf (\"%5d\") $1}' a.md",
+    'awk \'{printf("%") "2000000000d", 1}\' a.md',
+    'awk \'{printf ("%") 2000000000 "d", 1}\' a.md',
+    'awk \'BEGIN{printf ( "%" ) "2000000000d", 1}\'',
+    'awk \'{printf("%5d") ("%2000000000d"); print}\' a.md',
+    "awk '{printf (\"%5d\") substr($0, 1)}' a.md",
+    "awk '{printf (\"%\") $1, 2}' a.md",
+    'awk \'{printf "%5d" "%2000000000d"}\' a.md',
+    'gawk \'{printf("%") "2000000000d", 1}\' a.md',
+]
+
+#: A field index after blanks is still the field's (``$int (1e9)`` calls int, ``$a [1]`` reads ``a[1]``).
+AWK_SPACED_FIELD = [
+    "awk '{ $int (1e9) = 1 }' a.md",
+    "awk '{ $int (1e9)++ }' a.md",
+    "awk '{ $int  (2000000000) += 1 }' a.md",
+    "awk '{ $int\t(1e9) = 1 }' a.md",
+    "awk '{ $sqrt (1e18) = 1 }' a.md",
+    "awk '{ $int (NR * 1e9) = 1 }' a.md",
+    "awk '{ $int (1e9) -= 1 }' a.md",
+    "awk '{ $int (1e9) ^= 1 }' a.md",
+    "awk '{ $toupper (x) = 1 }' a.md",
+    "awk '{ $log (x) = 1 }' a.md",
+    "awk '{ $int (x) --; print }' a.md",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", [*AWK_FORMAT_TAIL, *AWK_SPACED_FIELD])
+def test_awk_format_tail_or_spaced_field_index_asks(command: str, mode: PermissionMode, notes) -> None:
+    assert _action(command, mode, notes) in ("ask", "deny"), command
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "/x/ {NF \\\n= 2000000000}",
+        "/x/ {NF\\\n++}",
+        "/x/ {NF \\\n+= 1e9}",
+        "/x/ {$1\\\n000000000 = 1}",
+        "/x/ {$i\\\n++}",
+        "/x/ {i = 1e9; $i \\\n= 1}",
+        "/x/ {+\\\n+NF}",
+        "/x/ {-\\\n-NF}",
+        "{n = 4/2} {NF \\\n= 2000000000}",
+        "/x/ {$(1e9)\\\n= 1}",
+        "/x/ {NF \\\r\n= 5}",
+        "/x/ {$1\\\n0000 = 1}",
+        "{ $a [1] = 2000000000 }",
+        "{ $a\t[1]++ }",
+        "{ $a [i] [j] = 1 }",
+    ],
+)
+def test_awk_line_continuation_or_spaced_subscript_is_refused(program: str) -> None:
+    """A backslash before a line break, after a ``/`` too, continues the line and hides an ``=`` or ``++`` from the
+    checks; a blank before a subscript keeps it the field's. The shell layer asks on a line break today, and a decoy
+    check on ``$a [1]``, so this checks the awk program itself."""
+    from k3code.permissions.engine import _readonly_argv_ok
+
+    assert not _readonly_argv_ok(["awk", program, "a.md"]), program
+
+
+#: Ordinary printf, sprintf and field reads still allow: an argument string is no format, and the text that follows
+#: ``sprintf(...)`` joins its result.
+AWK_FORMAT_PLAIN = [
+    "awk '{printf(\"%d\\n\", $1)}' a.md",
+    "awk '{printf (\"%s %s\\n\", $1, $2); print}' a.md",
+    'awk \'{printf "%d", "%2000000000d"}\' a.md',
+    'awk \'{x = sprintf("%5d", $1) " items"; print x}\' a.md',
+    "awk 'NR==1 {printf(\"%s\\n\", $0)}' a.md",
+    "awk '{if ($1) printf(\"%s\\n\", $1); else print}' a.md",
+    "awk '{print $NF-1}' a.md",
+    "awk '{print $a [1]}' a.md",
+    "awk '/a\\.b/ {print $1}' a.md",
+]
+
+
+@pytest.mark.parametrize("command", AWK_FORMAT_PLAIN)
+def test_awk_plain_printf_and_field_reads_still_allow(command: str, notes) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)
