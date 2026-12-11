@@ -784,3 +784,49 @@ def test_config_key_on_the_list_is_read(key: str, mode: PermissionMode, repo) ->
 def test_config_key_off_the_list_asks(key: str, mode: PermissionMode, repo) -> None:
     dec = decide(mode=mode, tool="bash", args={"command": f"git config --get '{key}'"}, cwd=repo)
     assert dec.action in ("ask", "deny"), (key, dec.action)
+
+
+#: A %G placeholder checks the commit's signature, so git runs ``gpg.program`` (or ``gpg.ssh.program``) on every
+#: signed commit it prints.
+SIGNATURE_FORMATS = [
+    "git reflog --pretty=format:%GS",
+    "git reflog --format=%GG",
+    "git reflog --format='%h %G?'",
+    "git reflog --pretty=tformat:%GF",
+    "git reflog show --format=%GP HEAD",
+    "git reflog --format=%GT",
+    "git reflog --format=%x25%GK",
+    'git reflog "--format=%GK"',
+    "git reflog --format=%\\GK",
+    "git reflog --format %GK",
+    "git stash list --format=%GK",
+    "git stash list --pretty=%GS",
+    "git stash show --no-renames --name-only --format=%GG",
+    "git shortlog -s --format=%GS HEAD",
+    "git shortlog --group=format:%GK HEAD",
+    "git shortlog -s --group=format:%G? HEAD",
+    "git shortlog -sn --format %GS HEAD",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", SIGNATURE_FORMATS)
+def test_signature_placeholder_asks(command: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git reflog --format='%gd %gs'",
+        "git reflog --pretty=format:%h%x09%gD",
+        "git stash list --format=%gd",
+        "git shortlog -s --format=%an HEAD",
+        "git shortlog --group=format:%ae HEAD",
+    ],
+)
+def test_other_placeholders_still_run(command: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
+    assert dec.action == "allow", (command, dec.message)

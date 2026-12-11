@@ -2596,6 +2596,10 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
         and not _renames_off(spec, args)
     ):
         return False
+    # a %G placeholder (%G?, %GG, %GS, %GK ...) in a --format, --pretty or --group value checks the commit's signature:
+    # git runs gpg.program (or gpg.ssh.program) on every signed commit it prints
+    if (spec is _GIT_LOG_LISTING or name == "git shortlog") and any("%G" in a for a in args):
+        return False
     if name == "git config":
         key = args[1] if len(args) == 2 and args[0] == "--get" else ""
         return bool(_GIT_CONFIG_READ_KEY.fullmatch(key)) and not _GIT_CONFIG_SECRETISH.search(key)
