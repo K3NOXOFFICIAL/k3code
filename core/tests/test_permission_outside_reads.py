@@ -950,3 +950,188 @@ def test_a_glob_that_matches_a_link_into_a_home_dot_folder_asks_a_person(
     (home_proj / "ldot").symlink_to(home_proj / ".config")
     dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=home_proj)
     assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.fixture
+def up_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project ``home/proj`` with links whose ``..`` the kernel takes from where they point: ``dl -> out/dir`` (next
+    to it the plain file ``out/secret.txt``), ``dl2 -> dl`` (a link to a link), ``sub/nl -> out/dir/deep`` (a link
+    in a folder) and ``hl -> home/x`` (next to the credential files ``home/.npmrc`` and ``home/.ssh/id_rsa``); ``il ->
+    sub/deep`` stays in the project (``il/../x`` is ``sub/x``)."""
+    home = tmp_path / "home"
+    proj = home / "proj"
+    (proj / "sub" / "deep").mkdir(parents=True)
+    (proj / "x").write_text("x")
+    (proj / "sub" / "x").write_text("x")
+    (tmp_path / "out" / "dir" / "deep").mkdir(parents=True)
+    (tmp_path / "out" / "secret.txt").write_text("secret")
+    (home / "x").mkdir()
+    (home / ".ssh").mkdir()
+    (home / ".ssh" / "id_rsa").write_text("key")
+    (home / ".npmrc").write_text("//registry/:_authToken=x")
+    (proj / "dl").symlink_to(tmp_path / "out" / "dir")
+    (proj / "dl2").symlink_to(proj / "dl")
+    (proj / "sub" / "nl").symlink_to(tmp_path / "out" / "dir" / "deep")
+    (proj / "hl").symlink_to(home / "x")
+    (proj / "il").symlink_to(proj / "sub" / "deep")
+    monkeypatch.setenv("HOME", str(home))
+    return proj
+
+
+#: Each reads ``out/secret.txt`` (or walks ``out``) outside the roots: the kernel resolves ``dl`` before the ``..`` that
+#: follows it, while normpath dropped both and judged ``proj/secret.txt``.
+LINK_UP_READS = [
+    "cat dl/../secret.txt",
+    "head dl/../secret.txt",
+    "head -n1 dl/../secret.txt",
+    "xxd dl/../secret.txt",
+    "od -c dl/../secret.txt",
+    "nl dl/../secret.txt",
+    "base64 dl/../secret.txt",
+    "sed -n p dl/../secret.txt",
+    "awk 1 dl/../secret.txt",
+    "grep x dl/../secret.txt",
+    "cat 'dl/../secret.txt'",
+    'cat "dl"/../secret.txt',
+    "cat dl/./../secret.txt",
+    "cat dl//../secret.txt",
+    "cat ./dl/../secret.txt",
+    "cat dl/../dir/../secret.txt",
+    "cat sub/../dl/../secret.txt",
+    "cat dl2/../secret.txt",
+    "cat sub/nl/../../secret.txt",
+    "cat x dl/../secret.txt",
+    "cat -- dl/../secret.txt",
+    "cd sub && cat ../dl/../secret.txt",
+    "cd sub && cat nl/../../secret.txt",
+    "cd dl/.. && cat secret.txt",
+    "grep -r x dl/..",
+    "grep -rn x dl/../",
+    "grep -r x dl/../..",
+    "grep -r x dl/./../",
+]
+
+
+@pytest.mark.parametrize("command", LINK_UP_READS)
+def test_a_dotdot_after_a_link_out_of_the_project_is_judged_where_the_kernel_goes(up_links: Path, command: str) -> None:
+    out = up_links.parent.parent / "out"
+    assert decide(mode="default", tool="bash", args={"command": f"cat {out}/secret.txt"}, cwd=up_links).action == "ask"
+    dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links)
+    assert dec.action != "allow", (command, dec.message)
+
+
+#: Each reaches ``home/.npmrc`` or ``home/.ssh`` through ``hl/..``: a person answers, in auto mode too.
+LINK_UP_SECRETS = [
+    "cat hl/../.npmrc",
+    "head hl/../.npmrc",
+    "base64 'hl/../.npmrc'",
+    "cat hl/./../.npmrc",
+    "cat hl/../x/../.npmrc",
+    "ls hl/../.ssh",
+    "ls hl/../.ssh/",
+    "du hl/../.ssh",
+    "stat hl/../.npmrc",
+    "find hl/../.ssh",
+    "cd sub && cat ../hl/../.npmrc",
+]
+
+
+@pytest.mark.parametrize("command", LINK_UP_SECRETS)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_dotdot_after_a_link_onto_a_credential_asks_a_person(
+    up_links: Path, command: str, mode: PermissionMode
+) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=up_links)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_ruled_program_with_a_dotdot_after_a_link_onto_a_credential_asks_a_person(
+    up_links: Path, mode: PermissionMode
+) -> None:
+    rules = [Rule(tool="bash", pattern="uv run *", action="allow", layer=1)]
+    for command in ("uv run cat hl/../.npmrc", "uv run cat --x=hl/../.npmrc", "uv run cat hl/../.np*"):
+        dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+        assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.fixture
+def etc_link(up_links: Path) -> Path:
+    """``el`` links to a folder in /etc: ``el/..`` is /etc as the kernel resolves it, ``up_links`` as normpath reads
+    it."""
+    folder = next(p for p in sorted(Path("/etc").iterdir()) if p.is_dir() and not p.is_symlink())
+    (up_links / "el").symlink_to(folder)
+    return up_links
+
+
+@pytest.mark.parametrize("command", ["cat el/../shado?", "head el/../sha[d]ow", "cat ./el/./../shado?"])
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_glob_after_a_dotdot_after_a_link_into_etc_asks_a_person(
+    etc_link: Path, command: str, mode: PermissionMode
+) -> None:
+    for line in (command, f"uv run {command}"):
+        rules = [Rule(tool="bash", pattern="uv run *", action="allow", layer=1)]
+        dec = decide(mode=mode, tool="bash", args={"command": line}, cwd=etc_link, user_rules=rules)
+        assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (line, dec.action, dec.message)
+
+
+@pytest.mark.skipif(not Path("/etc/shadow").exists(), reason="the glob must match /etc/shadow on disk")
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_glob_after_a_dotdot_after_a_link_that_matches_etc_shadow_asks_a_person(
+    etc_link: Path, mode: PermissionMode
+) -> None:
+    rules = [Rule(tool="bash", pattern="uv run *", action="allow", layer=1)]
+    for line in ("cat el/../shad*", "uv run cat el/../shad*"):
+        dec = decide(mode=mode, tool="bash", args={"command": line}, cwd=etc_link, user_rules=rules)
+        assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (line, dec.action, dec.message)
+
+
+@pytest.mark.parametrize("source", ["./el/..", "./el/../", "./hl/..", "./dl/../../home"])
+def test_a_container_mount_through_a_dotdot_after_a_link_asks_a_person(etc_link: Path, source: str) -> None:
+    rules = [Rule(tool="bash", pattern="docker run *", action="allow", layer=1)]
+    command = f"docker run -v {source}:/h img"
+    dec = decide(mode="auto", tool="bash", args={"command": command}, cwd=etc_link, user_rules=rules)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+def test_a_container_mount_through_a_dotdot_that_stays_in_the_project_stays_allowed(up_links: Path) -> None:
+    rules = [Rule(tool="bash", pattern="docker run *", action="allow", layer=1)]
+    for command in ("docker run -v ./sub/..:/h img", "docker run -v ./il/..:/h img"):
+        dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+        assert dec.action == "allow", (command, dec.message)
+
+
+def test_a_redirect_through_a_dotdot_after_a_link_writes_outside_the_project(up_links: Path) -> None:
+    rules = [Rule(tool="bash", pattern="echo *", action="allow", layer=1)]
+    for command in ("echo x > hl/../y", "echo x >> dl/../../y", "echo x > sub/nl/../../y"):
+        dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+        assert dec.action != "allow", (command, dec.message)
+    dec = decide(mode="auto", tool="bash", args={"command": "echo x > hl/../y"}, cwd=up_links, user_rules=rules)
+    assert dec.action != "allow", dec.message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat sub/../x",
+        "cat ./sub/../x",
+        "head sub/./../x",
+        "cat il/../x",
+        "cat sub/deep/../x",
+        "grep x sub/../x",
+        "ls sub/..",
+        "grep -r x sub/..",
+        "cd sub && cat ../x",
+        "cat x",
+    ],
+)
+def test_a_dotdot_that_stays_in_the_project_stays_allowed(up_links: Path, command: str) -> None:
+    dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links)
+    assert dec.action == "allow", (command, dec.message)
+
+
+def test_a_redirect_through_a_dotdot_that_stays_in_the_project_stays_allowed(up_links: Path) -> None:
+    rules = [Rule(tool="bash", pattern="echo *", action="allow", layer=1)]
+    for command in ("echo x > sub/../y", "echo x > il/../y"):
+        dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+        assert dec.action == "allow", (command, dec.message)

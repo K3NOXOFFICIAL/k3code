@@ -565,6 +565,17 @@ def _abs(raw: str, cwd: str) -> str:
     return os.path.normpath(p if os.path.isabs(p) else os.path.join(cwd, p))
 
 
+def _abs_forms(raw: str, cwd: str) -> list[str]:
+    """``raw`` from ``cwd`` as _abs spells it and, for a word with a ``..`` in it, as the kernel opens it: the kernel
+    follows a link before the ``..`` after it (``dl/../x`` with ``dl -> /out/d`` is ``/out/x``), normpath drops both
+    and gives ``cwd/x``. A check passes only if every form does. One realpath, only for a word that goes up."""
+    p = hardline.expand_user(raw or ".")
+    forms = [_abs(raw, cwd)]
+    if ".." in p.split("/"):
+        forms.append(_real(p if os.path.isabs(p) else os.path.join(cwd, p)))
+    return forms
+
+
 def _inside(path: str, roots: list[str]) -> bool:
     """``path`` lies under one of ``roots``, after resolving symlinks on both sides: a lexical check let
     ``proj/docs -> ../outside`` turn a write to ``docs/x`` into a write outside the project. A path that does not
@@ -1182,8 +1193,7 @@ def _writes_outside_roots(sub: str, roots: list[str], cwd: str) -> bool:
             return True
         if not target or target.startswith("/dev/") or any(ch in target for ch in "*?[{"):
             continue
-        path = _abs(target, cwd)
-        if not _inside(path, roots) and not _sandbox_scratch(path):
+        if any(not _inside(p, roots) and not _sandbox_scratch(p) for p in _abs_forms(target, cwd)):
             return True
     return False
 
@@ -1213,9 +1223,9 @@ def _redirects_ok(plain: str, mask: str, roots: list[str], dirs: list[str]) -> b
         if not target or any(ch in target for ch in "$*?[{~") and not target.startswith("~/"):
             return False  # a variable or glob: unknown target
         for cwd in dirs:
-            path = _abs(target, cwd)
-            if not _inside(path, roots) or any(_SENSITIVE_TARGET.search(p) for p in (path, _real(path))):
-                return False
+            for path in _abs_forms(target, cwd):  # `> hl/../y` writes next to where hl points
+                if not _inside(path, roots) or any(_SENSITIVE_TARGET.search(p) for p in (path, _real(path))):
+                    return False
     return True
 
 
@@ -2844,7 +2854,7 @@ def _arg_outside(arg: str, roots: list[str], cwd: str) -> bool:
         return True  # a variable: an unknown path
     if _unknown_tilde(arg):
         return True
-    return not _inside(_abs(arg, cwd), roots)
+    return not all(_inside(p, roots) for p in _abs_forms(arg, cwd))
 
 
 #: ``~+`` ($PWD), ``~-`` ($OLDPWD), ``~N``/``~+N``/``~-N`` (the directory stack): no user name, the shell's own
@@ -2932,9 +2942,11 @@ def _outside_reads_ok(sub: str, roots: list[str], cwd: str) -> bool:
     metadata = os.path.basename(argv[0]) in _METADATA_READERS
     return all(
         _literal_word(a)
-        and check(_abs(a, cwd))
-        and _outside_root_ok(_abs(a, cwd))
-        and (metadata or _outside_content_ok(_abs(a, cwd), walker))
+        and all(
+            check(p) and _outside_root_ok(p) and (metadata or _outside_content_ok(p, walker))
+            for p in _abs_forms(a, cwd)
+            if not _inside(p, roots)
+        )
         for a in _path_args(sub)
         if _arg_outside(a, roots, cwd)
     )
@@ -3013,13 +3025,19 @@ def _glob_reaches_secret(arg: str, cwd: str, budget: _GlobBudget | None = None) 
     cut = min((arg.index(c) for c in _GLOB_CHARS if c in arg), default=-1)
     if cut < 0 or "$" in arg[:cut] or "`" in arg[:cut]:
         return False
-    head = _abs(arg[:cut] + "x", cwd)  # the x keeps a partial name: `~/.ss*` is below a dot folder, `/etc/*` below /etc
-    if _guarded_tree(head) or not _shell_read_ok(head):
-        return True
-    base = os.path.dirname(head)
-    return any(_under(t, base) for t in (*_GUARDED_TREES, *_HOMES_DIRS)) or _glob_names_secret(
-        _abs(arg, cwd), budget or _GlobBudget()
-    )
+    # the literal folder in front of the glob in each form (_abs_forms): `el/../shad*` with `el -> /etc/ssl` is /etc
+    slash = arg.rfind("/", 0, cut) + 1
+    budget = budget or _GlobBudget()
+    for top in _abs_forms(arg[:slash] or ".", cwd):
+        head = os.path.join(top, arg[slash:cut] + "x")  # the x keeps a partial name: `~/.ss*` is below a dot folder
+        if _guarded_tree(head) or not _shell_read_ok(head):
+            return True
+        base = os.path.dirname(head)
+        if any(_under(t, base) for t in (*_GUARDED_TREES, *_HOMES_DIRS)) or _glob_names_secret(
+            os.path.normpath(os.path.join(top, arg[slash:])), budget
+        ):
+            return True
+    return False
 
 
 #: what a ``?`` or ``[...]`` in a glob is tried as when k3code asks whether the glob may name a secret
@@ -3330,11 +3348,15 @@ def _container_takeover(argv: list[str]) -> bool:
 
 
 def _mounts_forced(argv: list[str], cwd: str, line: str) -> bool:
-    """``argv`` binds one of _FORCED_MOUNTS or a bare home directory (``-v ~:/h``) into a container."""
+    """``argv`` binds one of _FORCED_MOUNTS or a bare home directory (``-v ~:/h``) into a container, as written or
+    with its links resolved (``-v ./el/..:/h`` with ``el -> /etc/ssl`` binds /etc)."""
     for source in _bind_mount_sources(argv):
         path = _var_resolved(source, line, cwd) if _PARAM.search(source) else source
-        if path is not None and (_abs(path, cwd) in _FORCED_MOUNTS or _abs(path, cwd) + "/" in _home_prefixes()):
-            return True
+        if path is None:
+            continue
+        for p in (_abs(path, cwd), _real(os.path.join(cwd, hardline.expand_user(path)))):
+            if p in _FORCED_MOUNTS or p + "/" in _home_prefixes():
+                return True
     return False
 
 
@@ -3389,7 +3411,8 @@ def _names_secret_outside(
                 if a is None or not _arg_outside(a, roots, cwd):
                     continue
                 literal = _literal_word(a)
-                if (literal and not _shell_read_ok(_abs(a, cwd), strict=False)) or (
+                forms = [p for p in _abs_forms(a, cwd) if not _inside(p, roots)] if literal else []
+                if (literal and not all(_shell_read_ok(p, strict=False) for p in forms)) or (
                     not literal and _glob_reaches_secret(a, cwd, budget)
                 ):
                     return True
@@ -3400,7 +3423,7 @@ def _unknown_path(word: str, roots: list[str], cwd: str) -> bool:
     """``word`` (a variable k3code cannot resolve in it) may be any path: the text before its first ``$`` is empty
     (``$X``, ``"$1"``), absolute or ``~`` (``/etc/$X``, ``~/$X``), or lies outside the roots (``../$X``)."""
     prefix = re.sub(r"[\'\"\\]", "", word[: word.index("$")])
-    return not prefix or prefix.startswith(("/", "~")) or not _inside(_abs(prefix, cwd), roots)
+    return not prefix or prefix.startswith(("/", "~")) or _arg_outside(prefix, roots, cwd)
 
 
 #: readers whose first non-option word is a pattern, not a path, unless an option gives the pattern (``-e``, ``-f``)
@@ -3466,8 +3489,9 @@ def _secret_word(a: str, walks: bool, roots: list[str], cwd: str, budget: _GlobB
         return True  # `cat ~+/../x/.npmrc`: any path, so it counts as a secret (see _unknown_path)
     if not _literal_word(a):
         return _glob_reaches_secret(a, cwd, budget)
-    p = _abs(a, cwd)
-    return not _shell_read_ok(p) or (walks and _walk_holds_secret(p))
+    return any(
+        not _shell_read_ok(p) or (walks and _walk_holds_secret(p)) for p in _abs_forms(a, cwd) if not _inside(p, roots)
+    )
 
 
 def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
