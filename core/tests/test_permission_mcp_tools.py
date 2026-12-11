@@ -65,7 +65,8 @@ def _asks(mode: str, dec) -> bool:
 )
 def test_a_read_only_tool_of_a_trusted_server_never_asks(mode, hints) -> None:
     d = _decide(mode, lookup=_lookup(annotations=hints))
-    assert d.action == "allow" and not d.auto_allowed, d  # a plain allow: auto's classifier is skipped
+    # a plain allow; auto's classifier still judges a tool not declared `openWorldHint: false`
+    assert d.action == "allow" and d.auto_allowed == (mode == "auto"), d
     assert _decide(mode, lookup=_lookup(annotations=hints), headless=True).action == "allow"
 
 
@@ -74,7 +75,7 @@ def test_a_read_only_tool_of_a_trusted_server_never_asks(mode, hints) -> None:
 def test_the_arguments_do_not_matter(mode, args) -> None:
     """The server's read-only claim covers the tool, whatever it is called with (the args are the server's to read)."""
     d = decide(mode=mode, tool=TOOL, args=args, cwd=CWD, mcp_trusted_servers=TRUSTED, mcp_lookup=READ_ONLY)
-    assert d.action == "allow" and not d.auto_allowed, d
+    assert d.action == "allow" and d.auto_allowed == (mode == "auto"), d
 
 
 def test_plan_mode_is_unchanged() -> None:
@@ -252,7 +253,7 @@ def test_rules_for_other_tools_keep_the_trust(mode, config) -> None:
     from k3code.permissions.rules import from_config
 
     d = _decide(mode, user_rules=from_config(config, []))  # an allow from_config refuses is reported, not raised
-    assert d.action == "allow" and not d.auto_allowed, (config, d)
+    assert d.action == "allow" and d.auto_allowed == (mode == "auto"), (config, d)
 
 
 @pytest.mark.parametrize("mode", MODES)

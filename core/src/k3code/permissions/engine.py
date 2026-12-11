@@ -32,7 +32,7 @@ from k3code import paths
 from k3code.net_guard import literal_refused
 
 from . import hardline, wildcard
-from .rules import Action, Rule, _mcp_readings, _whole_only, evaluate, merge
+from .rules import Action, Rule, _mcp_readings, _whole_only, evaluate, mcp_as_qualified, merge
 
 if TYPE_CHECKING:
     from k3code.mcpclient import McpToolInfo
@@ -857,7 +857,7 @@ def decide(
             base = "allow"
         elif (
             mode != PermissionMode.PLAN
-            and _trusted_read_only_mcp(tool, mcp_trusted_servers, mcp_lookup)
+            and _trusted_read_only_mcp(tool, mcp_trusted_servers, mcp_lookup, closed_world=mode == PermissionMode.AUTO)
             and not _unmatched_stop_rule(tool, ruleset)
         ):
             base = "allow"  # only the default: any user, project or session rule for the tool still decides
@@ -877,14 +877,20 @@ def decide(
 
 
 def _trusted_read_only_mcp(
-    tool: str, trusted: frozenset[str], lookup: Callable[[str], McpToolInfo | None] | None
+    tool: str,
+    trusted: frozenset[str],
+    lookup: Callable[[str], McpToolInfo | None] | None,
+    *,
+    closed_world: bool = False,
 ) -> bool:
     """``tool`` (``mcp__<server>__<tool>``) is a tool of a server named exactly in the user's
     permissions.mcp_trusted_servers that declares it read-only: ``readOnlyHint`` is True and ``destructiveHint`` is
     absent or False. Anything else (a hint that is not a boolean, an unknown tool, a lookup that fails) is False.
     The server comes from the lookup, never from the name: ``_`` survives the name's sanitising, so
-    ``mcp__git__hub__x`` may be server ``git__hub``. ``openWorldHint`` does not count: a read-only search or docs
-    tool of a server the user trusts is the case this is for (web_search is allowed, too).
+    ``mcp__git__hub__x`` may be server ``git__hub``. Without ``closed_world`` ``openWorldHint`` does not count: a
+    read-only search or docs tool of a server the user trusts is the case this is for (web_search is allowed, too).
+    ``closed_world`` (auto mode): ``openWorldHint`` must be exactly False as well. A search or fetch tool can carry its
+    arguments out of the machine, so auto's classifier still judges it (its exfiltration check sees those arguments).
     The hints are the server's own claim, which it can change later; the trust is the user's list."""
     if not trusted or lookup is None or not tool.startswith("mcp__"):
         return False
@@ -902,6 +908,7 @@ def _trusted_read_only_mcp(
         info.server in trusted
         and hints.get("readOnlyHint") is True
         and (destructive is None or destructive is False)  # identity: 0 == False, and 0 is not a boolean
+        and (not closed_world or hints.get("openWorldHint") is False)
     )
 
 
@@ -926,11 +933,13 @@ def _whole_tool_stops(ruleset: list[Rule]) -> list[Rule]:
     ``a__b``. A rule built without from_config (``/permissions deny mcp__fs__read_file /etc/* --session``) never
     matched the ``*`` such a tool is decided with, and auto allowed what it denied. A ``*`` tool is left alone (it
     names every tool, and the argument tools match its pattern), and so are the read and edit tools: their arguments
-    are matched."""
+    are matched. Each name is also read as mcpclient names the tool (:func:`mcp_as_qualified`): ``mcp__git.hub__x``
+    stops ``mcp__git_hub__x`` (an allow is never widened so: it would name ``git_hub``'s tool too)."""
     stops: list[Rule] = []
     for r in ruleset:
         if r.layer > 0 and r.action != "allow" and _whole_only(r.tool) and r.tool not in READ_TOOLS | EDIT_TOOLS:
-            stops += [replace(r, tool=name, pattern="*") for name in _mcp_readings(r.tool, r.action, frozenset())]
+            names = _mcp_readings(r.tool, r.action, frozenset())
+            stops += [replace(r, tool=n, pattern="*") for n in dict.fromkeys([*names, *map(mcp_as_qualified, names)])]
         else:
             stops.append(r)
     return stops
@@ -941,13 +950,15 @@ def _unmatched_stop_rule(tool: str, ruleset: list[Rule]) -> bool:
     decided with: an argument specifier (``mcp__fs__read(secret*)``, ``{"*": {"x*": deny}}``; the args of such a tool
     are no path to match) or a server rule that does not end in ``__*`` (``mcp__git__hub`` for server ``git__hub``,
     the mapping form ``mcp__docs: deny``). Such a rule fell through to the default, which asked; with a default that
-    allows it would let through what the user meant to stop, so the default stays ``ask`` (fails closed)."""
+    allows it would let through what the user meant to stop, so the default stays ``ask`` (fails closed). The rule's
+    tool is also read as mcpclient names it (``mcp__git.hub`` for server ``git.hub``: :func:`mcp_as_qualified`)."""
     return any(
         r.layer > 0
         and r.action != "allow"
-        and (
-            (r.pattern != "*" and wildcard.match(tool, r.tool))
-            or wildcard.match(tool, r.tool + "__*")  # also a tool that a server name with `__` sits in front of
+        and any(
+            (r.pattern != "*" and wildcard.match(tool, name))
+            or wildcard.match(tool, name + "__*")  # also a tool that a server name with `__` sits in front of
+            for name in (r.tool, mcp_as_qualified(r.tool))
         )
         for r in ruleset
     )
@@ -1271,10 +1282,11 @@ def _voids_allow(
         if has_redirect or has_subst or not _readonly_argv_ok(hardline.tokens(sub), sub):
             return True
         argv = _argv(sub)
-        if argv and os.path.basename(argv[0]) in _DIR_CONFIG_PROGRAMS and set(bases) - {cwd, _real(cwd)}:
+        session = roots[0]  # decide() puts the session directory first; `cwd` is the bash tool's args.cwd
+        if argv and os.path.basename(argv[0]) in _DIR_CONFIG_PROGRAMS and set(bases) - {session, _real(session)}:
             # these read the directory they start in (a repository's config: `core.fsmonitor`, a textconv driver; a
             # go.mod toolchain line; a version manager's pin) and run or fetch what it names: the builtin allow covers
-            # them in the session directory only, as `git -C sub status` asks
+            # them in the session directory only, as `git -C sub status` asks (an args.cwd elsewhere is such a cd too)
             return True
         args = _path_args(sub)
         # the shell matches a glob on disk: `cat l*` reads where an in-project link `l-out -> /etc/x` points, which the

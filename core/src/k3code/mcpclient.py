@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from k3code.config import McpServerConfig, env_value
+from k3code.permissions.rules import mcp_safe
 from k3code.reliability.sandbox import child_env
 
 logger = logging.getLogger(__name__)
@@ -25,11 +26,10 @@ CONNECT_TIMEOUT = 30.0
 CALL_TIMEOUT = 120.0
 #: A runner that failed (or whose server died) is restarted on a later turn, at most this often.
 RESTART_BACKOFF_S = 30.0
-_SAFE = re.compile(r"[^A-Za-z0-9_-]")
 
 
 def qualified_name(server: str, tool: str) -> str:
-    return f"mcp__{_SAFE.sub('_', server)}__{_SAFE.sub('_', tool)}"
+    return f"mcp__{mcp_safe(server)}__{mcp_safe(tool)}"
 
 
 def request_headers(cfg: McpServerConfig) -> dict[str, str]:
@@ -398,7 +398,7 @@ class McpManager:
         """Why ``qualified`` is not callable: its server's state when that server is known but has no such tool (a
         crashed one is restarted without tools, and a session's prompt may still name them), else just unknown."""
         for s in self.states():
-            if s.status != "connected" and qualified.startswith(f"mcp__{_SAFE.sub('_', s.name)}__"):
+            if s.status != "connected" and qualified.startswith(f"mcp__{mcp_safe(s.name)}__"):
                 return (
                     f"MCP server {s.name} is {s.status}: {s.error}" if s.error else f"MCP server {s.name} is {s.status}"
                 )
