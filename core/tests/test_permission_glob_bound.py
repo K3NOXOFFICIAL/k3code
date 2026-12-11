@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from k3code.permissions import decide, engine
+from k3code.permissions import PermissionMode, decide, engine
 
 
 def _tree(root: Path, fanout: int, depth: int) -> None:
@@ -297,3 +297,54 @@ def test_a_walker_through_a_glob_that_matches_a_link_to_etc_asks_a_person(
     for command in ("grep -r x /etc", "grep -r x le*", "grep -r x l?tc", "grep -rn x ./le[t]c"):
         dec = decide(mode="auto", tool="bash", args={"command": command}, cwd=proj)
         assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+#: A command that changes how the shell expands a glob (dot files, ``GLOBIGNORE``, ``noglob``) is no read-only command,
+#: so the glob after it is never read with the wrong meaning: each asks.
+GLOB_SEMANTICS = [
+    "shopt -s dotglob; cat *",
+    "GLOBIGNORE=.:.. cat *",
+    "export GLOBIGNORE=a; cat *",
+    "set -o noglob; cat *",
+    "set +f; cat *",
+    "env GLOBIGNORE=x cat *",
+    "bash -O dotglob -c 'cat *'",
+    "sh -c 'shopt -s dotglob; cat *'",
+    "shopt -s extglob; cat !(a)",
+    "shopt -s nullglob globstar; cat **",
+    "set -f; cat *",
+    "declare GLOBIGNORE=x; cat *",
+]
+
+
+@pytest.mark.parametrize("command", GLOB_SEMANTICS)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS])
+def test_a_command_that_changes_glob_semantics_asks(command: str, mode: PermissionMode, tmp_path: Path) -> None:
+    (tmp_path / "a.md").write_text("a\n")
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action in ("ask", "deny"), (command, mode, dec.action)
+
+
+#: A word with a brace may expand to a tilde path (``{~+,x}``, ``{~-,y}``) or one outside the project
+#: (``{/etc,.}/hostname``), with no ``/``, ``~`` or ``.`` in front: it is a path to check.
+BRACE_PATHS = ["cat {~+,x}/../..", "head {~-,y}", "xxd {/etc,.}/hostname", "uv run cat {~-,y}", "timeout 5 head {~+,y}"]
+
+
+@pytest.mark.parametrize("command", BRACE_PATHS)
+def test_a_brace_word_that_expands_to_a_path_outside_asks(command: str, tmp_path: Path) -> None:
+    for mode in (PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS):
+        dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=tmp_path)
+        assert dec.action in ("ask", "deny"), (command, mode, dec.action)
+
+
+@pytest.mark.parametrize(
+    "sub", ["uv run cat {~-,y}", "uv run head {~+,y}", "uv run cat {~1,y}", "nice cat {y,~-}", "uv run wc {x,{~+,z}}"]
+)
+def test_the_wrapper_word_check_reads_a_brace_word_as_a_path(sub: str, tmp_path: Path) -> None:
+    """_names_secret_outside (any program's words) expands a brace word before it skips one that names no path."""
+    assert engine._names_secret_outside(sub, [str(tmp_path)], str(tmp_path), sub)
+
+
+def test_the_wrapper_word_check_counts_a_brace_word_too_large_to_expand(tmp_path: Path) -> None:
+    sub = "uv run cat " + "{a,b}" * 20
+    assert engine._names_secret_outside(sub, [str(tmp_path)], str(tmp_path), sub)

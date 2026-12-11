@@ -549,3 +549,272 @@ def test_sed_awk_glob_in_the_script_slot_is_still_a_path(command: str, notes) ->
     a path: a person answers it, in auto mode too."""
     dec = decide(mode=PermissionMode.AUTO, tool="bash", args={"command": command}, cwd=notes)
     assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.needs_human)
+
+
+#: The shell rewrites an unquoted word that starts with ``~`` (and a ``~`` after the ``=`` or a ``:`` of a word that
+#: looks like an assignment) to a path after the script was read here: ``awk ~+`` runs the program the current
+#: directory's path spells, ``~root`` another user's home.
+SED_AWK_TILDE = [
+    "awk ~+",
+    "awk ~-",
+    "awk ~root",
+    "cd sub && awk ~+",
+    "gawk ~+ a.md",
+    "mawk ~-/x a.md",
+    "awk -F, ~+ a.md",
+    "awk -- ~+",
+    "awk x=~",
+    "awk x=a:~ a.md",
+    "awk '{print}' a.md; awk ~",
+    "sed ~+ a.md",
+    "sed -e ~- a.md",
+    "sed -n ~root a.md",
+    "sed x=~/p a.md",
+    "sed -n -- ~+ a.md",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", SED_AWK_TILDE)
+def test_sed_awk_script_word_the_shell_rewrites_to_a_path_asks(command: str, mode: PermissionMode, notes) -> None:
+    (notes / "sub").mkdir(exist_ok=True)
+    assert _action(command, mode, notes) in ("ask", "deny"), command
+
+
+@pytest.mark.parametrize("command", ["awk '~x' a.md", "sed -n '/~/p' a.md", "awk '$1 ~ /x/' a.md", "sed s/a/~/ a.md"])
+def test_sed_awk_quoted_or_inner_tilde_still_allows(command: str, notes) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)
+
+
+#: sed scripts that grow the pattern or hold space without bound: each ``&`` or ``\N`` copies the match, a ``g``
+#: replacement goes in at every match, and the hold space carries over to the next line, so ``G;H`` doubles it on
+#: every line (2**lines). Each asks.
+SED_GROWTH = [
+    "sed '" + "s/.*/&&&&&&&&&&/;" * 10 + "' a.md",
+    "sed '" + "x;G;h;" * 30 + "' a.md",
+    "sed '" + "H;g;" * 30 + "' a.md",
+    "sed 'G;H' a.md",
+    "sed 'g;G;h' a.md",
+    "sed 'G;G;h' a.md",
+    "sed 'H;g;H' a.md",
+    "sed 'x;s/.*/&&/;x' a.md",
+    "sed '/x/{G;H}' a.md",
+    "sed -n 'h;G;G;G;x;p' a.md",
+    "sed 's/.*/&&&&&/;s/.*/&&&&&/' a.md",
+    "sed -e 's/.*/&&&&/' -e 's/.*/&&&&/' -e 's/.*/&&/' a.md",
+    "sed 's/\\(.*\\)/\\1\\1\\1\\1\\1/;s/.*/&&&&/' a.md",
+    "sed 's/x*/aaaaaaaaaaaaaaaa/g' a.md",
+    "sed 's/./aaaaa/g;s/./aaaaa/g' a.md",
+    "sed 's/a\\?/aaaaaaaaaaaaaaaaa/g' a.md",
+    "sed '$!N;$!N;s/.*/&&&&&&/' a.md",
+    "sed '1!G;h;s/.*/&&/;h' a.md",
+]
+
+#: Bounded growth still allows: a line copied a few times, ``g`` replacements of a non-empty match by short text,
+#: lines joined with ``N``, and the hold space used once per line (``1!G;h;$!d`` prints the lines in reverse).
+SED_GROWTH_BOUNDED = [
+    "sed 's/\\(x\\)/[\\1]/' a.md",
+    "sed '$!N' a.md",
+    "sed 'N;N;s/\\n/ /g' a.md",
+    "sed G a.md",
+    "sed '1!G;h;$!d' a.md",
+    "sed -n 'H;${x;s/\\n/,/g;p}' a.md",
+    "sed -n 'h;n;G;p' a.md",
+    "sed x a.md",
+    "sed 's/.*/&&&&&&&&&&/' a.md",
+    "sed 's/.*/&&/;s/x/yy/g' a.md",
+    "sed -e 's/a/b/g' -e 's/c/d/g' -e 's/e/f/g' -e 's/g/h/g' -e 's/i/j/g' -e 's/k/l/g' a.md",
+    "sed 's/\\t/    /g' a.md",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", SED_GROWTH)
+def test_sed_script_that_grows_without_bound_asks(command: str, mode: PermissionMode, notes) -> None:
+    assert _action(command, mode, notes) in ("ask", "deny"), command
+
+
+@pytest.mark.parametrize("command", SED_GROWTH_BOUNDED)
+def test_sed_script_with_bounded_growth_still_allows(command: str, notes) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)
+
+
+#: awk programs that pad, add fields or format without bound: a printf width or precision of more than 3 digits or a
+#: ``*`` (``%2000000000d``), a format that is no plain string literal (built at runtime, from input or ``-v``, or with
+#: an octal or hex escape awk decodes to ``%``), ``OFMT``/``CONVFMT`` (the format of every printed number), and an
+#: assignment to ``NF`` or to a field whose index is no literal of at most 3 digits (``$1000000000 = 1`` makes a
+#: billion fields). Each asks.
+AWK_UNBOUNDED = [
+    "awk 'BEGIN{printf \"%2000000000d\", 1}'",
+    "awk 'BEGIN{ NF=2000000000; print }'",
+    "awk '{ $1000000000 = 1; print }' a.md",
+    'awk \'BEGIN{ x = sprintf("%*s", 2000000000, "") }\'',
+    "awk 'BEGIN{printf \"%.2000000000f\", 1}'",
+    "awk 'BEGIN{printf(\"%0100000d\", 1)}'",
+    "awk 'BEGIN{printf \"%+*d\", 2000000000, 1}'",
+    "awk 'BEGIN{printf \"%1$*2$d\", 1, 2000000000}'",
+    "awk 'BEGIN{printf \"%5d %9999d\", 1, 2}'",
+    'awk \'BEGIN{printf "%" "2000000000d", 1}\'',
+    'awk \'BEGIN{printf "%" 2000000000 "d", 1}\'',
+    "awk -v f=%2000000000d 'BEGIN{printf f, 1}'",
+    "awk '{printf $0}' a.md",
+    "awk 'BEGIN{printf \"\\0452000000000d\", 1}'",
+    "awk 'BEGIN{printf \"\\x252000000000d\", 1}'",
+    "awk 'BEGIN{OFMT=\"%.999999999f\"; print 1.5}'",
+    'awk \'BEGIN{CONVFMT="%.999999999f"; x = 1.5 ""}\'',
+    "awk -v OFMT=%.99999999f 'BEGIN{print 1.5}'",
+    "awk -v NF=2000000000 'BEGIN{print}'",
+    "awk --assign=NF=2000000000 'BEGIN{print}'",
+    "awk '{print}' NF=2000000000 a.md",
+    "awk '{print}' OFMT=%.99999999f a.md",
+    "awk 'BEGIN{NF+=2000000000; print}'",
+    "awk '{NF++; print}' a.md",
+    "awk '{++NF; print}' a.md",
+    "awk '{NF = $1; print}' a.md",
+    "awk '{ $1e9 = 1; print }' a.md",
+    "awk '{ $ 1000000000 = 1; print }' a.md",
+    "awk '{ $(1e9) = 1; print }' a.md",
+    "awk '{ $0x3B9ACA00 = 1; print }' a.md",
+    "awk '{ $(NF+1000000000) = 1; print }' a.md",
+    "awk '{ $i = 1; print }' a.md",
+    "awk '{ $NF++; print }' a.md",
+    "awk '{ ++$(1e9); print }' a.md",
+    "awk '{ $(1e9) += 1; print }' a.md",
+    "awk '{ $a[1] = 1 }' a.md",
+    "awk '{ x = $1000000000 }' a.md",
+    'awk \'{ sub("a", "b", $(1e9)) }\' a.md',
+    'awk \'{ gsub("a", "b", NF) }\' a.md',
+    "awk '{ $( /\\)/ * 1e9 + /\\(/ ) = 1 }' a.md",
+    "gawk 'BEGIN{printf \"%2000000000d\", 1}'",
+    "awk '{ $.1e10 = 1 }' a.md",
+    "awk '{ $\"1000000000\" = 1 }' a.md",
+    "awk '{ $ \"1e9\" = 1 }' a.md",
+    "awk '{ $($1) = 1 }' a.md",
+    "awk '{ $-1 = 1 }' a.md",
+    "mawk '{ $1000000000 = 1 }' a.md",
+]
+
+#: Ordinary programs still allow: small fields and widths, reading ``$NF`` or ``NF``, a sum over a field.
+AWK_BOUNDED = [
+    "awk '{$2=\"\"; print}' a.md",
+    "awk '{printf \"%-20s %5d\\n\", $1, $2}' a.md",
+    "awk '{print $NF}' a.md",
+    "awk '{print $NF, NF}' a.md",
+    "awk 'NF==1' a.md",
+    "awk 'NF' a.md",
+    "awk '{s += $NF} END{print s}' a.md",
+    "awk '{printf(\"%d\\n\", NF)}' a.md",
+    "awk '{x = sprintf(\"%05.2f\", $1); print x}' a.md",
+    "awk '{$3 = $1 + $2; print}' a.md",
+    'awk \'{ sub("a", "b"); print }\' a.md',
+    "awk '{printf \"%s\\n\", $0}' a.md",
+    "awk 'BEGIN{printf \"%%1000\\n\"}'",
+    "awk '{ $999 = 1; print }' a.md",
+    "awk '/x$/' a.md",
+    "awk '$1 ~ /a$/ {n++} END{print n}' a.md",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", AWK_UNBOUNDED)
+def test_awk_program_that_pads_or_adds_fields_without_bound_asks(command: str, mode: PermissionMode, notes) -> None:
+    assert _action(command, mode, notes) in ("ask", "deny"), command
+
+
+@pytest.mark.parametrize("command", AWK_BOUNDED)
+def test_awk_program_with_bounded_fields_and_widths_still_allows(command: str, notes) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)
+
+
+#: A printf format literal followed by more than ``,`` or its ``)``: awk joins what follows to the format, so it may
+#: grow a directive (``printf ("%5d") "%2000000000d"`` prints with ``%5d%2000000000d``), from the input too (``$1``).
+AWK_FORMAT_TAIL = [
+    'awk \'{printf ("%5d") "%2000000000d"}\' a.md',
+    'awk \'{printf("%5d") ("%2000000000d")}\' a.md',
+    'awk \'{printf ("%5d")("%2000000000d")}\' a.md',
+    'awk \'{printf ("%5d") x "%2000000000d"}\' a.md',
+    'awk \'{printf ("%5d", 1) "%2000000000d"}\' a.md',
+    "awk '{printf (\"%5d\") $1}' a.md",
+    'awk \'{printf("%") "2000000000d", 1}\' a.md',
+    'awk \'{printf ("%") 2000000000 "d", 1}\' a.md',
+    'awk \'BEGIN{printf ( "%" ) "2000000000d", 1}\'',
+    'awk \'{printf("%5d") ("%2000000000d"); print}\' a.md',
+    "awk '{printf (\"%5d\") substr($0, 1)}' a.md",
+    "awk '{printf (\"%\") $1, 2}' a.md",
+    'awk \'{printf "%5d" "%2000000000d"}\' a.md',
+    'gawk \'{printf("%") "2000000000d", 1}\' a.md',
+]
+
+#: A field index after blanks is still the field's (``$int (1e9)`` calls int, ``$a [1]`` reads ``a[1]``).
+AWK_SPACED_FIELD = [
+    "awk '{ $int (1e9) = 1 }' a.md",
+    "awk '{ $int (1e9)++ }' a.md",
+    "awk '{ $int  (2000000000) += 1 }' a.md",
+    "awk '{ $int\t(1e9) = 1 }' a.md",
+    "awk '{ $sqrt (1e18) = 1 }' a.md",
+    "awk '{ $int (NR * 1e9) = 1 }' a.md",
+    "awk '{ $int (1e9) -= 1 }' a.md",
+    "awk '{ $int (1e9) ^= 1 }' a.md",
+    "awk '{ $toupper (x) = 1 }' a.md",
+    "awk '{ $log (x) = 1 }' a.md",
+    "awk '{ $int (x) --; print }' a.md",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", [*AWK_FORMAT_TAIL, *AWK_SPACED_FIELD])
+def test_awk_format_tail_or_spaced_field_index_asks(command: str, mode: PermissionMode, notes) -> None:
+    assert _action(command, mode, notes) in ("ask", "deny"), command
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "/x/ {NF \\\n= 2000000000}",
+        "/x/ {NF\\\n++}",
+        "/x/ {NF \\\n+= 1e9}",
+        "/x/ {$1\\\n000000000 = 1}",
+        "/x/ {$i\\\n++}",
+        "/x/ {i = 1e9; $i \\\n= 1}",
+        "/x/ {+\\\n+NF}",
+        "/x/ {-\\\n-NF}",
+        "{n = 4/2} {NF \\\n= 2000000000}",
+        "/x/ {$(1e9)\\\n= 1}",
+        "/x/ {NF \\\r\n= 5}",
+        "/x/ {$1\\\n0000 = 1}",
+        "{ $a [1] = 2000000000 }",
+        "{ $a\t[1]++ }",
+        "{ $a [i] [j] = 1 }",
+    ],
+)
+def test_awk_line_continuation_or_spaced_subscript_is_refused(program: str) -> None:
+    """A backslash before a line break, after a ``/`` too, continues the line and hides an ``=`` or ``++`` from the
+    checks; a blank before a subscript keeps it the field's. The shell layer asks on a line break today, and a decoy
+    check on ``$a [1]``, so this checks the awk program itself."""
+    from k3code.permissions.engine import _readonly_argv_ok
+
+    assert not _readonly_argv_ok(["awk", program, "a.md"]), program
+
+
+#: Ordinary printf, sprintf and field reads still allow: an argument string is no format, and the text that follows
+#: ``sprintf(...)`` joins its result.
+AWK_FORMAT_PLAIN = [
+    "awk '{printf(\"%d\\n\", $1)}' a.md",
+    "awk '{printf (\"%s %s\\n\", $1, $2); print}' a.md",
+    'awk \'{printf "%d", "%2000000000d"}\' a.md',
+    'awk \'{x = sprintf("%5d", $1) " items"; print x}\' a.md',
+    "awk 'NR==1 {printf(\"%s\\n\", $0)}' a.md",
+    "awk '{if ($1) printf(\"%s\\n\", $1); else print}' a.md",
+    "awk '{print $NF-1}' a.md",
+    "awk '{print $a [1]}' a.md",
+    "awk '/a\\.b/ {print $1}' a.md",
+]
+
+
+@pytest.mark.parametrize("command", AWK_FORMAT_PLAIN)
+def test_awk_plain_printf_and_field_reads_still_allow(command: str, notes) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)

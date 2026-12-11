@@ -1870,6 +1870,9 @@ _GIT_CONFIG_SECRETISH = re.compile(r"url|credential|token|pass|secret|auth|key|h
 _GLOB_GUARDED |= frozenset({"printf"})
 # `test *` with files `-v` and `z[$(id)]` is `test -v 'z[$(id)]'`: bash evaluates the subscript, which runs `id`
 _GLOB_GUARDED |= frozenset({"test", "["})
+# job B1b: the viewers too: `od *` with a file `--width=2000000000` asks for 2 GB, `tac *` with `-s` reads a separator
+_GLOB_GUARDED |= frozenset({"xxd", "od", "strings", "nl", "tac", "rev", "column", "paste", "comm", "join", "fold"})
+_GLOB_GUARDED |= frozenset({"fmt", "expand", "unexpand", "base64", "seq", "nproc", "getconf", "arch"})
 #: jq/yq programs that read the environment (``env``, ``$ENV``, ``strenv``), load files or modules (``import``,
 #: ``modulemeta``), or run a command.
 #: yq's ``eval`` runs a string built at runtime (``eval("lo"+"ad_str(...)")``): no other spelling reaches those.
@@ -2220,6 +2223,12 @@ _SEQ_MAX_LINES = 100_000
 #: A ``seq -f`` format: one float directive with a width and a precision of at most 2 digits, and a short text around
 #: it (``%.999999999f`` prints a gigabyte for one number, and so does a long text on each of 100000 lines).
 _SEQ_FORMAT = re.compile(r"[^%]{0,16}%[-+ #0']*[0-9]{0,2}(?:\.[0-9]{0,2})?[aAeEfFgG][^%]{0,16}")
+#: A printf directive: what follows its ``%`` (flags, width, precision, length letters) up to the conversion; ``%%``
+#: is text. bash's ``%(fmt)T`` ends at the ``%`` of its time format, which is matched on its own.
+_FORMAT_DIRECTIVE = re.compile(r"%(%|(?:[^%A-Za-z]|[hlLqjzt])*)")
+#: The most digits a printf width or precision may have: each pads its field to that many bytes
+#: (``printf '%999999999d' 1`` prints a gigabyte).
+_FORMAT_MAX_DIGITS = 3
 #: The longest ``seq -s`` separator: it is printed between every two numbers, like the text of a format.
 _SEQ_MAX_SEPARATOR = 16
 #: The largest number over step a ``seq`` may count: seq adds the step in floating point, and a step below the precision
@@ -2233,6 +2242,15 @@ _VIEWER_WIDTHS = {
     "nl": (frozenset({"-w", "--number-width", "-i", "--line-increment"}), re.compile(r"[0-9]{1,2}")),
     "expand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
     "unexpand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
+}
+#: The od and strings options whose value sizes a buffer: od's line width (``-w``, glued only, and ``--width=``) and
+#: the shortest string od and strings print (``-S``/``--strings=``, ``-n``/``--bytes=``, strings' ``-NUM``), as
+#: (glued, valued, long, bare long) spellings. ``od -w2000000000`` asks for 2 GB; od reads ``-S 2G`` and ``0x...``
+#: too. A bare long takes the next word as its value (``strings --bytes 2000000000``); od's take theirs only after
+#: ``=`` (``od --width 4`` reads a file ``4``).
+_BUFFER_SIZES = {
+    "od": ("w", "S", ("--width=", "--strings="), ()),
+    "strings": ("", "n", ("--bytes=",), ("--bytes",)),
 }
 #: A ``getconf`` variable name (``PAGESIZE``, ``_NPROCESSORS_ONLN``): no ``=``, no path (``getconf PATH_MAX /etc``).
 _GETCONF_VAR = re.compile(r"_?[A-Z][A-Z0-9_]*")
@@ -2255,6 +2273,13 @@ def _xxd_ok(args: list[str]) -> bool:
         elif a == "-" or not a.startswith("-"):
             return i == len(args)  # the input, and nothing after it
     return True
+
+
+def _wide_format(text: str) -> bool:
+    """``text`` holds a printf directive whose width or precision is a ``*`` (the next argument gives it) or has more
+    than _FORMAT_MAX_DIGITS digits."""
+    wide = re.compile(rf"\*|[0-9]{{{_FORMAT_MAX_DIGITS + 1}}}")
+    return any(m[1] != "%" and wide.search(m[1]) for m in _FORMAT_DIRECTIVE.finditer(text))
 
 
 def _seq_ok(args: list[str]) -> bool:
@@ -2283,6 +2308,41 @@ def _widths_ok(name: str, args: list[str]) -> bool:
     keys, value = _VIEWER_WIDTHS[name]
     opts, _ = _options(args, _READONLY_OPTS[name].valued, _READONLY_OPTS[name].longs_val)
     return not _expands(args) and all(value.fullmatch(v) for k, v in opts if k in keys)
+
+
+def _buffer_sizes_ok(name: str, args: list[str]) -> bool:
+    """``od``/``strings ARGS`` (after _opts_ok): each _BUFFER_SIZES value is a plain number of at most
+    _FORMAT_MAX_DIGITS digits, and so is strings' ``-NUM``: one word of digits alone, at most once (strings reads the
+    digits of a cluster and of several words as one number, ``-5n3`` and ``-12 -34`` ask)."""
+    glued, valued, longs, bare = _BUFFER_SIZES[name]
+    short = re.compile(rf"[0-9]{{1,{_FORMAT_MAX_DIGITS}}}")
+    numeric = re.compile(rf"-[0-9]{{1,{_FORMAT_MAX_DIGITS}}}")
+    numbers = 0
+    i = 0
+    while i < len(args):
+        a, i = args[i], i + 1
+        if a == "--":
+            break
+        if a in bare:
+            a, i = a + "=" + (args[i] if i < len(args) else ""), i + 1  # its value is the next word
+        if a.startswith(longs) and not short.fullmatch(a.partition("=")[2]):
+            return False
+        if a.startswith("--") or not a.startswith("-"):
+            continue
+        if numeric.fullmatch(a):
+            numbers += 1
+            continue
+        for k, ch in enumerate(a[1:], 1):
+            if ch in glued or ch in _READONLY_OPTS[name].valued:
+                value = a[k + 1 :]
+                if not value and ch not in glued:
+                    value, i = (args[i] if i < len(args) else ""), i + 1  # the next word, as _opts_ok skipped it
+                if ch in glued + valued and (not short.fullmatch(value) if value else ch in valued):
+                    return False  # a bare `-w` is od's default width
+                break
+            if ch.isdigit():
+                return False  # a digit beside another letter
+    return numbers <= 1
 
 
 def _viewer_ok(name: str, args: list[str]) -> bool:
@@ -2352,6 +2412,13 @@ _SED_PLAIN = frozenset("pPdnNgGhHx=l")
 #: anchor or quote (``s|a|b|``, ``\,x,``). Any other asks.
 _SED_DELIMS = frozenset("/|,:#!@%+=~;._-")
 _SED_LABEL = re.compile(r"[A-Za-z0-9_.-]+")
+#: The most copies of a cycle's input (its lines and the hold space it starts with) a sed script may hold in its
+#: pattern or hold space (_sed_grow): ``s/.*/&&&&&&&&&&/`` ten times makes 10**10. The hold space must hold its old
+#: self at most once: it carries over to the next line, so ``G;H`` doubles it on every line (2**lines).
+_SED_MAX_GROWTH = 16
+#: A regex that may match the empty string at every place (``x*``, ``a\?``, ``\(\)``, ``\b``) or, empty, repeats the
+#: last one: a ``g`` replacement then goes in between every two characters.
+_SED_MAY_MATCH_EMPTY = re.compile(r"[*?{|(^$]|\\[?{|(bB<>`'+]")
 _SED_COUNT = re.compile(r"[ \t]*[0-9]*")
 _AWKS = frozenset({"awk", "gawk", "mawk"})
 #: awk words that run a program, read a file or the environment, or reach every variable by its name: with any of
@@ -2362,9 +2429,22 @@ _AWK_RISKY = frozenset(
     {"system", "getline", "close", "fflush", "ENVIRON", "PROCINFO", "SYMTAB", "FUNCTAB", "ARGV"}
     | {"bindtextdomain", "dcgettext", "dcngettext"}
     | {"while", "for", "do", "function", "func"}
+    # the format of every number print or a concatenation turns into text (`OFMT="%.999999999f"` pads a gigabyte)
+    | {"OFMT", "CONVFMT"}
 )
 _AWK_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _AWK_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+#: The awk variables no ``-v`` or operand assignment may set: ``NF=2000000000`` makes that many fields.
+_AWK_SIZED = frozenset({"NF", "OFMT", "CONVFMT"})
+#: The format of a printf/sprintf: one string literal with no escape awk decodes to a ``%`` (``\045``, ``\x25``), right
+#: before its first argument or the end of the call (``printf "%" n "d"`` builds one at runtime); see _awk_format.
+_AWK_FORMAT = re.compile(r'[ \t]*(\()?[ \t]*"((?:[^"\\\n]|\\[ntrfvab\\"/])*)"[ \t]*')
+#: What may follow the ``)`` of ``printf (...)``: anything else joins the list to more format (``printf ("%5d") $1``).
+_AWK_PRINTF_END = re.compile(r"[ \t]*(?:[;}\n]|$)")
+#: A field with a literal index of at most _FORMAT_MAX_DIGITS digits (``$2``, ``$ 10``): any other one is checked.
+_AWK_SMALL_FIELD = re.compile(rf"\$[ \t]*[0-9]{{1,{_FORMAT_MAX_DIGITS}}}(?![0-9A-Za-z_.])")
+#: What makes the variable or field before it an assignment target: ``=`` (not ``==``), ``op=``, ``++``, ``--``.
+_AWK_ASSIGNED = re.compile(r"[ \t]*(?:=(?!=)|[-+*/%^]=|\*\*=|\+\+|--)")
 
 
 def _sed_scripts(args: list[str]) -> list[int] | None:
@@ -2423,16 +2503,18 @@ def _sed_script_ok(s: str) -> bool:
     """``s`` is a sed script of only addresses, _SED_PLAIN commands, ``q``/``Q`` with an exit code, ``y``, ``s`` with
     the flags g p I i M m and a count, ``b``/``t``/``T``/``:`` labels and balanced ``{}`` blocks, read in full. Not a
     comment, not a command this does not list, not an ``s`` flag ``w`` or ``e``, not a branch back to a label before
-    it (``:a;ba`` never ends)."""
+    it (``:a;ba`` never ends), and not one that may grow without bound (_sed_grow, _SED_MAX_GROWTH)."""
     if "\0" in s:
         return False
     labels: set[str] = set()
+    sizes = ((1, 0), (0, 1))  # the pattern and hold space, as copies of (the lines read, the hold space before)
     depth, i, n = 0, 0, len(s)
     while True:
         while i < n and s[i] in " \t\n;":
             i += 1
         if i >= n:
-            return depth == 0
+            (pat_l, pat_h), (hold_l, hold_h) = sizes
+            return depth == 0 and hold_h <= 1 and max(pat_l, pat_h, hold_l) <= _SED_MAX_GROWTH
         c = s[i]
         if c == "}":
             depth -= 1
@@ -2472,19 +2554,63 @@ def _sed_script_ok(s: str) -> bool:
                 if s[i : i + 1] not in ("", " ", "\t", "\n", ";"):
                     return False  # `b}`: sed reads `}` as the label
             elif c == "s":
-                i = _sed_part(s, _sed_part(s, i + 1, s[i : i + 1], True), s[i : i + 1], False)
+                start = i + 1
+                mid = _sed_part(s, start, s[i : i + 1], True)
+                end = i = _sed_part(s, mid, s[i : i + 1], False)
                 while 0 <= i < n and s[i] in "gpIiMm0123456789":
                     i += 1
+                if end >= 0:
+                    sizes = _sed_grow(sizes, c, _sed_s_growth(s[start : mid - 1], s[mid : end - 1], s[end:i]))
             elif c == "y":
                 i = _sed_y(s, i)
             elif c not in _SED_PLAIN:
                 return False
+            else:
+                sizes = _sed_grow(sizes, c)
             if i < 0:
                 return False
         while i < n and s[i] in " \t":
             i += 1
         if i < n and s[i] not in ";\n}":
             return False
+
+
+_SedSizes = tuple[tuple[int, int], tuple[int, int]]
+
+
+def _sed_grow(sizes: _SedSizes, c: str, factor: int = 1) -> _SedSizes:
+    """``sizes`` (the pattern and hold space, see _sed_script_ok) after command ``c`` may run: an address or a branch
+    may skip it, so each takes the larger of both outcomes (``h`` keeps the larger of the old and the new hold space).
+    An ``s`` multiplies the pattern space by ``factor``; ``N`` and ``n`` read a line."""
+    pat, hold = sizes
+    most = (max(pat[0], hold[0]), max(pat[1], hold[1]))
+    grown = {
+        "s": ((pat[0] * factor, pat[1] * factor), hold),
+        "G": ((pat[0] + hold[0], pat[1] + hold[1]), hold),
+        "H": (pat, (hold[0] + pat[0], hold[1] + pat[1])),
+        "g": (most, hold),
+        "h": (pat, most),
+        "x": (most, most),
+        "N": ((pat[0] + 1, pat[1]), hold),
+        "n": ((max(pat[0], 1), pat[1]), hold),
+    }
+    pat, hold = grown.get(c, sizes)
+    cap = _SED_MAX_GROWTH + 1  # past the limit the script asks anyway: no number of thousands of digits to multiply
+    return (min(pat[0], cap), min(pat[1], cap)), (min(hold[0], cap), min(hold[1], cap))
+
+
+def _sed_s_growth(regex: str, replacement: str, flags: str) -> int:
+    """How many times ``s/regex/replacement/flags`` may multiply the pattern space: each ``&`` or ``\\N`` copies the
+    match; with ``g`` every match is replaced, and the other text of the replacement goes in at each one, at every
+    character when the regex may match empty (_SED_MAY_MATCH_EMPTY)."""
+    parts = re.findall(r"\\.|.", replacement, re.DOTALL)
+    copies = sum(p == "&" or re.fullmatch(r"\\[0-9]", p) is not None for p in parts)
+    text = len(parts) - copies
+    if "g" not in flags:
+        return max(1, copies)
+    if not regex or _SED_MAY_MATCH_EMPTY.search(regex):
+        return max(1, copies) + text
+    return max(1, copies + text)
 
 
 def _sed_address(s: str, i: int) -> int:
@@ -2606,10 +2732,14 @@ def _awk_program(args: list[str]) -> int | None:
         else:
             i -= 1
             break
-        if a.startswith(("-v", "--assign")) and not _AWK_ASSIGN.fullmatch(value):
+        if a.startswith(("-v", "--assign")) and (
+            not _AWK_ASSIGN.fullmatch(value) or value.partition("=")[0] in _AWK_SIZED
+        ):
             return None
     if i >= len(args) or args[i].startswith("-") or any(a.startswith("-") and a != "-" for a in args[i + 1 :]):
         return None
+    if any(_AWK_ASSIGN.fullmatch(a) and a.partition("=")[0] in _AWK_SIZED for a in args[i + 1 :]):
+        return None  # an operand `NAME=value` is an assignment, made when awk reaches it
     return i if _awk_code_ok(args[i]) else None
 
 
@@ -2618,9 +2748,12 @@ def _awk_code_ok(prog: str) -> bool:
     redirect; a comparison too), ``@`` (``@load``, ``@include``, an indirect call), ``#`` (a comment, whose text may
     hold a quote), backslash, NUL, non-ASCII character or _AWK_RISKY word. A ``/`` may open a regex, inside which a
     ``"`` opens no string, and only awk's parser tells a regex from a division: after the first ``/`` no ``"`` is read
-    as a string, so it asks instead (``/re/ {print "x"}`` asks; ``{print $1 "/" $2}`` does not). Its brackets
-    balance (``{print`` asks)."""
-    slash = False
+    as a string, so it asks instead (``/re/ {print "x"}`` asks; ``{print $1 "/" $2}`` does not), and a backslash
+    may follow, but never before a line break (a continuation hides an ``=`` or ``++``: ``NF \\<newline>= 1e9``). Its
+    brackets balance (``{print`` asks). Nothing pads or adds fields without bound: a printf/sprintf format is one
+    literal with no wide directive (_awk_format), and neither ``NF`` nor a field with no small literal index
+    (_awk_field_ok) is assigned, nor named in a program that calls ``sub``/``gsub`` (their third argument is one)."""
+    slash = sized = subs = False
     opened: list[str] = []
     i, n = 0, len(prog)
     while i < n:
@@ -2635,22 +2768,98 @@ def _awk_code_ok(prog: str) -> bool:
                 return False
             i = j + 1
             continue
-        if c in '"|>@#\0' or (c == "\\" and not slash) or not c.isascii():
+        if c in '"|>@#\0' or (c == "\\" and (not slash or prog[i + 1 : i + 2] in ("\n", "\r"))) or not c.isascii():
             return False
         if c == "/":
             slash = True
+        if c == "$" and not _AWK_SMALL_FIELD.match(prog, i):
+            ok, field = _awk_field_ok(prog, i)
+            if not ok:
+                return False
+            sized = sized or field
         if c in "{([":
             opened.append(c)
-        elif c in "})]" and (not opened or opened.pop() + c not in ("{}", "()", "[]")):
-            return False
+        elif c in "})]":
+            top = opened.pop() if opened else ""
+            if top + c not in ("{}", "()", "[]", "p)") or (top == "p" and not _AWK_PRINTF_END.match(prog, i + 1)):
+                return False
         m = _AWK_WORD.match(prog, i)
         if m:
             if m[0] in _AWK_RISKY:
                 return False
+            if m[0] in ("printf", "sprintf"):
+                f = _awk_format(prog, m.end())
+                if f is None:
+                    return False
+                if m[0] == "printf" and f[1]:
+                    opened.append("p")  # printf's own `(`, checked at its `)`
+                    i = f.end(1)
+                    continue
+            if m[0] == "NF" and _awk_assigned(prog, i, m.end()):
+                return False
+            sized = sized or m[0] == "NF"
+            subs = subs or m[0] in ("sub", "gsub")
             i = m.end()
             continue
         i += 1
-    return not opened
+    return not opened and not (sized and subs)
+
+
+def _awk_format(prog: str, i: int) -> re.Match[str] | None:
+    """The format of the printf/sprintf that ends at ``prog[i]``: one string literal (_AWK_FORMAT) with no directive
+    _wide_format refuses, that is the whole first argument. Only ``,`` or ``)`` may follow it, and without a ``(``
+    also ``;``, ``}``, a line break or the end; anything else joins it to more format (``printf "%5d" "%2000000000d"``).
+    A string after the argument list of ``printf (...)`` is checked at its ``)`` (_AWK_PRINTF_END); one after
+    ``sprintf(...)`` joins its result, which is text."""
+    m = _AWK_FORMAT.match(prog, i)
+    if m is None or _wide_format(m[2]):
+        return None
+    after = prog[m.end() : m.end() + 1]
+    return m if after in ((",", ")") if m[1] else (",", ")", ";", "}", "\n", "")) else None
+
+
+def _awk_assigned(prog: str, start: int, end: int) -> bool:
+    """The variable or field at ``prog[start:end]`` is assigned: ``=``, ``op=``, ``++``/``--`` after it or before."""
+    k = start
+    while k > 0 and prog[k - 1] in " \t":  # by index, not a slice: one per word would make the check quadratic
+        k -= 1
+    return _AWK_ASSIGNED.match(prog, end) is not None or prog[k - 2 : k] in ("++", "--")
+
+
+def _awk_field_ok(prog: str, i: int) -> tuple[bool, bool]:
+    """The ``$`` at ``prog[i]`` (no _AWK_SMALL_FIELD) as (allowed, a field it names): a variable, array element or
+    parenthesised index is, unless it is assigned (``$i = 1``, ``$(NF+1e9)++``); no ``/``, quote, backslash or ``$``
+    may be inside (a regex or string there could hide a bracket, and a nested field would be scanned again). A ``$``
+    before ``/``, ``)`` or ``]`` is a regex anchor (``/a$/``), no field. Any other index is not allowed: a literal of
+    more digits (``$1e9``, ``$.1e10``, ``$0x3B9ACA00``), a string awk reads as a number (``$"1e9"``) or one computed
+    with ``+``, ``-``, ``!`` or ``$`` in front."""
+    j = i + 1
+    while j < len(prog) and prog[j] in " \t":
+        j += 1
+    rest = prog[j : j + 1]
+    if rest and rest in "/)]":
+        return True, False
+    m = _AWK_WORD.match(prog, j)
+    if m:
+        j = m.end()
+    elif rest != "(":
+        return False, True
+    while True:  # `$a[1][2]`: each subscript, after blanks too (`$a [1]`, `$int (1e9)` is a call)
+        k = j
+        while prog[k : k + 1] in (" ", "\t"):
+            k += 1
+        if prog[k : k + 1] not in ("(", "["):
+            break
+        j, depth = k, 0
+        while j < len(prog):
+            depth += prog[j] in "(["
+            depth -= prog[j] in ")]"
+            if prog[j] in '/"\\$' or depth < 0:
+                return False, True
+            j += 1
+            if depth == 0:
+                break
+    return not _awk_assigned(prog, i, j), True
 
 
 def _script_words(argv: list[str]) -> frozenset[int]:
@@ -2672,10 +2881,14 @@ def _shell_rewrites(sub: str) -> bool:
     """``sub`` as written holds an unquoted glob character or a ``$'...'``/``$"..."`` word: the shell turns either into
     other words after the script was read here. A glob gives file names, which sed reads as options (GNU sed takes
     them after operands too: a file ``-i`` or ``--expression=1e id``) and awk as its program (a file
-    ``BEGIN{system("id")}``); ``$'...'`` decodes ``\\x2f`` to a ``/`` that splits an ``s`` command."""
+    ``BEGIN{system("id")}``); ``$'...'`` decodes ``\\x2f`` to a ``/`` that splits an ``s`` command. So does an unquoted
+    ``~`` that starts a word, or follows a ``=`` or ``:`` (bash expands it in a word that looks like an assignment): it
+    becomes a path (``awk ~+`` runs the program the working directory's path spells)."""
     i, n = 0, len(sub)
     while i < n:
         if sub[i] in "*?[" or (sub[i] == "$" and sub[i + 1 : i + 2] in ("'", '"')):
+            return True
+        if sub[i] == "~" and (i == 0 or sub[i - 1] in " \t\n;&|()<>=:"):
             return True
         i = hardline._span_end(sub, i) + 1  # a quoted string or an escape is one unit: its glob is text
     return False
@@ -2743,6 +2956,8 @@ def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
         return bool(_GIT_CONFIG_READ_KEY.fullmatch(key)) and not _GIT_CONFIG_SECRETISH.search(key)
     if name in ("test", "[", "sleep"):
         return _shell_builtin_ok(name, args)
+    if name == "printf" and any(_wide_format(a) for a in args):
+        return False  # printf reuses its format for the arguments: any word may be one
     if (name == "sed" or name in _AWKS) and _shell_rewrites(spelled):
         return False
     if name == "sed":
@@ -2769,6 +2984,8 @@ def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
         return _ps_ok(_READONLY_OPTS["ps"], args)
     if name in _SYSINSPECT_OPERANDS:
         return _sysinspect_ok(name, _READONLY_OPTS[name], args)
+    if name in _BUFFER_SIZES and not _buffer_sizes_ok(name, args):
+        return False
     if name in _VIEWER_OPERANDS:
         return _viewer_ok(name, args)
     if name in _VIEWER_WIDTHS:
@@ -3418,14 +3635,19 @@ def _names_secret_outside(
         for k, c in enumerate(_word_values(t)):
             if not c or (c.startswith("-") and k == 0):
                 continue
+            # a brace word may expand to one that starts with `~` (`{~-,y}`): its forms are checked one by one
             if not (
                 c.startswith(("/", "~", "."))
                 or "/" in c
+                or "{" in c
                 or _GLOB_CHARS & set(c)
                 or os.path.lexists(os.path.join(cwd, c))
             ):
                 continue
-            for w in _word_forms(c) or []:
+            forms = _word_forms(c)
+            if forms is None:
+                return True  # too many forms to check: any path
+            for w in forms:
                 a = _var_resolved(w, line, cwd) if _PARAM.search(w) else w
                 if a is None:
                     continue

@@ -198,3 +198,32 @@ def test_past_the_directory_budget_a_credential_name_still_asks_a_person(tmp_pat
     assert dec.action == "deny" or dec.needs_human
     dec = _bash(f"{pad} ; cd /etc && cat shadow", "default", tmp_path)
     assert dec.action == "deny" or dec.needs_human
+
+
+@pytest.mark.serial  # wall-clock ratio; load-sensitive under the 8-worker run, passes alone
+@pytest.mark.parametrize(
+    ("check", "build"),
+    [
+        ("awk", lambda n: "{x=" + "$(" * n + "1" + ")" * n + "}"),
+        ("awk", lambda n: "NF;" * n),
+        ("sed", lambda n: "s/.*/&&/;" * n),
+    ],
+)
+def test_reading_a_long_awk_or_sed_script_is_linear(check: str, build: Callable[[int], str]) -> None:
+    """A nested field index (``$($($(...)))``) was scanned to its end once per ``$``: 2 s for 4000 of them."""
+    from k3code.permissions.engine import _awk_code_ok, _sed_script_ok
+
+    func = _awk_code_ok if check == "awk" else _sed_script_ok
+
+    def best(n: int) -> float:
+        prog, times = build(n), []
+        for _ in range(3):
+            start = time.perf_counter()
+            func(prog)
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    best(100)  # warm the compiled regexes
+    small, large = best(2000), best(8000)
+    # four times the text is about four times the time; the nested index took sixteen times
+    assert large <= 8 * small + 0.01, (check, small, large)

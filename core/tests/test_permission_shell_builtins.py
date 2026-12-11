@@ -324,3 +324,42 @@ def test_the_sleeps_of_one_line_wait_at_most_600_seconds_in_all(command: str, tm
 def test_sleeps_of_600_seconds_in_all_still_allow(command: str, tmp_path) -> None:
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
     assert dec.action == "allow", (command, dec.action)
+
+
+#: printf pads a field to its width and precision: ``printf '%999999999d' 1`` prints a gigabyte, and a ``*`` takes the
+#: width from the next argument. Every word counts: printf reuses its format for the arguments, and ``%b`` only prints.
+PRINTF_WIDE = [
+    "printf '%999999999d' 1",
+    "printf '%.999999999f' 1",
+    "printf '%1000d' 1",
+    "printf '%.1000s' x",
+    "printf '%0001000d' 1",
+    "printf '%-+ #01234d' 1",
+    "printf '%*d' 2000000000 1",
+    "printf '%.*f' 2000000000 1",
+    "printf '%-*s|' 2000000000 x",
+    "printf '%s %9999s' a b",
+    "printf -- '%99999d' 1",
+    "printf '%d\\n' 1 '%99999d'",
+    "printf %99999d 1",
+    "printf '%2000000000(%Y)T' -1",
+    "printf '%(%2000000000Y)T' -1",
+    "printf 'ok %s' x && printf '%99999d' 1",
+    "echo hi; printf '%5d%99999d' 1 2",
+]
+
+
+@pytest.mark.parametrize("command", PRINTF_WIDE)
+def test_printf_with_a_wide_field_asks(command: str, tmp_path) -> None:
+    for mode in (PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS):
+        dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=tmp_path)
+        assert dec.action in ("ask", "deny"), (command, mode, dec.action)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["printf '%-20s %5d\\n' a 1", "printf '%.3f' 1", "printf '%999d' 1", "printf '%%1000 done'", "printf '%05.2f' 1"],
+)
+def test_printf_with_a_short_field_still_allows(command: str, tmp_path) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action == "allow", (command, dec.message)
