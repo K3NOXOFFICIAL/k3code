@@ -806,6 +806,17 @@ SIGNATURE_FORMATS = [
     "git shortlog --group=format:%GK HEAD",
     "git shortlog -s --group=format:%G? HEAD",
     "git shortlog -sn --format %GS HEAD",
+    # git takes one modifier between the % and the letter (+ adds a newline, - removes one, a space adds a space),
+    # so a plain "%G" substring test misses all of these
+    "git reflog --format=%+GG",
+    "git reflog --format=%-GS",
+    "git reflog --format='% G?'",
+    "git reflog --pretty=format:'%h%+GS'",
+    "git reflog --format='%+ GK'",
+    "git stash list --format=%+GK",
+    "git stash show --no-renames --name-only --pretty=%-GG",
+    "git shortlog -s --group=format:%-G? HEAD",
+    "git shortlog -s --format='% GG' HEAD",
 ]
 
 

@@ -1344,6 +1344,10 @@ _STASH_SHOW_FORMATS = frozenset({"--name-only", "--name-status", "--raw"})
 #: The listing options that diff each commit. ``diff.renames`` is on by default, so the diff scores renames by the
 #: blobs' contents, and a partial clone fetches the ones it lacks from its remote: they run only with ``--no-renames``.
 _GIT_LISTING_DIFFS = _STASH_SHOW_FORMATS | {"--summary", "--diff-filter", "--exit-code"}
+#: A ``%G`` format placeholder (``%G?``, ``%GG``, ``%GS``, ``%GK`` ...) checks the commit's signature: git runs
+#: gpg.program on every signed commit it prints. A placeholder may carry one modifier before its letter (``%+GG`` adds
+#: a newline, ``%-GS`` removes one, ``% G?`` adds a space), so a plain ``%G`` substring test misses them.
+_GIT_SIGNATURE_PLACEHOLDER = re.compile(r"%[+\- ]*G")
 
 #: job B1a: the ``test``/``[`` operators that only look at a string, a number or the type and mode of a file: none
 #: runs or reads anything. Not ``-v`` (whether a variable is set), ``-o`` (a shell option), ``-a``/``-o`` as and/or,
@@ -2596,9 +2600,9 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
         and not _renames_off(spec, args)
     ):
         return False
-    # a %G placeholder (%G?, %GG, %GS, %GK ...) in a --format, --pretty or --group value checks the commit's signature:
-    # git runs gpg.program (or gpg.ssh.program) on every signed commit it prints
-    if (spec is _GIT_LOG_LISTING or name == "git shortlog") and any("%G" in a for a in args):
+    # a %G placeholder in a --format, --pretty or --group value checks the commit's signature: git runs gpg.program (or
+    # gpg.ssh.program) on every signed commit it prints (see _GIT_SIGNATURE_PLACEHOLDER for the spellings)
+    if (spec is _GIT_LOG_LISTING or name == "git shortlog") and any(_GIT_SIGNATURE_PLACEHOLDER.search(a) for a in args):
         return False
     if name == "git config":
         key = args[1] if len(args) == 2 and args[0] == "--get" else ""
