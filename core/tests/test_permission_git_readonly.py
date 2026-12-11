@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from k3code.permissions import PermissionMode, decide, hardline
+from k3code.permissions import PermissionMode, Rule, decide, hardline
 from k3code.permissions.engine import _readonly_argv_ok, home_read_only
 
 MODES = [PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS]
@@ -829,4 +829,43 @@ def test_signature_placeholder_asks(command: str, mode: PermissionMode, repo) ->
 )
 def test_other_placeholders_still_run(command: str, mode: PermissionMode, repo) -> None:
     dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
+    assert dec.action == "allow", (command, dec.message)
+
+
+#: ``git grep`` and ``git cat-file`` are no builtin allows, but a user may allow them (``git grep *``). The
+#: BUILTIN_BASH_ASK patterns still ask for the options that run a program: the pager ``-O``/``--open-files-in-pager``
+#: names, the textconv and filter drivers the git config names.
+USER_ALLOWED_RUNNERS = [
+    ("git grep *", "git grep -Osh foo"),
+    ("git grep *", "git grep -Ofoo foo"),
+    ("git grep *", "git grep -n -O foo"),
+    ("git grep *", "git grep --open-files-in-pager=sh foo"),
+    ("git grep *", "git grep --open-files-in-pager=foo foo"),
+    ("git grep *", "git grep --open foo"),
+    ("git grep *", "git grep --textconv foo"),
+    ("git grep *", "git grep -i --textconv foo"),
+    ("git cat-file *", "git cat-file --filters HEAD:a.md"),
+    ("git cat-file *", "git cat-file -p --filters HEAD:a.md"),
+    ("git cat-file *", "git cat-file --textconv HEAD:a.md"),
+    ("git cat-file *", "git cat-file --textconv --path=a.md HEAD"),
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(("pattern", "command"), USER_ALLOWED_RUNNERS)
+def test_user_allow_of_grep_or_cat_file_still_asks_for_a_runner(
+    pattern: str, command: str, mode: PermissionMode, repo
+) -> None:
+    rules = [Rule(tool="bash", pattern=pattern, action="allow", layer=1)]
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo, user_rules=rules)
+    assert dec.action == "ask", (command, dec.action)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("pattern", "command"), [("git grep *", "git grep foo"), ("git cat-file *", "git cat-file -p HEAD")]
+)
+def test_user_allow_of_grep_or_cat_file_runs(pattern: str, command: str, mode: PermissionMode, repo) -> None:
+    rules = [Rule(tool="bash", pattern=pattern, action="allow", layer=1)]
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo, user_rules=rules)
     assert dec.action == "allow", (command, dec.message)
