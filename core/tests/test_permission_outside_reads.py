@@ -826,3 +826,60 @@ def test_a_container_command_binding_no_secret_keeps_its_decision(
     # `docker ps` is on the builtin read-only allowlist: it runs without a rule too
     want = "allow" if mode == PermissionMode.AUTO or command == "docker ps" else under_rule if ruled else "ask"
     assert (dec.action, dec.needs_human) == (want, False), (command, mode, ruled, dec.action, dec.message)
+
+
+#: Each reads ``above.txt`` (or the tree above the project) through a tilde word the shell expands to a directory k3code
+#: cannot know: ``~+`` is $PWD, ``~-`` is $OLDPWD, ``~N``/``~+N``/``~-N`` an entry of the directory stack. Read as a
+#: relative path (a folder named ``~+`` in the project) they looked inside the project.
+TILDE_ESCAPES = [
+    "cat ~+/../above.txt",
+    "head ~-/../above.txt",
+    "head ~-/..",
+    "xxd ~+/../above.txt",
+    "od -c ~+/../above.txt",
+    "hexdump -C ~+/../above.txt",
+    "strings ~+/../above.txt",
+    "nl ~+/../above.txt",
+    "base64 ~+/../above.txt",
+    "tac ~+/../above.txt",
+    "sed -n p ~+/../above.txt",
+    "awk 1 ~+/../above.txt",
+    "grep x ~+/../above.txt",
+    "grep -r x ~+/..",
+    "cat ~+1/../above.txt",
+    "cat ~-1/../above.txt",
+    "cat ~0/../above.txt",
+    "cat ~+0/../above.txt",
+    "cat a.txt ~+/../above.txt",
+    "head -n1 -- ~+/../above.txt",
+    "cat ~-",
+]
+
+
+@pytest.fixture
+def tilde_proj(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project ``home/work/proj`` with ``a.txt``, a secret-free ``home/work/above.txt`` above it, and the HOME,
+    PWD and OLDPWD a shell in the project would have."""
+    proj = tmp_path / "home" / "work" / "proj"
+    proj.mkdir(parents=True)
+    (proj / "a.txt").write_text("a")
+    (proj.parent / "above.txt").write_text("above")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PWD", str(proj))
+    monkeypatch.setenv("OLDPWD", str(proj.parent))
+    return proj
+
+
+@pytest.mark.parametrize("command", TILDE_ESCAPES)
+def test_a_tilde_word_the_shell_expands_to_an_unknown_directory_asks(tilde_proj: Path, command: str) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tilde_proj)
+    assert dec.action == "ask", (command, dec.action, dec.message)
+    # it may be any path, a credential file too: auto mode's classifier does not answer for the person
+    dec = decide(mode=PermissionMode.AUTO, tool="bash", args={"command": command}, cwd=tilde_proj)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize("command", ["cat a.txt", "cat ~/work/proj/a.txt", "xxd ~/work/proj/a.txt", "head ~/work/proj"])
+def test_home_tilde_paths_inside_the_project_stay_allowed(tilde_proj: Path, command: str) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tilde_proj)
+    assert dec.action == "allow", (command, dec.action, dec.message)

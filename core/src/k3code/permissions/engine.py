@@ -2791,7 +2791,20 @@ def _arg_outside(arg: str, roots: list[str], cwd: str) -> bool:
         return False
     if arg.startswith("$"):
         return True  # a variable: an unknown path
+    if _unknown_tilde(arg):
+        return True
     return not _inside(_abs(arg, cwd), roots)
+
+
+#: ``~+`` ($PWD), ``~-`` ($OLDPWD), ``~N``/``~+N``/``~-N`` (the directory stack): no user name, the shell's own
+_SHELL_TILDE = re.compile(r"~(?:[+-][0-9]*|[0-9]+)(?:/|$)")
+
+
+def _unknown_tilde(arg: str) -> bool:
+    """``arg`` starts with a tilde the shell expands to a directory k3code cannot know (_SHELL_TILDE). Read as a
+    relative path (``~+/../../x``) it looked inside the project, so it is an unknown path, as an unknown variable is.
+    (A ``~user`` is looked up: hardline.expand_user.)"""
+    return bool(_SHELL_TILDE.match(arg))
 
 
 #: Characters that make a word other than the path it spells once the shell is done with it (quotes are already gone
@@ -3371,6 +3384,8 @@ def _secret_word(a: str, walks: bool, roots: list[str], cwd: str, budget: _GlobB
     is a glob that may match one (_glob_reaches_secret)."""
     if not _arg_outside(a, roots, cwd):
         return False
+    if _unknown_tilde(a):
+        return True  # `cat ~+/../x/.npmrc`: any path, so it counts as a secret (see _unknown_path)
     if not _literal_word(a):
         return _glob_reaches_secret(a, cwd, budget)
     p = _abs(a, cwd)
