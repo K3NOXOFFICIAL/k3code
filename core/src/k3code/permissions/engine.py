@@ -824,9 +824,15 @@ def decide(
     ruleset = merge(builtin_defaults(mode), user_rules or [], project_rules or [], session_rules or [])
 
     if tool == "bash":
-        # The command runs in args["cwd"] (relative to the session cwd): redirects resolve against it.
-        bash_cwd = _abs(str(args.get("cwd") or "."), cwd_s)
-        dec = _decide_bash(mode, str(args.get("command", "")), ruleset, hardline_extra, roots, bash_cwd)
+        # The command runs in args["cwd"] (relative to the session cwd): redirects resolve against it. The tool resolves
+        # a link before the `..` after it (`link/..` is the parent of the link's target, as for `cd link/..`), _abs
+        # drops both: decide from where it really runs as well, and take the stricter answer.
+        bash_cwd, *reached = _abs_forms(str(args.get("cwd") or "."), cwd_s)
+        command = str(args.get("command", ""))
+        dec = _decide_bash(mode, command, ruleset, hardline_extra, roots, bash_cwd)
+        for form in reached:
+            if form != _real(bash_cwd):
+                dec = _stricter(dec, _decide_bash(mode, command, ruleset, hardline_extra, roots, form))
     elif tool in EDIT_TOOLS or tool in READ_TOOLS:
         raw = hardline.expand_user(str(args.get("path") or args.get("file") or "."))
         path = _abs(raw, cwd_s)
