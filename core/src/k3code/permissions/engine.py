@@ -1754,13 +1754,13 @@ _READONLY_OPTS: dict[str, _Opts] = {
     ),
     "tac": _opts("br", "s", "before regex", "separator"),
     "rev": _opts("0", longs="zero"),
-    # not -c/--output-width
+    # not -c/--output-width, nor -S/--use-spaces: each pads to a width it is given (`-S 2000000000` prints gigabytes)
     "column": _opts(
         "tdmeLJx",
-        "nOCNlEHRTWriposS",
+        "nOCNlEHRTWripos",
         "table table-noheadings table-maxout table-header-repeat keep-empty-lines json fillrows",
         "table-name table-order table-column table-columns table-columns-limit table-noextreme table-hide table-right"
-        " table-truncate table-wrap tree tree-id tree-parent output-separator separator use-spaces",
+        " table-truncate table-wrap tree tree-id tree-parent output-separator separator",
     ),
     "paste": _opts("sz", "d", "serial zero-terminated", "delimiters"),
     "comm": _opts("123z", longs="check-order nocheck-order total zero-terminated", longs_val="output-delimiter"),
