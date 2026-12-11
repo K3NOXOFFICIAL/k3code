@@ -1389,13 +1389,20 @@ _HOME_GIT_PATCH_LONG = tuple(
 _GIT_LOG_LISTING = _opts(
     "sqbwaRzim" + _DIGITS,
     "n",
-    " ".join(w for w in _GIT_LOG_LONGS.split() if w not in _GIT_LOG_READS_CONTENT),
+    " ".join(w for w in _GIT_LOG_LONGS.split() if w not in _GIT_LOG_READS_CONTENT) + " no-renames",
     " ".join(w for w in _GIT_LOG_VAL.split() if w not in _GIT_LOG_READS_CONTENT),
     dashdash=False,
 )
 #: ``git stash show`` prints a diffstat, or a patch where ``stash.showPatch`` is set, unless one of these names the
 #: format.
 _STASH_SHOW_FORMATS = frozenset({"--name-only", "--name-status", "--raw"})
+#: The listing options that diff each commit. ``diff.renames`` is on by default, so the diff scores renames by the
+#: blobs' contents, and a partial clone fetches the ones it lacks from its remote: they run only with ``--no-renames``.
+_GIT_LISTING_DIFFS = _STASH_SHOW_FORMATS | {"--summary", "--diff-filter", "--exit-code"}
+#: A ``%G`` format placeholder (``%G?``, ``%GG``, ``%GS``, ``%GK`` ...) checks the commit's signature: git runs
+#: gpg.program on every signed commit it prints. A placeholder may carry one modifier before its letter (``%+GG`` adds
+#: a newline, ``%-GS`` removes one, ``% G?`` adds a space), so a plain ``%G`` substring test misses them.
+_GIT_SIGNATURE_PLACEHOLDER = re.compile(r"%[+\- ]*G")
 
 #: job B1a: the ``test``/``[`` operators that only look at a string, a number or the type and mode of a file: none
 #: runs or reads anything. Not ``-v`` (whether a variable is set), ``-o`` (a shell option), ``-a``/``-o`` as and/or,
@@ -1820,12 +1827,16 @@ _GIT_TOP_RELATIVE = frozenset(
     {"git stash list", "git stash show", "git reflog", "git reflog show", "git shortlog", "git ls-tree"}
     | {"git for-each-ref", "git merge-base", "git rev-list", "git name-rev", "git count-objects", "git show-ref"}
 )
-#: The keys ``git config --get`` reads unasked: who commits, the editor, line endings, the default branch, the pull and
-#: push modes, a branch's upstream. Not ``remote.*.url``, ``url.*``, ``http.*`` or ``credential.*`` (a token or a
-#: helper), nor a key that reads like one (``user.signingkey``, ``core.askpass``). ``--get`` reads the global and
-#: system files too, for these keys only; ``--global``/``--file``/``--show-origin``, ``--list`` and ``--get-regexp``
-#: ask.
-_GIT_CONFIG_READ_KEY = re.compile(r"(?:user|core|init|pull|push|branch)(?:\.[A-Za-z0-9_/-]+)+")
+#: The keys ``git config --get`` reads unasked, spelled exactly: who commits, line endings and file modes, the default
+#: branch, the pull and push modes, a branch's upstream. Listed one by one: other ``core.*`` and ``push.*`` keys hold
+#: commands and arguments that may carry a secret (``core.sshCommand``, ``core.askpass``, ``core.gitProxy``,
+#: ``push.pushOption``), and so do ``remote.*.url``, ``url.*``, ``http.*`` and ``credential.*``. A key that still reads
+#: like a secret (``branch.my-token.remote``) asks too. ``--get`` reads the global and system files too, for these keys
+#: only; ``--global``/``--file``/``--show-origin``, ``--list`` and ``--get-regexp`` ask.
+_GIT_CONFIG_READ_KEY = re.compile(
+    r"user\.(?:name|email)|init\.defaultBranch|core\.(?:autocrlf|filemode|ignorecase|bare|eol)|pull\.(?:rebase|ff)"
+    r"|push\.(?:default|autoSetupRemote)|branch\.(?!.*\.\.)[A-Za-z0-9_./-]+\.(?:remote|merge|rebase|pushRemote)"
+)
 _GIT_CONFIG_SECRETISH = re.compile(r"url|credential|token|pass|secret|auth|key|helper|cookie|header", re.IGNORECASE)
 # job B1a: `printf *` with files `-v`, `PATH` and `tmp` is `printf -v PATH tmp`, which sets a variable
 _GLOB_GUARDED |= frozenset({"printf"})
@@ -1911,6 +1922,20 @@ def _opts_ok(spec: _Opts, args: list[str]) -> bool:
                     break  # its value, if any, is the rest of the word: the next word is checked on its own
                 return False
     return True
+
+
+def _renames_off(spec: _Opts, args: list[str]) -> bool:
+    """``--no-renames`` stands in ``args`` as an option: before any ``--`` and not after an option that may take the
+    next word as its value (git reads ``--author --no-renames`` as an author pattern, ``-n --no-renames`` a count)."""
+    prev = ""
+    for a in args:
+        if a == "--":
+            return False
+        bare_valued = prev in spec.longs_val or (prev[:1] == "-" and prev[1:2] != "-" and prev[-1:] in spec.valued)
+        if a == "--no-renames" and not bare_valued:
+            return True
+        prev = a
+    return False
 
 
 def _ref_list_ok(sub: str, args: list[str]) -> bool:
@@ -2664,6 +2689,19 @@ def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
     ):
         return False
     if name == "git stash show" and _STASH_SHOW_FORMATS.isdisjoint(args):
+        return False
+    if (
+        spec is _GIT_LOG_LISTING
+        and any(a.split("=", 1)[0] in _GIT_LISTING_DIFFS for a in args)
+        and not _renames_off(spec, args)
+    ):
+        return False
+    # a %G placeholder in a --format, --pretty or --group value checks the commit's signature: git runs gpg.program (or
+    # gpg.ssh.program) on every signed commit it prints (see _GIT_SIGNATURE_PLACEHOLDER for the spellings). git log and
+    # git show take the same --format and --pretty values, so they ask too
+    if (spec is _GIT_LOG_LISTING or name in ("git shortlog", "git log", "git show")) and any(
+        _GIT_SIGNATURE_PLACEHOLDER.search(a) for a in args
+    ):
         return False
     if name == "git config":
         key = args[1] if len(args) == 2 and args[0] == "--get" else ""

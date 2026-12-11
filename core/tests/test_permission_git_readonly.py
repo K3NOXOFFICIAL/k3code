@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from k3code.permissions import PermissionMode, decide, hardline
+from k3code.permissions import PermissionMode, Rule, decide, hardline
 from k3code.permissions.engine import _readonly_argv_ok, home_read_only
 
 MODES = [PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS]
@@ -41,11 +41,11 @@ ALLOWED = [
     "git stash list",
     "git stash list --oneline",
     "git stash list -- a.md",
-    "git stash show --name-only",
-    "git stash show --name-status",
-    "git stash show --raw",
+    "git stash show --no-renames --name-only",
+    "git stash show --no-renames --name-status",
+    "git stash show --raw --no-renames",
     "git reflog",
-    "git reflog --name-only",
+    "git reflog --no-renames --name-only",
     "git reflog show -- a.md",
     "git reflog -n 5",
     "git reflog --all",
@@ -66,7 +66,6 @@ ALLOWED = [
     "git show-ref",
     "git show-ref --heads",
     "git config --get user.name",
-    "git config --get core.editor",
     "git config --get init.defaultBranch",
     "git config --get branch.main.remote",
     "docker ps",
@@ -480,6 +479,7 @@ def test_reader_that_names_no_tracked_secret_still_asks(command: str, mode: Perm
         "git stash list -p -- -O/dev/zero",
         "git reflog -- --output=x",
         "git stash show --name-only -- --output=x",
+        "git stash show --no-renames --name-only -- --output=x",
     ],
 )
 def test_option_after_dashdash_is_checked_without_the_ask_patterns(command: str) -> None:
@@ -642,3 +642,252 @@ def test_home_sandbox_keeps_every_git_content_printer_out(command: str) -> None:
     """``--check`` prints the lines it flags, ``-L`` the hunks of a line range, ``--word-diff``/``--color-words`` the
     changed words, ``-S``/``-G`` search the contents: each shows a tracked dotfile of a $HOME repository."""
     assert not home_read_only(command), command
+
+
+#: A listing format that diffs each commit scores renames by the blobs' contents (``diff.renames`` is on by default),
+#: and a partial clone fetches the blobs it lacks from its remote: without ``--no-renames`` these ask.
+RENAME_SCORING = [
+    "git reflog --name-status",
+    "git reflog --name-only",
+    "git reflog --raw",
+    "git reflog --summary",
+    "git reflog --diff-filter=R",
+    "git reflog --diff-filter R",
+    "git reflog --exit-code",
+    "git reflog show --name-only HEAD",
+    "git stash show --name-only",
+    "git stash show --name-status",
+    "git stash show --raw",
+    "git stash list --raw",
+    "git stash list --summary",
+    # scoring turned back on, or --no-renames where git reads it as something else
+    "git reflog --no-renames --name-status -M",
+    "git reflog --name-status --no-renames -M50%",
+    "git reflog --no-renames -C --name-only",
+    "git reflog --no-renames -B --raw",
+    "git reflog --no-renames --find-renames --raw",
+    "git reflog --no-renames --find-copies --raw",
+    "git reflog --no-renames --renames --raw",
+    "git reflog --no-renames --name-only --follow -- a.md",
+    "git reflog --name-status -- --no-renames",
+    "git reflog -- --no-renames --name-status",
+    "git reflog --author --no-renames --name-status",
+    "git reflog --grep --no-renames --raw",
+    "git reflog -n --no-renames --name-status",
+    "git stash list -sn --no-renames --raw",
+    "git reflog --no-ren --name-status",
+    "git reflog --no-renames=1 --name-status",
+    "git stash show --no-renamed --name-only",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", RENAME_SCORING)
+def test_listing_diff_without_no_renames_asks(command: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git reflog --no-renames --name-status",
+        "git reflog --summary --no-renames",
+        "git reflog --no-renames --diff-filter=R",
+        "git reflog --no-renames --exit-code",
+        "git reflog --author=x --no-renames --name-status",
+        "git reflog --no-renames --name-status --author x",
+        "git reflog -n 5 --no-renames --raw",
+        "git reflog -n5 --no-renames --raw",
+        "git stash show --no-renames --name-only",
+        "git stash list --no-renames --raw",
+        "git stash list --name-only --no-renames -- a.md",
+    ],
+)
+def test_listing_diff_with_no_renames_runs(command: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
+    assert dec.action == "allow", (command, dec.message)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "key",
+    [
+        "user.name",
+        "user.email",
+        "init.defaultBranch",
+        "core.autocrlf",
+        "core.filemode",
+        "core.ignorecase",
+        "core.bare",
+        "core.eol",
+        "pull.rebase",
+        "pull.ff",
+        "push.default",
+        "push.autoSetupRemote",
+        "branch.main.remote",
+        "branch.main.merge",
+        "branch.main.rebase",
+        "branch.main.pushRemote",
+        "branch.feat/x-1.2_y.remote",
+    ],
+)
+def test_config_key_on_the_list_is_read(key: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": f"git config --get {key}"}, cwd=repo)
+    assert dec.action == "allow", (key, dec.message)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "key",
+    [
+        # a command, its arguments or a credential: any of them may carry a secret
+        "core.sshCommand",
+        "core.askpass",
+        "core.gitProxy",
+        "core.pager",
+        "core.editor",
+        "core.hooksPath",
+        "core.fsmonitor",
+        "core.excludesFile",
+        "push.pushOption",
+        "push.recurseSubmodules",
+        "user.signingkey",
+        "http.proxy",
+        "remote.origin.url",
+        "pull.twohead",
+        "init.templateDir",
+        "branch.main.description",
+        "branch.main.vscode-merge-base",
+        "branch..remote",
+        "branch.a..b.remote",
+        "branch.../x.remote",
+        "branch.remote",
+        "branch.main.remote.x",
+        "branch.my-token.remote",
+        # spelled otherwise than listed: git reads section and name in any case, the list does not
+        "USER.NAME",
+        "User.Name",
+        "user.Name",
+        "init.defaultbranch",
+        "CORE.autocrlf",
+        "core.AutoCRLF",
+        "push.autosetupremote",
+        "Branch.main.remote",
+        "branch.main.REMOTE",
+        "branch.main.pushremote",
+        "user.name ",
+        "user.nameX",
+    ],
+)
+def test_config_key_off_the_list_asks(key: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": f"git config --get '{key}'"}, cwd=repo)
+    assert dec.action in ("ask", "deny"), (key, dec.action)
+
+
+#: A %G placeholder checks the commit's signature, so git runs ``gpg.program`` (or ``gpg.ssh.program``) on every
+#: signed commit it prints.
+SIGNATURE_FORMATS = [
+    "git reflog --pretty=format:%GS",
+    "git reflog --format=%GG",
+    "git reflog --format='%h %G?'",
+    "git reflog --pretty=tformat:%GF",
+    "git reflog show --format=%GP HEAD",
+    "git reflog --format=%GT",
+    "git reflog --format=%x25%GK",
+    'git reflog "--format=%GK"',
+    "git reflog --format=%\\GK",
+    "git reflog --format %GK",
+    "git stash list --format=%GK",
+    "git stash list --pretty=%GS",
+    "git stash show --no-renames --name-only --format=%GG",
+    "git shortlog -s --format=%GS HEAD",
+    "git shortlog --group=format:%GK HEAD",
+    "git shortlog -s --group=format:%G? HEAD",
+    "git shortlog -sn --format %GS HEAD",
+    # git takes one modifier between the % and the letter (+ adds a newline, - removes one, a space adds a space),
+    # so a plain "%G" substring test misses all of these
+    "git reflog --format=%+GG",
+    "git reflog --format=%-GS",
+    "git reflog --format='% G?'",
+    "git reflog --pretty=format:'%h%+GS'",
+    "git reflog --format='%+ GK'",
+    "git stash list --format=%+GK",
+    "git stash show --no-renames --name-only --pretty=%-GG",
+    "git shortlog -s --group=format:%-G? HEAD",
+    "git shortlog -s --format='% GG' HEAD",
+    # git log and git show were allowed before these jobs and take the same --format and --pretty values
+    "git log --format=%GG",
+    "git log -1 --format='%h %G?'",
+    "git log --pretty=format:%+GS",
+    "git log --pretty=%-GK",
+    "git show --format=%GG HEAD",
+    "git show -s --format='% G?' HEAD",
+    "git show --pretty=format:%+GK -s",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", SIGNATURE_FORMATS)
+def test_signature_placeholder_asks(command: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git reflog --format='%gd %gs'",
+        "git reflog --pretty=format:%h%x09%gD",
+        "git stash list --format=%gd",
+        "git shortlog -s --format=%an HEAD",
+        "git shortlog --group=format:%ae HEAD",
+        "git log -1 --format=%h",
+        "git log --pretty=format:'%an %s' -3",
+        "git show -s --format=%H HEAD",
+    ],
+)
+def test_other_placeholders_still_run(command: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
+    assert dec.action == "allow", (command, dec.message)
+
+
+#: ``git grep`` and ``git cat-file`` are no builtin allows, but a user may allow them (``git grep *``). The
+#: BUILTIN_BASH_ASK patterns still ask for the options that run a program: the pager ``-O``/``--open-files-in-pager``
+#: names, the textconv and filter drivers the git config names.
+USER_ALLOWED_RUNNERS = [
+    ("git grep *", "git grep -Osh foo"),
+    ("git grep *", "git grep -Ofoo foo"),
+    ("git grep *", "git grep -n -O foo"),
+    ("git grep *", "git grep --open-files-in-pager=sh foo"),
+    ("git grep *", "git grep --open-files-in-pager=foo foo"),
+    ("git grep *", "git grep --open foo"),
+    ("git grep *", "git grep --textconv foo"),
+    ("git grep *", "git grep -i --textconv foo"),
+    ("git cat-file *", "git cat-file --filters HEAD:a.md"),
+    ("git cat-file *", "git cat-file -p --filters HEAD:a.md"),
+    ("git cat-file *", "git cat-file --textconv HEAD:a.md"),
+    ("git cat-file *", "git cat-file --textconv --path=a.md HEAD"),
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(("pattern", "command"), USER_ALLOWED_RUNNERS)
+def test_user_allow_of_grep_or_cat_file_still_asks_for_a_runner(
+    pattern: str, command: str, mode: PermissionMode, repo
+) -> None:
+    rules = [Rule(tool="bash", pattern=pattern, action="allow", layer=1)]
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo, user_rules=rules)
+    assert dec.action == "ask", (command, dec.action)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("pattern", "command"), [("git grep *", "git grep foo"), ("git cat-file *", "git cat-file -p HEAD")]
+)
+def test_user_allow_of_grep_or_cat_file_runs(pattern: str, command: str, mode: PermissionMode, repo) -> None:
+    rules = [Rule(tool="bash", pattern=pattern, action="allow", layer=1)]
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo, user_rules=rules)
+    assert dec.action == "allow", (command, dec.message)
