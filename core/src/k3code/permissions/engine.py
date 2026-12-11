@@ -2707,10 +2707,14 @@ def _shell_rewrites(sub: str) -> bool:
     """``sub`` as written holds an unquoted glob character or a ``$'...'``/``$"..."`` word: the shell turns either into
     other words after the script was read here. A glob gives file names, which sed reads as options (GNU sed takes
     them after operands too: a file ``-i`` or ``--expression=1e id``) and awk as its program (a file
-    ``BEGIN{system("id")}``); ``$'...'`` decodes ``\\x2f`` to a ``/`` that splits an ``s`` command."""
+    ``BEGIN{system("id")}``); ``$'...'`` decodes ``\\x2f`` to a ``/`` that splits an ``s`` command. So does an unquoted
+    ``~`` that starts a word, or follows a ``=`` or ``:`` (bash expands it in a word that looks like an assignment): it
+    becomes a path (``awk ~+`` runs the program the working directory's path spells)."""
     i, n = 0, len(sub)
     while i < n:
         if sub[i] in "*?[" or (sub[i] == "$" and sub[i + 1 : i + 2] in ("'", '"')):
+            return True
+        if sub[i] == "~" and (i == 0 or sub[i - 1] in " \t\n;&|()<>=:"):
             return True
         i = hardline._span_end(sub, i) + 1  # a quoted string or an escape is one unit: its glob is text
     return False
@@ -3457,14 +3461,19 @@ def _names_secret_outside(
         for k, c in enumerate(_word_values(t)):
             if not c or (c.startswith("-") and k == 0):
                 continue
+            # a brace word may expand to one that starts with `~` (`{~-,y}`): its forms are checked one by one
             if not (
                 c.startswith(("/", "~", "."))
                 or "/" in c
+                or "{" in c
                 or _GLOB_CHARS & set(c)
                 or os.path.lexists(os.path.join(cwd, c))
             ):
                 continue
-            for w in _word_forms(c) or []:
+            forms = _word_forms(c)
+            if forms is None:
+                return True  # too many forms to check: any path
+            for w in forms:
                 a = _var_resolved(w, line, cwd) if _PARAM.search(w) else w
                 if a is None:
                     continue

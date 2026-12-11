@@ -549,3 +549,39 @@ def test_sed_awk_glob_in_the_script_slot_is_still_a_path(command: str, notes) ->
     a path: a person answers it, in auto mode too."""
     dec = decide(mode=PermissionMode.AUTO, tool="bash", args={"command": command}, cwd=notes)
     assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.needs_human)
+
+
+#: The shell rewrites an unquoted word that starts with ``~`` (and a ``~`` after the ``=`` or a ``:`` of a word that
+#: looks like an assignment) to a path after the script was read here: ``awk ~+`` runs the program the current
+#: directory's path spells, ``~root`` another user's home.
+SED_AWK_TILDE = [
+    "awk ~+",
+    "awk ~-",
+    "awk ~root",
+    "cd sub && awk ~+",
+    "gawk ~+ a.md",
+    "mawk ~-/x a.md",
+    "awk -F, ~+ a.md",
+    "awk -- ~+",
+    "awk x=~",
+    "awk x=a:~ a.md",
+    "awk '{print}' a.md; awk ~",
+    "sed ~+ a.md",
+    "sed -e ~- a.md",
+    "sed -n ~root a.md",
+    "sed x=~/p a.md",
+    "sed -n -- ~+ a.md",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", SED_AWK_TILDE)
+def test_sed_awk_script_word_the_shell_rewrites_to_a_path_asks(command: str, mode: PermissionMode, notes) -> None:
+    (notes / "sub").mkdir(exist_ok=True)
+    assert _action(command, mode, notes) in ("ask", "deny"), command
+
+
+@pytest.mark.parametrize("command", ["awk '~x' a.md", "sed -n '/~/p' a.md", "awk '$1 ~ /x/' a.md", "sed s/a/~/ a.md"])
+def test_sed_awk_quoted_or_inner_tilde_still_allows(command: str, notes) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)
