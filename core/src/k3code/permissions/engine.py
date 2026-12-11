@@ -2438,7 +2438,8 @@ _AWK_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 _AWK_SIZED = frozenset({"NF", "OFMT", "CONVFMT"})
 #: The format of a printf/sprintf: one string literal with no escape awk decodes to a ``%`` (``\045``, ``\x25``), right
 #: before its first argument or the end of the call (``printf "%" n "d"`` builds one at runtime); see _awk_format.
-_AWK_FORMAT = re.compile(r'[ \t]*(\()?[ \t]*"((?:[^"\\\n]|\\[ntrfvab\\"/])*)"[ \t]*')
+#: The blanks after the ``(`` belong to it: two blank runs next to each other made a failed match quadratic.
+_AWK_FORMAT = re.compile(r'[ \t]*(?:(\()[ \t]*)?"((?:[^"\\\n]|\\[ntrfvab\\"/])*)"[ \t]*')
 #: What may follow the ``)`` of ``printf (...)``: anything else joins the list to more format (``printf ("%5d") $1``).
 _AWK_PRINTF_END = re.compile(r"[ \t]*(?:[;}\n]|$)")
 #: A field with a literal index of at most _FORMAT_MAX_DIGITS digits (``$2``, ``$ 10``): any other one is checked.
