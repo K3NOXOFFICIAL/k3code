@@ -180,8 +180,8 @@ async def test_off_auto_mode_asks_a_person_for_what_only_auto_mode_allows(k3home
     approves it (as for an unusable bwrap); the session is told once."""
     monkeypatch.setenv("K3CODE_SANDBOX", "off")
     loop, asked, ran, told = _loop(tmp_path, monkeypatch, "auto", usable=False)
-    out = await loop._execute_tool(_bash("echo one"))
-    await loop._execute_tool(_bash("echo two", id="c2"))
+    out = await loop._execute_tool(_bash("python3 x.py"))
+    await loop._execute_tool(_bash("python3 y.py", id="c2"))
     assert "error" in out and not ran and len(asked) == 2 and told == [True]
     assert asked[0].needs_human and "sandbox is off" in asked[0].message
     assert loop._sandbox_argv() is None
@@ -231,7 +231,7 @@ async def test_off_an_unattended_sandbox_only_allow_is_refused_not_asked(k3home,
 async def test_off_an_unattended_auto_only_allow_is_refused_not_asked(k3home, tmp_path, monkeypatch):
     monkeypatch.setenv("K3CODE_SANDBOX", "off")
     loop, asked, ran, _ = _loop(tmp_path, monkeypatch, "auto", usable=False, background=True)
-    out = await loop._execute_tool(_bash("echo one"))
+    out = await loop._execute_tool(_bash("python3 x.py"))
     assert "nobody can approve" in out["error"] and not asked and not ran
 
 
