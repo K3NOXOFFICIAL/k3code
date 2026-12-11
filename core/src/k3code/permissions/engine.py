@@ -2567,7 +2567,9 @@ def _sed_grow(sizes: _SedSizes, c: str, factor: int = 1) -> _SedSizes:
         "N": ((pat[0] + 1, pat[1]), hold),
         "n": ((max(pat[0], 1), pat[1]), hold),
     }
-    return grown.get(c, sizes)
+    pat, hold = grown.get(c, sizes)
+    cap = _SED_MAX_GROWTH + 1  # past the limit the script asks anyway: no number of thousands of digits to multiply
+    return (min(pat[0], cap), min(pat[1], cap)), (min(hold[0], cap), min(hold[1], cap))
 
 
 def _sed_s_growth(regex: str, replacement: str, flags: str) -> int:
@@ -2776,32 +2778,36 @@ def _awk_format_ok(prog: str, i: int) -> bool:
 
 def _awk_assigned(prog: str, start: int, end: int) -> bool:
     """The variable or field at ``prog[start:end]`` is assigned: ``=``, ``op=``, ``++``/``--`` after it or before."""
-    return _AWK_ASSIGNED.match(prog, end) is not None or prog[:start].rstrip(" \t").endswith(("++", "--"))
+    k = start
+    while k > 0 and prog[k - 1] in " \t":  # by index, not a slice: one per word would make the check quadratic
+        k -= 1
+    return _AWK_ASSIGNED.match(prog, end) is not None or prog[k - 2 : k] in ("++", "--")
 
 
 def _awk_field_ok(prog: str, i: int) -> tuple[bool, bool]:
-    """The ``$`` at ``prog[i]`` (no _AWK_SMALL_FIELD) as (allowed, a field it names): a literal index of more digits
-    (``$1e9``, ``$0x3B9ACA00``) or one awk computes with ``+``, ``-``, ``!`` or ``$`` in front is not; a variable,
-    array element or parenthesised index (no ``/``, quote or backslash inside: a regex or string there could hide a
-    bracket) is, unless it is assigned (``$i = 1``, ``$(NF+1e9)++``). Anything else after the ``$`` (``/a$/``) is no
-    field."""
+    """The ``$`` at ``prog[i]`` (no _AWK_SMALL_FIELD) as (allowed, a field it names): a variable, array element or
+    parenthesised index is, unless it is assigned (``$i = 1``, ``$(NF+1e9)++``); no ``/``, quote, backslash or ``$``
+    may be inside (a regex or string there could hide a bracket, and a nested field would be scanned again). A ``$``
+    before ``/``, ``)`` or ``]`` is a regex anchor (``/a$/``), no field. Any other index is not allowed: a literal of
+    more digits (``$1e9``, ``$.1e10``, ``$0x3B9ACA00``), a string awk reads as a number (``$"1e9"``) or one computed
+    with ``+``, ``-``, ``!`` or ``$`` in front."""
     j = i + 1
     while j < len(prog) and prog[j] in " \t":
         j += 1
     rest = prog[j : j + 1]
-    if not rest or rest.isdigit() or rest in "+-!$":
-        return False, True
+    if rest and rest in "/)]":
+        return True, False
     m = _AWK_WORD.match(prog, j)
     if m:
         j = m.end()
     elif rest != "(":
-        return True, False
+        return False, True
     while prog[j : j + 1] in ("(", "["):  # `$a[1][2]`: each subscript
         depth = 0
         while j < len(prog):
             depth += prog[j] in "(["
             depth -= prog[j] in ")]"
-            if prog[j] in '/"\\' or depth < 0:
+            if prog[j] in '/"\\$' or depth < 0:
                 return False, True
             j += 1
             if depth == 0:

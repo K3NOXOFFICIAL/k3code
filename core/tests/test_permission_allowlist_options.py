@@ -688,6 +688,11 @@ AWK_UNBOUNDED = [
     'awk \'{ gsub("a", "b", NF) }\' a.md',
     "awk '{ $( /\\)/ * 1e9 + /\\(/ ) = 1 }' a.md",
     "gawk 'BEGIN{printf \"%2000000000d\", 1}'",
+    "awk '{ $.1e10 = 1 }' a.md",
+    "awk '{ $\"1000000000\" = 1 }' a.md",
+    "awk '{ $ \"1e9\" = 1 }' a.md",
+    "awk '{ $($1) = 1 }' a.md",
+    "awk '{ $-1 = 1 }' a.md",
     "mawk '{ $1000000000 = 1 }' a.md",
 ]
 
@@ -707,6 +712,8 @@ AWK_BOUNDED = [
     "awk '{printf \"%s\\n\", $0}' a.md",
     "awk 'BEGIN{printf \"%%1000\\n\"}'",
     "awk '{ $999 = 1; print }' a.md",
+    "awk '/x$/' a.md",
+    "awk '$1 ~ /a$/ {n++} END{print n}' a.md",
 ]
 
 
