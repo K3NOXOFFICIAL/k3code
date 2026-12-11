@@ -3403,14 +3403,16 @@ def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
     if not _inside(home, roots):
         return False  # no root covers $HOME: a path there is outside the roots, which voids a builtin allow already
     projects = [r for r in roots if not _inside(home, [r])]
+    # past `--` every word is a path as written, a leading dash too (`cat -- --/../.config/x` reads that file)
+    after = False
     for t in _argv(sub)[1:]:
-        if t.startswith("-"):
-            if "=" in t:
-                t = t.split("=", 1)[1]
-            elif not t.startswith("--") and "." in t:
-                return True
-            else:
+        if t.startswith("-") and not t.startswith("--") and "." in t:
+            return True  # after `--` too: that `--` may be an option's value (`grep -e -- -f.config/x`)
+        if t.startswith("-") and not after:
+            after = t == "--"
+            if "=" not in t:
                 continue
+            t = t.split("=", 1)[1]
         if not t or t.startswith("$"):
             continue
         lexical = _abs(t, cwd)
