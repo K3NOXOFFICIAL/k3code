@@ -817,6 +817,14 @@ SIGNATURE_FORMATS = [
     "git stash show --no-renames --name-only --pretty=%-GG",
     "git shortlog -s --group=format:%-G? HEAD",
     "git shortlog -s --format='% GG' HEAD",
+    # git log and git show were allowed before these jobs and take the same --format and --pretty values
+    "git log --format=%GG",
+    "git log -1 --format='%h %G?'",
+    "git log --pretty=format:%+GS",
+    "git log --pretty=%-GK",
+    "git show --format=%GG HEAD",
+    "git show -s --format='% G?' HEAD",
+    "git show --pretty=format:%+GK -s",
 ]
 
 
@@ -836,6 +844,9 @@ def test_signature_placeholder_asks(command: str, mode: PermissionMode, repo) ->
         "git stash list --format=%gd",
         "git shortlog -s --format=%an HEAD",
         "git shortlog --group=format:%ae HEAD",
+        "git log -1 --format=%h",
+        "git log --pretty=format:'%an %s' -3",
+        "git show -s --format=%H HEAD",
     ],
 )
 def test_other_placeholders_still_run(command: str, mode: PermissionMode, repo) -> None:

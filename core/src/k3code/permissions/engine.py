@@ -2601,8 +2601,11 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
     ):
         return False
     # a %G placeholder in a --format, --pretty or --group value checks the commit's signature: git runs gpg.program (or
-    # gpg.ssh.program) on every signed commit it prints (see _GIT_SIGNATURE_PLACEHOLDER for the spellings)
-    if (spec is _GIT_LOG_LISTING or name == "git shortlog") and any(_GIT_SIGNATURE_PLACEHOLDER.search(a) for a in args):
+    # gpg.ssh.program) on every signed commit it prints (see _GIT_SIGNATURE_PLACEHOLDER for the spellings). git log and
+    # git show take the same --format and --pretty values, so they ask too
+    if (spec is _GIT_LOG_LISTING or name in ("git shortlog", "git log", "git show")) and any(
+        _GIT_SIGNATURE_PLACEHOLDER.search(a) for a in args
+    ):
         return False
     if name == "git config":
         key = args[1] if len(args) == 2 and args[0] == "--get" else ""
