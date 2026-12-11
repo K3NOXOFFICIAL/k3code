@@ -2886,12 +2886,21 @@ def _shell_rewrites(sub: str) -> bool:
     them after operands too: a file ``-i`` or ``--expression=1e id``) and awk as its program (a file
     ``BEGIN{system("id")}``); ``$'...'`` decodes ``\\x2f`` to a ``/`` that splits an ``s`` command. So does an unquoted
     ``~`` that starts a word, or follows a ``=`` or ``:`` (bash expands it in a word that looks like an assignment): it
-    becomes a path (``awk ~+`` runs the program the working directory's path spells)."""
+    becomes a path (``awk ~+`` runs the program the working directory's path spells). So does an unquoted brace word
+    with a ``,`` or ``..`` after its ``{``: ``{~+,x}`` gives ``~+`` and ``x``, ``{a,b}.md`` two words."""
     i, n = 0, len(sub)
+    brace = False  # an unquoted `{` earlier in this word
     while i < n:
-        if sub[i] in "*?[" or (sub[i] == "$" and sub[i + 1 : i + 2] in ("'", '"')):
+        c = sub[i]
+        if c in "*?[" or (c == "$" and sub[i + 1 : i + 2] in ("'", '"')):
             return True
-        if sub[i] == "~" and (i == 0 or sub[i - 1] in " \t\n;&|()<>=:"):
+        if c == "~" and (i == 0 or sub[i - 1] in " \t\n;&|()<>=:{,"):
+            return True
+        if c == "{":
+            brace = True
+        elif c in " \t\n;&|()<>":
+            brace = False
+        elif brace and (c == "," or sub.startswith("..", i)):
             return True
         i = hardline._span_end(sub, i) + 1  # a quoted string or an escape is one unit: its glob is text
     return False

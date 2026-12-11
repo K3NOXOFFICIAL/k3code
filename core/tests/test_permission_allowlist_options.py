@@ -846,3 +846,41 @@ def test_sed_script_with_a_non_ascii_character_asks(command: str, mode: Permissi
 def test_sed_ascii_script_still_allows(command: str, notes) -> None:
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
     assert dec.action == "allow", (command, dec.message)
+
+
+#: An unquoted brace word the shell expands (a ``,`` or ``..`` in it) makes other words after the script was read
+#: here: ``{~+,x}`` becomes ``~+`` (a path) and ``x``, ``{a,b}.md`` two operands. A sed or awk call with one asks.
+SED_AWK_BRACE_WORDS = [
+    "awk {~+,x} a.md",
+    "sed p {~,x}",
+    "awk '{print}' {a,b}.md",
+    "gawk {~-,1} a.md",
+    "sed {x,~+} a.md",
+    "sed -n p {a..c}.md",
+    "awk 1 {'a',b}.md",
+    "sed -n p a{.md,~}",
+    "awk {print\\$1,\\$2} a.md",
+    "mawk 'NR==1' {a,b}",
+]
+
+
+@pytest.mark.parametrize("command", SED_AWK_BRACE_WORDS)
+def test_sed_awk_brace_word_the_shell_expands_asks(command: str, notes) -> None:
+    """Checked on the argv check itself: decide() asks for these today only because the expanded word is no path it
+    can place, which an auto-mode session allows."""
+    from k3code.permissions import hardline
+    from k3code.permissions.engine import _readonly_argv_ok
+
+    assert not _readonly_argv_ok(hardline.tokens(command), command), command
+    for mode in MODES:
+        assert _action(command, mode, notes) in ("ask", "deny"), (command, mode)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["awk '{print}' a.md", "awk {print} a.md", "sed -n '/{a,b}/p' a.md", "awk '{print $1 \",\" $2}' a.md"]
+    + ['sed -n "s/{x,y}/z/p" a.md', "sed -n 1,3p a.md", "awk -F, '{print $2}' a.md"],
+)
+def test_sed_awk_quoted_or_plain_brace_still_allows(command: str, notes) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)
