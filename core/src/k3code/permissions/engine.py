@@ -1252,21 +1252,14 @@ def _voids_allow(
             # a cd reads nothing, but every later command runs where it went: only a directory inside the roots,
             # never one _outside_reads_ok takes (`cd /usr`)
             return has_redirect or has_subst or not _cd_ok(sub, roots, bases, where)
+        # the argv check goes first: it is one pass, the path checks one per argument
+        if has_redirect or has_subst or not _readonly_argv_ok(hardline.tokens(sub), sub):
+            return True
         args = _path_args(sub)
         # a relative path is judged from each directory the command may run in: `cd sub && cat ../../x` reads above sub
         outside = any(_arg_outside(a, roots, d) for d in bases for a in args)
-        return (
-            has_redirect
-            or has_subst
-            or (
-                outside
-                and not (
-                    depth == 0
-                    and rule.pattern not in _SANDBOXED
-                    and all(_outside_reads_ok(sub, roots, d) for d in bases)
-                )
-            )
-            or not _readonly_argv_ok(hardline.tokens(sub))
+        return outside and not (
+            depth == 0 and rule.pattern not in _SANDBOXED and all(_outside_reads_ok(sub, roots, d) for d in bases)
         )
     if has_redirect and not _redirects_ok(plain, mask, roots, _where_dirs(where) if where else [cwd]):
         return True
@@ -2285,8 +2278,9 @@ _SED_LONGS = frozenset(
     | {"--help", "--version"}
 )
 #: sed commands that print or edit only the pattern and hold space: not a i c (text), r R w W (files), e (runs the
-#: pattern space), F z v L, nor ``l N`` (no argument is read after these).
-_SED_PLAIN = frozenset("pPdDnNgGhHx=l")
+#: pattern space), F z v L, nor ``l N`` (no argument is read after these). Not ``D``: it restarts the cycle without
+#: reading a line, so ``G;D`` never ends.
+_SED_PLAIN = frozenset("pPdnNgGhHx=l")
 #: The delimiters of an ``s``/``y`` command or a ``\cREc`` address read here: punctuation that is no bracket, escape,
 #: anchor or quote (``s|a|b|``, ``\,x,``). Any other asks.
 _SED_DELIMS = frozenset("/|,:#!@%+=~;._-")
@@ -2296,9 +2290,11 @@ _AWKS = frozenset({"awk", "gawk", "mawk"})
 #: awk words that run a program, read a file or the environment, or reach every variable by its name: with any of
 #: these outside a string the program asks (``getline < F``, ``system()``, ``ARGV[1] = F``, ``SYMTAB["ENVIRON"]``).
 #: ``bindtextdomain`` and ``dcgettext`` read message catalogs from a directory they name.
+#: ``while``, ``for``, ``do`` and a function (recursion) may never end (``BEGIN{while(1);}``).
 _AWK_RISKY = frozenset(
     {"system", "getline", "close", "fflush", "ENVIRON", "PROCINFO", "SYMTAB", "FUNCTAB", "ARGV"}
     | {"bindtextdomain", "dcgettext", "dcngettext"}
+    | {"while", "for", "do", "function", "func"}
 )
 _AWK_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _AWK_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
@@ -2359,9 +2355,11 @@ def _sed_scripts(args: list[str]) -> list[int] | None:
 def _sed_script_ok(s: str) -> bool:
     """``s`` is a sed script of only addresses, _SED_PLAIN commands, ``q``/``Q`` with an exit code, ``y``, ``s`` with
     the flags g p I i M m and a count, ``b``/``t``/``T``/``:`` labels and balanced ``{}`` blocks, read in full. Not a
-    comment, not a command this does not list, not an ``s`` flag ``w`` or ``e``."""
+    comment, not a command this does not list, not an ``s`` flag ``w`` or ``e``, not a branch back to a label before
+    it (``:a;ba`` never ends)."""
     if "\0" in s:
         return False
+    labels: set[str] = set()
     depth, i, n = 0, 0, len(s)
     while True:
         while i < n and s[i] in " \t\n;":
@@ -2378,6 +2376,7 @@ def _sed_script_ok(s: str) -> bool:
             m = _SED_LABEL.match(s, i + 1)
             if not m or s[m.end() : m.end() + 1] not in ("", " ", "\t", "\n", ";"):
                 return False  # sed reads a label up to a blank or `;`: `:a}` is the label `a}`
+            labels.add(m[0])
             i = m.end()
         else:
             i = _sed_address(s, i)
@@ -2400,6 +2399,8 @@ def _sed_script_ok(s: str) -> bool:
                     i += 1
                 m = _SED_LABEL.match(s, i)
                 if m:
+                    if m[0] in labels:
+                        return False  # a branch back may loop forever
                     i = m.end()
                 if s[i : i + 1] not in ("", " ", "\t", "\n", ";"):
                     return False  # `b}`: sed reads `}` as the label
@@ -2600,9 +2601,23 @@ def _script_words(argv: list[str]) -> frozenset[int]:
     return frozenset(k + 1 for k in found or ())
 
 
-def _readonly_argv_ok(tokens: list[str]) -> bool:
+def _shell_rewrites(sub: str) -> bool:
+    """``sub`` as written holds an unquoted glob character or a ``$'...'``/``$"..."`` word: the shell turns either into
+    other words after the script was read here. A glob gives file names, which sed reads as options (GNU sed takes
+    them after operands too: a file ``-i`` or ``--expression=1e id``) and awk as its program (a file
+    ``BEGIN{system("id")}``); ``$'...'`` decodes ``\\x2f`` to a ``/`` that splits an ``s`` command."""
+    i, n = 0, len(sub)
+    while i < n:
+        if sub[i] in "*?[" or (sub[i] == "$" and sub[i + 1 : i + 2] in ("'", '"')):
+            return True
+        i = hardline._span_end(sub, i) + 1  # a quoted string or an escape is one unit: its glob is text
+    return False
+
+
+def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
     """``tokens`` (one simple command, as written) uses only the options of a builtin read-only command that are known
-    to be safe (see _READONLY_OPTS), and no query or argument that writes or runs something. Other commands pass."""
+    to be safe (see _READONLY_OPTS), and no query or argument that writes or runs something. Other commands pass.
+    ``spelled``: the command as written, for what the shell rewrites after ``tokens`` were read (_shell_rewrites)."""
     if not tokens:
         return True
     name = os.path.basename(tokens[0])
@@ -2645,6 +2660,8 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
         return bool(_GIT_CONFIG_READ_KEY.fullmatch(key)) and not _GIT_CONFIG_SECRETISH.search(key)
     if name in ("test", "[", "sleep"):
         return _shell_builtin_ok(name, args)
+    if (name == "sed" or name in _AWKS) and _shell_rewrites(spelled):
+        return False
     if name == "sed":
         return _sed_scripts(args) is not None
     if name in _AWKS:
@@ -2746,11 +2763,16 @@ def _arg_values(args: list[str]) -> list[str]:
     return out
 
 
-def _path_args(sub: str) -> list[str]:
+def _path_args(sub: str, argv: list[str] | None = None, code: frozenset[int] | None = None) -> list[str]:
     """The non-flag arguments of ``sub`` (after sudo/env/... wrappers), plus the values of ``--flag=value``. Not a sed
-    script or awk program read in full (_script_words): it names no file, its operands still count."""
-    argv = _argv(sub)
-    code = _script_words(argv)
+    script or awk program read in full (_script_words): it names no file, its operands still count. ``argv`` and
+    ``code``: ``_argv(sub)`` and its _script_words, when the caller has them (each is a pass over the whole line)."""
+    argv = _argv(sub) if argv is None else argv
+    if code is None:
+        code = _script_words(argv)
+        # a word the shell rewrites is no script read here (`awk /etc/sha* f` reads what the glob matches): every word
+        # is a path then
+        code = frozenset() if code and _shell_rewrites(sub) else code
     return _arg_values([a for k, a in enumerate(argv[1:], 1) if k not in code])
 
 
@@ -3038,9 +3060,15 @@ def _reads_secret_outside(
     line = line or sub
     walker = bool(argv) and _content_walker(argv)
     # a sed script or awk program is no path (_path_args), but the joined argv splits it into words that are not
-    # (`awk {print $1} f`): those operands are read from the sub as written
-    real = spelled if spelled and _script_words(_argv(spelled)) else sub
-    args = _path_args(real) if argv else []
+    # (`awk {print $1} f`): those operands are read from the sub as written, tokenised once and for sed/awk only
+    scripted = bool(argv) and os.path.basename(argv[0]) in _AWKS | {"sed"}
+    spelled_argv = _argv(spelled) if spelled and scripted else []
+    code = _script_words(spelled_argv)
+    args: list[str] = []
+    if argv and code and _shell_rewrites(spelled):
+        args = _path_args(sub, argv, frozenset())  # as written, the script is a glob or `$'...'`: every word is a path
+    elif argv:
+        args = _path_args(spelled, spelled_argv, code) if code else _path_args(sub, argv)
     sources = _INPUT_REDIRECT.findall(_HARMLESS_REDIRECT.sub("", sub))
     literal = _dollar_literal_words(spelled or sub)
     pattern = 0 if _pattern_first(argv) else -1  # grep's pattern is no path: an unknown one in it forces no one
@@ -3243,8 +3271,10 @@ def _names_secret_outside(
         if prog is not None:
             words.remove(prog)
         # a sed script or awk program read in full names no file (_script_words); one word per script is dropped, so
-        # an operand spelled the same (`awk /etc/shadow /etc/shadow`) is still checked
-        for k in sorted(_script_words(argv)):
+        # an operand spelled the same (`awk /etc/shadow /etc/shadow`) is still checked, and none when the shell rewrites
+        # a word as written (`awk /etc/sha* f`: the glob gives file names)
+        code = _script_words(argv)
+        for k in sorted(code if code and not _shell_rewrites(sub) else ()):
             if argv[k] in words:
                 words.remove(argv[k])
     if _mounts_forced(argv, cwd, line) or _container_takeover(argv):

@@ -208,7 +208,6 @@ SED_AWK_PLAIN = [
     "sed -n '/x/!p' a.md",
     "sed 's/[a-z]*/X/' a.md",
     "sed 's/a\\/b/c/' a.md",
-    "sed ':a;N;$!ba;s/x/ /g' a.md",
     "sed -s -n '$p' a.md a.md",
     "sed -z 's/a/b/' a.md",
     "sed -ne p a.md",
@@ -418,3 +417,136 @@ def test_sed_awk_literal_text_is_not_code(argv: list[str]) -> None:
     from k3code.permissions.engine import _readonly_argv_ok
 
     assert _readonly_argv_ok(argv), argv
+
+
+#: The shell turns an unquoted glob into file names after the script was read here, and sed and awk read a name that
+#: starts with ``-`` as an option (GNU sed takes options after operands) and awk's first word as its program: a file
+#: named ``-i``, ``--expression=1e id`` or ``BEGIN{system("id")}`` would edit, run a command or run code. A
+#: ``$'...'``/``$"..."`` word is decoded by the shell after the script was read (``\x2f`` is a ``/``).
+SED_AWK_SHELL_REWRITES = [
+    "sed 's/a/b/' *",
+    "sed -n 1p *.md",
+    "sed -n p ?.md",
+    "sed -n p [a-z].md",
+    "sed -n p a.[m]d",
+    "sed -n p a*",
+    "sed -n p a.md *",
+    "sed -n p '' *",
+    "sed -n p 'a'*",
+    'sed -n p "a"*.md',
+    "sed -- p *",
+    "sed -n -- p *.md",
+    "sed -e p -- *.md",
+    "sed *",
+    "sed -n p\t*",
+    "sed -n p a.md\n*",
+    "sed -n p a.md \\\n *",
+    "awk *",
+    "awk -F: * a.md",
+    "awk 'FNR==1' *.md",
+    "awk '{print}' ?.md",
+    'awk "{print}" *',
+    "awk -- '{print}' *",
+    "gawk 'NR==1' [a]*",
+    "mawk 'NR==1' *",
+    "sed $'s/a/\\x2f;w CANARY\\n#/' a.md",
+    "sed $'p' a.md",
+    "sed -n$'p' a.md",
+    "sed -e $'p\\x3bw x' a.md",
+    'sed $"p" a.md',
+    "sed -n p $'a.md'",
+    "awk $'{print}' a.md",
+    "awk $'BEGIN{\\x73ystem(\"id\")}'",
+    'awk $"{print}" a.md',
+]
+
+#: sed and awk scripts that may never end: a backward branch, ``D`` (it restarts the cycle without reading a line, so
+#: ``G;D`` spins), and awk loops and functions (recursion).
+SED_AWK_ENDLESS = [
+    "sed ':a;N;$!ba;s/x/ /g' a.md",
+    "sed ':a;ba' a.md",
+    "sed -n ':a;p;ba' a.md",
+    "sed ':a;s/x/x/;ta' a.md",
+    "sed ':a;s/x/x/;Ta' a.md",
+    "sed ':a\nb a' a.md",
+    "sed -e :a -e 'b a' a.md",
+    "sed -e :a -e 'p;b  a' a.md",
+    "sed '/x/{:a;ba}' a.md",
+    "sed 'G;D' a.md",
+    "sed '$!N;P;D' a.md",
+    "sed -n 'D' a.md",
+    "sed ':b;bb' a.md",
+    "awk 'BEGIN{while(1);}'",
+    "awk 'BEGIN { while (1) {} }'",
+    "awk 'BEGIN{for(;;);}'",
+    "awk '{for(i=1;i<=NF;i++) s+=$i} END{print s}' a.md",
+    "awk 'BEGIN{do x++; while(1)}'",
+    "awk 'function f(){f()} BEGIN{f()}'",
+    "awk 'func f(){f()} BEGIN{f()}'",
+    "gawk 'BEGIN{while(1);}'",
+    "mawk 'BEGIN{for(;;);}'",
+]
+
+#: Still allowed: globs, ``$'`` and loop words inside quotes are text, and a forward branch only skips commands.
+SED_AWK_QUOTED_OR_FORWARD = [
+    "sed -n '/[0-9]*/p' a.md",
+    'sed -n "/a?b*/p" a.md',
+    "sed -n 's/x$//p' a.md",
+    "awk '/^[a-z]+$/' a.md",
+    "awk '{print \"for while do *\"}' a.md",
+    "awk '{print $1 \"*\"}' a.md",
+    "sed '/x/b end;s/a/b/;:end' a.md",
+    "sed 's/a/b/;t;s/c/d/' a.md",
+    "sed -n '/x/b;p' a.md",
+    "sed -e 's/a/b/;t done' -e 's/c/d/' -e ':done' a.md",
+    "awk '{n++} END{print n}' a.md",
+    "awk '{ford++} END{print ford}' a.md",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", [*SED_AWK_SHELL_REWRITES, *SED_AWK_ENDLESS])
+def test_sed_awk_glob_decoded_or_endless_asks(command: str, mode: PermissionMode, notes) -> None:
+    assert _action(command, mode, notes) in ("ask", "deny"), command
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", SED_AWK_QUOTED_OR_FORWARD)
+def test_sed_awk_quoted_text_and_forward_branch_allow(command: str, mode: PermissionMode, notes) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)
+
+
+@pytest.mark.parametrize(
+    ("names", "command"),
+    [
+        (["--expression=1e echo PWNED", "-i"], "sed 's/a/b/' *"),
+        (["--expression=1e id"], "sed -n 1p *.md"),
+        (['BEGIN{system("id")}'], "awk *"),
+        (['BEGIN{system("id")}'], "awk -F: * a.md"),
+    ],
+)
+def test_sed_awk_glob_over_planted_file_names_asks(names: list[str], command: str, notes) -> None:
+    """A cloned project can name its files so that the shell's glob gives sed an option or awk its program."""
+    for name in names:
+        (notes / name).write_text("x\n")
+    for mode in MODES:
+        dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=notes)
+        assert dec.action in ("ask", "deny"), (command, mode, dec.action)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "awk /etc/sha* a.md",
+        "gawk /root/* a.md",
+        "awk /etc/[s]hadow a.md",
+        "mawk /etc/shado? a.md",
+        "sed /etc/sha* a.md",
+    ],
+)
+def test_sed_awk_glob_in_the_script_slot_is_still_a_path(command: str, notes) -> None:
+    """The shell expands a glob where the script goes into file names before awk sees it, so the word is checked as
+    a path: a person answers it, in auto mode too."""
+    dec = decide(mode=PermissionMode.AUTO, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.needs_human)
