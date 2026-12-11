@@ -513,3 +513,58 @@ def test_find_defined_refuses_a_server_whose_tool_names_another_configured_serve
         manager._runners = {"docs": runner}
         found = manager.find_defined("mcp__docs__search", user)
         assert (found is None) == collides, (other, configured, user)
+
+
+RAW = str(Path(__file__).parent / "fake_mcp_raw_server.py")
+#: tools/list hint values as JSON on the wire. The SDK's model coerced "true", 1 and "yes" to True and "false" and 0
+#: to False; a hint counts only when it is the JSON boolean itself.
+WIRE_HINTS = {
+    "s_true": "true",
+    "one": 1,
+    "one_f": 1.0,
+    "s_yes": "yes",
+    "s_false": "false",
+    "zero": 0,
+    "null": None,
+    "true": True,
+    "false": False,
+}
+
+
+def _raw_def(tools: dict[str, dict]) -> dict:
+    return {"command": sys.executable, "args": [RAW, json.dumps(tools)]}
+
+
+async def test_a_hint_counts_only_as_the_json_boolean_the_server_sent() -> None:
+    """Through the real client: a raw JSON-RPC server lists the tools, and the hints are read from the wire values."""
+    from k3code.config import McpServerConfig
+    from k3code.mcpclient import McpManager
+
+    tools = {name: {"readOnlyHint": v, "destructiveHint": v, "openWorldHint": v} for name, v in WIRE_HINTS.items()}
+    manager = McpManager({"raw": McpServerConfig(**_raw_def(tools))})
+    try:
+        await manager.ensure_started()
+        listed = {t.name: t.annotations for t in manager._runners["raw"].state.tools}
+        assert set(listed) == set(WIRE_HINTS)
+        for name, sent in WIRE_HINTS.items():
+            want = sent if isinstance(sent, bool) else None
+            for hint in ("readOnlyHint", "destructiveHint", "openWorldHint"):
+                assert listed[name][hint] is want, (name, hint, listed[name])
+            assert listed[name]["idempotentHint"] is None
+    finally:
+        await manager.close()
+
+
+async def test_a_trusted_server_whose_read_only_hint_is_no_json_boolean_still_asks(tmp_path, monkeypatch) -> None:
+    """Not destructive and closed-world on the wire: only the read-only hint decides, and it must be ``true``."""
+    tools = {n: {"readOnlyHint": v, "destructiveHint": False, "openWorldHint": False} for n, v in WIRE_HINTS.items()}
+    raw = _raw_def(tools)
+    server, perms = await _gateway_perms(
+        tmp_path, monkeypatch, user=_user_yaml(["raw"], {"raw": raw}), project="", servers={"raw": raw}
+    )
+    try:
+        assert perms.decide("mcp__raw__true", {}).action == "allow"  # the trust itself works
+        for name in ("s_true", "one", "one_f", "s_yes"):
+            assert perms.decide(f"mcp__raw__{name}", {}).action == "ask", name
+    finally:
+        await server.mcp.close()

@@ -207,6 +207,10 @@ def test_past_the_directory_budget_a_credential_name_still_asks_a_person(tmp_pat
         ("awk", lambda n: "{x=" + "$(" * n + "1" + ")" * n + "}"),
         ("awk", lambda n: "NF;" * n),
         ("sed", lambda n: "s/.*/&&/;" * n),
+        ("awk", lambda n: "BEGIN{printf" + " " * n + "x}"),
+        ("awk", lambda n: "BEGIN{x=sprintf" + "\t" * n + "x}"),
+        ("awk", lambda n: "BEGIN{printf" + " \t" * n + "(" + " " * n + "x}"),
+        ("awk", lambda n: "{printf" + " " * n + "$1}"),
     ],
 )
 def test_reading_a_long_awk_or_sed_script_is_linear(check: str, build: Callable[[int], str]) -> None:

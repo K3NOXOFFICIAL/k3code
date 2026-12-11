@@ -492,3 +492,26 @@ def test_strings_single_short_size_still_allows(command: str, tmp_path) -> None:
     (tmp_path / "a.md").write_text("a\n")
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
     assert dec.action == "allow", (command, dec.message)
+
+
+#: column's -S/--use-spaces pads with that many spaces (``column -S 2000000000 a.md`` prints gigabytes): it asks, as
+#: -c/--output-width does.
+COLUMN_PADDING = [
+    "column -S 2000000000 a.md",
+    "column -S2000000000 a.md",
+    "column --use-spaces 2000000000 a.md",
+    "column --use-spaces=2000000000 a.md",
+    "column -t -S 2000000000 a.md",
+    "column -tS 2000000000 a.md",
+    "column -x -S 99999 a.md",
+    "column -S 4 a.md",
+    "column -t -s , -S 2000000000 a.md",
+]
+
+
+@pytest.mark.parametrize("command", COLUMN_PADDING)
+def test_column_padding_width_asks(command: str, tmp_path) -> None:
+    (tmp_path / "a.md").write_text("a\n")
+    for mode in (PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS):
+        dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=tmp_path)
+        assert dec.action in ("ask", "deny"), (command, mode, dec.action)

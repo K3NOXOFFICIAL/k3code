@@ -152,6 +152,7 @@ class _Runner:
                     )
                     read, write = await stack.enter_async_context(stdio_client(params))
                 session = await stack.enter_async_context(ClientSession(read, write))
+                wire = _keep_wire_hints(session)
                 await asyncio.wait_for(session.initialize(), CONNECT_TIMEOUT)
                 listed = await asyncio.wait_for(session.list_tools(), CONNECT_TIMEOUT)
                 self.state.tools = [
@@ -160,7 +161,7 @@ class _Runner:
                         t.name,
                         t.description or "",
                         dict(_attr(t, "input_schema", "inputSchema") or {}),
-                        _annotations(t),
+                        _annotations(wire.get(t.name)),
                     )
                     for t in listed.tools
                 ]
@@ -238,13 +239,41 @@ def _attr(obj: Any, *names: str) -> Any:
     return None
 
 
-def _annotations(tool: Any) -> dict[str, bool | None]:
-    """A listed tool's four hints (see _HINTS); anything that is not a boolean is None (the engine never reads it)."""
-    ann = _attr(tool, "annotations")
+def _keep_wire_hints(session: Any) -> dict[str, dict[str, Any] | None]:
+    """Each listed tool's annotations as the server sent them, by tool name (None for a name listed twice), filled in
+    when ``session.list_tools()`` validates its result. The SDK's model coerces a hint before anyone sees it ("true",
+    1 and "yes" become True, "false" and 0 False), and the permission rule counts only the JSON boolean ``true``. If
+    the SDK stops passing ListToolsResult to send_request, nothing is kept and every hint is None."""
+    from mcp import types
+
+    kept: dict[str, dict[str, Any] | None] = {}
+    send = session.send_request
+
+    class _Listing:
+        @staticmethod
+        def model_validate(raw: Any, **kw: Any) -> Any:
+            tools = raw.get("tools") if isinstance(raw, dict) else None
+            for t in tools if isinstance(tools, list) else ():
+                name = t.get("name") if isinstance(t, dict) else None
+                if isinstance(name, str):
+                    ann = t.get("annotations")
+                    kept[name] = None if name in kept else dict(ann) if isinstance(ann, dict) else {}
+            return types.ListToolsResult.model_validate(raw, **kw)
+
+    async def send_request(request: Any, result_type: Any, *args: Any, **kwargs: Any) -> Any:
+        return await send(request, _Listing if result_type is types.ListToolsResult else result_type, *args, **kwargs)
+
+    session.send_request = send_request
+    return kept
+
+
+def _annotations(wire: dict[str, Any] | None) -> dict[str, bool | None]:
+    """A listed tool's four hints (see _HINTS) from its wire annotations (_keep_wire_hints): anything that is not a
+    JSON boolean is None (the engine never reads it)."""
     out: dict[str, bool | None] = {}
-    for wire, attr in _HINTS.items():
-        value = _attr(ann, attr, wire) if ann is not None else None
-        out[wire] = value if isinstance(value, bool) else None
+    for name in _HINTS:
+        value = (wire or {}).get(name)
+        out[name] = value if isinstance(value, bool) else None
     return out
 
 

@@ -824,9 +824,15 @@ def decide(
     ruleset = merge(builtin_defaults(mode), user_rules or [], project_rules or [], session_rules or [])
 
     if tool == "bash":
-        # The command runs in args["cwd"] (relative to the session cwd): redirects resolve against it.
-        bash_cwd = _abs(str(args.get("cwd") or "."), cwd_s)
-        dec = _decide_bash(mode, str(args.get("command", "")), ruleset, hardline_extra, roots, bash_cwd)
+        # The command runs in args["cwd"] (relative to the session cwd): redirects resolve against it. The tool resolves
+        # a link before the `..` after it (`link/..` is the parent of the link's target, as for `cd link/..`), _abs
+        # drops both: decide from where it really runs as well, and take the stricter answer.
+        bash_cwd, *reached = _abs_forms(str(args.get("cwd") or "."), cwd_s)
+        command = str(args.get("command", ""))
+        dec = _decide_bash(mode, command, ruleset, hardline_extra, roots, bash_cwd)
+        for form in reached:
+            if form != _real(bash_cwd):
+                dec = _stricter(dec, _decide_bash(mode, command, ruleset, hardline_extra, roots, form))
     elif tool in EDIT_TOOLS or tool in READ_TOOLS:
         raw = hardline.expand_user(str(args.get("path") or args.get("file") or "."))
         path = _abs(raw, cwd_s)
@@ -1431,6 +1437,14 @@ _GIT_LISTING_DIFFS = _STASH_SHOW_FORMATS | {"--summary", "--diff-filter", "--exi
 #: gpg.program on every signed commit it prints. A placeholder may carry one modifier before its letter (``%+GG`` adds
 #: a newline, ``%-GS`` removes one, ``% G?`` adds a space), so a plain ``%G`` substring test misses them.
 _GIT_SIGNATURE_PLACEHOLDER = re.compile(r"%[+\- ]*G")
+#: The ref-filter atoms (``%(...)`` in a git for-each-ref/branch/tag ``--format``, and a ``--sort`` key) that read
+#: only a ref and its object's header. ``%(signature...)`` runs gpg.program on every signed commit (``--sort=signature``
+#: too), ``%(raw)`` and ``%(contents...)`` print whole objects: any atom not listed asks.
+_REF_ATOM = re.compile(
+    r"\*?(?:refname|objectname|objecttype|objectsize|authorname|authoremail|authordate|committername|committeremail"
+    r"|committerdate|creatordate|taggerdate|subject|upstream|HEAD|symref|worktreepath)"
+    r"(?::(?:short|iso|[lr]?strip=-?[0-9]+))?"
+)
 
 #: job B1a: the ``test``/``[`` operators that only look at a string, a number or the type and mode of a file: none
 #: runs or reads anything. Not ``-v`` (whether a variable is set), ``-o`` (a shell option), ``-a``/``-o`` as and/or,
@@ -1754,13 +1768,13 @@ _READONLY_OPTS: dict[str, _Opts] = {
     ),
     "tac": _opts("br", "s", "before regex", "separator"),
     "rev": _opts("0", longs="zero"),
-    # not -c/--output-width
+    # not -c/--output-width, nor -S/--use-spaces: each pads to a width it is given (`-S 2000000000` prints gigabytes)
     "column": _opts(
         "tdmeLJx",
-        "nOCNlEHRTWriposS",
+        "nOCNlEHRTWripos",
         "table table-noheadings table-maxout table-header-repeat keep-empty-lines json fillrows",
         "table-name table-order table-column table-columns table-columns-limit table-noextreme table-hide table-right"
-        " table-truncate table-wrap tree tree-id tree-parent output-separator separator use-spaces",
+        " table-truncate table-wrap tree tree-id tree-parent output-separator separator",
     ),
     "paste": _opts("sz", "d", "serial zero-terminated", "delimiters"),
     "comm": _opts("123z", longs="check-order nocheck-order total zero-terminated", longs_val="output-delimiter"),
@@ -1994,6 +2008,21 @@ def _ref_list_ok(sub: str, args: list[str]) -> bool:
         else:
             positional += 1
     return positional == 0 or listing
+
+
+def _ref_atoms_ok(args: list[str]) -> bool:
+    """``git for-each-ref|branch|tag ARGS``: every ``%(...)`` in any word is a closed _REF_ATOM, and so is each
+    ``--sort`` key after its ``-`` and ``version:``/``v:`` prefix."""
+    for k, a in enumerate(args):
+        if a.startswith("--sort=") or (k and args[k - 1] == "--sort"):
+            key = a.removeprefix("--sort=").removeprefix("-")
+            if not _REF_ATOM.fullmatch(re.sub(r"^(?:version|v):", "", key)):
+                return False
+        for atom in a.split("%(")[1:]:
+            name, close, _ = atom.partition(")")
+            if not close or not _REF_ATOM.fullmatch(name):
+                return False
+    return True
 
 
 #: A plain word: an interface, a GPU id, a column list. Nothing the shell expands, no leading ``-``.
@@ -2438,7 +2467,8 @@ _AWK_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 _AWK_SIZED = frozenset({"NF", "OFMT", "CONVFMT"})
 #: The format of a printf/sprintf: one string literal with no escape awk decodes to a ``%`` (``\045``, ``\x25``), right
 #: before its first argument or the end of the call (``printf "%" n "d"`` builds one at runtime); see _awk_format.
-_AWK_FORMAT = re.compile(r'[ \t]*(\()?[ \t]*"((?:[^"\\\n]|\\[ntrfvab\\"/])*)"[ \t]*')
+#: The blanks after the ``(`` belong to it: two blank runs next to each other made a failed match quadratic.
+_AWK_FORMAT = re.compile(r'[ \t]*(?:(\()[ \t]*)?"((?:[^"\\\n]|\\[ntrfvab\\"/])*)"[ \t]*')
 #: What may follow the ``)`` of ``printf (...)``: anything else joins the list to more format (``printf ("%5d") $1``).
 _AWK_PRINTF_END = re.compile(r"[ \t]*(?:[;}\n]|$)")
 #: A field with a literal index of at most _FORMAT_MAX_DIGITS digits (``$2``, ``$ 10``): any other one is checked.
@@ -2503,8 +2533,10 @@ def _sed_script_ok(s: str) -> bool:
     """``s`` is a sed script of only addresses, _SED_PLAIN commands, ``q``/``Q`` with an exit code, ``y``, ``s`` with
     the flags g p I i M m and a count, ``b``/``t``/``T``/``:`` labels and balanced ``{}`` blocks, read in full. Not a
     comment, not a command this does not list, not an ``s`` flag ``w`` or ``e``, not a branch back to a label before
-    it (``:a;ba`` never ends), and not one that may grow without bound (_sed_grow, _SED_MAX_GROWTH)."""
-    if "\0" in s:
+    it (``:a;ba`` never ends), and not one that may grow without bound (_sed_grow, _SED_MAX_GROWTH). ASCII only:
+    in a GBK-like locale sed reads a byte pair that ends in a backslash as one character, so an ``s`` command would
+    end elsewhere than read here, and its flags could be ``e``."""
+    if "\0" in s or not s.isascii():
         return False
     labels: set[str] = set()
     sizes = ((1, 0), (0, 1))  # the pattern and hold space, as copies of (the lines read, the hold space before)
@@ -2883,12 +2915,21 @@ def _shell_rewrites(sub: str) -> bool:
     them after operands too: a file ``-i`` or ``--expression=1e id``) and awk as its program (a file
     ``BEGIN{system("id")}``); ``$'...'`` decodes ``\\x2f`` to a ``/`` that splits an ``s`` command. So does an unquoted
     ``~`` that starts a word, or follows a ``=`` or ``:`` (bash expands it in a word that looks like an assignment): it
-    becomes a path (``awk ~+`` runs the program the working directory's path spells)."""
+    becomes a path (``awk ~+`` runs the program the working directory's path spells). So does an unquoted brace word
+    with a ``,`` or ``..`` after its ``{``: ``{~+,x}`` gives ``~+`` and ``x``, ``{a,b}.md`` two words."""
     i, n = 0, len(sub)
+    brace = False  # an unquoted `{` earlier in this word
     while i < n:
-        if sub[i] in "*?[" or (sub[i] == "$" and sub[i + 1 : i + 2] in ("'", '"')):
+        c = sub[i]
+        if c in "*?[" or (c == "$" and sub[i + 1 : i + 2] in ("'", '"')):
             return True
-        if sub[i] == "~" and (i == 0 or sub[i - 1] in " \t\n;&|()<>=:"):
+        if c == "~" and (i == 0 or sub[i - 1] in " \t\n;&|()<>=:{,"):
+            return True
+        if c == "{":
+            brace = True
+        elif c in " \t\n;&|()<>":
+            brace = False
+        elif brace and (c == "," or sub.startswith("..", i)):
             return True
         i = hardline._span_end(sub, i) + 1  # a quoted string or an escape is one unit: its glob is text
     return False
@@ -2907,7 +2948,7 @@ def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
             return True
         sub, args = args[0], args[1:]
         if sub in _REF_LIST:
-            return _ref_list_ok(sub, args)
+            return _ref_list_ok(sub, args) and _ref_atoms_ok(args)
         name = f"git {sub}"
     if name in _GLOB_GUARDED and _expands(args):
         return False
@@ -2951,6 +2992,8 @@ def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
         _GIT_SIGNATURE_PLACEHOLDER.search(a) for a in args
     ):
         return False
+    if name == "git for-each-ref" and not _ref_atoms_ok(args):
+        return False  # its %(signature) atoms run gpg.program as %G does (_REF_ATOM)
     if name == "git config":
         key = args[1] if len(args) == 2 and args[0] == "--get" else ""
         return bool(_GIT_CONFIG_READ_KEY.fullmatch(key)) and not _GIT_CONFIG_SECRETISH.search(key)

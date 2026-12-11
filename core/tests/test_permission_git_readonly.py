@@ -891,3 +891,53 @@ def test_user_allow_of_grep_or_cat_file_runs(pattern: str, command: str, mode: P
     rules = [Rule(tool="bash", pattern=pattern, action="allow", layer=1)]
     dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo, user_rules=rules)
     assert dec.action == "allow", (command, dec.message)
+
+
+#: The ref-filter atoms of git for-each-ref, branch and tag: ``%(signature...)`` runs gpg.program (or
+#: gpg.ssh.program) on every signed commit it prints, and a ``--sort`` key is an atom too (``--sort=signature``
+#: computes it for every ref). ``%(raw)`` and ``%(contents...)`` print whole objects. Any atom not listed asks.
+REF_FILTER_ATOMS = [
+    "git for-each-ref --format='%(signature)'",
+    "git for-each-ref --format='%(signature:grade)'",
+    "git for-each-ref '--format=%(refname) %(signature:key)'",
+    "git for-each-ref --format '%(signature)'",
+    "git for-each-ref --format='%(sig)'",
+    "git for-each-ref '--format=%(contents:signature)'",
+    "git for-each-ref --format='%(raw)'",
+    "git for-each-ref --format='%(raw:size)'",
+    "git for-each-ref --format='%(refname'",
+    "git for-each-ref --sort=signature",
+    "git for-each-ref --sort signature",
+    "git for-each-ref --sort=-signature:grade",
+    "git for-each-ref --sort=v:signature",
+    "git branch --format='%(signature)'",
+    "git branch --sort=signature",
+    "git branch -a --sort signature",
+    "git tag --format='%(signature)'",
+    "git tag -l --sort=signature",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", REF_FILTER_ATOMS)
+def test_ref_filter_atom_that_runs_gpg_or_is_unlisted_asks(command: str, mode: PermissionMode, mono) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=mono)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git for-each-ref --format='%(refname:short)'",
+        "git for-each-ref --format='%(refname:lstrip=2) %(objectname:short) %(committerdate:iso)'",
+        "git for-each-ref --format='%(HEAD) %(refname:short) %(upstream:short) %(subject)'",
+        "git for-each-ref --sort=-committerdate --format='%(authorname) %(authoremail)'",
+        "git branch --format='%(refname:short)' --sort=-committerdate",
+        "git tag -l --sort=-version:refname",
+        "git tag -l --sort=-creatordate",
+        "git for-each-ref --sort objectname",
+    ],
+)
+def test_ref_filter_listed_atoms_still_allow(command: str, mono) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=mono)
+    assert dec.action == "allow", (command, dec.message)
