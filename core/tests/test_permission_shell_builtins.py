@@ -313,7 +313,13 @@ def test_the_sleeps_of_one_line_wait_at_most_600_seconds_in_all(command: str, tm
 
 @pytest.mark.parametrize(
     "command",
-    ["sleep 300; sleep 300", "sleep 5m; sleep 300", "sleep 1 && sleep 2 | sleep 3", "(sleep 1); sleep 599", "sleep 600"],
+    [
+        "sleep 300; sleep 300",
+        "sleep 5m; sleep 300",
+        "sleep 1 && sleep 2 | sleep 3",
+        "(sleep 1); sleep 599",
+        "sleep 600",
+    ],
 )
 def test_sleeps_of_600_seconds_in_all_still_allow(command: str, tmp_path) -> None:
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
