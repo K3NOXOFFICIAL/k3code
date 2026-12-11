@@ -289,6 +289,20 @@ async def test_model_global_saves_the_default_through_the_command_too(server, tm
     assert server.config.default_model == "cheap" and server._session_for(sid).stored.model == "cheap"
 
 
+async def test_settings_get_reports_the_defaults_the_panel_rows_save(server, tmp_path):
+    path, _ = _write_config()
+    sid = await _session(server, tmp_path)
+    view = (await m1.rpc(server, "settings.get", {"session_id": sid}))["result"]["settings"]
+    assert (view["default_model"], view["default_provider"]) == ("default", "a")  # no pick saved: the first block
+    await m1.cmd(server, "/tune cheap --global", sid)
+    await m1.cmd(server, "/provider b --save", sid)
+    saved = yaml.safe_load(path.read_text())
+    assert (saved["default_model"], saved["default_provider"]) == ("cheap", "b")
+    res = (await m1.rpc(server, "settings.get", {"session_id": sid}))["result"]
+    assert (res["settings"]["default_model"], res["settings"]["default_provider"]) == ("cheap", "b")
+    assert "defaults:     model cheap, provider b (new sessions)" in res["output"]
+
+
 async def test_tune_global_persists_the_provider_pin(server, tmp_path):
     """`/tune --provider x --global` saves default_provider for new sessions (#365)."""
     path, _ = _write_config()
@@ -890,3 +904,19 @@ def test_descriptions_are_an_optional_provider_field(tmp_path, monkeypatch):
         )
     )
     assert load_config().providers[0].descriptions == {"default": "Everyday coding"}
+
+
+async def test_settings_get_reports_the_sandbox_and_the_panel_row_command_turns_it_off(server, tmp_path, monkeypatch):
+    """The panel's Sandbox row sends `/config set sandbox.enabled false`; settings.get then reports it off."""
+    monkeypatch.delenv("K3CODE_SANDBOX", raising=False)
+    path, _ = _write_config()
+    sid = await _session(server, tmp_path)
+    view = (await m1.rpc(server, "settings.get", {"session_id": sid}))["result"]["settings"]
+    assert view["sandbox_enabled"] is True  # the default is on
+    await m1.cmd(server, "/config set sandbox.enabled false", sid)
+    assert yaml.safe_load(path.read_text())["sandbox"]["enabled"] is False
+    view = (await m1.rpc(server, "settings.get", {"session_id": sid}))["result"]["settings"]
+    assert view["sandbox_enabled"] is False
+    await m1.cmd(server, "/config set sandbox.enabled true", sid)
+    view = (await m1.rpc(server, "settings.get", {"session_id": sid}))["result"]["settings"]
+    assert view["sandbox_enabled"] is True

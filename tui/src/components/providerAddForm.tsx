@@ -92,7 +92,7 @@ export function baseUrlError(url: string): string {
 
 const trimUrl = (url: string) => url.trim().replace(/\/+$/, "");
 
-interface EditKey {
+export interface EditKey {
   backspace?: boolean;
   ctrl?: boolean;
   delete?: boolean;
@@ -106,7 +106,7 @@ interface EditKey {
  * trailing line break is dropped; one inside it (two lines: no key, URL or name has one) refuses the paste: false.
  * `selected` (a pre-filled default not yet touched) makes the first printable key or paste replace the whole value.
  */
-function editText(
+export function editText(
   ch: string,
   key: EditKey,
   set: (f: (v: string) => string) => void,

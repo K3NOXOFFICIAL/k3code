@@ -149,6 +149,8 @@ export interface OverlayState {
   settingsPanel: boolean;
   /** /provider popup: provider-block switcher (bare /provider). */
   providerPicker: boolean;
+  /** The provider block `/provider edit <name>` opened the popup on, straight into its edit form ("" = the list). */
+  providerEdit: string;
   /** /permissions popup: mode + effective rules (bare /permissions). */
   permissionsPicker: boolean;
   tunePicker: boolean;
@@ -194,6 +196,8 @@ export interface UiState {
   pasteCollapseChars: number;
 
   sections: SectionVisibility;
+  /** Other sessions in the strip below the composer (/strip, display.tui_session_strip); off keeps only needs-input ones. */
+  sessionStrip: boolean;
   sessionTitle: string;
   showReasoning: boolean;
   indicatorStyle: IndicatorStyle;

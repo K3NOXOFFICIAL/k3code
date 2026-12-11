@@ -161,6 +161,16 @@ ADVISOR_USAGE = (
 )
 
 
+SAME_MODEL_NOTE = (
+    "\nNote: the strong tier is the same model as the main one, so the advisor gives no second opinion. "
+    "Set a stronger model as tiers.strong (or models.strong) in your config, or pick one with /advisor <model-key>."
+)
+
+
+def _same_model_note(config: Any, key: str) -> str:
+    return SAME_MODEL_NOTE if key == advisor.STRONG and advisor.strong_is_main(config) else ""
+
+
 def _advisor_label(key: str) -> str:
     return "off" if not key else "strong tier" if key == advisor.STRONG else key
 
@@ -189,7 +199,10 @@ class AdvisorCommand(CommandDef):
         meta = live.stored.meta if live is not None else None
         if not head:
             cur = advisor.session_advisor(meta, default)
-            return _msg(f"Advisor: {_advisor_label(cur)}\n{ADVISOR_USAGE}", advisor=cur or None)
+            return _msg(
+                f"Advisor: {_advisor_label(cur)}{_same_model_note(ctx.config, cur)}\n{ADVISOR_USAGE}",
+                advisor=cur or None,
+            )
         if head in ("off", "none"):
             key = ""
         elif head in ("on", advisor.STRONG):
@@ -218,7 +231,7 @@ class AdvisorCommand(CommandDef):
             return _msg(f"Advisor off for {where}.", advisor=None)
         return _msg(
             f"Advisor set to {_advisor_label(key)} for {where}: the model can consult it with the `advisor` tool "
-            "from the next turn.",
+            f"from the next turn.{_same_model_note(ctx.config, key)}",
             advisor=key,
         )
 

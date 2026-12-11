@@ -153,7 +153,7 @@ describe("/tune, /model and /effort", () => {
 
   it("/provider with args goes to the gateway; bare opens its own popup (#421)", async () => {
     expect(findSlashCommand("provider")?.usage).toBe(
-      "/provider [<name> [--save]]",
+      "/provider [<name> [--save] | edit <name>]",
     );
     const ctx = buildCtx(() =>
       Promise.resolve({ output: "Providers (* = active):\n* a\n  b" }),
@@ -171,6 +171,24 @@ describe("/tune, /model and /effort", () => {
       command: "provider b --save",
       session_id: "sid-abc",
     });
+    resetOverlayState();
+
+    // `/provider edit <name>` opens the popup on that block's edit form, locally
+    run(ctx, "/provider edit b");
+    expect(getOverlayState()).toMatchObject({
+      providerEdit: "b",
+      providerPicker: true,
+    });
+    expect(ctx.gateway.gw.request).toHaveBeenCalledTimes(1);
+    resetOverlayState();
+
+    // a single word `edit` is still a block name: the gateway switches to it
+    run(ctx, "/provider edit");
+    expect(ctx.gateway.gw.request).toHaveBeenLastCalledWith("slash.exec", {
+      command: "provider edit",
+      session_id: "sid-abc",
+    });
+    expect(getOverlayState().providerPicker).toBe(false);
   });
 
   it("/provider <name> on Setup Required (no session) starts a session after the switch", async () => {

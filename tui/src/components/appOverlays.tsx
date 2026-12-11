@@ -158,6 +158,7 @@ export function PromptZone({
           icon="🔐"
           label="sudo password required"
           onSubmit={onSudoSubmit}
+          sub={overlay.sudo.command}
           t={theme}
         />
       </PromptCell>
@@ -310,6 +311,7 @@ export function FloatingOverlays({
               indicators: [...INDICATOR_STYLES],
               mouse: ui.mouseTracking !== "off",
               retryForever: false,
+              sessionStrip: ui.sessionStrip,
               showReasoning: ui.showReasoning,
               statusBar: ui.statusBar,
             }}
@@ -366,6 +368,7 @@ export function FloatingOverlays({
       render: (width) => (
         <FloatBox color={theme.color.border}>
           <ProviderPicker
+            edit={overlay.providerEdit || undefined}
             gw={gw}
             maxWidth={width}
             onCancel={() => patchOverlayState({ providerPicker: false })}

@@ -32,6 +32,9 @@ export interface SettingsSnapshot {
   archiveDays: number;
   busy: string;
   compact: boolean;
+  /** What new sessions start on (config default_model / default_provider). */
+  defaultModel: string;
+  defaultProvider: string;
   details: string;
   effort: string;
   indicator: string;
@@ -44,6 +47,12 @@ export interface SettingsSnapshot {
   outputStyles: string[];
   permissionMode: string;
   permissionModes: string[];
+  /** Provider block names (settings.get providers[].name). */
+  providers: string[];
+  /** Other sessions in the strip below the composer (display.tui_session_strip). */
+  sessionStrip: boolean;
+  /** The sandbox is on (settings.get `sandbox_enabled`); absent = on. */
+  sandbox?: boolean;
   showReasoning: boolean;
   statusBar: string;
   /** The Status tab: the plain /settings text, one entry per line. */
@@ -102,6 +111,28 @@ export function buildSettingsItems(s: SettingsSnapshot): SettingItem[] {
     ),
     item(
       "Model",
+      "default_model",
+      "Default model",
+      s.defaultModel,
+      s.modelKeys,
+      (v) => `/tune ${v} --global`,
+      "Model new sessions start on; also switches this session",
+    ),
+    ...(s.providers.length
+      ? [
+          item(
+            "Model",
+            "default_provider",
+            "Default provider",
+            s.defaultProvider,
+            s.providers,
+            (v) => `/provider ${v} --save`,
+            "Provider new sessions start on; also switches this session",
+          ),
+        ]
+      : []),
+    item(
+      "Model",
       "effort",
       "Reasoning effort",
       s.effort || "default",
@@ -117,6 +148,16 @@ export function buildSettingsItems(s: SettingsSnapshot): SettingItem[] {
       s.permissionModes,
       (v) => `/permissions mode ${v}`,
       "What runs without asking",
+    ),
+    item(
+      "Model",
+      "sandbox",
+      "Sandbox",
+      onoff(s.sandbox !== false),
+      ONOFF,
+      (v) => `/config set sandbox.enabled ${v === "off" ? "false" : "true"}`,
+      "Contain auto/yolo bash; off runs on the host (auto mode still asks you). K3CODE_SANDBOX overrides",
+      "bool",
     ),
     item(
       "Model",
@@ -183,6 +224,16 @@ export function buildSettingsItems(s: SettingsSnapshot): SettingItem[] {
       ["top", "bottom", "off"],
       (v) => `/statusbar ${v}`,
       "Where the status bar sits",
+    ),
+    item(
+      "Display",
+      "session_strip",
+      "Session strip",
+      onoff(s.sessionStrip),
+      ONOFF,
+      (v) => `/strip ${v}`,
+      "Other sessions below the composer; one that needs input always shows",
+      "bool",
     ),
     item(
       "Display",
@@ -483,6 +534,8 @@ export function settingsSnapshot(
     /** The saved `retention.session_archive_days` (config.get); absent or unreadable = core's default. */
     archiveDays?: number;
     effort?: string;
+    /** display.tui_session_strip; absent = on. */
+    sessionStrip?: boolean;
     /** The saved `display.tui_theme` pin (config.get "theme"); empty = auto. */
     theme?: string;
   },
@@ -500,13 +553,22 @@ export function settingsSnapshot(
         ? Math.floor(local.archiveDays)
         : ARCHIVE_DAYS_DEFAULT,
     retryForever: !!local.retryForever,
+    sessionStrip: local.sessionStrip !== false,
+    sandbox: v.sandbox_enabled !== false,
     effort: str(v.effort, local.effort ?? "default"),
+    defaultModel: str(v.default_model),
+    defaultProvider: str(v.default_provider),
     model: str(v.model_key),
     modelKeys: strs(v.model_keys),
     outputStyle: str(v.output_style, "default"),
     outputStyles: strs(v.output_styles),
     permissionMode: str(v.permission_mode, "default"),
     permissionModes: strs(v.permission_modes),
+    providers: strs(
+      Array.isArray(v.providers)
+        ? v.providers.map((p: unknown) => (p as { name?: unknown })?.name)
+        : [],
+    ),
     statusLines: str(r.output).split("\n"),
     // settings.get's `theme` is the gateway skin name; the row edits the
     // `display.tui_theme` mode pin that /theme writes, so read that instead.

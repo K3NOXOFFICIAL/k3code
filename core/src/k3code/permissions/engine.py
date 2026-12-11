@@ -486,6 +486,7 @@ WEB_URL_TOOLS = frozenset({"web_fetch", "web_browse"})
 EDIT_TOOLS = frozenset({"write", "edit"})
 READ_TOOLS = frozenset({"read", "grep", "glob"})  # path-taking read-only tools
 EXIT_PLAN_TOOL = "exit_plan"
+SUDO_TOOL = "sudo_run"  # runs a command as root, outside the sandbox (k3code.sudo_run)
 #: A self-paced /loop tick's own tool (automation/server_runner.py): it sets when the loop's prompt runs again.
 SCHEDULE_NEXT_TOOL = "schedule_next"
 PLAN_MSG = "Plan mode is read-only; present the plan with exit_plan."
@@ -857,6 +858,19 @@ def decide(
         dec = Decision(action="allow", patterns=["*"])
     elif tool in WEB_URL_TOOLS:
         dec = _decide_web(tool, str(args.get("url") or ""), ruleset)
+    elif tool == SUDO_TOOL:
+        # the command runs as root outside the sandbox: the hardline list still applies to it, a deny rule or plan mode
+        # refuses it, and nothing else does without the person (no allow rule, mode, hook approval or "always")
+        command = str(args.get("command", ""))
+        rule = evaluate(tool, "*", ruleset, default="ask")
+        dec = Decision(action=rule.action, patterns=["*"], rule=rule)
+        if hit := hardline.check(command, hardline_extra, cwd=cwd_s):
+            dec = Decision(action="deny", message=f"Hardline deny ({hit}): {command[:120]}", hardline=hit)
+        elif mode == PermissionMode.PLAN:
+            dec.action, dec.message = "deny", PLAN_MSG
+        elif dec.action != "deny":
+            dec.action, dec.needs_human, dec.always_ask = "ask", True, True
+            dec.message = "Runs a command as root (sudo); confirm it yourself"
     else:
         base: Action = "deny" if mode == PermissionMode.PLAN else "ask"
         if tool in PURE_TOOLS:
@@ -5869,6 +5883,8 @@ def exact_rule_pattern(command: str) -> str | None:
 
 def suggest_rules(tool: str, dec: Decision) -> list[Rule]:
     """Narrowest rules to persist for an ``always``/``session`` approval."""
+    if tool == SUDO_TOOL:  # a root command is confirmed one at a time, never remembered
+        return []
     if tool == "bash":
         # "<prefix> *" matches "git commit" and "git commit -m x" but not "git commit-tree"/"shutdown".
         # Never for launchers (shells, ssh, interpreters, xargs, find, sudo ...): "always allow `python3 *`" would

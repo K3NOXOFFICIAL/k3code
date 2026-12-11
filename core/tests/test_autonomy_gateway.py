@@ -995,3 +995,34 @@ async def test_stats_shows_tokens_and_calls_per_tier(tmp_path, monkeypatch):
     assert row["by_tier"]["strong"]["calls"] >= 2  # plan + critique
     assert row["by_tier"]["cheap"]["tokens_in"] == 11
     assert {"classification", "plan", "advisor", "interactive_turn"} <= set(row["by_kind"])
+
+
+async def test_advisor_ask_says_so_when_the_advisor_model_fails(tmp_path, monkeypatch):
+    """A failing advisor model gives a readable message (and nothing to accept), not a stack trace."""
+    steps = [
+        {"type": "error", "model": "m-strong", "status_code": 400, "message": "advisor down"},
+        {"type": "text", "model": "m-main", "text": "ok"},
+    ]
+    server = make(tmp_path, monkeypatch, steps, mode="default")
+    await start(server, tmp_path)
+    await run_turn(server, "hello")
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "is this ok?"})
+    assert "/advisor failed" in out["message"] and "advisor down" in out["message"]
+    assert not events(server, "advisor.show")
+    assert server.session.pending_advisor == ""
+
+
+async def test_advisor_on_warns_when_the_strong_tier_is_the_main_model(tmp_path, monkeypatch):
+    """`/advisor on` consults the strong tier; when that is the very model the session runs on, say so."""
+    server = make(tmp_path, monkeypatch, [{"type": "text", "model": "m-main", "text": "ok"}], mode="default")
+    server.config.providers[0].tiers["strong"] = "m-main"
+    await start(server, tmp_path)
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "on"})
+    assert "same model" in out["message"] and "tiers.strong" in out["message"]
+
+
+async def test_advisor_on_has_no_warning_when_the_strong_tier_differs(tmp_path, monkeypatch):
+    server = make(tmp_path, monkeypatch, [{"type": "text", "model": "m-main", "text": "ok"}], mode="default")
+    await start(server, tmp_path)
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "on"})
+    assert "same model" not in out["message"]

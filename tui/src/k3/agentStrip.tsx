@@ -92,6 +92,7 @@ export function buildStripRows(
   sessions: readonly SessionActiveItem[],
   nowMs: number,
   currentSid: null | string = null,
+  showSessions = true,
 ): StripRow[] {
   const rows: StripRow[] = [];
 
@@ -103,7 +104,12 @@ export function buildStripRows(
       continue;
     }
 
-    rows.push(sessionRow(s, nowMs));
+    const row = sessionRow(s, nowMs);
+
+    // /strip off hides other sessions, but one that needs input still shows: it is waiting on the user.
+    if (showSessions || row.state === "input") {
+      rows.push(row);
+    }
   }
 
   for (const a of subagents) {
@@ -215,13 +221,13 @@ export function AgentStripView({ cols, rows, t }: AgentStripViewProps) {
 
 /** Connected strip, mounted directly below the composer. */
 export function AgentStrip({ cols }: { cols: number }) {
-  const { sid, theme } = useStore($uiState);
+  const { sessionStrip, sid, theme } = useStore($uiState);
   const sessions = useStore($stripSessions);
   const subagents = useAgentRoster();
   const [now, setNow] = useState(Date.now);
   const rows = useMemo(
-    () => buildStripRows(subagents, sessions, now, sid),
-    [subagents, sessions, now, sid],
+    () => buildStripRows(subagents, sessions, now, sid, sessionStrip),
+    [subagents, sessions, now, sid, sessionStrip],
   );
   // tick while something runs, and while a finished agent row still has to expire (FINISHED_LINGER_MS); a finished
   // row without a run time (elapsedSeconds null) never expires, so it must not keep the clock going (#170)
