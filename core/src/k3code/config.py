@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +78,35 @@ class ProviderEntry(BaseModel):
     #: base_url is the first-party api.anthropic.com, 5m (no ttl field) everywhere else; ``1h`` forces it for a relay
     #: that takes the field; ``5m`` never sends it. The openai kind never sends a ttl.
     prompt_cache_ttl: str = "auto"
+    #: openai kind: a ``reasoning_effort`` value sent on every request to this entry, for local servers that take one
+    #: (a model served by Maya/Inkling reads none|low|medium|high|max or a number; "none" skips the thinking block and
+    #: answers in about half the time). /effort wins for the turns it sets. None = send nothing (the default).
+    reasoning_effort: str | None = None
+    #: openai kind: "slim" sends every tool with a one-sentence description and no per-parameter prose (names, types and
+    #: required fields unchanged). For a local model whose prompt cache is cold on a new session; on Maya/Inkling it
+    #: halved the prompt tokens of an agent run with the same pass rate. "full" (default) sends the schemas as they are.
+    tool_profile: str = "full"
+    #: openai kind: turn a tool call the model wrote as text (``{"name":"bash","args":{...}}``, or GLM style
+    #: ``<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>``) into a real tool call,
+    #: for a local model that sometimes ends a turn that way. Only a tool the request advertised counts. Off by default.
+    repair_text_calls: bool = False
+
+    @field_validator("tool_profile")
+    @classmethod
+    def validate_tool_profile(cls, v: str) -> str:
+        if v not in ("full", "slim"):
+            raise ValueError("tool_profile must be 'full' or 'slim'")
+        return v
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def validate_reasoning_effort(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip().lower()
+        if not re.fullmatch(r"[a-z0-9.]{1,16}", v):
+            raise ValueError("reasoning_effort must be a short word or number such as none, low, high or 0.9")
+        return v
 
     @field_validator("prompt_cache")
     @classmethod
@@ -232,6 +262,9 @@ class Settings(BaseModel):
     #: provider block a session's turns try first (/provider <name> --save); "" or an unknown name = the first block
     default_provider: str = ""
     max_turns: int = 0  # model calls per prompt; 0 = no cap (a reached cap stops the turn as needs_input)
+    #: continue-nudges per prompt when a turn ends empty, as a tool call written as text, or announcing an action
+    #: ("Let me check ..."); for local models that stop mid-task. 0 = off
+    nudge_stalled_turns: int = 0
     max_tokens: int = 8192
     temperature: float | None = None
     permission_mode: str = "ask"  # ask | auto-edit | plan | auto | yolo
@@ -242,12 +275,19 @@ class Settings(BaseModel):
     #                 session_tokens: 2000000, session_usd: 5.0}
     # retry_forever: never abort on transient/infra errors; park with capped
     # backoff and retry forever (forces max_wait=None).
+    # loop_limits: loop-guard thresholds, e.g. {deny_stop: 2, wander_note: 60, wander_stop: 120, cut_note: 2,
+    # cut_stop: 4}; 0 turns one off (see reliability.loopguard).
     reliability: dict[str, Any] = Field(default_factory=dict)
     # permissions: {<tool>: "allow"|"ask"|"deny" | {<pattern>: action}, hardline: [regex],
-    #               classifier: {enabled: bool, timeout_s: 8}}
+    #               classifier: {enabled: bool, timeout_s: 8}, mcp_trusted_servers: [<server>]}
     # classifier: in auto mode a cheap-tier model judges each call only the mode allowed (k3code.permissions.
     # classifier); on by default when a provider names a cheap model (tiers.cheap / models.cheap), read from the
     # user's config only (a project cannot turn it off). No verdict in timeout_s: ask a person, or deny unattended.
+    # mcp_trusted_servers: [<server>]: their tools that declare readOnlyHint (and not destructiveHint) run without a
+    # prompt (engine.decide); read from the user's config only, and only for a server that runs as the user's own
+    # mcp.servers defines it (a project cannot add a server or redefine a trusted one). In auto mode such a tool still
+    # goes to the classifier unless it also declares openWorldHint: false (a search or fetch tool can send its
+    # arguments out; the classifier's exfiltration check sees them).
     permissions: dict[str, Any] = Field(default_factory=dict)
     output_style: str = "default"
     display: DisplayConfig = Field(default_factory=DisplayConfig)

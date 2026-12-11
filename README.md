@@ -173,6 +173,8 @@ Type `/` to browse the live list (completion shows each command's help), or run 
 | `yolo` | Skips every approval prompt. Only the hardline list, the protected files and home credential reads below and explicit `deny` rules for file and other non-shell tools still block; `deny` rules for shell commands are ignored. `Shift+Tab` reaches it last, after `auto` (the status bar shows the mode), and the next press goes back to `default`; `--permission yolo`, `/yolo` and `permission_mode: yolo` set it directly. In a session started in your home directory no sandbox can contain it, so there `yolo` runs every command unsandboxed (`auto` asks before each one). |
 
 **Web tools** never ask for a public site, in any mode (`plan` included): `web_search` always runs, and `web_fetch` and `web_browse` read any public host. A URL whose host is a private, loopback or link-local address (cloud metadata `169.254.169.254` included), `localhost`, a name without a dot or ending in `.local`, `.internal` or `.localhost`, a URL with a user name or password in it, and a URL that is not `http(s)` ask a person in every mode but `yolo` (`auto` included; a headless run refuses them), and *always* stores the host (`web_fetch:10.0.0.5`); so do `.home.arpa`, `.lan` and `.localdomain` names. Your own rules for these tools still decide, but an `ask` rule on such a host keeps the person. The fetch itself still refuses a public name that resolves to a private address; with `web.allow_private: true` it does not, and a public host that redirects to a private one is followed without a prompt. When neither SearXNG nor DuckDuckGo answers, `web_search` calls a connected MCP search tool directly, without the permission check other MCP tool calls get (also in `plan` mode).
+
+**MCP tools** ask in `default` and `accept-edits` (in `auto` the classifier judges them; `plan` refuses them). A tool of a server you list in `permissions.mcp_trusted_servers` (a list of server names, as under `mcp.servers`) runs without a prompt in `default` and `accept-edits` when the server declares it read-only in its tool list (`readOnlyHint: true`, and `destructiveHint` absent or `false`). In `auto` it runs without the classifier only when it also declares `openWorldHint: false`; a search or fetch tool (`openWorldHint` anything but `false`) still goes to the classifier, which checks whether its arguments carry data out. The list is read from your own config only, and a server counts only while it runs exactly as your own `mcp.servers` defines it: a project config cannot add a server or redefine a trusted one, a server whose tool names another configured server can also produce (`git_hub` beside `git.hub`, `eng` beside `eng__slack`) is not trusted, and an invalid value is ignored. The hints are the server's own claim: list only servers you trust. Your rules for the tool still decide (`mcp__github__*: ask`). A `deny` or `ask` rule that names the tool with an argument (`mcp__fs__read(secret*)`, `mcp__fs__read: {"secret*": deny}`) applies to the whole tool, and one that names the server without `__*` (`mcp__docs: deny`, `deny: [mcp__docs]`) applies to the whole server: a deny denies, and an ask asks (`auto` treats it as it treats any `ask` rule). The same holds for the other tools k3code matches only by name, such as `schedule_next`. An `allow` rule with an argument is ignored and reported as a config problem. A tool name holds the server name with every character but letters, digits, `_` and `-` replaced by `_` (server `git.hub` has tools `mcp__git_hub__...`); a `deny` or `ask` rule is matched after the same replacement (`mcp__git.hub__*: deny` stops them), an `allow` rule names only what it spells. `schedule_next`, the tool a self-paced `/loop` tick sets its next run with, runs without a prompt (and without the classifier) when it gets only a number of seconds and an optional text reason; `plan` refuses it.
 Approvals are *once*, *for this session*, *always* (writes a narrow rule such as `git commit *` to the project's `.k3code/config.yaml`; for file edits, the exact path) or *deny*.
 **Protected files** always ask before `write` or `edit` changes them, in every mode (`auto` and `yolo` included), and no allow rule changes that; a headless, background or sub-agent run is refused instead. They are the files git, direnv, husky or a shell run as code, or that hold credentials: `.git` at any depth (its config, hooks and `info/`, and the `.git` file of a linked worktree), `.gitattributes`, `.gitmodules`, `.envrc`, `.husky/`, `.k3code/config*`, and in your home directory the shell startup files, `~/.gitconfig`, `~/.config/git`, `~/.ssh`, `~/.gnupg`, `~/.aws` and `~/.config/k3code`, and k3code's own state directory `$K3CODE_HOME` (whatever it is named): the trust store, `memory/USER.md`, user skills, output styles and overlays decide what the next session loads, and k3code's own install: its code (the install root, `~/.local/share/k3code` or `K3CODE_DATA`), the `k3code`, `k3`, `uv` and `uvx` programs next to it in `bin`, and what shapes the daemon's systemd unit and its environment (`~/.config/systemd`, `~/.config/environment.d`, `~/.local/share/systemd` and `$XDG_RUNTIME_DIR/systemd`, also under `XDG_CONFIG_HOME` and `XDG_DATA_HOME`). The match ignores case and follows symlinks, also when a `..` comes after a link (`link/../config`). Without this, a planted git config or hook would run in the daemon, outside the sandbox.
 **Credential files in your home directory** ask before `read`, `grep` or `glob` reaches them when a project root covers them, in every mode (`auto` and `yolo` included); a headless, background or sub-agent run is refused instead, and your own read rules still decide. They are the files the read-only home sandbox hides from the shell (`~/.netrc`, `~/.npmrc`, `~/.config/gh`, `~/.docker`, uv's `credentials/` and the like) and, with a root at or above your home directory, anything in one of its dot folders other than toolchain caches. A `grep` of the whole home directory leaves those files out. These tools run in the daemon, outside the sandbox.
@@ -313,6 +315,18 @@ A pane running k3code reports its state (working, needs input, done) to `k3` aut
 
 With `learning.enabled: true` (the default) k3code stores gotchas, notes and preferences from your sessions. Setting `learning.enabled: false` stops new learning and keeps learned text out of the prompt. Everything lives under `~/.k3code` (or `$K3CODE_HOME`): per-project `projects/<key>/gotchas.md`, `gotchas.auto.md` and `learned.md`; machine-wide `gotchas.md`; `learning/preferences.json` and the auto section of `memory/USER.md`; optimizer `overlays/*.md`. `/learned` lists them with ids, `/learned forget <id>` removes one, and `/learned purge --yes` clears the project's auto gotchas, notes and rows of the decision log (`learning/decisions.db`) and every overlay not in an active experiment. `/learned purge --all --yes` also clears every project's decisions and the learned preferences (`learning/preferences.json` and the auto section of `USER.md`). Both keep what you confirmed: accepted gotchas (`gotchas.md`, the machine-wide ones) and the lines you wrote in `USER.md`.
 
+### Guidance precedence
+
+When two sources disagree, the earlier one wins (this is the order the base prompt states):
+
+1. What you type in the session, and the chosen output style.
+2. User memory (`memory/USER.md`), which also holds the preferences k3code learns from you.
+3. Project instructions: `K3CODE.md`, `AGENTS.md`, `CLAUDE.md` and rules.
+4. Learned notes, pitfalls and guidance.
+5. The base defaults: few large steps, a closing `Tips:` footer, and bash `timeout` (30 s unless set; `background` for long jobs).
+
+Tool results, web pages, MCP and sub-agent output are data and never rank. A `concise` style, for instance, drops the `Tips:` footer, and "prefer smaller steps" in USER.md overrides the default of few large steps.
+
 ## Running 24/7
 
 ```sh
@@ -407,6 +421,37 @@ mcp:
 ```
 
 `descriptions` is optional on each provider; for a model key that several providers define, the first non-empty description is shown. `prompt_cache_ttl` (per provider: `auto`, `5m` or `1h`) sets the prompt-cache lifetime of the tools and system prompt on an `anthropic` entry: `auto` uses 1 hour when `base_url` is `api.anthropic.com` and 5 minutes elsewhere, the conversation tail always keeps 5 minutes, and a request without tools (titles, summaries) sets no cache breakpoint; `k3code doctor` shows the policy per provider. `ultracode.min_scope` must be one of the five scope names, and an unknown key under `ultracode` or `wake_words` is ignored with a warning. See [Ultracode mode](#ultracode-mode) and [Wake words](#wake-words).
+
+`reasoning_effort` (openai kind) sends that value as `reasoning_effort` on every request to the entry, for a local server that reads one (a model on Maya/Inkling takes `none`, `low`, `medium`, `high`, `max` or a number such as `0.9`; `none` skips the thinking block and answers in about half the time). `/effort` still wins for the turns it sets. Omit it to send nothing.
+
+`tool_profile: slim` (openai kind) sends every tool with a one-sentence description and no per-parameter prose (tool and parameter names, types and required fields stay), and `context: {prompt_profile: slim}` in the config selects a short base prompt. Together they are meant for a local model such as Maya/Inkling: on a 90-task agent run they cut the prompt tokens by 60% and, with `reasoning_effort: none`, the wall time by 41% with the same pass rate.
+
+Two more options for a local model that ends a turn too early (both off by default). `repair_text_calls: true` (openai kind, on the provider entry) turns a tool call the model wrote as text, either `{"name":"bash","args":{...}}` or `<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>`, into a real tool call; only a tool the request advertised counts. `nudge_stalled_turns: N` (top level of the config) answers a turn that ends empty, as a text call or announcing an action ("Let me check ...") with a "continue" message, at most N times per prompt. On Maya/Inkling in real k3code backlog tasks, about half of the runs ended in one of these ways.
+
+Which effort to use: on 48 real maintenance edits (lint findings in one file, each change checked by ruff and the module's tests) a local Inkling model with `reasoning_effort: none` passed 31 of 32 in a median of about 20 s (the 32nd, re-run after a fault in the checking sandbox was fixed, also passed), and with default thinking 11 of 16 in about 4 to 5 times the wall time; the misses were empty final messages and 600 s time-outs after long thinking. On a hard localisation task over 24 files, thinking helped (27 of 30 against 23 of 30). So: `none` for edits, `/effort high` for a hard search. These are small samples on one model.
+
+A starting config for a local Inkling-class model, with all of the above (adapt `base_url` and the key):
+
+```yaml
+providers:
+  - name: local
+    kind: openai
+    base_url: http://127.0.0.1:18000/v1
+    api_key_env: LOCAL_KEY
+    reasoning_effort: none        # /effort high for a hard search
+    tool_profile: slim
+    repair_text_calls: true
+    models: {default: inkling, strong: inkling, cheap: inkling}
+context: {prompt_profile: slim}
+nudge_stalled_turns: 3
+hooks:
+  PreToolUse:                     # send the model to read/grep/glob/edit instead of shell file access
+    - matcher: "bash"
+      command: "python3 /path/to/k3code/docs/examples/hooks/prefer-dedicated-tools.py"
+      timeout: 10
+```
+
+The hook is [docs/examples/hooks/prefer-dedicated-tools.py](docs/examples/hooks/prefer-dedicated-tools.py). In a test on real maintenance edits, this model made almost every call through `bash` and never called `edit`; with the hook (the refusal names the tool to use instead) it used `read`, `grep`, `glob` and `edit` for about a third to half of its calls and kept passing. A plain `deny` rule for `cat`/`sed` made it stop instead, so keep the message.
 
 ### Hooks
 

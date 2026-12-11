@@ -42,19 +42,19 @@ async def approve_in_new_session(tmp_path, monkeypatch, cmd, choice="once"):
 
 async def test_three_approvals_across_sessions_propose_rule_and_accept_writes_config(tmp_path, monkeypatch):
     for i in range(3):
-        server, sid = await approve_in_new_session(tmp_path, monkeypatch, f"echo run-{i}")
+        server, sid = await approve_in_new_session(tmp_path, monkeypatch, f"touch run-{i}")
         if i < 2:
             assert not shown(server, "permission_rule")
     cards = shown(server, "permission_rule")
-    assert len(cards) == 1 and "echo *" in cards[0]["text"] and "allow rule" in cards[0]["text"]
+    assert len(cards) == 1 and "touch *" in cards[0]["text"] and "allow rule" in cards[0]["text"]
     out = await call(server, "command.dispatch", {"name": "permissions", "arg": "suggest", "session_id": sid})
-    assert "echo *" in out["output"] and "project config" in out["output"]
+    assert "touch *" in out["output"] and "project config" in out["output"]
     arg = f"accept {cards[0]['id']}"
     res = await call(server, "command.dispatch", {"name": "proposals", "arg": arg, "session_id": sid})
     assert "written" in res["output"]
-    assert read_yaml(tmp_path / ".k3code" / "config.yaml")["permissions"]["bash"]["echo *"] == "allow"
+    assert read_yaml(tmp_path / ".k3code" / "config.yaml")["permissions"]["bash"]["touch *"] == "allow"
     # a fourth session no longer asks
-    server4, _ = make_server(tmp_path, [bash("echo run-9"), "ok"], monkeypatch)
+    server4, _ = make_server(tmp_path, [bash("touch run-9"), "ok"], monkeypatch)
     await call(server4, "session.create", {"cwd": str(tmp_path)})
     assert await run_turn(server4, "go", []) == []
     rows = DecisionLog(tmp_path.parent / f"{tmp_path.name}-k3home").query()
@@ -63,11 +63,11 @@ async def test_three_approvals_across_sessions_propose_rule_and_accept_writes_co
 
 async def test_dismissed_rule_proposal_never_returns(tmp_path, monkeypatch):
     for i in range(3):
-        server, sid = await approve_in_new_session(tmp_path, monkeypatch, f"echo run-{i}")
+        server, sid = await approve_in_new_session(tmp_path, monkeypatch, f"touch run-{i}")
     (card,) = shown(server, "permission_rule")
     await call(server, "command.dispatch", {"name": "proposals", "arg": f"dismiss {card['id']}", "session_id": sid})
     for i in range(3, 6):
-        server, sid = await approve_in_new_session(tmp_path, monkeypatch, f"echo run-{i}")
+        server, sid = await approve_in_new_session(tmp_path, monkeypatch, f"touch run-{i}")
         assert not shown(server, "permission_rule")
     await call(server, "command.dispatch", {"name": "permissions", "arg": "suggest", "session_id": sid})
     assert not shown(server, "permission_rule")
@@ -76,7 +76,7 @@ async def test_dismissed_rule_proposal_never_returns(tmp_path, monkeypatch):
 
 
 async def test_other_decisions_are_logged(tmp_path, monkeypatch):
-    server, sid = await approve_in_new_session(tmp_path, monkeypatch, "echo x", choice="deny")
+    server, sid = await approve_in_new_session(tmp_path, monkeypatch, "touch x", choice="deny")
     server.config.providers[0].models["fast-one"] = "f"  # /model only takes a configured key
     await call(server, "command.dispatch", {"name": "model", "arg": "fast-one too slow", "session_id": sid})
     await call(server, "command.dispatch", {"name": "scope", "arg": "small", "session_id": sid})

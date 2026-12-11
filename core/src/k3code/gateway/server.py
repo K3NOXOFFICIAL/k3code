@@ -47,7 +47,7 @@ from pydantic import TypeAdapter, ValidationError
 from k3code import ask_user, checkpoints, confio, mcpjson, sudo_run, userhooks, wakewords
 from k3code import skills as skills_mod
 from k3code._version import build_version
-from k3code.agent.loop import AgentLoop, ApprovalResult
+from k3code.agent.loop import PERMISSION_CHECK_FAILED, AgentLoop, ApprovalResult
 from k3code.artifacts import ArtifactStore
 from k3code.autonomy import advisor, auto_continue_on, auto_continue_turns, autonomy_cfg, is_plain_question
 from k3code.autonomy.fanout import FanoutExecutor
@@ -102,15 +102,15 @@ from k3code.goals import MAX_KICKS_PER_WINDOW, GoalManager, TurnEvidence, make_j
 from k3code.halt import Halt, clear_halt, load_halt, set_halt
 from k3code.learning import optimizer
 from k3code.learning.hub import LearningHub
-from k3code.mcpclient import McpManager
+from k3code.mcpclient import McpManager, defined_servers
 from k3code.memory import fenced
 from k3code.paths import project_config_path as _proj_cfg
 from k3code.paths import user_config_path as _user_cfg
 from k3code.permissions import MODE_CYCLE_NAMES, PermissionMode, Rule, permission_mode_from_config, suggest_rules
 from k3code.permissions.classifier import classifier_settings
 from k3code.permissions.classifier import classify as classify_permission
-from k3code.permissions.state import PermissionState, persist_rules, project_config_path
-from k3code.prompting import base_prompt, build_system_prompt
+from k3code.permissions.state import PermissionState, mcp_trusted_servers, persist_rules, project_config_path
+from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
 from k3code.providers import effort as effort_mod
 from k3code.providers import make_providers, provider_signature
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
@@ -118,6 +118,7 @@ from k3code.redact import REDACTED, redact, scrub_text, scrub_urls
 from k3code.reliability import BudgetExceeded, DiskGuardFull, Reliability, build_reliability, shared_netwatch
 from k3code.reliability import events as rev
 from k3code.reliability.journal import delete_session_journal, prune_journals
+from k3code.reliability.loopguard import RUN_STOP_KINDS
 from k3code.reliability.persistent_retry import PERMANENT_REASONS, TurnCancelled
 from k3code.research.browser import BrowserManager
 from k3code.research.fetch import WebFetcher
@@ -245,7 +246,9 @@ class LiveSession:
         self.session_id = session_id
         self.stored = stored
         self.server = server
-        self.system_prompt = base_prompt()  # base prompt; per-turn extras via build_system_prompt
+        self.system_prompt = base_prompt(
+            prompt_profile(server.config)
+        )  # base prompt; per-turn extras via build_system_prompt
         self.loop: AgentLoop | None = None
         self.turn_task: asyncio.Task[None] | None = None
         self._tools_cache: dict[str, list[str]] | None = None  # banner info, see live_info
@@ -2307,6 +2310,15 @@ class GatewayServer:
         except Exception:  # noqa: BLE001 - a config.yaml broken mid-session keeps the default, never fails the turn
             user_permissions = {}
         classifier = classifier_settings(self.config, user_permissions)
+        # read-only tools of the MCP servers the user trusts run without a prompt: the list from the user's own config
+        # (a project must not add a server), and only for a server that runs as the user's own config defines it (a
+        # project can define a server under a trusted name); the tools' hints from the servers this gateway connected
+        try:
+            own_servers = defined_servers(load_user_section("mcp"))
+        except Exception:  # noqa: BLE001 - as above: no server is trusted, the turn goes on
+            own_servers = {}
+        session.perms.mcp_trusted_servers = mcp_trusted_servers(user_permissions)
+        session.perms.mcp_lookup = lambda qualified: self.mcp.find_defined(qualified, own_servers)
         if classifier.enabled:
             loop.classify_call = lambda call, history, *, cwd, interactive: classify_permission(
                 self.model_caller,
@@ -2572,7 +2584,7 @@ class GatewayServer:
                     )
                 climbs = cheap_start or (main_climbs and tier is Tier.MAIN)
                 # the max_turns cap is the user's limit on the task, not a stall: no tier gets a fresh round of calls
-                stalled = attempt_reason and attempt_reason != "max_turns"
+                stalled = attempt_reason and attempt_reason != "max_turns" and not _run_level_stop(attempt_reason)
                 new_tier = escalation.record(attempt_reason) if climbs and stalled else None
                 if new_tier is None and attempt_reason in ("tool_errors", "max_turns") and not loop.interrupted:
                     # the loop stopped after N failed calls in a row (and listed them) or at the configured max_turns
@@ -2587,7 +2599,7 @@ class GatewayServer:
                 tier = new_tier
                 session.needs_input = False
                 if reliability.loop_guard is not None:
-                    reliability.loop_guard.reset()
+                    reliability.loop_guard.reset(run=False)  # a climb continues the same run
                 history = [m for m in loop.turn_messages if m.role != "system"]
                 prompt = (
                     f"The previous attempt stalled ({reason}). Continue the task from where it left off, "
@@ -2604,6 +2616,7 @@ class GatewayServer:
                 )
                 loop.on_text_delta = on_text_delta
                 loop.on_text_reset = on_text_reset
+                loop.continues_run = True  # the same task: refusals and calls without progress keep counting
                 session.loop = loop
             if session.needs_input:
                 # The loop guard stopped the turn (the escalation above clears the flag when a higher tier takes
@@ -3014,7 +3027,11 @@ class GatewayServer:
             # a background sub-agent asks through its parent's callback while the parent may have moved on to another
             # project: ``perms`` is the asking loop's own state, so the preview and an "always" rule use its project
             where = perms if perms is not None else session.perms
-            decision = decision or where.decide(tool_name, arguments)
+            try:
+                decision = decision or where.decide(tool_name, arguments)
+            except Exception as e:  # noqa: BLE001 - a check that raises is a deny (fail closed), as in AgentLoop._decide
+                logger.exception("permission check of %s failed", tool_name)
+                return ApprovalResult("deny", f"{PERMISSION_CHECK_FAILED}: {type(e).__name__}")
             rules = suggest_rules(tool_name, decision)
             pattern = ", ".join(r.pattern for r in rules)
             self.usage.record("approval", session=session.session_id, detail=tool_name)
@@ -3729,6 +3746,13 @@ def _resolve_model_specs(config: Any, key: str) -> list[str | list[str]]:
 #: ``Message.meta`` of a user message the harness wrote to continue a goal (implicit or /goal): stored with it as
 #: ``"meta"``, never sent to a provider. /undo skips these to reach the prompt the user sent.
 CONTINUATION_META: dict[str, Any] = {"continuation": True}
+
+
+def _run_level_stop(reason: str) -> bool:
+    """A loop-guard stop for refusals, wandering or the output cap (``loop_guard:<kind>``): a stronger tier would hit
+    the same wall (and a refused read would go on to a cloud model), so the turn ends as needs_input, no climb."""
+    kind = reason.split(":", 1)[1] if reason.startswith("loop_guard:") else ""
+    return kind in RUN_STOP_KINDS
 
 
 def _serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:

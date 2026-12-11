@@ -64,8 +64,13 @@ async def test_a_catastrophic_pattern_is_cut_at_the_budget_without_freezing_the_
     assert "ripgrep (rg) is not installed" in res["warnings"]
 
 
-async def test_a_slow_pattern_that_finishes_in_the_budget_does_not_freeze_the_loop(tmp_path, no_rg) -> None:
+async def test_a_slow_pattern_that_finishes_in_the_budget_does_not_freeze_the_loop(
+    tmp_path, no_rg, monkeypatch
+) -> None:
     """26 a: about 3 s of backtracking, inside the budget; the loop kept running the whole time."""
+    # the 3 s are CPU time: under a full parallel suite they passed the 10 s default and the search was cut (flaky);
+    # a budget well above the work keeps the test about "finishes inside the budget", not about machine load
+    monkeypatch.setattr(tools, "SEARCH_BUDGET_S", 60.0)
     (tmp_path / "slow.txt").write_text("a" * 26 + "c\naab\n")
     res, _wall, stall = await _grep_with_ticker({"pattern": CATASTROPHIC}, tmp_path)
     assert stall < 0.25

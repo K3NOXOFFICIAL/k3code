@@ -152,6 +152,7 @@ async def test_goal_loop_continue_twice_then_done(tmp_path, monkeypatch):
 
     res = await run_goal(server, sid, "/goal build the thing")
     assert res["notice"].startswith("⊙ Goal set")
+    assert "No done-check" in res["notice"]  # a goal without --check is told how to give it an end
     assert provider.n == 3  # kick + 2 auto-continuations
     users = [m[-1].content for m in provider.seen]
     assert "[Standing goal]" in users[0] and "[Continuing toward your standing goal]" in users[1]
@@ -195,7 +196,8 @@ async def test_goal_check_gate_enforced(tmp_path, monkeypatch):
 
     # The gate only passes once the marker exists: it is created after the first (failing) check.
     check = f"test -f {marker} || (echo missing-flag; touch {marker}; exit 3)"
-    await run_goal(server, sid, f'/goal ship it --check "{check}"')
+    res = await run_goal(server, sid, f'/goal ship it --check "{check}"')
+    assert "No done-check" not in res["notice"]
     users = [m[-1].content for m in provider.seen]
     assert provider.n == 2, users  # first done rejected by the gate, second accepted
     assert "completion check failed" in users[1] and "missing-flag" in users[1] and "Exit code: 3" in users[1]

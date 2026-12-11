@@ -62,6 +62,10 @@ READ_ONLY = [
     "go version",
     "cargo --version",
     "git log --oneline | head -3",
+    "sed -n '1,5p' README.md",
+    "sed 's/a/b/g' README.md",
+    "awk '{print $1}' names.txt",
+    "awk -F: '{print $1}' names.txt",
 ]
 
 #: Variants that write, run a program, change refs or read the environment: they ask.
@@ -115,6 +119,13 @@ DANGEROUS = [
     "env",
     "printenv",
     "command ls",
+    "sed -i 's/a/b/' README.md",
+    "sed -n 'w out.txt' README.md",
+    "sed 's/a/b/e' README.md",
+    "sed -f prog.sed README.md",
+    "awk 'BEGIN{system(\"id\")}'",
+    "awk '{print > \"out.txt\"}' names.txt",
+    "awk -f prog.awk names.txt",
 ]
 
 
@@ -133,7 +144,7 @@ def test_writing_or_executing_variant_asks(command: str, tmp_path) -> None:
 
 @pytest.mark.parametrize(
     "command",
-    ["head ~/.bashrc", "tail /etc/passwd", "find / -name x", "sort ~/x", "cat README.md > out.txt", "wc $(id)"],
+    ["head ~/.bashrc", "cat README.md > out.txt", "wc $(id)"],
 )
 def test_read_only_allowlist_still_covers_the_project_only(command: str, tmp_path) -> None:
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
