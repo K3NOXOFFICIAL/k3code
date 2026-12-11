@@ -1431,6 +1431,14 @@ _GIT_LISTING_DIFFS = _STASH_SHOW_FORMATS | {"--summary", "--diff-filter", "--exi
 #: gpg.program on every signed commit it prints. A placeholder may carry one modifier before its letter (``%+GG`` adds
 #: a newline, ``%-GS`` removes one, ``% G?`` adds a space), so a plain ``%G`` substring test misses them.
 _GIT_SIGNATURE_PLACEHOLDER = re.compile(r"%[+\- ]*G")
+#: The ref-filter atoms (``%(...)`` in a git for-each-ref/branch/tag ``--format``, and a ``--sort`` key) that read
+#: only a ref and its object's header. ``%(signature...)`` runs gpg.program on every signed commit (``--sort=signature``
+#: too), ``%(raw)`` and ``%(contents...)`` print whole objects: any atom not listed asks.
+_REF_ATOM = re.compile(
+    r"\*?(?:refname|objectname|objecttype|objectsize|authorname|authoremail|authordate|committername|committeremail"
+    r"|committerdate|creatordate|taggerdate|subject|upstream|HEAD|symref|worktreepath)"
+    r"(?::(?:short|iso|[lr]?strip=-?[0-9]+))?"
+)
 
 #: job B1a: the ``test``/``[`` operators that only look at a string, a number or the type and mode of a file: none
 #: runs or reads anything. Not ``-v`` (whether a variable is set), ``-o`` (a shell option), ``-a``/``-o`` as and/or,
@@ -1994,6 +2002,21 @@ def _ref_list_ok(sub: str, args: list[str]) -> bool:
         else:
             positional += 1
     return positional == 0 or listing
+
+
+def _ref_atoms_ok(args: list[str]) -> bool:
+    """``git for-each-ref|branch|tag ARGS``: every ``%(...)`` in any word is a closed _REF_ATOM, and so is each
+    ``--sort`` key after its ``-`` and ``version:``/``v:`` prefix."""
+    for k, a in enumerate(args):
+        if a.startswith("--sort=") or (k and args[k - 1] == "--sort"):
+            key = a.removeprefix("--sort=").removeprefix("-")
+            if not _REF_ATOM.fullmatch(re.sub(r"^(?:version|v):", "", key)):
+                return False
+        for atom in a.split("%(")[1:]:
+            name, close, _ = atom.partition(")")
+            if not close or not _REF_ATOM.fullmatch(name):
+                return False
+    return True
 
 
 #: A plain word: an interface, a GPU id, a column list. Nothing the shell expands, no leading ``-``.
@@ -2919,7 +2942,7 @@ def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
             return True
         sub, args = args[0], args[1:]
         if sub in _REF_LIST:
-            return _ref_list_ok(sub, args)
+            return _ref_list_ok(sub, args) and _ref_atoms_ok(args)
         name = f"git {sub}"
     if name in _GLOB_GUARDED and _expands(args):
         return False
@@ -2963,6 +2986,8 @@ def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
         _GIT_SIGNATURE_PLACEHOLDER.search(a) for a in args
     ):
         return False
+    if name == "git for-each-ref" and not _ref_atoms_ok(args):
+        return False  # its %(signature) atoms run gpg.program as %G does (_REF_ATOM)
     if name == "git config":
         key = args[1] if len(args) == 2 and args[0] == "--get" else ""
         return bool(_GIT_CONFIG_READ_KEY.fullmatch(key)) and not _GIT_CONFIG_SECRETISH.search(key)
