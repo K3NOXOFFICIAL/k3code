@@ -1271,10 +1271,11 @@ def _voids_allow(
         if has_redirect or has_subst or not _readonly_argv_ok(hardline.tokens(sub), sub):
             return True
         argv = _argv(sub)
-        if argv and os.path.basename(argv[0]) in _DIR_CONFIG_PROGRAMS and set(bases) - {cwd, _real(cwd)}:
+        session = roots[0]  # decide() puts the session directory first; `cwd` is the bash tool's args.cwd
+        if argv and os.path.basename(argv[0]) in _DIR_CONFIG_PROGRAMS and set(bases) - {session, _real(session)}:
             # these read the directory they start in (a repository's config: `core.fsmonitor`, a textconv driver; a
             # go.mod toolchain line; a version manager's pin) and run or fetch what it names: the builtin allow covers
-            # them in the session directory only, as `git -C sub status` asks
+            # them in the session directory only, as `git -C sub status` asks (an args.cwd elsewhere is such a cd too)
             return True
         args = _path_args(sub)
         # the shell matches a glob on disk: `cat l*` reads where an in-project link `l-out -> /etc/x` points, which the
