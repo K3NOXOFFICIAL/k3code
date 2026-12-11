@@ -1135,3 +1135,39 @@ def test_a_redirect_through_a_dotdot_that_stays_in_the_project_stays_allowed(up_
     for command in ("echo x > sub/../y", "echo x > il/../y"):
         dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
         assert dec.action == "allow", (command, dec.message)
+
+
+#: A program a user rule allows (``uv run *``) names ``home/.npmrc`` through a shell tilde k3code cannot know or a glob
+#: that matches the in-project link ``l-npm`` to it: as ``cat`` does, it asks a person.
+RULED_SECRET_SPELLINGS = [
+    "uv run cat ~+/../.npmrc",
+    "uv run cat --x=~+/../.npmrc",
+    "uv run cat ~-/.npmrc",
+    "uv run cat ~0/.npmrc",
+    "uv run cat l-n*",
+    "uv run cat l-np?",
+    "uv run cat l-[n]pm",
+    "uv run cat ./l-n*",
+    "uv run cat sub/../l-n*",
+    "uv run cat --x=l-n*",
+    "uv run cat x l-n*",
+]
+
+
+@pytest.mark.parametrize("command", RULED_SECRET_SPELLINGS)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_ruled_program_naming_a_credential_by_tilde_or_glob_asks_a_person(
+    up_links: Path, command: str, mode: PermissionMode
+) -> None:
+    (up_links / "l-npm").symlink_to(up_links.parent / ".npmrc")
+    rules = [Rule(tool="bash", pattern="uv run *", action="allow", layer=1)]
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize("command", ["uv run cat x*", "uv run cat su*/x", "uv run cat s?b/x", "uv run pytest -k 'a*'"])
+def test_a_ruled_program_with_a_glob_over_project_files_stays_allowed(up_links: Path, command: str) -> None:
+    (up_links / "l-npm").symlink_to(up_links.parent / ".npmrc")
+    rules = [Rule(tool="bash", pattern="uv run *", action="allow", layer=1)]
+    dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+    assert dec.action == "allow", (command, dec.message)

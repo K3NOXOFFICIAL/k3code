@@ -3370,7 +3370,9 @@ def _names_secret_outside(
     option reads. Only path-like values count (a ``/`` in them, a leading ``~`` or ``.``, or a file in ``cwd``):
     ``grep token src`` names no path. An argument the program only prints, tests or authenticates with
     (_credential_roles names neither it nor a value in it: ``echo X``, ``ssh -i X``) is exempt; a variable k3code
-    cannot resolve is skipped (the readers' check counts it for them)."""
+    cannot resolve is skipped (the readers' check counts it for them), a ``~+``/``~-``/``~N`` is not (_unknown_tilde),
+    and each match of an in-project glob counts as the word naming it (_glob_hits)."""
+    budget = budget or _GlobBudget()
     reads: list[str] = []
     argv = _argv(sub, reads)
     cut = _cut_redirects(sub)
@@ -3404,12 +3406,25 @@ def _names_secret_outside(
         for k, c in enumerate(_word_values(t)):
             if not c or (c.startswith("-") and k == 0):
                 continue
-            if not (c.startswith(("/", "~", ".")) or "/" in c or os.path.lexists(os.path.join(cwd, c))):
+            if not (
+                c.startswith(("/", "~", "."))
+                or "/" in c
+                or _GLOB_CHARS & set(c)
+                or os.path.lexists(os.path.join(cwd, c))
+            ):
                 continue
             for w in _word_forms(c) or []:
                 a = _var_resolved(w, line, cwd) if _PARAM.search(w) else w
-                if a is None or not _arg_outside(a, roots, cwd):
+                if a is None:
                     continue
+                if not _arg_outside(a, roots, cwd):
+                    # an in-project glob may match a link out of the project (`uv run cat l*`, `l-npm -> ~/x/.npmrc`)
+                    hits = _glob_hits(a, cwd, budget)
+                    if hits is None or any(not _inside(h, roots) and not _shell_read_ok(h, strict=False) for h in hits):
+                        return True
+                    continue
+                if _unknown_tilde(a):
+                    return True  # `uv run cat ~+/../x/.npmrc`: any path (see _secret_word)
                 literal = _literal_word(a)
                 forms = [p for p in _abs_forms(a, cwd) if not _inside(p, roots)] if literal else []
                 if (literal and not all(_shell_read_ok(p, strict=False) for p in forms)) or (
