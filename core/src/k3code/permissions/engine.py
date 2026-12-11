@@ -32,7 +32,7 @@ from k3code import paths
 from k3code.net_guard import literal_refused
 
 from . import hardline, wildcard
-from .rules import Action, Rule, _mcp_readings, _whole_only, evaluate, merge
+from .rules import Action, Rule, _mcp_readings, _whole_only, evaluate, mcp_as_qualified, merge
 
 if TYPE_CHECKING:
     from k3code.mcpclient import McpToolInfo
@@ -926,11 +926,13 @@ def _whole_tool_stops(ruleset: list[Rule]) -> list[Rule]:
     ``a__b``. A rule built without from_config (``/permissions deny mcp__fs__read_file /etc/* --session``) never
     matched the ``*`` such a tool is decided with, and auto allowed what it denied. A ``*`` tool is left alone (it
     names every tool, and the argument tools match its pattern), and so are the read and edit tools: their arguments
-    are matched."""
+    are matched. Each name is also read as mcpclient names the tool (:func:`mcp_as_qualified`): ``mcp__git.hub__x``
+    stops ``mcp__git_hub__x`` (an allow is never widened so: it would name ``git_hub``'s tool too)."""
     stops: list[Rule] = []
     for r in ruleset:
         if r.layer > 0 and r.action != "allow" and _whole_only(r.tool) and r.tool not in READ_TOOLS | EDIT_TOOLS:
-            stops += [replace(r, tool=name, pattern="*") for name in _mcp_readings(r.tool, r.action, frozenset())]
+            names = _mcp_readings(r.tool, r.action, frozenset())
+            stops += [replace(r, tool=n, pattern="*") for n in dict.fromkeys([*names, *map(mcp_as_qualified, names)])]
         else:
             stops.append(r)
     return stops
@@ -941,13 +943,15 @@ def _unmatched_stop_rule(tool: str, ruleset: list[Rule]) -> bool:
     decided with: an argument specifier (``mcp__fs__read(secret*)``, ``{"*": {"x*": deny}}``; the args of such a tool
     are no path to match) or a server rule that does not end in ``__*`` (``mcp__git__hub`` for server ``git__hub``,
     the mapping form ``mcp__docs: deny``). Such a rule fell through to the default, which asked; with a default that
-    allows it would let through what the user meant to stop, so the default stays ``ask`` (fails closed)."""
+    allows it would let through what the user meant to stop, so the default stays ``ask`` (fails closed). The rule's
+    tool is also read as mcpclient names it (``mcp__git.hub`` for server ``git.hub``: :func:`mcp_as_qualified`)."""
     return any(
         r.layer > 0
         and r.action != "allow"
-        and (
-            (r.pattern != "*" and wildcard.match(tool, r.tool))
-            or wildcard.match(tool, r.tool + "__*")  # also a tool that a server name with `__` sits in front of
+        and any(
+            (r.pattern != "*" and wildcard.match(tool, name))
+            or wildcard.match(tool, name + "__*")  # also a tool that a server name with `__` sits in front of
+            for name in (r.tool, mcp_as_qualified(r.tool))
         )
         for r in ruleset
     )

@@ -120,6 +120,20 @@ def _anchored(tool: str, pattern: str, action: str) -> str | None:
     return pattern if pattern.startswith("*") else "*/" + pattern.lstrip("/").removeprefix("./")
 
 
+def mcp_safe(name: str) -> str:
+    """A server or tool name as mcpclient.qualified_name writes it into ``mcp__<server>__<tool>``."""
+    return _MCP_UNSAFE.sub("_", name)
+
+
+def mcp_as_qualified(tool: str) -> str:
+    """A rule's ``mcp__...`` tool name with what :func:`mcp_safe` replaces replaced, the wildcards ``*`` and ``?``
+    kept: ``mcp__git.hub__x`` is the tool ``mcp__git_hub__x`` of the server ``git.hub``. Any other name is unchanged.
+    Case is kept, as qualified_name keeps it."""
+    if not tool.startswith("mcp__"):
+        return tool
+    return re.sub(r"[^*?]+", lambda m: mcp_safe(m.group()), tool)
+
+
 def mcp_servers_collide(a: str, b: str) -> bool:
     """Two MCP server names whose tools can get the same qualified name (mcpclient.qualified_name turns every
     character but letters, digits, ``_`` and ``-`` into ``_``): ``mcp__<a>__x`` is ``mcp__<b>__y`` for some tools.
