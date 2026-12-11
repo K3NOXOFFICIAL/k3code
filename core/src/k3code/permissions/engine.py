@@ -857,7 +857,7 @@ def decide(
             base = "allow"
         elif (
             mode != PermissionMode.PLAN
-            and _trusted_read_only_mcp(tool, mcp_trusted_servers, mcp_lookup)
+            and _trusted_read_only_mcp(tool, mcp_trusted_servers, mcp_lookup, closed_world=mode == PermissionMode.AUTO)
             and not _unmatched_stop_rule(tool, ruleset)
         ):
             base = "allow"  # only the default: any user, project or session rule for the tool still decides
@@ -877,14 +877,20 @@ def decide(
 
 
 def _trusted_read_only_mcp(
-    tool: str, trusted: frozenset[str], lookup: Callable[[str], McpToolInfo | None] | None
+    tool: str,
+    trusted: frozenset[str],
+    lookup: Callable[[str], McpToolInfo | None] | None,
+    *,
+    closed_world: bool = False,
 ) -> bool:
     """``tool`` (``mcp__<server>__<tool>``) is a tool of a server named exactly in the user's
     permissions.mcp_trusted_servers that declares it read-only: ``readOnlyHint`` is True and ``destructiveHint`` is
     absent or False. Anything else (a hint that is not a boolean, an unknown tool, a lookup that fails) is False.
     The server comes from the lookup, never from the name: ``_`` survives the name's sanitising, so
-    ``mcp__git__hub__x`` may be server ``git__hub``. ``openWorldHint`` does not count: a read-only search or docs
-    tool of a server the user trusts is the case this is for (web_search is allowed, too).
+    ``mcp__git__hub__x`` may be server ``git__hub``. Without ``closed_world`` ``openWorldHint`` does not count: a
+    read-only search or docs tool of a server the user trusts is the case this is for (web_search is allowed, too).
+    ``closed_world`` (auto mode): ``openWorldHint`` must be exactly False as well. A search or fetch tool can carry its
+    arguments out of the machine, so auto's classifier still judges it (its exfiltration check sees those arguments).
     The hints are the server's own claim, which it can change later; the trust is the user's list."""
     if not trusted or lookup is None or not tool.startswith("mcp__"):
         return False
@@ -902,6 +908,7 @@ def _trusted_read_only_mcp(
         info.server in trusted
         and hints.get("readOnlyHint") is True
         and (destructive is None or destructive is False)  # identity: 0 == False, and 0 is not a boolean
+        and (not closed_world or hints.get("openWorldHint") is False)
     )
 
 

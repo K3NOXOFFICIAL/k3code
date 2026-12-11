@@ -285,7 +285,9 @@ class Settings(BaseModel):
     # user's config only (a project cannot turn it off). No verdict in timeout_s: ask a person, or deny unattended.
     # mcp_trusted_servers: [<server>]: their tools that declare readOnlyHint (and not destructiveHint) run without a
     # prompt (engine.decide); read from the user's config only, and only for a server that runs as the user's own
-    # mcp.servers defines it (a project cannot add a server or redefine a trusted one).
+    # mcp.servers defines it (a project cannot add a server or redefine a trusted one). In auto mode such a tool still
+    # goes to the classifier unless it also declares openWorldHint: false (a search or fetch tool can send its
+    # arguments out; the classifier's exfiltration check sees them).
     permissions: dict[str, Any] = Field(default_factory=dict)
     output_style: str = "default"
     display: DisplayConfig = Field(default_factory=DisplayConfig)
