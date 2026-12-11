@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, cast
 
@@ -119,14 +120,25 @@ def _anchored(tool: str, pattern: str, action: str) -> str | None:
     return pattern if pattern.startswith("*") else "*/" + pattern.lstrip("/").removeprefix("./")
 
 
-def _mcp_readings(tool: str, action: str, servers: frozenset[str]) -> list[str]:
+def mcp_servers_collide(a: str, b: str) -> bool:
+    """Two MCP server names whose tools can get the same qualified name (mcpclient.qualified_name turns every
+    character but letters, digits, ``_`` and ``-`` into ``_``): ``mcp__<a>__x`` is ``mcp__<b>__y`` for some tools.
+    That is two names that read the same once sanitised (``git.hub``, ``git_hub``), and a name in front of the other's
+    ``__`` (``eng``, ``eng__slack``: its tool ``slack__x``) or of its trailing ``_`` (``git_hub``, ``git_hub_``: its
+    tool ``_x``). One name never collides with itself (it is one server)."""
+    x, y = _MCP_UNSAFE.sub("_", a) + "__", _MCP_UNSAFE.sub("_", b) + "__"
+    return a != b and (x.startswith(y) or y.startswith(x))
+
+
+def _mcp_readings(tool: str, action: str, servers: frozenset[str], others: frozenset[str] = frozenset()) -> list[str]:
     """The tools a ``mcp__a__b`` rule names. Tool names are ``mcp__<server>__<tool>`` and a server name may hold
     ``__`` itself, so ``mcp__engineering__slack`` is the tool ``slack`` of the server ``engineering`` or the whole
     server ``engineering__slack`` (Claude Code's ``mcp__server``). ``servers`` are the server names configured in the
-    same file (``mcp.servers``, as mcpclient names them): an allow means the whole server only when it names one of
-    them and no other one's tools can carry the same prefix (``engineering`` with tool ``slack__x``,
-    ``engineering__slack__beta``); otherwise, and with no server list, it stays the one tool it spells, never more
-    than what was written. An ask or deny stops both readings (stricter, never looser)."""
+    same file (``mcp.servers``, as written): an allow means the whole server only when exactly one of them is that
+    server (as mcpclient names it) and no server of this file or of ``others`` (every other source of MCP servers)
+    collides with it (:func:`mcp_servers_collide`: ``engineering`` with tool ``slack__x``,
+    ``engineering__slack__beta``, ``engineering__slack_``); otherwise, and with no server list, it stays the one tool
+    it spells, never more than what was written. An ask or deny stops both readings (stricter, never looser)."""
     if not tool.startswith("mcp__") or "*" in tool:
         return [tool]
     if action != "allow":
@@ -134,7 +146,8 @@ def _mcp_readings(tool: str, action: str, servers: frozenset[str]) -> list[str]:
     name = tool[len("mcp__") :]
     if "__" not in name:
         return [tool]  # `mcp__fs`: the server `fs` only as Claude Code's list entry spells it (`mcp__fs__*`)
-    if name in servers and not any(s.startswith(name + "__") or name.startswith(s + "__") for s in servers):
+    own = [s for s in servers if _MCP_UNSAFE.sub("_", s) == name]
+    if len(own) == 1 and not any(mcp_servers_collide(own[0], s) for s in servers | others):
         return [tool + "__*"]
     return [tool]
 
@@ -146,7 +159,11 @@ def _whole_only(tool: str) -> bool:
 
 
 def from_config(
-    permissions: dict[str, Any], problems: list[str] | None = None, *, servers: list[str] | None = None
+    permissions: dict[str, Any],
+    problems: list[str] | None = None,
+    *,
+    servers: list[str] | None = None,
+    others: Iterable[str] = (),
 ) -> list[Rule]:
     """Parse a ``permissions:`` config mapping into a ruleset.
 
@@ -163,10 +180,11 @@ def from_config(
 
     ``servers``: the MCP server names configured in the same file, which tell a whole server from one tool in a list
     entry ``mcp__a__b`` (see :func:`_mcp_readings`). Only the same file's: another file's server list must not change
-    what this file's allow means.
+    what this file's allow means. ``others``: the server names of every other source of MCP servers (the other config
+    file, ``.mcp.json``, a project recipe); they never widen an allow, but one that collides keeps it the one tool.
     """
     ruleset: list[Rule] = []
-    known = frozenset(_MCP_UNSAFE.sub("_", s) for s in servers or ())
+    known, everyone = frozenset(servers or ()), frozenset(others)
 
     def invalid(tool: str, pattern: str, where: str, why: str) -> None:
         if problems is None:
@@ -200,7 +218,7 @@ def from_config(
                     parsed = (parsed[0], "*")
                 anchored = _anchored(parsed[0], parsed[1], tool) if parsed else None  # before ~ becomes a path
                 if parsed is not None and anchored is not None:
-                    for name in _mcp_readings(parsed[0], tool, known):
+                    for name in _mcp_readings(parsed[0], tool, known, everyone):
                         ruleset.append(Rule(tool=name, pattern=expand(anchored), action=cast(Action, tool)))
                     if (
                         tool != "allow"
