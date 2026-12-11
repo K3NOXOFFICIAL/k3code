@@ -10,7 +10,7 @@ import pytest
 
 from k3code import doctor
 from k3code.config import Settings
-from k3code.permissions import PermissionMode, hardline, rules
+from k3code.permissions import PermissionMode, hardline, rules, wildcard
 from k3code.permissions.state import (
     UNREADABLE,
     UNREADABLE_HARDLINE,
@@ -407,14 +407,26 @@ def test_a_deny_with_an_argument_for_an_mcp_tool_denies_the_whole_tool(tmp_path,
 @pytest.mark.parametrize("spec", MCP_ARG_SPECS)
 @pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
 def test_an_ask_with_an_argument_for_an_mcp_tool_asks_for_the_whole_tool(tmp_path, spec, mode):
+    """An allow of the tool sits beside the ask: an ask that never matches lets that allow through, so the call is
+    allowed unasked (without the allow, an unmatched ask fell to the default ask and looked the same)."""
+    allow = f"  allow: [{MCP_TOOL}]\n"
     (tmp_path / "whole").mkdir()
-    whole = _state(tmp_path / "whole", _yaml_list("ask", MCP_TOOL), mode)
-    st = _state(tmp_path, _yaml_list("ask", spec), mode)
+    (tmp_path / "bare").mkdir()
+    whole = _state(tmp_path / "whole", _yaml_list("ask", MCP_TOOL) + allow, mode)
+    bare = _state(tmp_path / "bare", f"permissions:\n{allow}", mode)
+    st = _state(tmp_path, _yaml_list("ask", spec) + allow, mode)
     for args in ({}, {"path": "/tmp/x"}):
-        dec, want = st.decide(MCP_TOOL, args), whole.decide(MCP_TOOL, args)
+        dec, want, no_ask = st.decide(MCP_TOOL, args), whole.decide(MCP_TOOL, args), bare.decide(MCP_TOOL, args)
         assert (dec.action, dec.auto_allowed, dec.always_ask) == (want.action, want.auto_allowed, want.always_ask)
+        assert (no_ask.action, no_ask.auto_allowed) == ("allow", False)
+        assert (dec.action, dec.auto_allowed) != ("allow", False), (spec, mode, dec)
     if mode == PermissionMode.DEFAULT:
         assert st.decide(MCP_TOOL, {}).action == "ask"
+    # the config parser itself reads the entry as an ask of the whole tool, and says so
+    parsed, _, problems = parse_permissions(_yaml_list("ask", spec))
+    assert parsed and all(r.action == "ask" and r.pattern == "*" for r in parsed), parsed
+    assert any(wildcard.match(MCP_TOOL, r.tool) for r in parsed), parsed
+    assert problems and all("permissions.ask entry 1" in p and "enforced for the whole tool" in p for p in problems)
 
 
 @pytest.mark.parametrize("spec", MCP_ARG_SPECS)
@@ -633,14 +645,25 @@ def test_a_mapping_deny_of_a_server_denies_its_tools(tmp_path, servers, body, to
 @pytest.mark.parametrize("pattern", MAPPING_PATTERNS)
 @pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
 def test_a_mapping_ask_with_a_pattern_for_an_mcp_tool_asks_for_the_whole_tool(tmp_path, pattern, mode):
+    """As in the list form: an allow of the tool beside the ask shows whether the ask matched."""
+    allow = f"  allow: [{MCP_TOOL}]\n"
     (tmp_path / "whole").mkdir()
-    whole = _state(tmp_path / "whole", f"permissions:\n  {MCP_TOOL}: ask\n", mode)
-    st = _state(tmp_path, _mapping(MCP_TOOL, pattern, "ask"), mode)
+    (tmp_path / "bare").mkdir()
+    whole = _state(tmp_path / "whole", f"permissions:\n  {MCP_TOOL}: ask\n" + allow, mode)
+    bare = _state(tmp_path / "bare", f"permissions:\n{allow}", mode)
+    st = _state(tmp_path, _mapping(MCP_TOOL, pattern, "ask") + allow, mode)
     for args in ({}, {"path": "/tmp/x"}):
-        dec, want = st.decide(MCP_TOOL, args), whole.decide(MCP_TOOL, args)
+        dec, want, no_ask = st.decide(MCP_TOOL, args), whole.decide(MCP_TOOL, args), bare.decide(MCP_TOOL, args)
         assert (dec.action, dec.auto_allowed, dec.always_ask) == (want.action, want.auto_allowed, want.always_ask)
+        assert (no_ask.action, no_ask.auto_allowed) == ("allow", False)
+        assert (dec.action, dec.auto_allowed) != ("allow", False), (pattern, mode, dec)
     if mode == PermissionMode.DEFAULT:
         assert st.decide(MCP_TOOL, {}).action == "ask"
+    # the config parser itself reads the entry as an ask of the whole tool, and says so
+    parsed, _, problems = parse_permissions(_mapping(MCP_TOOL, pattern, "ask"))
+    assert parsed and all(r.action == "ask" and r.pattern == "*" for r in parsed), parsed
+    assert any(wildcard.match(MCP_TOOL, r.tool) for r in parsed), parsed
+    assert problems and all(f"permissions.{MCP_TOOL} entry 1" in p and "enforced for the whole tool" in p for p in problems)
 
 
 def test_a_mapping_deny_with_a_pattern_beats_the_same_tools_allow(tmp_path):
