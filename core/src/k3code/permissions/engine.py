@@ -2174,9 +2174,10 @@ _SEQ_MAX_SEPARATOR = 16
 #: times. Below a double's 2**52, so it holds in any precision seq uses.
 _SEQ_MAX_SCALE = 10**15
 #: The width options of nl, expand and unexpand: each pads a line or a tab to that many columns (``nl -w 2147483647``
-#: prints gigabytes for a two-line file), so its value is a short number, or a list of them for the tab stops.
+#: prints gigabytes for a two-line file), so its value is a short number, or a list of them for the tab stops. nl's
+#: line increment (``-i``) is held to the same short number.
 _VIEWER_WIDTHS = {
-    "nl": (frozenset({"-w", "--number-width"}), re.compile(r"[0-9]{1,2}")),
+    "nl": (frozenset({"-w", "--number-width", "-i", "--line-increment"}), re.compile(r"[0-9]{1,2}")),
     "expand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
     "unexpand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
 }
