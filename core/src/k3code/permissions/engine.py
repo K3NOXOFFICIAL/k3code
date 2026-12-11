@@ -2819,11 +2819,19 @@ def _glob_hits(arg: str, cwd: str, budget: _GlobBudget) -> list[str] | None:
     no glob; None when the walk ran out of ``budget`` or has too many wildcards: the matches are unknown."""
     if not _GLOB_CHARS & set(arg) or "$" in arg or "`" in arg or _unknown_tilde(arg):
         return []
-    # joined, not normalised: `ld*/../x` goes up from where the link points, as the kernel resolves it
-    parts = _fnmatch_glob(os.path.join(cwd, hardline.expand_user(arg))).split("/")[1:]
+    base, rest = cwd, arg
+    if arg.startswith("/"):
+        base, rest = "/", arg[1:]
+    elif arg.startswith("~"):
+        user, _, tail = arg.partition("/")
+        if (home := hardline.expand_user(user)) != user:
+            base, rest = home, tail
+    # the base is joined as it is, never matched (a `[1]` in the project's path is no wildcard); the rest is joined,
+    # not normalised: `ld*/../x` goes up from where the link points, as the kernel resolves it
+    parts = _fnmatch_glob(rest).split("/")
     if sum(1 for p in parts if _GLOB_CHARS & set(p)) > _GLOB_MAX_WILD:
         return None
-    hits = [_real(m) for m in _glob_walk("/", parts, budget) if budget.charge()]  # a realpath per hit: charged
+    hits = [_real(m) for m in _glob_walk(base, parts, budget) if budget.charge()]  # a realpath per hit: charged
     return None if budget.spent else hits
 
 
@@ -3403,9 +3411,12 @@ def _secret_word(a: str, walks: bool, roots: list[str], cwd: str, budget: _GlobB
     """``a`` (one word, expansions done) lies outside the roots and holds a secret, or (``walks``) a tree with one; or
     is a glob that may match one (_glob_reaches_secret)."""
     if not _arg_outside(a, roots, cwd):
-        # an in-project glob may match a link out of the project (`cat l*`, `l-npm -> ~/x/.npmrc`): each match counts
+        # an in-project glob may match a link out of the project (`cat l*`, `l-npm -> ~/x/.npmrc`; a walker's
+        # `grep -r x ld*`, `ldir -> a tree with one`): each match counts as the literal word below does
         hits = _glob_hits(a, cwd, budget or _GlobBudget())
-        return hits is None or any(not _inside(h, roots) and not _shell_read_ok(h) for h in hits)
+        return hits is None or any(
+            not _inside(h, roots) and (not _shell_read_ok(h) or (walks and _walk_holds_secret(h))) for h in hits
+        )
     if _unknown_tilde(a):
         return True  # `cat ~+/../x/.npmrc`: any path, so it counts as a secret (see _unknown_path)
     if not _literal_word(a):

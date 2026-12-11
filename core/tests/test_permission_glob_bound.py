@@ -258,3 +258,42 @@ def test_a_glob_that_matches_a_link_to_a_credential_asks_a_person_in_auto_mode(l
 def test_a_glob_that_matches_only_project_files_stays_allowed(linked_proj: Path, command: str) -> None:
     dec = decide(mode="default", tool="bash", args={"command": command}, cwd=linked_proj)
     assert dec.action == "allow", (command, dec.message)
+
+
+def test_a_bracket_in_the_project_path_is_no_wildcard_when_a_glob_is_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj = tmp_path / "p[1]" / "proj"  # the walk must not read `p[1]` as a wildcard that matches `p1`
+    proj.mkdir(parents=True)
+    (tmp_path / "notes.txt").write_text("notes")
+    (proj / "l-out").symlink_to(tmp_path / "notes.txt")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for command in ("cat l*", "head l-o?t", "cat ./l-[o]ut"):
+        dec = decide(mode="default", tool="bash", args={"command": command}, cwd=proj)
+        assert dec.action != "allow", (command, dec.message)
+
+
+def test_a_glob_outside_the_project_that_matches_a_link_to_a_credential_asks_a_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "home" / "other").mkdir(parents=True)
+    (tmp_path / "home" / "other" / ".npmrc").write_text("//registry/:_authToken=x")
+    (tmp_path / "home" / "proj").mkdir()
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "l-npm").symlink_to(tmp_path / "home" / "other" / ".npmrc")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for command in (f"cat {tmp_path}/out/l*", "cat ../../out/l*", "head ../../out/l-n?m"):
+        dec = decide(mode="auto", tool="bash", args={"command": command}, cwd=tmp_path / "home" / "proj")
+        assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+def test_a_walker_through_a_glob_that_matches_a_link_to_etc_asks_a_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj = tmp_path / "home" / "proj"
+    proj.mkdir(parents=True)
+    (proj / "letc").symlink_to("/etc")  # a content walk of /etc reaches its key folders (_walk_holds_secret)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for command in ("grep -r x /etc", "grep -r x le*", "grep -r x l?tc", "grep -rn x ./le[t]c"):
+        dec = decide(mode="auto", tool="bash", args={"command": command}, cwd=proj)
+        assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
