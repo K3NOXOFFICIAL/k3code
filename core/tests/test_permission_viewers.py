@@ -444,3 +444,51 @@ def test_viewer_short_buffer_size_still_allows(command: str, tmp_path) -> None:
     (tmp_path / "a.md").write_text("a\n")
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
     assert dec.action == "allow", (command, dec.message)
+
+
+#: strings' ``--bytes`` takes the next word as its value when it has no ``=``, and strings reads the digits of a cluster
+#: and of several ``-NUM`` words as one number: each asks unless it is one short number (``-5n3``, ``-a5``, ``-5 -6``).
+STRINGS_SIZES = [
+    "strings --bytes 1000000000 a.md",
+    "strings --bytes 2000000000 a.md",
+    "strings --bytes 0x7fffffff a.md",
+    "strings --bytes 9999 a.md",
+    "strings -a --bytes 2000000000 a.md",
+    "strings --bytes 2G a.md",
+    "strings --bytes 1e9 a.md",
+    "strings -f --bytes 99999 a.md",
+    "strings --bytes",
+    "strings --bytes 2000000000 --bytes=4 a.md",
+    "strings -5n3 a.md",
+    "strings -5a3 a.md",
+    "strings -a5 a.md",
+    "strings -5 -6 a.md",
+    "strings -1 -2 -3 a.md",
+    "strings -9a99 a.md",
+    "strings -12a a.md",
+    "strings -f1 a.md",
+    "strings -1f2 a.md",
+    "strings -d9 a.md",
+    "strings -8 -n 4 -9 a.md",
+    "strings -w1o2 a.md",
+]
+
+
+@pytest.mark.parametrize("command", STRINGS_SIZES)
+def test_strings_size_that_is_no_single_short_number_asks(command: str, tmp_path) -> None:
+    (tmp_path / "a.md").write_text("a\n")
+    for mode in (PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS):
+        dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=tmp_path)
+        assert dec.action in ("ask", "deny"), (command, mode, dec.action)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["strings -n 8 a.md", "strings --bytes=8 a.md", "strings -8 a.md", "strings a.md", "strings -n8 a.md"]
+    + ["strings --bytes 8 a.md", "strings -a -8 a.md", "strings -8 -n 4 a.md", "strings -tx -8 a.md"]
+    + ["strings -123 a.md"],
+)
+def test_strings_single_short_size_still_allows(command: str, tmp_path) -> None:
+    (tmp_path / "a.md").write_text("a\n")
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action == "allow", (command, dec.message)

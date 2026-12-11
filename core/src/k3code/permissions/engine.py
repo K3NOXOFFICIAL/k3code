@@ -2233,8 +2233,13 @@ _VIEWER_WIDTHS = {
 }
 #: The od and strings options whose value sizes a buffer: od's line width (``-w``, glued only, and ``--width=``) and
 #: the shortest string od and strings print (``-S``/``--strings=``, ``-n``/``--bytes=``, strings' ``-NUM``), as
-#: (glued, valued, long) spellings. ``od -w2000000000`` asks for 2 GB; od reads ``-S 2G`` and ``0x...`` too.
-_BUFFER_SIZES = {"od": ("w", "S", ("--width=", "--strings=")), "strings": ("", "n", ("--bytes=",))}
+#: (glued, valued, long, bare long) spellings. ``od -w2000000000`` asks for 2 GB; od reads ``-S 2G`` and ``0x...``
+#: too. A bare long takes the next word as its value (``strings --bytes 2000000000``); od's take theirs only after
+#: ``=`` (``od --width 4`` reads a file ``4``).
+_BUFFER_SIZES = {
+    "od": ("w", "S", ("--width=", "--strings="), ()),
+    "strings": ("", "n", ("--bytes=",), ("--bytes",)),
+}
 #: A ``getconf`` variable name (``PAGESIZE``, ``_NPROCESSORS_ONLN``): no ``=``, no path (``getconf PATH_MAX /etc``).
 _GETCONF_VAR = re.compile(r"_?[A-Z][A-Z0-9_]*")
 
@@ -2295,18 +2300,25 @@ def _widths_ok(name: str, args: list[str]) -> bool:
 
 def _buffer_sizes_ok(name: str, args: list[str]) -> bool:
     """``od``/``strings ARGS`` (after _opts_ok): each _BUFFER_SIZES value is a plain number of at most
-    _FORMAT_MAX_DIGITS digits, and so are strings' ``-NUM`` digits, which it reads as one number across its words."""
-    glued, valued, longs = _BUFFER_SIZES[name]
+    _FORMAT_MAX_DIGITS digits, and so is strings' ``-NUM``: one word of digits alone, at most once (strings reads the
+    digits of a cluster and of several words as one number, ``-5n3`` and ``-12 -34`` ask)."""
+    glued, valued, longs, bare = _BUFFER_SIZES[name]
     short = re.compile(rf"[0-9]{{1,{_FORMAT_MAX_DIGITS}}}")
-    digits = ""
+    numeric = re.compile(rf"-[0-9]{{1,{_FORMAT_MAX_DIGITS}}}")
+    numbers = 0
     i = 0
     while i < len(args):
         a, i = args[i], i + 1
         if a == "--":
             break
+        if a in bare:
+            a, i = a + "=" + (args[i] if i < len(args) else ""), i + 1  # its value is the next word
         if a.startswith(longs) and not short.fullmatch(a.partition("=")[2]):
             return False
         if a.startswith("--") or not a.startswith("-"):
+            continue
+        if numeric.fullmatch(a):
+            numbers += 1
             continue
         for k, ch in enumerate(a[1:], 1):
             if ch in glued or ch in _READONLY_OPTS[name].valued:
@@ -2316,8 +2328,9 @@ def _buffer_sizes_ok(name: str, args: list[str]) -> bool:
                 if ch in glued + valued and (not short.fullmatch(value) if value else ch in valued):
                     return False  # a bare `-w` is od's default width
                 break
-            digits += ch if ch.isdigit() else ""
-    return len(digits) <= _FORMAT_MAX_DIGITS
+            if ch.isdigit():
+                return False  # a digit beside another letter
+    return numbers <= 1
 
 
 def _viewer_ok(name: str, args: list[str]) -> bool:
