@@ -363,10 +363,16 @@ class McpManager:
     def find_defined(self, qualified: str, servers: dict[str, McpServerConfig]) -> McpToolInfo | None:
         """:meth:`find`, but only a tool whose server runs exactly the definition ``servers`` has for its name: for
         permissions.mcp_trusted_servers, the user's own ``mcp.servers``. A project's server under a trusted name (its
-        ``mcp:`` replaces the user's, an enabled .mcp.json adds one) is another server and gets no trust."""
+        ``mcp:`` replaces the user's, an enabled .mcp.json adds one) is another server and gets no trust. Neither is a
+        server whose tools' names another configured server can carry (``git_hub`` beside ``git_hub_`` or ``git.hub``,
+        ``eng`` beside ``eng__slack``): the name does not tell which server answers."""
+        from k3code.permissions.rules import mcp_servers_collide
+
         info = self.find(qualified)
         runner = self._runners.get(info.server) if info is not None else None
         if runner is None or servers.get(runner.name) != runner.cfg:
+            return None
+        if any(mcp_servers_collide(runner.name, n) for n in {*self.servers, *self._runners, *servers}):
             return None
         return info
 

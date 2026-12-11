@@ -281,3 +281,46 @@ def test_a_name_echo_prints_into_a_reader_still_denies_or_asks(command: str, tmp
     for mode in (PermissionMode.DEFAULT, PermissionMode.AUTO):
         dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=tmp_path)
         assert dec.action in ("ask", "deny") and not dec.auto_allowed, (command, mode, dec.action)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sleep 600; sleep 600",
+        "sleep 600 && sleep 1",
+        "sleep 300 || sleep 301",
+        "sleep 300 | sleep 301",
+        "sleep 300 & sleep 301",
+        "sleep 300\nsleep 301",
+        "(sleep 400); sleep 400",
+        "(sleep 300 && sleep 301)",
+        "sleep 10m; sleep 1",
+        "sleep 5m; sleep 5m; sleep .5",
+        "; ".join(["sleep 600"] * 50),
+        " && ".join(["sleep 13"] * 50),
+        "echo a; sleep 400; echo b; sleep 400",
+    ],
+)
+def test_the_sleeps_of_one_line_wait_at_most_600_seconds_in_all(command: str, tmp_path) -> None:
+    """Each sleep was bounded alone: `sleep 600; sleep 600; ...` waited for days. The line's sum is bounded, and the
+    line is decided as one sleep over the bound is (auto mode's answer included)."""
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action == "ask" and not dec.auto_allowed, (command, dec.action)
+    auto = decide(mode=PermissionMode.AUTO, tool="bash", args={"command": command}, cwd=tmp_path)
+    one = decide(mode=PermissionMode.AUTO, tool="bash", args={"command": "sleep 601"}, cwd=tmp_path)
+    assert (auto.action, auto.auto_allowed) == (one.action, one.auto_allowed), (command, auto.action)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sleep 300; sleep 300",
+        "sleep 5m; sleep 300",
+        "sleep 1 && sleep 2 | sleep 3",
+        "(sleep 1); sleep 599",
+        "sleep 600",
+    ],
+)
+def test_sleeps_of_600_seconds_in_all_still_allow(command: str, tmp_path) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action == "allow", (command, dec.action)

@@ -273,6 +273,34 @@ ASK = [
 ]
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "nl -i 99999999 a.md",
+        "nl -i99999999 a.md",
+        "nl -i 999 a.md",
+        "nl -pi99999999 a.md",
+        "nl -ba -i 2147483647 a.md",
+        "nl --line-increment=99999999 a.md",
+        "nl --line-increment 99999999 a.md",
+        "nl -w 2 --line-increment=1000 a.md",
+        "nl -i '' a.md",
+        "nl -i -5 a.md",
+    ],
+)
+def test_nl_line_increment_that_is_no_short_number_asks(command: str, tmp_path) -> None:
+    (tmp_path / "a.md").write_text("a|b\nc|d\n")
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+@pytest.mark.parametrize("command", ["nl -i 5 a.md", "nl -i5 a.md", "nl --line-increment=10 a.md", "nl -w 3 -i 2 a.md"])
+def test_nl_short_line_increment_still_allows(command: str, tmp_path) -> None:
+    (tmp_path / "a.md").write_text("a|b\nc|d\n")
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action == "allow", (command, dec.action)
+
+
 @pytest.mark.parametrize("command", ASK)
 def test_viewer_spelling_that_writes_or_reaches_further_asks(command: str, tmp_path) -> None:
     (tmp_path / "a.md").write_text("a|b\nc|d\n")

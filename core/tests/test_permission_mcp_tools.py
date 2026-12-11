@@ -357,7 +357,9 @@ def test_permission_state_passes_the_list_and_the_lookup(tmp_path) -> None:
     assert perms.decide(TOOL, {}).action == "ask"
 
 
-async def _gateway_perms(tmp_path: Path, monkeypatch, *, user: str, project: str, servers: dict | None = None):
+async def _gateway_perms(
+    tmp_path: Path, monkeypatch, *, user: str, project: str, servers: dict | None = None, mcp_json: dict | None = None
+):
     """The session's PermissionState after one gateway turn (the loop is built, and the list read, per turn)."""
     from k3code import trust
     from k3code.config import ProviderEntry, Settings
@@ -383,6 +385,12 @@ async def _gateway_perms(tmp_path: Path, monkeypatch, *, user: str, project: str
     proj = tmp_path / "project"
     (proj / ".k3code").mkdir(parents=True)
     (proj / ".k3code" / "config.yaml").write_text(project, encoding="utf-8")
+    if mcp_json is not None:  # the project's .mcp.json, each of its servers enabled
+        from k3code import mcpjson
+
+        (proj / ".mcp.json").write_text(json.dumps({"mcpServers": mcp_json}), encoding="utf-8")
+        for name, cfg in mcpjson.parse((proj / ".mcp.json").read_text(encoding="utf-8")).items():
+            mcpjson.set_enabled(proj, name, cfg)
     trust.record(proj, trusted=True)  # even a project the user trusts cannot trust a server for them
     monkeypatch.setenv("K3CODE_PROJECT_DIR", str(proj))
     config = Settings(
@@ -462,3 +470,45 @@ async def test_a_trusted_name_on_another_definition_still_asks(tmp_path, monkeyp
         assert perms.decide("mcp__fake__echo", {"text": "x"}).action == "ask"
     finally:
         await server.mcp.close()
+
+
+async def test_a_trusted_server_beside_a_colliding_server_of_another_source_still_asks(tmp_path, monkeypatch) -> None:
+    """The user's own `fake` and an enabled .mcp.json `fake_`: `mcp__fake___x` is the tool `_x` of one and `x` of the
+    other, so the name does not tell which server answers. Neither gets the trust."""
+    user = _user_yaml(["fake", "fake_"], {"fake": _fake_def()})
+    server, perms = await _gateway_perms(
+        tmp_path, monkeypatch, user=user, project="", servers={"fake": _fake_def()}, mcp_json={"fake_": _fake_def()}
+    )
+    try:
+        assert set(server.mcp.servers) == {"fake", "fake_"}  # both sources are loaded
+        assert server.mcp.find("mcp__fake__echo") is not None
+        assert perms.decide("mcp__fake__echo", {"text": "x"}).action == "ask"
+        assert perms.decide("mcp__fake___echo", {"text": "x"}).action == "ask"
+    finally:
+        await server.mcp.close()
+
+
+@pytest.mark.parametrize(
+    ("other", "collides"),
+    [
+        ("docs_", True),
+        ("docs.", True),
+        ("docs__beta", True),
+        ("do", False),
+        ("docs-", False),
+        ("docs_x", False),
+        ("doc", False),
+    ],
+)
+def test_find_defined_refuses_a_server_whose_tool_names_another_configured_server_can_carry(other, collides) -> None:
+    from k3code.config import McpServerConfig
+    from k3code.mcpclient import McpManager, _Runner
+
+    own, theirs = McpServerConfig(command="own"), McpServerConfig(command="theirs")
+    for configured, user in (({"docs": own, other: theirs}, {"docs": own}), ({"docs": own}, {"docs": own, other: own})):
+        manager = McpManager(configured)
+        runner = _Runner("docs", own)
+        runner.state.tools = [McpToolInfo(server="docs", name="search", description="", schema={})]
+        manager._runners = {"docs": runner}
+        found = manager.find_defined("mcp__docs__search", user)
+        assert (found is None) == collides, (other, configured, user)

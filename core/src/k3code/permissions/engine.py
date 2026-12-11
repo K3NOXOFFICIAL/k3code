@@ -2205,9 +2205,10 @@ _SEQ_MAX_SEPARATOR = 16
 #: times. Below a double's 2**52, so it holds in any precision seq uses.
 _SEQ_MAX_SCALE = 10**15
 #: The width options of nl, expand and unexpand: each pads a line or a tab to that many columns (``nl -w 2147483647``
-#: prints gigabytes for a two-line file), so its value is a short number, or a list of them for the tab stops.
+#: prints gigabytes for a two-line file), so its value is a short number, or a list of them for the tab stops. nl's
+#: line increment (``-i``) is held to the same short number.
 _VIEWER_WIDTHS = {
-    "nl": (frozenset({"-w", "--number-width"}), re.compile(r"[0-9]{1,2}")),
+    "nl": (frozenset({"-w", "--number-width", "-i", "--line-increment"}), re.compile(r"[0-9]{1,2}")),
     "expand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
     "unexpand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
 }
@@ -2278,14 +2279,20 @@ def _viewer_ok(name: str, args: list[str]) -> bool:
     return not positional
 
 
+def _sleep_seconds(args: list[str]) -> float | None:
+    """The seconds ``sleep ARGS`` waits: one duration of _SLEEP_ARG, else None (not known)."""
+    m = _SLEEP_ARG.fullmatch(args[0]) if len(args) == 1 else None
+    return float(m[1]) * _SLEEP_UNIT[m[2]] if m is not None else None
+
+
 def _shell_builtin_ok(name: str, args: list[str]) -> bool:
     """job B1a: ``test``/``[`` hold one expression: ``!``/``(`` in front, a plain string, a unary test or a binary
     comparison, and as many ``)`` behind as ``(`` in front; ``[`` ends with ``]``. A numeric comparison takes plain
     integers only (``[[`` would evaluate ``a[$(id)]`` as arithmetic; nothing that is no number passes). ``sleep``
     waits one duration of at most _SLEEP_MAX_SECONDS."""
     if name == "sleep":
-        m = _SLEEP_ARG.fullmatch(args[0]) if len(args) == 1 else None
-        return m is not None and float(m[1]) * _SLEEP_UNIT[m[2]] <= _SLEEP_MAX_SECONDS
+        seconds = _sleep_seconds(args)
+        return seconds is not None and seconds <= _SLEEP_MAX_SECONDS
     if name == "[":
         if args[-1:] != ["]"]:
             return False
@@ -4610,6 +4617,7 @@ def _decide_bash(
     home_dot = False
     outside_secret = False
     sandbox_only = False
+    slept = 0.0  # the seconds the builtin-allowed sleeps of the line wait in all
     user_parts: list[bool] = []  # per part: allowed by a user/project/session rule
     cwd_parts: list[bool] = []  # per part: a builtin read-only allow that may run in a cwd outside the roots
     for k, sub in enumerate(subs):
@@ -4644,8 +4652,14 @@ def _decide_bash(
             rule = Rule(tool="bash", pattern="*", action="ask")
         if rule.action == "allow" and rule.layer == 0 and "\n" in sub:
             unsafe = True  # the builtin read-only allowlist covers one-line commands only
-        user_parts.append(rule.action == "allow" and rule.layer > 0)
         argv = _argv(sub)
+        if rule.action == "allow" and rule.layer == 0 and argv and os.path.basename(argv[0]) == "sleep":
+            # the line waits for every sleep in it (`sleep 600; sleep 600`, a chain of them): the sum is bounded too
+            seconds = _sleep_seconds(argv[1:])
+            slept += math.inf if seconds is None else seconds
+            if slept > _SLEEP_MAX_SECONDS:
+                rule = Rule(tool="bash", pattern="*", action="ask")
+        user_parts.append(rule.action == "allow" and rule.layer > 0)
         cwd_parts.append(
             rule.action == "allow"
             and rule.layer == 0

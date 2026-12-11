@@ -10,7 +10,7 @@ import pytest
 
 from k3code import doctor
 from k3code.config import Settings
-from k3code.permissions import PermissionMode, hardline, rules
+from k3code.permissions import PermissionMode, hardline, rules, wildcard
 from k3code.permissions.state import (
     UNREADABLE,
     UNREADABLE_HARDLINE,
@@ -407,14 +407,26 @@ def test_a_deny_with_an_argument_for_an_mcp_tool_denies_the_whole_tool(tmp_path,
 @pytest.mark.parametrize("spec", MCP_ARG_SPECS)
 @pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
 def test_an_ask_with_an_argument_for_an_mcp_tool_asks_for_the_whole_tool(tmp_path, spec, mode):
+    """An allow of the tool sits beside the ask: an ask that never matches lets that allow through, so the call is
+    allowed unasked (without the allow, an unmatched ask fell to the default ask and looked the same)."""
+    allow = f"  allow: [{MCP_TOOL}]\n"
     (tmp_path / "whole").mkdir()
-    whole = _state(tmp_path / "whole", _yaml_list("ask", MCP_TOOL), mode)
-    st = _state(tmp_path, _yaml_list("ask", spec), mode)
+    (tmp_path / "bare").mkdir()
+    whole = _state(tmp_path / "whole", _yaml_list("ask", MCP_TOOL) + allow, mode)
+    bare = _state(tmp_path / "bare", f"permissions:\n{allow}", mode)
+    st = _state(tmp_path, _yaml_list("ask", spec) + allow, mode)
     for args in ({}, {"path": "/tmp/x"}):
-        dec, want = st.decide(MCP_TOOL, args), whole.decide(MCP_TOOL, args)
+        dec, want, no_ask = st.decide(MCP_TOOL, args), whole.decide(MCP_TOOL, args), bare.decide(MCP_TOOL, args)
         assert (dec.action, dec.auto_allowed, dec.always_ask) == (want.action, want.auto_allowed, want.always_ask)
+        assert (no_ask.action, no_ask.auto_allowed) == ("allow", False)
+        assert (dec.action, dec.auto_allowed) != ("allow", False), (spec, mode, dec)
     if mode == PermissionMode.DEFAULT:
         assert st.decide(MCP_TOOL, {}).action == "ask"
+    # the config parser itself reads the entry as an ask of the whole tool, and says so
+    parsed, _, problems = parse_permissions(_yaml_list("ask", spec))
+    assert parsed and all(r.action == "ask" and r.pattern == "*" for r in parsed), parsed
+    assert any(wildcard.match(MCP_TOOL, r.tool) for r in parsed), parsed
+    assert problems and all("permissions.ask entry 1" in p and "enforced for the whole tool" in p for p in problems)
 
 
 @pytest.mark.parametrize("spec", MCP_ARG_SPECS)
@@ -578,6 +590,105 @@ def test_a_server_list_that_is_not_a_mapping_resolves_nothing(tmp_path, mcp):
     assert st.decide("mcp__engineering__slack__post_message", {}).action == "ask"
 
 
+@pytest.mark.parametrize(
+    ("servers", "spec"),
+    [
+        pytest.param(["eng__slack", "eng__slack_"], "mcp__eng__slack", id="trailing-underscore"),
+        pytest.param(["eng__slack", "eng__slack."], "mcp__eng__slack", id="trailing-dot"),
+        pytest.param(["eng__my.slack", "eng__my_slack"], "mcp__eng__my_slack", id="same-once-sanitised"),
+    ],
+)
+def test_an_allow_of_a_server_whose_tool_names_another_server_of_the_file_can_carry_never_widens(
+    tmp_path, servers, spec
+):
+    """`mcp__eng__slack___x` is the tool `_x` of `eng__slack` and the tool `x` of `eng__slack_`."""
+    st = _state(tmp_path, _mcp_config(servers, "allow", [spec]), PermissionMode.DEFAULT)
+    assert st.decide(spec + "__post_message", {}).action == "ask"
+    assert st.decide(spec + "___post_message", {}).action == "ask"
+    assert st.decide(spec, {}).action == "allow"  # the one tool it spells
+
+
+def _sourced_state(
+    tmp_path: Path,
+    monkeypatch,
+    user: str,
+    *,
+    project: str = "{}\n",
+    mcp_json: dict | None = None,
+    recipe: dict | None = None,
+) -> PermissionState:
+    """A session in a trusted project whose MCP servers come from the user config and from other sources: the
+    project's config, its .mcp.json (declared, not enabled), the servers accepted from its recipes."""
+    import json
+
+    from k3code import trust
+    from k3code.learning import projectstate
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("K3CODE_HOME", str(home))
+    proj = tmp_path / "proj"
+    (proj / ".k3code").mkdir(parents=True)
+    (proj / ".k3code" / "config.yaml").write_text(project, encoding="utf-8")
+    if mcp_json is not None:
+        (proj / ".mcp.json").write_text(json.dumps({"mcpServers": mcp_json}), encoding="utf-8")
+    for name, spec in (recipe or {}).items():
+        projectstate.add_mcp_server(proj, name, spec)
+    assert trust.record(proj, trusted=True)
+    st = PermissionState(mode=PermissionMode.DEFAULT, cwd=proj, user_config=_config(home, user))
+    st.reload()
+    return st
+
+
+_USER_ALLOWS_ENG_SLACK = _mcp_config(["eng__slack"], "allow", ["mcp__eng__slack"])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param({"mcp_json": {"eng__slack_": {"command": "x"}}}, id="mcp-json-trailing-underscore"),
+        pytest.param({"mcp_json": {"eng": {"command": "x"}}}, id="mcp-json-shorter"),
+        pytest.param({"project": "mcp:\n  servers:\n    eng__slack__beta: {command: x}\n"}, id="project-longer"),
+        pytest.param({"project": "mcp:\n  servers:\n    eng__slack.: {command: x}\n"}, id="project-trailing-dot"),
+        pytest.param({"project": "mcp:\n  servers:\n    eng__slack_: not a server\n"}, id="project-invalid-entry"),
+        pytest.param({"recipe": {"eng__slack.": {"command": "x"}}}, id="recipe-trailing-dot"),
+    ],
+)
+def test_a_colliding_server_of_another_source_keeps_an_allow_the_one_tool(tmp_path, monkeypatch, source):
+    """The widened allow of `mcp__eng__slack` (the user config defines the server `eng__slack`) was checked against
+    the same file's servers only: a server from the project config, .mcp.json or a recipe whose tools can carry the
+    names `mcp__eng__slack__*` got the user's allow too. Such a server keeps the allow the one tool it spells."""
+    st = _sourced_state(tmp_path, monkeypatch, _USER_ALLOWS_ENG_SLACK, **source)
+    assert st.decide("mcp__eng__slack__post_message", {}).action == "ask", source
+    assert st.decide("mcp__eng__slack", {}).action == "allow"
+
+
+def test_an_unrelated_server_of_another_source_keeps_the_whole_server_allow(tmp_path, monkeypatch):
+    st = _sourced_state(
+        tmp_path,
+        monkeypatch,
+        _USER_ALLOWS_ENG_SLACK,
+        project="mcp:\n  servers:\n    eng__slackbot: {command: x}\n",
+        mcp_json={"github": {"command": "x"}, "eng_slack": {"command": "x"}},
+        recipe={"eng__slack-x": {"command": "x"}},
+    )
+    assert st.decide("mcp__eng__slack__post_message", {}).action == "allow"
+
+
+def test_a_server_defined_only_in_another_source_does_not_widen_an_allow(tmp_path, monkeypatch):
+    """Another source's servers can only keep an allow narrow, never make it wider."""
+    st = _sourced_state(
+        tmp_path,
+        monkeypatch,
+        _list("allow", ["mcp__eng__slack"]),
+        project="mcp:\n  servers:\n    eng__slack: {command: x}\n",
+        mcp_json={"eng__slack": {"command": "x"}},
+        recipe={"eng__slack": {"command": "x"}},
+    )
+    assert st.decide("mcp__eng__slack__post_message", {}).action == "ask"
+    assert st.decide("mcp__eng__slack", {}).action == "allow"
+
+
 # --- the same rules in the native mapping syntax (`permissions: {tool: {pattern: action}}`)
 
 #: Patterns other than exactly `*` for a tool the engine matches with `*` only; none of them was ever matched.
@@ -633,14 +744,27 @@ def test_a_mapping_deny_of_a_server_denies_its_tools(tmp_path, servers, body, to
 @pytest.mark.parametrize("pattern", MAPPING_PATTERNS)
 @pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
 def test_a_mapping_ask_with_a_pattern_for_an_mcp_tool_asks_for_the_whole_tool(tmp_path, pattern, mode):
+    """As in the list form: an allow of the tool beside the ask shows whether the ask matched."""
+    allow = f"  allow: [{MCP_TOOL}]\n"
     (tmp_path / "whole").mkdir()
-    whole = _state(tmp_path / "whole", f"permissions:\n  {MCP_TOOL}: ask\n", mode)
-    st = _state(tmp_path, _mapping(MCP_TOOL, pattern, "ask"), mode)
+    (tmp_path / "bare").mkdir()
+    whole = _state(tmp_path / "whole", f"permissions:\n  {MCP_TOOL}: ask\n" + allow, mode)
+    bare = _state(tmp_path / "bare", f"permissions:\n{allow}", mode)
+    st = _state(tmp_path, _mapping(MCP_TOOL, pattern, "ask") + allow, mode)
     for args in ({}, {"path": "/tmp/x"}):
-        dec, want = st.decide(MCP_TOOL, args), whole.decide(MCP_TOOL, args)
+        dec, want, no_ask = st.decide(MCP_TOOL, args), whole.decide(MCP_TOOL, args), bare.decide(MCP_TOOL, args)
         assert (dec.action, dec.auto_allowed, dec.always_ask) == (want.action, want.auto_allowed, want.always_ask)
+        assert (no_ask.action, no_ask.auto_allowed) == ("allow", False)
+        assert (dec.action, dec.auto_allowed) != ("allow", False), (pattern, mode, dec)
     if mode == PermissionMode.DEFAULT:
         assert st.decide(MCP_TOOL, {}).action == "ask"
+    # the config parser itself reads the entry as an ask of the whole tool, and says so
+    parsed, _, problems = parse_permissions(_mapping(MCP_TOOL, pattern, "ask"))
+    assert parsed and all(r.action == "ask" and r.pattern == "*" for r in parsed), parsed
+    assert any(wildcard.match(MCP_TOOL, r.tool) for r in parsed), parsed
+    assert problems and all(
+        f"permissions.{MCP_TOOL} entry 1" in p and "enforced for the whole tool" in p for p in problems
+    )
 
 
 def test_a_mapping_deny_with_a_pattern_beats_the_same_tools_allow(tmp_path):
@@ -728,3 +852,24 @@ def test_an_invalid_mapping_entry_for_an_mcp_tool_or_server_denies_it(tmp_path, 
         dec = _state(tmp_path, body, mode).decide(tool, {"path": "/etc/passwd"})
         assert dec.action == "deny", (body, dec)
         assert not dec.auto_allowed
+
+
+@pytest.mark.parametrize("where", ["mcp-json", "recipe"])
+def test_a_source_of_mcp_servers_that_cannot_be_parsed_never_breaks_the_reload(tmp_path, monkeypatch, where):
+    """The reload reads the project's .mcp.json and recipe servers for their names; one nested too deep for the JSON
+    parser (RecursionError) defines no server that can run, and the rules still load."""
+    from k3code import trust
+    from k3code.learning import projectstate
+
+    st = _sourced_state(tmp_path, monkeypatch, _USER_ALLOWS_ENG_SLACK)
+    proj = tmp_path / "proj"
+    deep = "[" * 100_000
+    if where == "mcp-json":
+        (proj / ".mcp.json").write_text('{"mcpServers": ' + deep, encoding="utf-8")
+    else:
+        projectstate.mcp_path(proj).parent.mkdir(parents=True, exist_ok=True)
+        projectstate.mcp_path(proj).write_text('{"servers": ' + deep, encoding="utf-8")
+    assert trust.record(proj, trusted=True)
+    st.reload()
+    assert st.decide("mcp__eng__slack__post_message", {}).action == "allow"
+    assert st.decide("mcp__github__get_issue", {}).action == "ask"
