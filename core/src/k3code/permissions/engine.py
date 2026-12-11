@@ -1334,13 +1334,16 @@ _HOME_GIT_PATCH_LONG = tuple(
 _GIT_LOG_LISTING = _opts(
     "sqbwaRzim" + _DIGITS,
     "n",
-    " ".join(w for w in _GIT_LOG_LONGS.split() if w not in _GIT_LOG_READS_CONTENT),
+    " ".join(w for w in _GIT_LOG_LONGS.split() if w not in _GIT_LOG_READS_CONTENT) + " no-renames",
     " ".join(w for w in _GIT_LOG_VAL.split() if w not in _GIT_LOG_READS_CONTENT),
     dashdash=False,
 )
 #: ``git stash show`` prints a diffstat, or a patch where ``stash.showPatch`` is set, unless one of these names the
 #: format.
 _STASH_SHOW_FORMATS = frozenset({"--name-only", "--name-status", "--raw"})
+#: The listing options that diff each commit. ``diff.renames`` is on by default, so the diff scores renames by the
+#: blobs' contents, and a partial clone fetches the ones it lacks from its remote: they run only with ``--no-renames``.
+_GIT_LISTING_DIFFS = _STASH_SHOW_FORMATS | {"--summary", "--diff-filter", "--exit-code"}
 
 #: job B1a: the ``test``/``[`` operators that only look at a string, a number or the type and mode of a file: none
 #: runs or reads anything. Not ``-v`` (whether a variable is set), ``-o`` (a shell option), ``-a``/``-o`` as and/or,
@@ -1837,6 +1840,20 @@ def _opts_ok(spec: _Opts, args: list[str]) -> bool:
                     break  # its value, if any, is the rest of the word: the next word is checked on its own
                 return False
     return True
+
+
+def _renames_off(spec: _Opts, args: list[str]) -> bool:
+    """``--no-renames`` stands in ``args`` as an option: before any ``--`` and not after an option that may take the
+    next word as its value (git reads ``--author --no-renames`` as an author pattern, ``-n --no-renames`` a count)."""
+    prev = ""
+    for a in args:
+        if a == "--":
+            return False
+        bare_valued = prev in spec.longs_val or (prev[:1] == "-" and prev[1:2] != "-" and prev[-1:] in spec.valued)
+        if a == "--no-renames" and not bare_valued:
+            return True
+        prev = a
+    return False
 
 
 def _ref_list_ok(sub: str, args: list[str]) -> bool:
@@ -2568,6 +2585,12 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
     ):
         return False
     if name == "git stash show" and _STASH_SHOW_FORMATS.isdisjoint(args):
+        return False
+    if (
+        spec is _GIT_LOG_LISTING
+        and any(a.split("=", 1)[0] in _GIT_LISTING_DIFFS for a in args)
+        and not _renames_off(spec, args)
+    ):
         return False
     if name == "git config":
         key = args[1] if len(args) == 2 and args[0] == "--get" else ""

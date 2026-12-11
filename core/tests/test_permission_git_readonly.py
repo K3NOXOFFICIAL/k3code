@@ -41,11 +41,11 @@ ALLOWED = [
     "git stash list",
     "git stash list --oneline",
     "git stash list -- a.md",
-    "git stash show --name-only",
-    "git stash show --name-status",
-    "git stash show --raw",
+    "git stash show --no-renames --name-only",
+    "git stash show --no-renames --name-status",
+    "git stash show --raw --no-renames",
     "git reflog",
-    "git reflog --name-only",
+    "git reflog --no-renames --name-only",
     "git reflog show -- a.md",
     "git reflog -n 5",
     "git reflog --all",
@@ -480,6 +480,7 @@ def test_reader_that_names_no_tracked_secret_still_asks(command: str, mode: Perm
         "git stash list -p -- -O/dev/zero",
         "git reflog -- --output=x",
         "git stash show --name-only -- --output=x",
+        "git stash show --no-renames --name-only -- --output=x",
     ],
 )
 def test_option_after_dashdash_is_checked_without_the_ask_patterns(command: str) -> None:
@@ -642,3 +643,69 @@ def test_home_sandbox_keeps_every_git_content_printer_out(command: str) -> None:
     """``--check`` prints the lines it flags, ``-L`` the hunks of a line range, ``--word-diff``/``--color-words`` the
     changed words, ``-S``/``-G`` search the contents: each shows a tracked dotfile of a $HOME repository."""
     assert not home_read_only(command), command
+
+
+#: A listing format that diffs each commit scores renames by the blobs' contents (``diff.renames`` is on by default),
+#: and a partial clone fetches the blobs it lacks from its remote: without ``--no-renames`` these ask.
+RENAME_SCORING = [
+    "git reflog --name-status",
+    "git reflog --name-only",
+    "git reflog --raw",
+    "git reflog --summary",
+    "git reflog --diff-filter=R",
+    "git reflog --diff-filter R",
+    "git reflog --exit-code",
+    "git reflog show --name-only HEAD",
+    "git stash show --name-only",
+    "git stash show --name-status",
+    "git stash show --raw",
+    "git stash list --raw",
+    "git stash list --summary",
+    # scoring turned back on, or --no-renames where git reads it as something else
+    "git reflog --no-renames --name-status -M",
+    "git reflog --name-status --no-renames -M50%",
+    "git reflog --no-renames -C --name-only",
+    "git reflog --no-renames -B --raw",
+    "git reflog --no-renames --find-renames --raw",
+    "git reflog --no-renames --find-copies --raw",
+    "git reflog --no-renames --renames --raw",
+    "git reflog --no-renames --name-only --follow -- a.md",
+    "git reflog --name-status -- --no-renames",
+    "git reflog -- --no-renames --name-status",
+    "git reflog --author --no-renames --name-status",
+    "git reflog --grep --no-renames --raw",
+    "git reflog -n --no-renames --name-status",
+    "git stash list -sn --no-renames --raw",
+    "git reflog --no-ren --name-status",
+    "git reflog --no-renames=1 --name-status",
+    "git stash show --no-renamed --name-only",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", RENAME_SCORING)
+def test_listing_diff_without_no_renames_asks(command: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
+    assert dec.action in ("ask", "deny"), (command, dec.action)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git reflog --no-renames --name-status",
+        "git reflog --summary --no-renames",
+        "git reflog --no-renames --diff-filter=R",
+        "git reflog --no-renames --exit-code",
+        "git reflog --author=x --no-renames --name-status",
+        "git reflog --no-renames --name-status --author x",
+        "git reflog -n 5 --no-renames --raw",
+        "git reflog -n5 --no-renames --raw",
+        "git stash show --no-renames --name-only",
+        "git stash list --no-renames --raw",
+        "git stash list --name-only --no-renames -- a.md",
+    ],
+)
+def test_listing_diff_with_no_renames_runs(command: str, mode: PermissionMode, repo) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=repo)
+    assert dec.action == "allow", (command, dec.message)
