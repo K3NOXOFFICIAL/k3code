@@ -2208,6 +2208,12 @@ _SEQ_MAX_LINES = 100_000
 #: A ``seq -f`` format: one float directive with a width and a precision of at most 2 digits, and a short text around
 #: it (``%.999999999f`` prints a gigabyte for one number, and so does a long text on each of 100000 lines).
 _SEQ_FORMAT = re.compile(r"[^%]{0,16}%[-+ #0']*[0-9]{0,2}(?:\.[0-9]{0,2})?[aAeEfFgG][^%]{0,16}")
+#: A printf directive: what follows its ``%`` (flags, width, precision, length letters) up to the conversion; ``%%``
+#: is text. bash's ``%(fmt)T`` ends at the ``%`` of its time format, which is matched on its own.
+_FORMAT_DIRECTIVE = re.compile(r"%(%|(?:[^%A-Za-z]|[hlLqjzt])*)")
+#: The most digits a printf width or precision may have: each pads its field to that many bytes
+#: (``printf '%999999999d' 1`` prints a gigabyte).
+_FORMAT_MAX_DIGITS = 3
 #: The longest ``seq -s`` separator: it is printed between every two numbers, like the text of a format.
 _SEQ_MAX_SEPARATOR = 16
 #: The largest number over step a ``seq`` may count: seq adds the step in floating point, and a step below the precision
@@ -2243,6 +2249,13 @@ def _xxd_ok(args: list[str]) -> bool:
         elif a == "-" or not a.startswith("-"):
             return i == len(args)  # the input, and nothing after it
     return True
+
+
+def _wide_format(text: str) -> bool:
+    """``text`` holds a printf directive whose width or precision is a ``*`` (the next argument gives it) or has more
+    than _FORMAT_MAX_DIGITS digits."""
+    wide = re.compile(rf"\*|[0-9]{{{_FORMAT_MAX_DIGITS + 1}}}")
+    return any(m[1] != "%" and wide.search(m[1]) for m in _FORMAT_DIRECTIVE.finditer(text))
 
 
 def _seq_ok(args: list[str]) -> bool:
@@ -2731,6 +2744,8 @@ def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
         return bool(_GIT_CONFIG_READ_KEY.fullmatch(key)) and not _GIT_CONFIG_SECRETISH.search(key)
     if name in ("test", "[", "sleep"):
         return _shell_builtin_ok(name, args)
+    if name == "printf" and any(_wide_format(a) for a in args):
+        return False  # printf reuses its format for the arguments: any word may be one
     if (name == "sed" or name in _AWKS) and _shell_rewrites(spelled):
         return False
     if name == "sed":
