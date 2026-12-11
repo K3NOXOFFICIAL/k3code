@@ -50,7 +50,7 @@ def test_default_todo_allowed() -> None:
 
 
 def test_chained_bash_worst_wins() -> None:
-    d = decide(mode="default", tool="bash", args={"command": "git status && echo hi"}, cwd=CWD)
+    d = decide(mode="default", tool="bash", args={"command": "git status && npm test"}, cwd=CWD)
     assert d.action == "ask"
     d = decide(mode="default", tool="bash", args={"command": "ls && git status"}, cwd=CWD)
     assert d.action == "allow"

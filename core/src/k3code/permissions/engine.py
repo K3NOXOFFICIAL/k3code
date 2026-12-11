@@ -20,18 +20,22 @@ import string
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from fractions import Fraction
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import httpx
 
 from k3code import paths
 from k3code.net_guard import literal_refused
 
-from . import hardline
-from .rules import Action, Rule, evaluate, merge
+from . import hardline, wildcard
+from .rules import Action, Rule, _mcp_readings, _whole_only, evaluate, mcp_as_qualified, merge
+
+if TYPE_CHECKING:
+    from k3code.mcpclient import McpToolInfo
 
 
 class PermissionMode(StrEnum):
@@ -149,18 +153,85 @@ BUILTIN_BASH_ALLOW = [
     "git blame *",
     "git ls-files *",
     "git describe *",
+    # not `git grep` or `git cat-file`: they print what a tracked dotenv holds without naming it (`git grep -h -e .`,
+    # `git cat-file -p SHA`), so no secret-path check sees the read; nor `git cherry` (its patch ids read the blobs a
+    # partial clone fetches) or `pip list` (it asks the index for a newer pip and writes the answer to its cache). No
+    # pip at all: it starts Python, whose site setup runs every .pth file and sitecustomize the project can plant
+    "git stash list *",
+    "git stash show *",
+    "git reflog *",
+    "git shortlog *",
+    "git ls-tree *",
+    "git for-each-ref *",
+    "git merge-base *",
+    "git rev-list *",
+    "git name-rev *",
+    "git count-objects *",
+    "git show-ref *",
+    "git config --get *",
+    "docker ps *",
+    "docker images *",
+    "docker version *",
     "python --version",
     "python3 --version",
     "node --version",
     "go version",
     "cargo --version",
+    # B1b: text and binary viewers. They print to stdout only (``xxd`` with one operand, see _viewer_ok); none takes
+    # an option that writes or runs something unless _READONLY_OPTS lists it, and it lists none.
+    "xxd *",
+    "od *",
+    "hexdump *",
+    "strings *",
+    "nl *",
+    "tac *",
+    "rev *",
+    "column *",
+    "paste *",
+    "comm *",
+    "join *",
+    "fold *",
+    "fmt *",
+    "expand *",
+    "unexpand *",
+    "base64 *",
+    "seq *",
+    "nproc *",
+    "getconf *",
+    "arch *",
+    # job B1a: shell builtins that only print, test or wait. Their options are checked like every other builtin's
+    # (_READONLY_OPTS; ``printf -v`` assigns a variable and asks), ``test``/``[`` and ``sleep`` by _shell_builtin_ok
+    "echo *",
+    "printf *",
+    "true *",
+    "false *",
+    ": *",
+    "test *",
+    "[ *",
+    "sleep *",
+    # job B2: sed and awk run only a script _sed_scripts / _awk_program read in full: no in-place edit, no script file,
+    # no w/e/r command, no system(), pipe, redirect or getline (see _readonly_argv_ok)
+    "sed *",
+    "awk *",
+    "gawk *",
+    "mawk *",
+    # job B3: `cd` into a directory inside the roots only (_cd_ok); the argument checks of the commands after it
+    # judge their paths from where it went (_sub_dirs)
+    "cd *",
 ]
+
+#: The builtin-allowed programs whose behaviour depends on config in the directory they start in (a git repository
+#: found from there, a go.mod/rust-toolchain.toml/.python-version/package.json pin a toolchain or version manager runs
+#: or downloads): allowed only in the session directory, never after a ``cd`` (_voids_allow).
+_DIR_CONFIG_PROGRAMS = frozenset({"git", "go", "cargo", "python", "python3", "node"})
 
 #: ``rg --pre CMD`` runs CMD on every file; ``git diff|log --output=FILE`` writes FILE; ``--ext-diff``/``--textconv``
 #: run configured external programs; ``find -exec``/``-delete``/``-fprint``, ``sort -o``, ``tree -o``, ``file -C``
 #: run or write; ``date -s`` sets the clock; ``git branch``/``git tag`` with these flags change refs. Longer patterns
 #: win, so these ask over the allows above (and over a shorter user allow). _readonly_argv_ok also catches the
 #: spellings a pattern cannot see (``sort -uo f``, ``"-exec"``, ``--out=f``, ``git branch new``, ``jq -n env``).
+#: ``git grep -O``/``--open-files-in-pager`` runs its value as the pager, ``git cat-file --filters`` the configured
+#: filters; ``git stash show``/``git reflog`` take the diff options of ``git show``.
 BUILTIN_BASH_ASK = [
     "rg* --pre*",
     "rg* --hostname-bin*",
@@ -174,6 +245,12 @@ BUILTIN_BASH_ASK = [
     "git show* --ext-diff*",
     "git show* --textconv*",
     "git blame* --textconv*",
+    *(f"git {sub}* {o}*" for sub in ("stash", "reflog") for o in ("--output", "--ext-diff", "--textconv")),
+    "git grep* -O*",
+    "git grep* --op*",
+    "git grep* --textconv*",
+    "git cat-file* --textconv*",
+    "git cat-file* --filters*",
     "find* -exec*",
     "find* -ok*",
     "find* -delete*",
@@ -202,6 +279,14 @@ BUILTIN_BASH_ASK = [
     *(f"git tag* {f}*" for f in ("-d", "-a", "-s", "-f", "-m", "-F", "-u", "-e")),
     *(f"git tag* {f}*" for f in ("--delete", "--annotate", "--sign", "--force", "--message", "--file", "--edit")),
     "git tag* --local-user*",
+    # job B2: the best-known spellings of a sed in-place edit or script file and of an awk program file, include or
+    # extension; _sed_scripts and _awk_program catch every other one (``-ni``, ``--in=x``, ``-i.bak``, ``--fi=x``)
+    "sed* -i*",
+    "sed* --in-place*",
+    "sed* -f*",
+    "sed* --file*",
+    *(f"{awk}* {f}*" for awk in ("awk", "gawk", "mawk") for f in ("-f", "--file", "-i", "--include", "-l", "--load")),
+    *(f"{awk}* {f}*" for awk in ("awk", "gawk", "mawk") for f in ("-e", "--source", "-E", "--exec", "-W")),
 ]
 
 #: The builtin read-only programs a session started in ``$HOME`` runs without a person (see :func:`home_read_only`):
@@ -234,11 +319,14 @@ _HOME_RECURSIVE: dict[str, tuple[str, tuple[str, ...]]] = {
 _HOME_FIND_RISKY = frozenset(
     {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
 )
-#: git subcommands that print file contents (a $HOME repo tracking dotenv or .bashrc would show them unprompted), and
-#: the ``git log`` options that turn it into a patch dump.
-_HOME_GIT_CONTENT = frozenset({"show", "diff", "blame"})
-_HOME_GIT_PATCH_SHORT = "puc"
-_HOME_GIT_PATCH_LONG = ("patch", "cc", "remerge-diff", "diff", "textconv", "ext-diff")
+#: git subcommands that print file contents (a $HOME repo tracking dotenv or .bashrc would show them unprompted), the
+#: ones whose ``-p`` does (``git log``, ``git reflog``, ``git stash list``), and the options that turn them into a
+#: patch dump. A long option matches a name it abbreviates (``--pat``) or one it extends (``--patch-with-stat``,
+#: ``--unified=3``, ``--diff-merges=on``). The longs are _HOME_GIT_PATCH_LONG, below _GIT_LOG_READS_CONTENT. The
+#: shorts: a patch (-p/-u/-c/-U), a search through it (-S/-G), rename scoring (-M/-C/-B), a line range's hunks (-L).
+_HOME_GIT_CONTENT = frozenset({"show", "diff", "blame", "cat-file", "grep"})
+_HOME_GIT_LOGS = frozenset({"log", "reflog", "stash"})
+_HOME_GIT_PATCH_SHORT = "pucUSGMCBL"
 
 
 def _home_split(sub: str) -> list[str] | None:
@@ -315,10 +403,14 @@ def home_read_only(command: str) -> bool:
         if words[0] == "git":
             if any(word in _HOME_GIT_CONTENT for word in words[1:]):
                 return False
-            if "log" in words[1:] and any(
+            if not _HOME_GIT_LOGS.isdisjoint(words[1:]) and any(
                 (
                     word.startswith("--")
-                    and any(full.startswith(word[2:].split("=", 1)[0]) for full in _HOME_GIT_PATCH_LONG)
+                    and any(
+                        full.startswith(given) or given.startswith(full)
+                        for given in (word[2:].split("=", 1)[0],)
+                        for full in _HOME_GIT_PATCH_LONG
+                    )
                 )
                 or (
                     word.startswith("-")
@@ -394,6 +486,8 @@ WEB_URL_TOOLS = frozenset({"web_fetch", "web_browse"})
 EDIT_TOOLS = frozenset({"write", "edit"})
 READ_TOOLS = frozenset({"read", "grep", "glob"})  # path-taking read-only tools
 EXIT_PLAN_TOOL = "exit_plan"
+#: A self-paced /loop tick's own tool (automation/server_runner.py): it sets when the loop's prompt runs again.
+SCHEDULE_NEXT_TOOL = "schedule_next"
 PLAN_MSG = "Plan mode is read-only; present the plan with exit_plan."
 
 
@@ -469,6 +563,17 @@ def _real_strict(path: str) -> str | None:
 def _abs(raw: str, cwd: str) -> str:
     p = hardline.expand_user(raw or ".")
     return os.path.normpath(p if os.path.isabs(p) else os.path.join(cwd, p))
+
+
+def _abs_forms(raw: str, cwd: str) -> list[str]:
+    """``raw`` from ``cwd`` as _abs spells it and, for a word with a ``..`` in it, as the kernel opens it: the kernel
+    follows a link before the ``..`` after it (``dl/../x`` with ``dl -> /out/d`` is ``/out/x``), normpath drops both
+    and gives ``cwd/x``. A check passes only if every form does. One realpath, only for a word that goes up."""
+    p = hardline.expand_user(raw or ".")
+    forms = [_abs(raw, cwd)]
+    if ".." in p.split("/"):
+        forms.append(_real(p if os.path.isabs(p) else os.path.join(cwd, p)))
+    return forms
 
 
 def _inside(path: str, roots: list[str]) -> bool:
@@ -581,7 +686,8 @@ def k3code_install(path: str) -> bool:
 
 
 def protected_path(path: str) -> bool:
-    """``path`` (absolute) is a file the edit tools never change without a person (see _PROTECTED), a shell startup
+    """``path`` (absolute) is a file the edit tools never change without a person (see _PROTECTED and the bare
+    repository layout at _BARE_MARKERS), a shell startup
     file or git config in the home directory, under a credential directory (``~/.ssh``, ``~/.config/k3code``),
     under k3code's own state directory (see :func:`k3code_state`) or k3code's own install (see :func:`k3code_install`).
     Checked on the path as written and on its realpath, so a symlink does not hide the target."""
@@ -598,10 +704,47 @@ def protected_path(path: str) -> bool:
     for p in dict.fromkeys((os.path.normpath(path), _real(path))):
         if _PROTECTED.search(p.replace("\\", "/")):
             return True
+        if _in_bare_git_dir(p):
+            return True
         low = p.casefold()
         if any(low == g or low.startswith(g + os.sep) for g in guarded):
             return True
     return False
+
+
+#: git reads any directory that holds ``HEAD``, ``refs/`` and ``objects/`` as a bare repository, ``config`` and
+#: ``hooks`` included: a planted ``config`` (``remote.origin.url=ext::sh -c ...`` with ``protocol.ext.allow``, a
+#: filter, ``core.fsmonitor``) runs on the host when the next git reader opens it. So such a layout under any name is
+#: guarded as ``.git`` is. Both ``refs`` and ``objects`` are needed, so whichever comes second asks.
+_BARE_MARKERS = ("refs", "objects")
+_BARE_PARTS = frozenset({"refs", "objects", "hooks"})
+
+
+def _bare_git_dir(d: str) -> bool:
+    """Directory ``d`` holds an entry named ``refs`` or ``objects`` (any type, a dangling link too), so git may read
+    it as a bare repository. Only these two siblings are looked up, nothing is walked (this is on every edit). A
+    lookup that fails for any reason but a missing entry counts as a match (fail closed)."""
+    for marker in _BARE_MARKERS:
+        try:
+            os.lstat(os.path.join(d, marker))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+        return True
+    return False
+
+
+def _in_bare_git_dir(p: str) -> bool:
+    """``p`` (absolute) is the ``config`` or ``HEAD`` (any case) of a directory git may read as a bare repository, or
+    lies under such a directory's ``refs``, ``objects`` or ``hooks`` (a hook is code)."""
+    parts = p.split(os.sep)
+    if parts[-1].casefold() in ("config", "head") and _bare_git_dir(os.path.dirname(p)):
+        return True
+    return any(
+        parts[k].casefold() in _BARE_PARTS and _bare_git_dir(os.sep.join(parts[:k]) or os.sep)
+        for k in range(1, len(parts) - 1)
+    )
 
 
 def _stricter(a: Decision, b: Decision) -> Decision:
@@ -641,6 +784,8 @@ def decide(
     hardline_extra: list[str] | None = None,
     headless: bool = False,
     plan_for: PermissionMode | str | None = None,
+    mcp_trusted_servers: frozenset[str] = frozenset(),
+    mcp_lookup: Callable[[str], McpToolInfo | None] | None = None,
 ) -> Decision:
     """Decide allow/ask/deny for one tool call.
 
@@ -651,6 +796,9 @@ def decide(
 
     ``plan_for``: in plan mode, the mode of the session the plan is made for (the plan-first planning turn). For an
     auto session, a read outside the roots is decided as that session decides it (see _decide_path).
+
+    ``mcp_trusted_servers`` / ``mcp_lookup``: the user's permissions.mcp_trusted_servers and the connected MCP tool of
+    a qualified name (McpManager.find); see :func:`_trusted_read_only_mcp`.
     """
     if not isinstance(tool, str):
         return Decision(action="deny", message=f"Invalid tool name: {type(tool).__name__} (fail-closed).")
@@ -676,9 +824,15 @@ def decide(
     ruleset = merge(builtin_defaults(mode), user_rules or [], project_rules or [], session_rules or [])
 
     if tool == "bash":
-        # The command runs in args["cwd"] (relative to the session cwd): redirects resolve against it.
-        bash_cwd = _abs(str(args.get("cwd") or "."), cwd_s)
-        dec = _decide_bash(mode, str(args.get("command", "")), ruleset, hardline_extra, roots, bash_cwd)
+        # The command runs in args["cwd"] (relative to the session cwd): redirects resolve against it. The tool resolves
+        # a link before the `..` after it (`link/..` is the parent of the link's target, as for `cd link/..`), _abs
+        # drops both: decide from where it really runs as well, and take the stricter answer.
+        bash_cwd, *reached = _abs_forms(str(args.get("cwd") or "."), cwd_s)
+        command = str(args.get("command", ""))
+        dec = _decide_bash(mode, command, ruleset, hardline_extra, roots, bash_cwd)
+        for form in reached:
+            if form != _real(bash_cwd):
+                dec = _stricter(dec, _decide_bash(mode, command, ruleset, hardline_extra, roots, form))
     elif tool in EDIT_TOOLS or tool in READ_TOOLS:
         raw = hardline.expand_user(str(args.get("path") or args.get("file") or "."))
         path = _abs(raw, cwd_s)
@@ -707,12 +861,113 @@ def decide(
         base: Action = "deny" if mode == PermissionMode.PLAN else "ask"
         if tool in PURE_TOOLS:
             base = "allow"
-        rule = evaluate(tool, "*", ruleset, default=base)
+        elif (
+            mode != PermissionMode.PLAN
+            and _trusted_read_only_mcp(tool, mcp_trusted_servers, mcp_lookup, closed_world=mode == PermissionMode.AUTO)
+            and not _unmatched_stop_rule(tool, ruleset)
+        ):
+            base = "allow"  # only the default: any user, project or session rule for the tool still decides
+        elif (
+            tool == SCHEDULE_NEXT_TOOL
+            and mode != PermissionMode.PLAN
+            and _schedule_next_ok(args)
+            and not _unmatched_stop_rule(tool, ruleset)
+        ):
+            base = "allow"  # as above: a rule for the tool still decides
+        rule = evaluate(tool, "*", _whole_tool_stops(ruleset), default=base)
         dec = Decision(action=rule.action, patterns=["*"], rule=rule)
         if mode == PermissionMode.PLAN and tool not in PURE_TOOLS:
             dec.action, dec.message = "deny", PLAN_MSG
 
     return _finish(dec, mode, headless)
+
+
+def _trusted_read_only_mcp(
+    tool: str,
+    trusted: frozenset[str],
+    lookup: Callable[[str], McpToolInfo | None] | None,
+    *,
+    closed_world: bool = False,
+) -> bool:
+    """``tool`` (``mcp__<server>__<tool>``) is a tool of a server named exactly in the user's
+    permissions.mcp_trusted_servers that declares it read-only: ``readOnlyHint`` is True and ``destructiveHint`` is
+    absent or False. Anything else (a hint that is not a boolean, an unknown tool, a lookup that fails) is False.
+    The server comes from the lookup, never from the name: ``_`` survives the name's sanitising, so
+    ``mcp__git__hub__x`` may be server ``git__hub``. Without ``closed_world`` ``openWorldHint`` does not count: a
+    read-only search or docs tool of a server the user trusts is the case this is for (web_search is allowed, too).
+    ``closed_world`` (auto mode): ``openWorldHint`` must be exactly False as well. A search or fetch tool can carry its
+    arguments out of the machine, so auto's classifier still judges it (its exfiltration check sees those arguments).
+    The hints are the server's own claim, which it can change later; the trust is the user's list."""
+    if not trusted or lookup is None or not tool.startswith("mcp__"):
+        return False
+    try:
+        info = lookup(tool)
+    except Exception:  # noqa: BLE001 - a lookup that fails asks, as before
+        return False
+    hints = getattr(info, "annotations", None)
+    if info is None or not isinstance(hints, dict) or not isinstance(info.server, str) or not info.server:
+        return False
+    if info.qualified != tool:  # the hints of another tool say nothing about this one
+        return False
+    destructive = hints.get("destructiveHint")
+    return (
+        info.server in trusted
+        and hints.get("readOnlyHint") is True
+        and (destructive is None or destructive is False)  # identity: 0 == False, and 0 is not a boolean
+        and (not closed_world or hints.get("openWorldHint") is False)
+    )
+
+
+def _schedule_next_ok(args: dict) -> bool:
+    """``args`` of ``schedule_next`` can do nothing but set when the loop's own prompt runs again: ``seconds`` is a
+    finite number (the tool clamps it to 60-3600 s) and ``reason`` is absent or text, which the tool only stores.
+    Anything else (a string the tool would parse, a bool, NaN, an argument the tool does not take) asks: what it does
+    is not known."""
+    seconds, reason = args.get("seconds"), args.get("reason", "")
+    if not set(args) <= {"seconds", "reason"} or isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return False
+    try:
+        finite = math.isfinite(seconds)
+    except OverflowError:  # an int no float holds
+        return False
+    return finite and isinstance(reason, str)
+
+
+def _whole_tool_stops(ruleset: list[Rule]) -> list[Rule]:
+    """``ruleset`` with each user, project or session ``deny``/``ask`` rule for a tool that is only matched as a whole
+    (an MCP tool) read as rules.from_config reads one: for the whole tool, and ``mcp__a__b`` also as the server
+    ``a__b``. A rule built without from_config (``/permissions deny mcp__fs__read_file /etc/* --session``) never
+    matched the ``*`` such a tool is decided with, and auto allowed what it denied. A ``*`` tool is left alone (it
+    names every tool, and the argument tools match its pattern), and so are the read and edit tools: their arguments
+    are matched. Each name is also read as mcpclient names the tool (:func:`mcp_as_qualified`): ``mcp__git.hub__x``
+    stops ``mcp__git_hub__x`` (an allow is never widened so: it would name ``git_hub``'s tool too)."""
+    stops: list[Rule] = []
+    for r in ruleset:
+        if r.layer > 0 and r.action != "allow" and _whole_only(r.tool) and r.tool not in READ_TOOLS | EDIT_TOOLS:
+            names = _mcp_readings(r.tool, r.action, frozenset())
+            stops += [replace(r, tool=n, pattern="*") for n in dict.fromkeys([*names, *map(mcp_as_qualified, names)])]
+        else:
+            stops.append(r)
+    return stops
+
+
+def _unmatched_stop_rule(tool: str, ruleset: list[Rule]) -> bool:
+    """A user, project or session ``deny``/``ask`` rule may mean ``tool`` but is never matched by the ``*`` it is
+    decided with: an argument specifier (``mcp__fs__read(secret*)``, ``{"*": {"x*": deny}}``; the args of such a tool
+    are no path to match) or a server rule that does not end in ``__*`` (``mcp__git__hub`` for server ``git__hub``,
+    the mapping form ``mcp__docs: deny``). Such a rule fell through to the default, which asked; with a default that
+    allows it would let through what the user meant to stop, so the default stays ``ask`` (fails closed). The rule's
+    tool is also read as mcpclient names it (``mcp__git.hub`` for server ``git.hub``: :func:`mcp_as_qualified`)."""
+    return any(
+        r.layer > 0
+        and r.action != "allow"
+        and any(
+            (r.pattern != "*" and wildcard.match(tool, name))
+            or wildcard.match(tool, name + "__*")  # also a tool that a server name with `__` sits in front of
+            for name in (r.tool, mcp_as_qualified(r.tool))
+        )
+        for r in ruleset
+    )
 
 
 #: A host name as it can be stored in a rule: labels of letters, digits, ``-`` and ``_``; no wildcard characters (``*``
@@ -955,8 +1210,7 @@ def _writes_outside_roots(sub: str, roots: list[str], cwd: str) -> bool:
             return True
         if not target or target.startswith("/dev/") or any(ch in target for ch in "*?[{"):
             continue
-        path = _abs(target, cwd)
-        if not _inside(path, roots) and not _sandbox_scratch(path):
+        if any(not _inside(p, roots) and not _sandbox_scratch(p) for p in _abs_forms(target, cwd)):
             return True
     return False
 
@@ -986,9 +1240,9 @@ def _redirects_ok(plain: str, mask: str, roots: list[str], dirs: list[str]) -> b
         if not target or any(ch in target for ch in "$*?[{~") and not target.startswith("~/"):
             return False  # a variable or glob: unknown target
         for cwd in dirs:
-            path = _abs(target, cwd)
-            if not _inside(path, roots) or any(_SENSITIVE_TARGET.search(p) for p in (path, _real(path))):
-                return False
+            for path in _abs_forms(target, cwd):  # `> hl/../y` writes next to where hl points
+                if not _inside(path, roots) or any(_SENSITIVE_TARGET.search(p) for p in (path, _real(path))):
+                    return False
     return True
 
 
@@ -1001,6 +1255,7 @@ def _voids_allow(
     heredocs: list[hardline.Heredoc] | None = None,
     depth: int = 0,
     where: _Where | None = None,
+    dirs: list[str] | None = None,
 ) -> bool:
     """A redirect or a substitution turns an allowed prefix into something else (``ls > ~/.bashrc``, ``git commit -m
     "$(evil)"``, ``ls <(rm -rf x)``). Builtin read-only allows never cover either. A rule the user approved (session /
@@ -1010,7 +1265,8 @@ def _voids_allow(
     allowed ``git commit > ~/.bashrc`` and ``git commit -m "$(evil)"``, and an "always allow echo" ``echo >(rm x)``.
     The substitutions in the body of an unquoted heredoc (``cat <<EOF``) run too: they count like those on the command
     line (``sub`` has no body). ``where``: the directories a ``cd`` on the line can move the command to (a redirect is
-    judged from each); without it, ``cwd`` alone."""
+    judged from each); without it, ``cwd`` alone. ``dirs``: the directories this command may run in (_sub_dirs), from
+    each of which its paths are judged; without it, ``cwd`` alone."""
     # the shell expands `$X`, `${X:-y}`, `$IFS` and `{a,b}` after the rule matched the words as written: `cat a$x` and
     # `cat {x,/etc/passwd}` read what no rule saw, so no allow covers a word the shell expands (in double quotes too)
     if hardline.shell_expands(sub):
@@ -1023,12 +1279,32 @@ def _voids_allow(
         # the builtin read-only allowlist covers the project, and outside it only literal paths that hold no secret
         # (`cat /etc/os-release`, `du -sh ~/Downloads`; see _outside_reads_ok): `cat /etc/shadow`, `grep -r k ~`, `ls
         # $DIR` and the test runners (_SANDBOXED) ask. A nested command (depth > 0) covers the project only
-        outside = any(_arg_outside(a, roots, cwd) for a in _path_args(sub))
-        return (
-            has_redirect
-            or has_subst
-            or (outside and not (depth == 0 and rule.pattern not in _SANDBOXED and _outside_reads_ok(sub, roots, cwd)))
-            or not _readonly_argv_ok(hardline.tokens(sub))
+        bases = dirs or [cwd]
+        if rule.pattern == "cd *":
+            # a cd reads nothing, but every later command runs where it went: only a directory inside the roots,
+            # never one _outside_reads_ok takes (`cd /usr`)
+            return has_redirect or has_subst or not _cd_ok(sub, roots, bases, where)
+        # the argv check goes first: it is one pass, the path checks one per argument
+        if has_redirect or has_subst or not _readonly_argv_ok(hardline.tokens(sub), sub):
+            return True
+        argv = _argv(sub)
+        session = roots[0]  # decide() puts the session directory first; `cwd` is the bash tool's args.cwd
+        if argv and os.path.basename(argv[0]) in _DIR_CONFIG_PROGRAMS and set(bases) - {session, _real(session)}:
+            # these read the directory they start in (a repository's config: `core.fsmonitor`, a textconv driver; a
+            # go.mod toolchain line; a version manager's pin) and run or fetch what it names: the builtin allow covers
+            # them in the session directory only, as `git -C sub status` asks (an args.cwd elsewhere is such a cd too)
+            return True
+        args = _path_args(sub)
+        # the shell matches a glob on disk: `cat l*` reads where an in-project link `l-out -> /etc/x` points, which the
+        # word as written does not show (`cat l-out` asks); a glob too large to resolve is no builtin allow either
+        globs = _GlobBudget()
+        hits = [_glob_hits(a, d, globs) for d in bases for a in args if not _arg_outside(a, roots, d)]
+        if any(h is None or not all(_inside(p, roots) for p in h) for h in hits):
+            return True
+        # a relative path is judged from each directory the command may run in: `cd sub && cat ../../x` reads above sub
+        outside = any(_arg_outside(a, roots, d) for d in bases for a in args)
+        return outside and not (
+            depth == 0 and rule.pattern not in _SANDBOXED and all(_outside_reads_ok(sub, roots, d) for d in bases)
         )
     if has_redirect and not _redirects_ok(plain, mask, roots, _where_dirs(where) if where else [cwd]):
         return True
@@ -1040,7 +1316,7 @@ def _voids_allow(
         return False
     # nested is flat (`$(a $(b))` gives both); a substitution the parser did not take apart is vouched for by nobody
     nested = [*hardline.parse(sub).nested, *body_payloads]
-    return not nested or not all(_nested_allowed(n, ruleset, roots, cwd, depth + 1, where) for n in nested)
+    return not nested or not all(_nested_allowed(n, ruleset, roots, cwd, depth + 1, where, dirs) for n in nested)
 
 
 #: How deep :func:`_nested_allowed` follows commands inside commands (``$(a $(b $(c)))``); deeper asks.
@@ -1048,7 +1324,13 @@ _NESTED_MAX_DEPTH = 4
 
 
 def _nested_allowed(
-    command: str, ruleset: list[Rule], roots: list[str], cwd: str, depth: int, where: _Where | None = None
+    command: str,
+    ruleset: list[Rule],
+    roots: list[str],
+    cwd: str,
+    depth: int,
+    where: _Where | None = None,
+    dirs: list[str] | None = None,
 ) -> bool:
     """Every simple command of the nested ``command`` (a ``$(...)``/``<(...)``/``>(...)``/``bash -c`` payload) is
     allowed on its own: a rule allows it, nothing voids that allow (:func:`_voids_allow`, its own nested commands
@@ -1066,7 +1348,7 @@ def _nested_allowed(
             or (rule.layer == 0 and rule.pattern in _SANDBOXED)
             or hardline.is_launcher(sub)
             or inner.code_heredoc[k]
-            or _voids_allow(sub, rule, ruleset, roots, cwd, inner.heredocs[k], depth, where)
+            or _voids_allow(sub, rule, ruleset, roots, cwd, inner.heredocs[k], depth, where, dirs)
         ):
             return False
     return True
@@ -1121,6 +1403,66 @@ _GIT_LOG_VAL = (
     "format pretty date since until after before author committer grep max-count skip abbrev diff-filter unified color"
     " decorate relative word-diff word-diff-regex color-words find-renames find-copies diff-algorithm stat dirstat"
 )
+
+#: ``git log`` options that print or read what the commits changed: a patch (``--patch-with-stat``; ``--check`` prints
+#: the lines it flags), a pickaxe search through it, or the blob contents a partial clone fetches from its remote
+#: (``--stat``, ``--follow``, ``--cherry-pick`` patch ids, rename scoring).
+_GIT_LOG_READS_CONTENT = frozenset(
+    {"patch", "patch-with-stat", "check", "pickaxe-regex", "unified", "stat", "shortstat", "numstat", "dirstat"}
+    | {"follow", "cherry-pick", "find-renames", "find-copies"}
+)
+#: The home sandbox's long patch options (see _HOME_GIT_LOGS): every content reader above, so the two cannot drift, the
+#: other patch spellings, and the changed words (``--word-diff``, ``--color-words``).
+_HOME_GIT_PATCH_LONG = tuple(
+    sorted(_GIT_LOG_READS_CONTENT | {"cc", "dd", "remerge-diff", "diff", "textconv", "ext-diff", "binary"})
+    + ["word-diff", "color-words"]
+)
+#: The ``git log`` options ``git reflog`` and ``git stash list|show`` take unasked: no -p/-u/-U/-c (a patch, a tracked
+#: dotenv in it), -S/-G (a search through it), -M/-C/-B (rename scoring reads the blobs), nor the longs above. ``--``
+#: does not end them: ``git stash list -- --output=x`` hands both words to ``git log``, which reads them as options.
+_GIT_LOG_LISTING = _opts(
+    "sqbwaRzim" + _DIGITS,
+    "n",
+    " ".join(w for w in _GIT_LOG_LONGS.split() if w not in _GIT_LOG_READS_CONTENT) + " no-renames",
+    " ".join(w for w in _GIT_LOG_VAL.split() if w not in _GIT_LOG_READS_CONTENT),
+    dashdash=False,
+)
+#: ``git stash show`` prints a diffstat, or a patch where ``stash.showPatch`` is set, unless one of these names the
+#: format.
+_STASH_SHOW_FORMATS = frozenset({"--name-only", "--name-status", "--raw"})
+#: The listing options that diff each commit. ``diff.renames`` is on by default, so the diff scores renames by the
+#: blobs' contents, and a partial clone fetches the ones it lacks from its remote: they run only with ``--no-renames``.
+_GIT_LISTING_DIFFS = _STASH_SHOW_FORMATS | {"--summary", "--diff-filter", "--exit-code"}
+#: A ``%G`` format placeholder (``%G?``, ``%GG``, ``%GS``, ``%GK`` ...) checks the commit's signature: git runs
+#: gpg.program on every signed commit it prints. A placeholder may carry one modifier before its letter (``%+GG`` adds
+#: a newline, ``%-GS`` removes one, ``% G?`` adds a space), so a plain ``%G`` substring test misses them.
+_GIT_SIGNATURE_PLACEHOLDER = re.compile(r"%[+\- ]*G")
+#: The ref-filter atoms (``%(...)`` in a git for-each-ref/branch/tag ``--format``, and a ``--sort`` key) that read
+#: only a ref and its object's header. ``%(signature...)`` runs gpg.program on every signed commit (``--sort=signature``
+#: too), ``%(raw)`` and ``%(contents...)`` print whole objects: any atom not listed asks.
+_REF_ATOM = re.compile(
+    r"\*?(?:refname|objectname|objecttype|objectsize|authorname|authoremail|authordate|committername|committeremail"
+    r"|committerdate|creatordate|taggerdate|subject|upstream|HEAD|symref|worktreepath)"
+    r"(?::(?:short|iso|[lr]?strip=-?[0-9]+))?"
+)
+
+#: job B1a: the ``test``/``[`` operators that only look at a string, a number or the type and mode of a file: none
+#: runs or reads anything. Not ``-v`` (whether a variable is set), ``-o`` (a shell option), ``-a``/``-o`` as and/or,
+#: ``-nt``/``-ot``/``-ef``: they ask (see _shell_builtin_ok).
+_TEST_UNARY = frozenset({"-e", "-f", "-d", "-r", "-w", "-x", "-s", "-L", "-h", "-p", "-S", "-b", "-c", "-t"})
+_TEST_UNARY |= frozenset({"-z", "-n"})
+_TEST_NUMERIC = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+_TEST_BINARY = frozenset({"=", "==", "!=", "<", ">"}) | _TEST_NUMERIC
+_TEST_WORDS = " ".join(sorted(_TEST_UNARY | _TEST_BINARY | {"!", "(", ")"}))
+_ASCII_INT = re.compile(r"[0-9]{1,18}")  # not str.isdigit: it takes "²" and "١"
+#: A ``sleep`` duration: a short plain number with an optional unit; not ``inf``, ``1e9``, ``0x10`` or a negative one.
+_SLEEP_ARG = re.compile(r"([0-9]{1,6}(?:\.[0-9]{0,6})?|\.[0-9]{1,6})([smhd]?)")
+_SLEEP_UNIT = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+#: A longer sleep stalls the agent: it asks.
+_SLEEP_MAX_SECONDS = 600
+#: The B1a builtins print their words, test a name or wait: none reads what a file holds, so the forced secret-read
+#: check (_runs_builtin_read) leaves them as it did before they were builtins (``echo $X`` is no read of a secret).
+_READS_NO_FILE = frozenset({"echo", "printf", "true", "false", ":", "test", "[", "sleep"})
 
 #: The options of the builtin read-only commands (BUILTIN_BASH_ALLOW) that are known to be safe: they print, filter or
 #: format and name no file. Every other argument that starts with ``-`` makes the command ask, so an option nobody
@@ -1330,6 +1672,48 @@ _READONLY_OPTS: dict[str, _Opts] = {
         longs_val="short abbrev-ref symbolic-full-name",
     ),
     "git remote": _opts("v", longs="verbose push all"),
+    # the verb programs (_VERB_PROGRAMS): the bare name holds the options allowed without a verb, `git stash list` the
+    # options of that verb; any other verb asks (a bare `git stash` pushes, `git reflog expire` deletes). `--` ends
+    # none of them: a word after it is checked like the others
+    "git stash": _opts(dashdash=False),
+    "git stash list": _GIT_LOG_LISTING,
+    "git stash show": _GIT_LOG_LISTING,
+    "git reflog": _GIT_LOG_LISTING,
+    "git reflog show": _GIT_LOG_LISTING,
+    "git shortlog": _opts(
+        "snec",
+        longs="summary numbered email all no-merges merges first-parent reverse",
+        longs_val="format group committer since until after before author grep max-count skip",
+    ),
+    # not -l/--long or --format (object sizes: a partial clone fetches the blobs it lacks), --full-tree (the paths from
+    # the top of the repository, which may lie above the project)
+    "git ls-tree": _opts("rdtz", longs="name-only name-status object-only full-name", longs_val="abbrev"),
+    # not --stdin, nor --shell/--perl/--python/--tcl (the format quoted as code for another program)
+    "git for-each-ref": _opts(
+        longs="ignore-case omit-empty",
+        longs_val="format sort count contains no-contains merged no-merged points-at color exclude",
+    ),
+    "git merge-base": _opts("a", longs="all octopus independent is-ancestor fork-point"),
+    # not --objects/--missing or --cherry-pick (patch ids: a partial clone fetches the objects it lacks), --stdin
+    "git rev-list": _opts(
+        _DIGITS,
+        "n",
+        "all branches tags remotes no-merges merges first-parent reverse count date-order topo-order"
+        " author-date-order left-right boundary parents children abbrev-commit",
+        "max-count skip since until after before author committer grep abbrev",
+    ),
+    "git name-rev": _opts(longs="tags all always name-only undefined no-undefined", longs_val="refs exclude"),
+    "git count-objects": _opts("vH", longs="verbose human-readable"),
+    "git show-ref": _opts(
+        "dsq", longs="head dereference verify exists branches heads tags quiet", longs_val="hash abbrev"
+    ),
+    # `--get KEY` only, for a key _GIT_CONFIG_READ_KEY names (see _readonly_argv_ok)
+    "git config": _opts(longs="get"),
+    # the daemon's listings. Not -H/--host or --context (another daemon), nor inspect/logs/exec/run (other verbs)
+    "docker": _opts(dashdash=False),
+    "docker ps": _opts("aqsl", "nf", "all quiet size latest no-trunc", "format filter last", dashdash=False),
+    "docker images": _opts("aq", "f", "all quiet digests no-trunc", "format filter", dashdash=False),
+    "docker version": _opts(valued="f", longs_val="format", dashdash=False),
     # not -H/--host, -M/--machine, --root, --image: they reach another system or tree. The verb is checked on its own.
     "systemctl": _opts(
         "aqlr",
@@ -1348,6 +1732,88 @@ _READONLY_OPTS: dict[str, _Opts] = {
         extra=r"-\d+",
         glued="nb",
     ),
+    # B1b: the text and binary viewers (options as their --help lists them; xxd from its source).
+    # xxd matches an option by its first letters (`-ps` is -p, `-revert` and `--r` are -r) and never clusters, so its
+    # flags are whole words; not -r (writes), -R, -n, -t, -v.
+    "xxd": _opts(valued="cglos", words="-a -b -C -d -E -e -i -p -ps -u"),
+    "od": _opts(
+        "abcdfilosxv",
+        "AjNSt",
+        "output-duplicates traditional",
+        "address-radix endian skip-bytes read-bytes strings format width",
+        glued="w",
+    ),
+    # not -f/--format-file (reads the file it names) or -e/--format
+    "hexdump": _opts(
+        "bXcCdoxv",
+        "ns",
+        "one-byte-octal one-byte-hex one-byte-char canonical two-bytes-decimal two-bytes-octal two-bytes-hex"
+        " no-squeezing",
+        "length skip color",
+        glued="L",
+    ),
+    # not -T/--target; an `@FILE` operand is checked in _viewer_ok
+    "strings": _opts(
+        "adfwo" + _DIGITS,
+        "ntesU",
+        "all data print-file-name include-all-whitespace",
+        "bytes radix encoding unicode output-separator",
+    ),
+    "nl": _opts(
+        "p",
+        "bdfhilnsvw",
+        "no-renumber",
+        "body-numbering section-delimiter footer-numbering header-numbering line-increment join-blank-lines"
+        " number-format number-separator starting-line-number number-width",
+    ),
+    "tac": _opts("br", "s", "before regex", "separator"),
+    "rev": _opts("0", longs="zero"),
+    # not -c/--output-width, nor -S/--use-spaces: each pads to a width it is given (`-S 2000000000` prints gigabytes)
+    "column": _opts(
+        "tdmeLJx",
+        "nOCNlEHRTWripos",
+        "table table-noheadings table-maxout table-header-repeat keep-empty-lines json fillrows",
+        "table-name table-order table-column table-columns table-columns-limit table-noextreme table-hide table-right"
+        " table-truncate table-wrap tree tree-id tree-parent output-separator separator",
+    ),
+    "paste": _opts("sz", "d", "serial zero-terminated", "delimiters"),
+    "comm": _opts("123z", longs="check-order nocheck-order total zero-terminated", longs_val="output-delimiter"),
+    "join": _opts("iz", "aejotv12", "ignore-case check-order nocheck-order header zero-terminated"),
+    "fold": _opts("bcs", "w", "bytes characters spaces", "width"),
+    "fmt": _opts("cstu", "pwg", "crown-margin split-only tagged-paragraph uniform-spacing", "prefix width goal"),
+    "expand": _opts("i", "t", "initial", "tabs"),
+    "unexpand": _opts("a", "t", "all first-only", "tabs"),
+    # it has no output file: it writes to stdout only, decoded (-d) too
+    "base64": _opts("di", "w", "decode ignore-garbage", "wrap"),
+    "seq": _opts("w", "fs", "equal-width", "format separator"),
+    "nproc": _opts(longs="all", longs_val="ignore"),
+    # not -v (runs the getconf of another environment)
+    "getconf": _opts("a"),
+    "arch": _opts(),
+    # job B1a: echo only changes how it prints; printf has no option but -v (assigns a variable), so none is listed;
+    # true/false/: and sleep take none. test/[ list their operators as words: any other dashed word (-v reads the
+    # environment, -o a shell option, -nt/-a/-o) asks; _shell_builtin_ok checks the expression and sleep's duration
+    "echo": _opts("neE"),
+    "printf": _opts(),
+    "true": _opts(),
+    "false": _opts(),
+    ":": _opts(),
+    "test": _opts(words=_TEST_WORDS, dashdash=False),
+    "[": _opts(words=_TEST_WORDS, dashdash=False),
+    "sleep": _opts(),
+    # job B2: exact spellings only (GNU takes any unambiguous prefix: `--in` is `--in-place`). Not -i/--in-place,
+    # -f/--file, -l/--line-length, --debug, --follow-symlinks. _sed_scripts / _awk_program then read every word.
+    "sed": _opts(
+        "nErszu",
+        "e",
+        "quiet silent regexp-extended separate null-data unbuffered posix sandbox help version",
+        "expression",
+    ),
+    "awk": _opts(valued="Fv", longs="sandbox", longs_val="field-separator assign"),
+    "gawk": _opts(valued="Fv", longs="sandbox", longs_val="field-separator assign"),
+    "mawk": _opts(valued="Fv", longs="sandbox", longs_val="field-separator assign"),
+    # job B3: no option (`-P`, `-L`, `-e`, `-@` ask); _cd_ok checks the one directory
+    "cd": _opts(),
 }
 #: The systemctl verbs that only print. Every other one (start, restart, enable, edit, daemon-reload, kill, ...) asks.
 #: Not ``cat``, ``show-environment`` or ``show`` without a property list: they print ``Environment=`` lines, which may
@@ -1385,6 +1851,42 @@ _SYSTEMCTL_SAFE_PROPS = frozenset(
 #: (``journalctl *`` with a file ``-f`` follows forever, ``lsblk *`` with ``-H``), so none of them allows one.
 _GLOB_GUARDED = frozenset({"free", "uptime", "ps", "top", "lscpu", "lsusb", "lspci", "sensors", "hostname", "ip"})
 _GLOB_GUARDED |= frozenset({"ss", "nvidia-smi", "lsblk", "systemctl", "journalctl", "findmnt"})
+#: hexdump too: with a file ``-f.env``, ``hexdump *`` reads ``.env`` as its format file and prints it in the error.
+_GLOB_GUARDED |= frozenset({"hexdump"})
+#: The git readers added with them, docker too: ``git stash list *`` with a file ``--output=x`` writes x. (A quoted
+#: pattern such as ``'a.*b'`` asks as well: the words checked here have their quotes removed.)
+_GLOB_GUARDED |= frozenset(
+    {"git stash", "git reflog", "git shortlog", "git ls-tree", "git for-each-ref", "git merge-base"}
+    | {"git rev-list", "git name-rev", "git count-objects", "git show-ref", "git config", "docker"}
+)
+#: Programs whose builtin allows name a verb (``git stash list``, ``docker ps``): the verb picks the option spec, and
+#: a verb without one asks (``git stash drop``, ``docker run``).
+_VERB_PROGRAMS = frozenset({"git stash", "git reflog", "docker"})
+#: The git readers whose operands may name a path from the top of the repository (``:/x``, ``:(top)x``, ``HEAD:x``),
+#: which may lie above the project: the path checks read an operand from the working directory, so one with a ``:``
+#: asks.
+_GIT_TOP_RELATIVE = frozenset(
+    {"git stash list", "git stash show", "git reflog", "git reflog show", "git shortlog", "git ls-tree"}
+    | {"git for-each-ref", "git merge-base", "git rev-list", "git name-rev", "git count-objects", "git show-ref"}
+)
+#: The keys ``git config --get`` reads unasked, spelled exactly: who commits, line endings and file modes, the default
+#: branch, the pull and push modes, a branch's upstream. Listed one by one: other ``core.*`` and ``push.*`` keys hold
+#: commands and arguments that may carry a secret (``core.sshCommand``, ``core.askpass``, ``core.gitProxy``,
+#: ``push.pushOption``), and so do ``remote.*.url``, ``url.*``, ``http.*`` and ``credential.*``. A key that still reads
+#: like a secret (``branch.my-token.remote``) asks too. ``--get`` reads the global and system files too, for these keys
+#: only; ``--global``/``--file``/``--show-origin``, ``--list`` and ``--get-regexp`` ask.
+_GIT_CONFIG_READ_KEY = re.compile(
+    r"user\.(?:name|email)|init\.defaultBranch|core\.(?:autocrlf|filemode|ignorecase|bare|eol)|pull\.(?:rebase|ff)"
+    r"|push\.(?:default|autoSetupRemote)|branch\.(?!.*\.\.)[A-Za-z0-9_./-]+\.(?:remote|merge|rebase|pushRemote)"
+)
+_GIT_CONFIG_SECRETISH = re.compile(r"url|credential|token|pass|secret|auth|key|helper|cookie|header", re.IGNORECASE)
+# job B1a: `printf *` with files `-v`, `PATH` and `tmp` is `printf -v PATH tmp`, which sets a variable
+_GLOB_GUARDED |= frozenset({"printf"})
+# `test *` with files `-v` and `z[$(id)]` is `test -v 'z[$(id)]'`: bash evaluates the subscript, which runs `id`
+_GLOB_GUARDED |= frozenset({"test", "["})
+# job B1b: the viewers too: `od *` with a file `--width=2000000000` asks for 2 GB, `tac *` with `-s` reads a separator
+_GLOB_GUARDED |= frozenset({"xxd", "od", "strings", "nl", "tac", "rev", "column", "paste", "comm", "join", "fold"})
+_GLOB_GUARDED |= frozenset({"fmt", "expand", "unexpand", "base64", "seq", "nproc", "getconf", "arch"})
 #: jq/yq programs that read the environment (``env``, ``$ENV``, ``strenv``), load files or modules (``import``,
 #: ``modulemeta``), or run a command.
 #: yq's ``eval`` runs a string built at runtime (``eval("lo"+"ad_str(...)")``): no other spelling reaches those.
@@ -1417,6 +1919,21 @@ _REF_LIST: dict[str, tuple[frozenset[str], str]] = {
 }
 
 
+def _takes_next(spec: _Opts, a: str) -> bool:
+    """Option word ``a`` may take the next word as its value under ``spec``: a short cluster that ends in a valued
+    letter (``-e``, ``-ie``) or a valued long without ``=`` (``--unit``). That next word may be ``--``, which then
+    ends no options (``journalctl --unit -- -f`` follows forever)."""
+    if a.startswith("--"):
+        return a in spec.longs_val
+    if len(a) > 1 and a.startswith("-"):
+        for k, ch in enumerate(a[1:], 1):
+            if ch in spec.valued:
+                return k == len(a) - 1
+            if ch in spec.glued:
+                return False
+    return False
+
+
 def _opts_ok(spec: _Opts, args: list[str]) -> bool:
     """Every option in ``args`` is one ``spec`` lists, spelled exactly as listed."""
     i = 0
@@ -1431,6 +1948,10 @@ def _opts_ok(spec: _Opts, args: list[str]) -> bool:
             continue
         if a.startswith("--"):
             name, eq, _ = a.partition("=")
+            if _takes_next(spec, a) and args[i : i + 1] == ["--"]:
+                # a required value takes the `--` and the options go on, an optional one leaves it as the end: which
+                # one is not listed, so this asks (skipping the next word would let `--lines --rotate` through)
+                return False
             if name in spec.longs_val or (name in spec.longs and not eq):
                 continue
             return False
@@ -1446,6 +1967,20 @@ def _opts_ok(spec: _Opts, args: list[str]) -> bool:
                     break  # its value, if any, is the rest of the word: the next word is checked on its own
                 return False
     return True
+
+
+def _renames_off(spec: _Opts, args: list[str]) -> bool:
+    """``--no-renames`` stands in ``args`` as an option: before any ``--`` and not after an option that may take the
+    next word as its value (git reads ``--author --no-renames`` as an author pattern, ``-n --no-renames`` a count)."""
+    prev = ""
+    for a in args:
+        if a == "--":
+            return False
+        bare_valued = prev in spec.longs_val or (prev[:1] == "-" and prev[1:2] != "-" and prev[-1:] in spec.valued)
+        if a == "--no-renames" and not bare_valued:
+            return True
+        prev = a
+    return False
 
 
 def _ref_list_ok(sub: str, args: list[str]) -> bool:
@@ -1473,6 +2008,21 @@ def _ref_list_ok(sub: str, args: list[str]) -> bool:
         else:
             positional += 1
     return positional == 0 or listing
+
+
+def _ref_atoms_ok(args: list[str]) -> bool:
+    """``git for-each-ref|branch|tag ARGS``: every ``%(...)`` in any word is a closed _REF_ATOM, and so is each
+    ``--sort`` key after its ``-`` and ``version:``/``v:`` prefix."""
+    for k, a in enumerate(args):
+        if a.startswith("--sort=") or (k and args[k - 1] == "--sort"):
+            key = a.removeprefix("--sort=").removeprefix("-")
+            if not _REF_ATOM.fullmatch(re.sub(r"^(?:version|v):", "", key)):
+                return False
+        for atom in a.split("%(")[1:]:
+            name, close, _ = atom.partition(")")
+            if not close or not _REF_ATOM.fullmatch(name):
+                return False
+    return True
 
 
 #: A plain word: an interface, a GPU id, a column list. Nothing the shell expands, no leading ``-``.
@@ -1689,9 +2239,706 @@ def _unit_env_dump(sub: str) -> bool:
     return verb in ("show-environment", "cat") or (verb == "show" and not _systemctl_show_ok(opts))
 
 
-def _readonly_argv_ok(tokens: list[str]) -> bool:
+#: B1b: the viewers whose operands _viewer_ok checks beyond their options.
+_VIEWER_OPERANDS = frozenset({"xxd", "strings", "seq", "getconf", "nproc", "arch"})
+#: The xxd options that take the next word as their value (xxd reads ``-cols``/``-len`` so too; _opts_ok reads those
+#: as a glued value, so the next word counts as an operand and the command asks).
+_XXD_VALUED = frozenset({"-c", "-g", "-l", "-o", "-s"})
+#: A ``seq`` operand: a plain decimal number (not ``inf``, ``nan`` or hex, which seq also reads: no end, or no bound) of
+#: at most 20 digits on each side of the point, so its exact value is cheap to compute.
+_SEQ_NUMBER = re.compile(r"\+?[0-9]{1,20}(?:\.[0-9]{1,20})?")
+#: The most lines ``seq`` prints unasked: more only floods the output.
+_SEQ_MAX_LINES = 100_000
+#: A ``seq -f`` format: one float directive with a width and a precision of at most 2 digits, and a short text around
+#: it (``%.999999999f`` prints a gigabyte for one number, and so does a long text on each of 100000 lines).
+_SEQ_FORMAT = re.compile(r"[^%]{0,16}%[-+ #0']*[0-9]{0,2}(?:\.[0-9]{0,2})?[aAeEfFgG][^%]{0,16}")
+#: A printf directive: what follows its ``%`` (flags, width, precision, length letters) up to the conversion; ``%%``
+#: is text. bash's ``%(fmt)T`` ends at the ``%`` of its time format, which is matched on its own.
+_FORMAT_DIRECTIVE = re.compile(r"%(%|(?:[^%A-Za-z]|[hlLqjzt])*)")
+#: The most digits a printf width or precision may have: each pads its field to that many bytes
+#: (``printf '%999999999d' 1`` prints a gigabyte).
+_FORMAT_MAX_DIGITS = 3
+#: The longest ``seq -s`` separator: it is printed between every two numbers, like the text of a format.
+_SEQ_MAX_SEPARATOR = 16
+#: The largest number over step a ``seq`` may count: seq adds the step in floating point, and a step below the precision
+#: of the number (``seq 100000000000000000 0.0000000001 100000000000000000.000001``) prints that number millions of
+#: times. Below a double's 2**52, so it holds in any precision seq uses.
+_SEQ_MAX_SCALE = 10**15
+#: The width options of nl, expand and unexpand: each pads a line or a tab to that many columns (``nl -w 2147483647``
+#: prints gigabytes for a two-line file), so its value is a short number, or a list of them for the tab stops. nl's
+#: line increment (``-i``) is held to the same short number.
+_VIEWER_WIDTHS = {
+    "nl": (frozenset({"-w", "--number-width", "-i", "--line-increment"}), re.compile(r"[0-9]{1,2}")),
+    "expand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
+    "unexpand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
+}
+#: The od and strings options whose value sizes a buffer: od's line width (``-w``, glued only, and ``--width=``) and
+#: the shortest string od and strings print (``-S``/``--strings=``, ``-n``/``--bytes=``, strings' ``-NUM``), as
+#: (glued, valued, long, bare long) spellings. ``od -w2000000000`` asks for 2 GB; od reads ``-S 2G`` and ``0x...``
+#: too. A bare long takes the next word as its value (``strings --bytes 2000000000``); od's take theirs only after
+#: ``=`` (``od --width 4`` reads a file ``4``).
+_BUFFER_SIZES = {
+    "od": ("w", "S", ("--width=", "--strings="), ()),
+    "strings": ("", "n", ("--bytes=",), ("--bytes",)),
+}
+#: A ``getconf`` variable name (``PAGESIZE``, ``_NPROCESSORS_ONLN``): no ``=``, no path (``getconf PATH_MAX /etc``).
+_GETCONF_VAR = re.compile(r"_?[A-Z][A-Z0-9_]*")
+
+
+def _xxd_ok(args: list[str]) -> bool:
+    """``xxd [OPTS] [INFILE]`` (after _opts_ok): a second operand is the file xxd writes (``xxd a.md out``), and xxd
+    reads no option after its first operand, so any word after it is that file (``xxd a.md -p`` writes ``-p``). A glob
+    may expand to either."""
+    if _expands(args):
+        return False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            return len(args) - i <= 1
+        if a in _XXD_VALUED:
+            i += 1  # its value, as _opts_ok skipped it
+        elif a == "-" or not a.startswith("-"):
+            return i == len(args)  # the input, and nothing after it
+    return True
+
+
+def _wide_format(text: str) -> bool:
+    """``text`` holds a printf directive whose width or precision is a ``*`` (the next argument gives it) or has more
+    than _FORMAT_MAX_DIGITS digits."""
+    wide = re.compile(rf"\*|[0-9]{{{_FORMAT_MAX_DIGITS + 1}}}")
+    return any(m[1] != "%" and wide.search(m[1]) for m in _FORMAT_DIRECTIVE.finditer(text))
+
+
+def _seq_ok(args: list[str]) -> bool:
+    """``seq [OPTS] [FIRST [INCREMENT]] LAST`` with plain numbers that print at most _SEQ_MAX_LINES lines, counted
+    exactly (a float takes ``1e30`` and ``1e30+7e13`` for one number; seq counts them apart), a step that moves every
+    number (_SEQ_MAX_SCALE), and a bounded format and separator. No word expands: ``seq -s {x,-f%.9999999f} 1 100000``
+    becomes a short separator and a format that floods."""
+    if _expands(args):
+        return False
+    opts, positional = _options(args, "fs", frozenset({"--format", "--separator"}))
+    if any(k in ("-f", "--format") and not _SEQ_FORMAT.fullmatch(v) for k, v in opts):
+        return False
+    if any(k in ("-s", "--separator") and len(v) > _SEQ_MAX_SEPARATOR for k, v in opts):
+        return False
+    if not 1 <= len(positional) <= 3 or not all(_SEQ_NUMBER.fullmatch(p) for p in positional):
+        return False
+    nums = [Fraction(p) for p in positional]
+    one = Fraction(1)
+    first, step, last = [one, one, *nums] if len(nums) == 1 else [nums[0], one, nums[1]] if len(nums) == 2 else nums
+    return step > 0 and (last - first) / step < _SEQ_MAX_LINES and max(first, last) / step < _SEQ_MAX_SCALE
+
+
+def _widths_ok(name: str, args: list[str]) -> bool:
+    """``nl``/``expand``/``unexpand ARGS`` (after _opts_ok): each width option of _VIEWER_WIDTHS has a short value, and
+    no word expands (a file ``-w2147483647`` would make ``nl *`` one)."""
+    keys, value = _VIEWER_WIDTHS[name]
+    opts, _ = _options(args, _READONLY_OPTS[name].valued, _READONLY_OPTS[name].longs_val)
+    return not _expands(args) and all(value.fullmatch(v) for k, v in opts if k in keys)
+
+
+def _buffer_sizes_ok(name: str, args: list[str]) -> bool:
+    """``od``/``strings ARGS`` (after _opts_ok): each _BUFFER_SIZES value is a plain number of at most
+    _FORMAT_MAX_DIGITS digits, and so is strings' ``-NUM``: one word of digits alone, at most once (strings reads the
+    digits of a cluster and of several words as one number, ``-5n3`` and ``-12 -34`` ask)."""
+    glued, valued, longs, bare = _BUFFER_SIZES[name]
+    short = re.compile(rf"[0-9]{{1,{_FORMAT_MAX_DIGITS}}}")
+    numeric = re.compile(rf"-[0-9]{{1,{_FORMAT_MAX_DIGITS}}}")
+    numbers = 0
+    i = 0
+    while i < len(args):
+        a, i = args[i], i + 1
+        if a == "--":
+            break
+        if a in bare:
+            a, i = a + "=" + (args[i] if i < len(args) else ""), i + 1  # its value is the next word
+        if a.startswith(longs) and not short.fullmatch(a.partition("=")[2]):
+            return False
+        if a.startswith("--") or not a.startswith("-"):
+            continue
+        if numeric.fullmatch(a):
+            numbers += 1
+            continue
+        for k, ch in enumerate(a[1:], 1):
+            if ch in glued or ch in _READONLY_OPTS[name].valued:
+                value = a[k + 1 :]
+                if not value and ch not in glued:
+                    value, i = (args[i] if i < len(args) else ""), i + 1  # the next word, as _opts_ok skipped it
+                if ch in glued + valued and (not short.fullmatch(value) if value else ch in valued):
+                    return False  # a bare `-w` is od's default width
+                break
+            if ch.isdigit():
+                return False  # a digit beside another letter
+    return numbers <= 1
+
+
+def _viewer_ok(name: str, args: list[str]) -> bool:
+    """The operands of the B1b viewers (see _VIEWER_OPERANDS) after _opts_ok: one input for ``xxd``, no ``@FILE`` for
+    ``strings`` (binutils reads more options and file names from it, outside the roots too; a glob may become one),
+    bounded numbers for ``seq``, one variable name (or ``-a`` alone) for ``getconf`` and none for ``nproc``/``arch``."""
+    if name == "xxd":
+        return _xxd_ok(args)
+    if name == "strings":
+        return not _expands(args) and not any(a.startswith("@") for a in args)
+    if name == "seq":
+        return _seq_ok(args)
+    if name == "getconf":
+        return args == ["-a"] or (len(args) == 1 and _GETCONF_VAR.fullmatch(args[0]) is not None)
+    _, positional = _options(args, "", _READONLY_OPTS[name].longs_val)
+    return not positional
+
+
+def _sleep_seconds(args: list[str]) -> float | None:
+    """The seconds ``sleep ARGS`` waits: one duration of _SLEEP_ARG, else None (not known)."""
+    m = _SLEEP_ARG.fullmatch(args[0]) if len(args) == 1 else None
+    return float(m[1]) * _SLEEP_UNIT[m[2]] if m is not None else None
+
+
+def _shell_builtin_ok(name: str, args: list[str]) -> bool:
+    """job B1a: ``test``/``[`` hold one expression: ``!``/``(`` in front, a plain string, a unary test or a binary
+    comparison, and as many ``)`` behind as ``(`` in front; ``[`` ends with ``]``. A numeric comparison takes plain
+    integers only (``[[`` would evaluate ``a[$(id)]`` as arithmetic; nothing that is no number passes). ``sleep``
+    waits one duration of at most _SLEEP_MAX_SECONDS."""
+    if name == "sleep":
+        seconds = _sleep_seconds(args)
+        return seconds is not None and seconds <= _SLEEP_MAX_SECONDS
+    if name == "[":
+        if args[-1:] != ["]"]:
+            return False
+        args = args[:-1]
+    i = opened = 0
+    while i < len(args) and args[i] in ("!", "("):
+        opened += args[i] == "("
+        i += 1
+    end = len(args) - opened
+    if end <= i or any(a != ")" for a in args[end:]):
+        return False
+    expr = args[i:end]
+    if len(expr) == 1:
+        return not expr[0].startswith("-")
+    if len(expr) == 2:
+        return expr[0] in _TEST_UNARY
+    if len(expr) != 3 or expr[1] not in _TEST_BINARY:
+        return False
+    return expr[1] not in _TEST_NUMERIC or all(_ASCII_INT.fullmatch(a) for a in expr[::2])
+
+
+# ── job B2: sed and awk read only when their whole script is read here; any doubt asks ──
+
+#: sed's short options that only change how it reads or prints (see _READONLY_OPTS); ``e`` takes the script.
+_SED_FLAGS = "nErszu"
+_SED_LONGS = frozenset(
+    {"--quiet", "--silent", "--regexp-extended", "--separate", "--null-data", "--unbuffered", "--posix", "--sandbox"}
+    | {"--help", "--version"}
+)
+#: sed commands that print or edit only the pattern and hold space: not a i c (text), r R w W (files), e (runs the
+#: pattern space), F z v L, nor ``l N`` (no argument is read after these). Not ``D``: it restarts the cycle without
+#: reading a line, so ``G;D`` never ends.
+_SED_PLAIN = frozenset("pPdnNgGhHx=l")
+#: The delimiters of an ``s``/``y`` command or a ``\cREc`` address read here: punctuation that is no bracket, escape,
+#: anchor or quote (``s|a|b|``, ``\,x,``). Any other asks.
+_SED_DELIMS = frozenset("/|,:#!@%+=~;._-")
+_SED_LABEL = re.compile(r"[A-Za-z0-9_.-]+")
+#: The most copies of a cycle's input (its lines and the hold space it starts with) a sed script may hold in its
+#: pattern or hold space (_sed_grow): ``s/.*/&&&&&&&&&&/`` ten times makes 10**10. The hold space must hold its old
+#: self at most once: it carries over to the next line, so ``G;H`` doubles it on every line (2**lines).
+_SED_MAX_GROWTH = 16
+#: A regex that may match the empty string at every place (``x*``, ``a\?``, ``\(\)``, ``\b``) or, empty, repeats the
+#: last one: a ``g`` replacement then goes in between every two characters.
+_SED_MAY_MATCH_EMPTY = re.compile(r"[*?{|(^$]|\\[?{|(bB<>`'+]")
+_SED_COUNT = re.compile(r"[ \t]*[0-9]*")
+_AWKS = frozenset({"awk", "gawk", "mawk"})
+#: awk words that run a program, read a file or the environment, or reach every variable by its name: with any of
+#: these outside a string the program asks (``getline < F``, ``system()``, ``ARGV[1] = F``, ``SYMTAB["ENVIRON"]``).
+#: ``bindtextdomain`` and ``dcgettext`` read message catalogs from a directory they name.
+#: ``while``, ``for``, ``do`` and a function (recursion) may never end (``BEGIN{while(1);}``).
+_AWK_RISKY = frozenset(
+    {"system", "getline", "close", "fflush", "ENVIRON", "PROCINFO", "SYMTAB", "FUNCTAB", "ARGV"}
+    | {"bindtextdomain", "dcgettext", "dcngettext"}
+    | {"while", "for", "do", "function", "func"}
+    # the format of every number print or a concatenation turns into text (`OFMT="%.999999999f"` pads a gigabyte)
+    | {"OFMT", "CONVFMT"}
+)
+_AWK_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_AWK_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+#: The awk variables no ``-v`` or operand assignment may set: ``NF=2000000000`` makes that many fields.
+_AWK_SIZED = frozenset({"NF", "OFMT", "CONVFMT"})
+#: The format of a printf/sprintf: one string literal with no escape awk decodes to a ``%`` (``\045``, ``\x25``), right
+#: before its first argument or the end of the call (``printf "%" n "d"`` builds one at runtime); see _awk_format.
+#: The blanks after the ``(`` belong to it: two blank runs next to each other made a failed match quadratic.
+_AWK_FORMAT = re.compile(r'[ \t]*(?:(\()[ \t]*)?"((?:[^"\\\n]|\\[ntrfvab\\"/])*)"[ \t]*')
+#: What may follow the ``)`` of ``printf (...)``: anything else joins the list to more format (``printf ("%5d") $1``).
+_AWK_PRINTF_END = re.compile(r"[ \t]*(?:[;}\n]|$)")
+#: A field with a literal index of at most _FORMAT_MAX_DIGITS digits (``$2``, ``$ 10``): any other one is checked.
+_AWK_SMALL_FIELD = re.compile(rf"\$[ \t]*[0-9]{{1,{_FORMAT_MAX_DIGITS}}}(?![0-9A-Za-z_.])")
+#: What makes the variable or field before it an assignment target: ``=`` (not ``==``), ``op=``, ``++``, ``--``.
+_AWK_ASSIGNED = re.compile(r"[ \t]*(?:=(?!=)|[-+*/%^]=|\*\*=|\+\+|--)")
+
+
+def _sed_scripts(args: list[str]) -> list[int] | None:
+    """The indexes in ``args`` (sed's arguments) of the words that hold its script (each ``-e``/``--expression`` value,
+    or the first operand when there is none), or None when sed may do more than print: an option not in _SED_FLAGS /
+    _SED_LONGS by its exact spelling, anywhere (GNU reads options after operands too: ``sed p f -i``), or a script
+    _sed_script_ok does not read in full. The ``-e`` parts are joined with newlines, as sed joins them."""
+    scripts: list[int] = []
+    parts: list[str] = []
+    operands: list[int] = []
+    info = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            operands += range(i, len(args))
+            break
+        if a.startswith("--"):
+            key, eq, value = a.partition("=")
+            if key == "--expression":
+                if not eq:
+                    if i == len(args):
+                        return None
+                    value, i = args[i], i + 1
+                scripts.append(i - 1)
+                parts.append(value)
+            elif eq or key not in _SED_LONGS:
+                return None
+            info = info or key in ("--help", "--version")
+            continue
+        if len(a) > 1 and a.startswith("-"):
+            for k, ch in enumerate(a[1:], 1):
+                if ch == "e":
+                    value, at = a[k + 1 :], i - 1
+                    if not value:
+                        if i == len(args):
+                            return None
+                        value, at, i = args[i], i, i + 1
+                    scripts.append(at)
+                    parts.append(value)
+                    break
+                if ch not in _SED_FLAGS:
+                    return None
+            continue
+        operands.append(i - 1)
+    if not parts:
+        if not operands:
+            return [] if info else None
+        scripts.append(operands[0])
+        parts.append(args[operands[0]])
+    return scripts if _sed_script_ok("\n".join(parts)) else None
+
+
+def _sed_script_ok(s: str) -> bool:
+    """``s`` is a sed script of only addresses, _SED_PLAIN commands, ``q``/``Q`` with an exit code, ``y``, ``s`` with
+    the flags g p I i M m and a count, ``b``/``t``/``T``/``:`` labels and balanced ``{}`` blocks, read in full. Not a
+    comment, not a command this does not list, not an ``s`` flag ``w`` or ``e``, not a branch back to a label before
+    it (``:a;ba`` never ends), and not one that may grow without bound (_sed_grow, _SED_MAX_GROWTH). ASCII only:
+    in a GBK-like locale sed reads a byte pair that ends in a backslash as one character, so an ``s`` command would
+    end elsewhere than read here, and its flags could be ``e``."""
+    if "\0" in s or not s.isascii():
+        return False
+    labels: set[str] = set()
+    sizes = ((1, 0), (0, 1))  # the pattern and hold space, as copies of (the lines read, the hold space before)
+    depth, i, n = 0, 0, len(s)
+    while True:
+        while i < n and s[i] in " \t\n;":
+            i += 1
+        if i >= n:
+            (pat_l, pat_h), (hold_l, hold_h) = sizes
+            return depth == 0 and hold_h <= 1 and max(pat_l, pat_h, hold_l) <= _SED_MAX_GROWTH
+        c = s[i]
+        if c == "}":
+            depth -= 1
+            i += 1
+            if depth < 0:
+                return False
+        elif c == ":":
+            m = _SED_LABEL.match(s, i + 1)
+            if not m or s[m.end() : m.end() + 1] not in ("", " ", "\t", "\n", ";"):
+                return False  # sed reads a label up to a blank or `;`: `:a}` is the label `a}`
+            labels.add(m[0])
+            i = m.end()
+        else:
+            i = _sed_address(s, i)
+            if 0 <= i < n and s[i] == "!":
+                i += 1
+            while 0 <= i < n and s[i] in " \t":
+                i += 1
+            if i < 0 or i >= n:
+                return False
+            c = s[i]
+            i += 1
+            if c == "{":
+                depth += 1
+                continue
+            if c in "qQ":
+                m = _SED_COUNT.match(s, i)
+                i = m.end() if m else -1
+            elif c in "btT":
+                while i < n and s[i] in " \t":
+                    i += 1
+                m = _SED_LABEL.match(s, i)
+                if m:
+                    if m[0] in labels:
+                        return False  # a branch back may loop forever
+                    i = m.end()
+                if s[i : i + 1] not in ("", " ", "\t", "\n", ";"):
+                    return False  # `b}`: sed reads `}` as the label
+            elif c == "s":
+                start = i + 1
+                mid = _sed_part(s, start, s[i : i + 1], True)
+                end = i = _sed_part(s, mid, s[i : i + 1], False)
+                while 0 <= i < n and s[i] in "gpIiMm0123456789":
+                    i += 1
+                if end >= 0:
+                    sizes = _sed_grow(sizes, c, _sed_s_growth(s[start : mid - 1], s[mid : end - 1], s[end:i]))
+            elif c == "y":
+                i = _sed_y(s, i)
+            elif c not in _SED_PLAIN:
+                return False
+            else:
+                sizes = _sed_grow(sizes, c)
+            if i < 0:
+                return False
+        while i < n and s[i] in " \t":
+            i += 1
+        if i < n and s[i] not in ";\n}":
+            return False
+
+
+_SedSizes = tuple[tuple[int, int], tuple[int, int]]
+
+
+def _sed_grow(sizes: _SedSizes, c: str, factor: int = 1) -> _SedSizes:
+    """``sizes`` (the pattern and hold space, see _sed_script_ok) after command ``c`` may run: an address or a branch
+    may skip it, so each takes the larger of both outcomes (``h`` keeps the larger of the old and the new hold space).
+    An ``s`` multiplies the pattern space by ``factor``; ``N`` and ``n`` read a line."""
+    pat, hold = sizes
+    most = (max(pat[0], hold[0]), max(pat[1], hold[1]))
+    grown = {
+        "s": ((pat[0] * factor, pat[1] * factor), hold),
+        "G": ((pat[0] + hold[0], pat[1] + hold[1]), hold),
+        "H": (pat, (hold[0] + pat[0], hold[1] + pat[1])),
+        "g": (most, hold),
+        "h": (pat, most),
+        "x": (most, most),
+        "N": ((pat[0] + 1, pat[1]), hold),
+        "n": ((max(pat[0], 1), pat[1]), hold),
+    }
+    pat, hold = grown.get(c, sizes)
+    cap = _SED_MAX_GROWTH + 1  # past the limit the script asks anyway: no number of thousands of digits to multiply
+    return (min(pat[0], cap), min(pat[1], cap)), (min(hold[0], cap), min(hold[1], cap))
+
+
+def _sed_s_growth(regex: str, replacement: str, flags: str) -> int:
+    """How many times ``s/regex/replacement/flags`` may multiply the pattern space: each ``&`` or ``\\N`` copies the
+    match; with ``g`` every match is replaced, and the other text of the replacement goes in at each one, at every
+    character when the regex may match empty (_SED_MAY_MATCH_EMPTY)."""
+    parts = re.findall(r"\\.|.", replacement, re.DOTALL)
+    copies = sum(p == "&" or re.fullmatch(r"\\[0-9]", p) is not None for p in parts)
+    text = len(parts) - copies
+    if "g" not in flags:
+        return max(1, copies)
+    if not regex or _SED_MAY_MATCH_EMPTY.search(regex):
+        return max(1, copies) + text
+    return max(1, copies + text)
+
+
+def _sed_address(s: str, i: int) -> int:
+    """The index after the address at ``s[i]`` (none, ``N``, ``first~step``, ``$``, ``/re/`` or ``\\cREc`` with I/M
+    flags, and ``,`` with ``N``, ``$``, a regex, ``+N`` or ``~N``), or -1 when it does not parse."""
+    i = _sed_one_address(s, i, True)
+    if i < 0 or s[i : i + 1] != ",":
+        return i
+    if s[i + 1 : i + 2] in ("+", "~"):
+        j = i + 2
+        while j < len(s) and s[j].isdigit():
+            j += 1
+        return j if j > i + 2 else -1
+    j = _sed_one_address(s, i + 1, False)
+    return j if j > i + 1 else -1
+
+
+def _sed_one_address(s: str, i: int, first: bool) -> int:
+    n = len(s)
+    if i < n and s[i].isdigit():
+        while i < n and s[i].isdigit():
+            i += 1
+        if first and s[i : i + 1] == "~":
+            j = i + 1
+            while j < n and s[j].isdigit():
+                j += 1
+            return j if j > i + 1 else -1
+        return i
+    if s[i : i + 1] == "$":
+        return i + 1
+    if s[i : i + 1] in ("/", "\\"):
+        delim, start = ("/", i + 1) if s[i] == "/" else (s[i + 1 : i + 2], i + 2)
+        i = _sed_part(s, start, delim, True)
+        while 0 <= i < n and s[i] in "IM":
+            i += 1
+    return i
+
+
+def _sed_part(s: str, i: int, delim: str, regex: bool) -> int:
+    """The index after the ``delim`` that ends the regex (``regex``) or replacement that starts at ``s[i]``, as GNU sed
+    splits it (a backslash escapes the next character), or -1: no end, a newline in it, a delimiter not in
+    _SED_DELIMS, or a delimiter inside a regex's ``[...]`` (GNU ends the regex there, POSIX does not: none guessed)."""
+    if i < 0 or delim not in _SED_DELIMS:
+        return -1
+    bracket = -1  # where the open bracket expression starts
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\n":
+            return -1
+        if c == "\\":
+            if i + 1 >= n or s[i + 1] == "\n":
+                return -1
+            i += 2
+            continue
+        if c == delim:
+            return -1 if bracket >= 0 else i + 1
+        if regex and bracket < 0 and c == "[":
+            bracket = i
+            i += 1
+            if s[i : i + 1] == "^":
+                i += 1
+            if s[i : i + 1] == "]":
+                i += 1  # a leading `]` is a member, not the end
+            continue
+        if bracket >= 0 and c == "[" and s[i + 1 : i + 2] in (":", ".", "="):
+            end = s.find(s[i + 1] + "]", i + 2)
+            if end < 0:
+                return -1
+            i = end + 2
+            continue
+        if bracket >= 0 and c == "]":
+            bracket = -1
+        i += 1
+    return -1
+
+
+def _sed_y(s: str, i: int) -> int:
+    """The index after ``y/src/dst/`` whose ``y`` is at ``s[i - 1]``, or -1: the two parts must be as long as each
+    other once ``\\\\``, ``\\n`` and an escaped delimiter count one character (any other escape asks)."""
+    delim = s[i : i + 1]
+    lengths = []
+    j = i + 1
+    for _ in range(2):
+        end = _sed_part(s, j, delim, False)
+        if end < 0:
+            return -1
+        part = s[j : end - 1]
+        if re.search(rf"\\[^\\n{re.escape(delim)}]", part.replace("\\\\", "")):
+            return -1
+        lengths.append(len(part) - part.count("\\") + part.count("\\\\"))
+        j = end
+    return j if lengths[0] == lengths[1] else -1
+
+
+def _awk_program(args: list[str]) -> int | None:
+    """The index in ``args`` (awk's arguments) of its program, or None when awk may do more than read: an option but
+    ``-F``/``-v`` (glued or not), ``--field-separator=``, ``--assign=``, ``--sandbox`` and ``--`` (a program file,
+    an include, an extension, ``-W``...), a ``-v`` that is no ``NAME=value``, a word after the program that starts
+    with ``-`` (gawk reads it as a file, another awk may read it as an option), or a program _awk_code_ok refuses."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        if a in ("-F", "-v"):
+            if i == len(args):
+                return None
+            value, i = args[i], i + 1
+        elif a.startswith(("-F", "-v")):
+            value = a[2:]
+        elif a.startswith(("--field-separator=", "--assign=")):
+            value = a.partition("=")[2]
+        elif a == "--sandbox":
+            continue
+        elif a.startswith("-"):
+            return None
+        else:
+            i -= 1
+            break
+        if a.startswith(("-v", "--assign")) and (
+            not _AWK_ASSIGN.fullmatch(value) or value.partition("=")[0] in _AWK_SIZED
+        ):
+            return None
+    if i >= len(args) or args[i].startswith("-") or any(a.startswith("-") and a != "-" for a in args[i + 1 :]):
+        return None
+    if any(_AWK_ASSIGN.fullmatch(a) and a.partition("=")[0] in _AWK_SIZED for a in args[i + 1 :]):
+        return None  # an operand `NAME=value` is an assignment, made when awk reaches it
+    return i if _awk_code_ok(args[i]) else None
+
+
+def _awk_code_ok(prog: str) -> bool:
+    """``prog`` (one awk program) holds outside its string literals no ``|`` (a pipe, ``|&``, ``||``), ``>`` (a
+    redirect; a comparison too), ``@`` (``@load``, ``@include``, an indirect call), ``#`` (a comment, whose text may
+    hold a quote), backslash, NUL, non-ASCII character or _AWK_RISKY word. A ``/`` may open a regex, inside which a
+    ``"`` opens no string, and only awk's parser tells a regex from a division: after the first ``/`` no ``"`` is read
+    as a string, so it asks instead (``/re/ {print "x"}`` asks; ``{print $1 "/" $2}`` does not), and a backslash
+    may follow, but never before a line break (a continuation hides an ``=`` or ``++``: ``NF \\<newline>= 1e9``). Its
+    brackets balance (``{print`` asks). Nothing pads or adds fields without bound: a printf/sprintf format is one
+    literal with no wide directive (_awk_format), and neither ``NF`` nor a field with no small literal index
+    (_awk_field_ok) is assigned, nor named in a program that calls ``sub``/``gsub`` (their third argument is one)."""
+    slash = sized = subs = False
+    opened: list[str] = []
+    i, n = 0, len(prog)
+    while i < n:
+        c = prog[i]
+        if c == '"' and not slash:
+            j = i + 1
+            while j < n and prog[j] != '"':
+                if prog[j] in "\n\0":
+                    return False
+                j += 2 if prog[j] == "\\" else 1
+            if j >= n:
+                return False
+            i = j + 1
+            continue
+        if c in '"|>@#\0' or (c == "\\" and (not slash or prog[i + 1 : i + 2] in ("\n", "\r"))) or not c.isascii():
+            return False
+        if c == "/":
+            slash = True
+        if c == "$" and not _AWK_SMALL_FIELD.match(prog, i):
+            ok, field = _awk_field_ok(prog, i)
+            if not ok:
+                return False
+            sized = sized or field
+        if c in "{([":
+            opened.append(c)
+        elif c in "})]":
+            top = opened.pop() if opened else ""
+            if top + c not in ("{}", "()", "[]", "p)") or (top == "p" and not _AWK_PRINTF_END.match(prog, i + 1)):
+                return False
+        m = _AWK_WORD.match(prog, i)
+        if m:
+            if m[0] in _AWK_RISKY:
+                return False
+            if m[0] in ("printf", "sprintf"):
+                f = _awk_format(prog, m.end())
+                if f is None:
+                    return False
+                if m[0] == "printf" and f[1]:
+                    opened.append("p")  # printf's own `(`, checked at its `)`
+                    i = f.end(1)
+                    continue
+            if m[0] == "NF" and _awk_assigned(prog, i, m.end()):
+                return False
+            sized = sized or m[0] == "NF"
+            subs = subs or m[0] in ("sub", "gsub")
+            i = m.end()
+            continue
+        i += 1
+    return not opened and not (sized and subs)
+
+
+def _awk_format(prog: str, i: int) -> re.Match[str] | None:
+    """The format of the printf/sprintf that ends at ``prog[i]``: one string literal (_AWK_FORMAT) with no directive
+    _wide_format refuses, that is the whole first argument. Only ``,`` or ``)`` may follow it, and without a ``(``
+    also ``;``, ``}``, a line break or the end; anything else joins it to more format (``printf "%5d" "%2000000000d"``).
+    A string after the argument list of ``printf (...)`` is checked at its ``)`` (_AWK_PRINTF_END); one after
+    ``sprintf(...)`` joins its result, which is text."""
+    m = _AWK_FORMAT.match(prog, i)
+    if m is None or _wide_format(m[2]):
+        return None
+    after = prog[m.end() : m.end() + 1]
+    return m if after in ((",", ")") if m[1] else (",", ")", ";", "}", "\n", "")) else None
+
+
+def _awk_assigned(prog: str, start: int, end: int) -> bool:
+    """The variable or field at ``prog[start:end]`` is assigned: ``=``, ``op=``, ``++``/``--`` after it or before."""
+    k = start
+    while k > 0 and prog[k - 1] in " \t":  # by index, not a slice: one per word would make the check quadratic
+        k -= 1
+    return _AWK_ASSIGNED.match(prog, end) is not None or prog[k - 2 : k] in ("++", "--")
+
+
+def _awk_field_ok(prog: str, i: int) -> tuple[bool, bool]:
+    """The ``$`` at ``prog[i]`` (no _AWK_SMALL_FIELD) as (allowed, a field it names): a variable, array element or
+    parenthesised index is, unless it is assigned (``$i = 1``, ``$(NF+1e9)++``); no ``/``, quote, backslash or ``$``
+    may be inside (a regex or string there could hide a bracket, and a nested field would be scanned again). A ``$``
+    before ``/``, ``)`` or ``]`` is a regex anchor (``/a$/``), no field. Any other index is not allowed: a literal of
+    more digits (``$1e9``, ``$.1e10``, ``$0x3B9ACA00``), a string awk reads as a number (``$"1e9"``) or one computed
+    with ``+``, ``-``, ``!`` or ``$`` in front."""
+    j = i + 1
+    while j < len(prog) and prog[j] in " \t":
+        j += 1
+    rest = prog[j : j + 1]
+    if rest and rest in "/)]":
+        return True, False
+    m = _AWK_WORD.match(prog, j)
+    if m:
+        j = m.end()
+    elif rest != "(":
+        return False, True
+    while True:  # `$a[1][2]`: each subscript, after blanks too (`$a [1]`, `$int (1e9)` is a call)
+        k = j
+        while prog[k : k + 1] in (" ", "\t"):
+            k += 1
+        if prog[k : k + 1] not in ("(", "["):
+            break
+        j, depth = k, 0
+        while j < len(prog):
+            depth += prog[j] in "(["
+            depth -= prog[j] in ")]"
+            if prog[j] in '/"\\$' or depth < 0:
+                return False, True
+            j += 1
+            if depth == 0:
+                break
+    return not _awk_assigned(prog, i, j), True
+
+
+def _script_words(argv: list[str]) -> frozenset[int]:
+    """The indexes in ``argv`` of the sed script or awk program it runs, when _readonly_argv_ok reads it in full: such
+    code reads, writes and runs no file, so its words are no paths (like grep's pattern: ``sed -n '/a|b/p'``,
+    ``awk -F'|' '{print $2}'``). Empty for any other command, or for one that does not parse."""
+    name = os.path.basename(argv[0]) if argv else ""
+    if name == "sed":
+        found = _sed_scripts(argv[1:])
+    elif name in _AWKS:
+        at = _awk_program(argv[1:])
+        found = None if at is None else [at]
+    else:
+        return frozenset()
+    return frozenset(k + 1 for k in found or ())
+
+
+def _shell_rewrites(sub: str) -> bool:
+    """``sub`` as written holds an unquoted glob character or a ``$'...'``/``$"..."`` word: the shell turns either into
+    other words after the script was read here. A glob gives file names, which sed reads as options (GNU sed takes
+    them after operands too: a file ``-i`` or ``--expression=1e id``) and awk as its program (a file
+    ``BEGIN{system("id")}``); ``$'...'`` decodes ``\\x2f`` to a ``/`` that splits an ``s`` command. So does an unquoted
+    ``~`` that starts a word, or follows a ``=`` or ``:`` (bash expands it in a word that looks like an assignment): it
+    becomes a path (``awk ~+`` runs the program the working directory's path spells). So does an unquoted brace word
+    with a ``,`` or ``..`` after its ``{``: ``{~+,x}`` gives ``~+`` and ``x``, ``{a,b}.md`` two words."""
+    i, n = 0, len(sub)
+    brace = False  # an unquoted `{` earlier in this word
+    while i < n:
+        c = sub[i]
+        if c in "*?[" or (c == "$" and sub[i + 1 : i + 2] in ("'", '"')):
+            return True
+        if c == "~" and (i == 0 or sub[i - 1] in " \t\n;&|()<>=:{,"):
+            return True
+        if c == "{":
+            brace = True
+        elif c in " \t\n;&|()<>":
+            brace = False
+        elif brace and (c == "," or sub.startswith("..", i)):
+            return True
+        i = hardline._span_end(sub, i) + 1  # a quoted string or an escape is one unit: its glob is text
+    return False
+
+
+def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
     """``tokens`` (one simple command, as written) uses only the options of a builtin read-only command that are known
-    to be safe (see _READONLY_OPTS), and no query or argument that writes or runs something. Other commands pass."""
+    to be safe (see _READONLY_OPTS), and no query or argument that writes or runs something. Other commands pass.
+    ``spelled``: the command as written, for what the shell rewrites after ``tokens`` were read (_shell_rewrites)."""
     if not tokens:
         return True
     name = os.path.basename(tokens[0])
@@ -1701,10 +2948,17 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
             return True
         sub, args = args[0], args[1:]
         if sub in _REF_LIST:
-            return _ref_list_ok(sub, args)
+            return _ref_list_ok(sub, args) and _ref_atoms_ok(args)
         name = f"git {sub}"
     if name in _GLOB_GUARDED and _expands(args):
         return False
+    if name in _VERB_PROGRAMS:
+        if args and not args[0].startswith("-"):
+            name, args = f"{name} {args[0]}", args[1:]
+            if name not in _READONLY_OPTS:
+                return False
+        elif _options(args, _READONLY_OPTS[name].valued, _READONLY_OPTS[name].longs_val)[1]:
+            return False  # options only: a word after them may be read as the verb
     if name == "ip":
         return _ip_ok(args)
     if name == "ss":
@@ -1714,6 +2968,45 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
     spec = _READONLY_OPTS.get(name)
     if spec and not _opts_ok(spec, args):
         return False
+    if _follows_links(name, args):
+        return False
+    # Not _options: git takes the value of --abbrev, --color, --decorate and others only glued, so the word after the
+    # bare long is an operand. Only a glued --opt=value before `--` is surely no operand.
+    end = args.index("--") if "--" in args else len(args)
+    if name in _GIT_TOP_RELATIVE and any(
+        ":" in a and not (i < end and a.startswith("--") and "=" in a) for i, a in enumerate(args)
+    ):
+        return False
+    if name == "git stash show" and _STASH_SHOW_FORMATS.isdisjoint(args):
+        return False
+    if (
+        spec is _GIT_LOG_LISTING
+        and any(a.split("=", 1)[0] in _GIT_LISTING_DIFFS for a in args)
+        and not _renames_off(spec, args)
+    ):
+        return False
+    # a %G placeholder in a --format, --pretty or --group value checks the commit's signature: git runs gpg.program (or
+    # gpg.ssh.program) on every signed commit it prints (see _GIT_SIGNATURE_PLACEHOLDER for the spellings). git log and
+    # git show take the same --format and --pretty values, so they ask too
+    if (spec is _GIT_LOG_LISTING or name in ("git shortlog", "git log", "git show")) and any(
+        _GIT_SIGNATURE_PLACEHOLDER.search(a) for a in args
+    ):
+        return False
+    if name == "git for-each-ref" and not _ref_atoms_ok(args):
+        return False  # its %(signature) atoms run gpg.program as %G does (_REF_ATOM)
+    if name == "git config":
+        key = args[1] if len(args) == 2 and args[0] == "--get" else ""
+        return bool(_GIT_CONFIG_READ_KEY.fullmatch(key)) and not _GIT_CONFIG_SECRETISH.search(key)
+    if name in ("test", "[", "sleep"):
+        return _shell_builtin_ok(name, args)
+    if name == "printf" and any(_wide_format(a) for a in args):
+        return False  # printf reuses its format for the arguments: any word may be one
+    if (name == "sed" or name in _AWKS) and _shell_rewrites(spelled):
+        return False
+    if name == "sed":
+        return _sed_scripts(args) is not None
+    if name in _AWKS:
+        return _awk_program(args) is not None
     if name == "make":
         _, positional = _options(args, *_MAKE_VALUE_OPTS)
         return all("=" in p or p in _MAKE_TARGETS for p in positional)  # `VAR=value` is an assignment
@@ -1734,7 +3027,40 @@ def _readonly_argv_ok(tokens: list[str]) -> bool:
         return _ps_ok(_READONLY_OPTS["ps"], args)
     if name in _SYSINSPECT_OPERANDS:
         return _sysinspect_ok(name, _READONLY_OPTS[name], args)
+    if name in _BUFFER_SIZES and not _buffer_sizes_ok(name, args):
+        return False
+    if name in _VIEWER_OPERANDS:
+        return _viewer_ok(name, args)
+    if name in _VIEWER_WIDTHS:
+        return _widths_ok(name, args)
     return not (name in ("jq", "yq") and any(_QUERY_RISKY.search(a) for a in args))
+
+
+def _follows_links(name: str, args: list[str]) -> bool:
+    """``name args`` walks a tree and follows the symlinks it meets below the directory it is given: ``grep -R``,
+    ``ls -R`` with ``-L``, ``du -L`` and ``diff -r`` (diff follows them unless ``--no-dereference``). An in-project link
+    (``docs -> ../../.ssh``, which a clone can ship) takes such a walk outside the roots and onto secrets, where no
+    argument check looks: the arguments name the project only (``grep -R x .`` printed ``~/.ssh/id_rsa``). The walk is
+    not checked link by link, so these ask. A letter in an option's value counts too (stricter, never looser). A
+    ``--`` that is an option's value ends nothing (``grep -e -- -R KEY .`` walks); without a spec none does."""
+    spec = _READONLY_OPTS.get(name)
+    shorts, longs = "", set()
+    for k, a in enumerate(args):
+        if a == "--" and spec is not None and (k == 0 or not _takes_next(spec, args[k - 1])):
+            break
+        if a.startswith("--"):
+            longs.add(a.partition("=")[0])
+        elif a.startswith("-"):
+            shorts += a[1:]
+    if name in ("grep", "egrep", "fgrep"):
+        return "R" in shorts or "--dereference-recursive" in longs
+    if name == "ls":
+        return ("R" in shorts or "--recursive" in longs) and ("L" in shorts or "--dereference" in longs)
+    if name == "du":
+        return "L" in shorts or "--dereference" in longs
+    if name == "diff":
+        return ("r" in shorts or "--recursive" in longs) and "--no-dereference" not in longs
+    return False
 
 
 def _argv(
@@ -1765,9 +3091,13 @@ def _cut_redirects(sub: str) -> str:
 
 
 def _arg_values(args: list[str]) -> list[str]:
-    """The non-flag arguments in ``args``, plus the values of ``--flag=value``."""
+    """The non-flag arguments in ``args``, plus the values of ``--flag=value``. After ``--`` every word is an operand:
+    ``cat -- -x/../../etc/f`` reads ``-x/../../etc/f``, so the path checks see it."""
     out: list[str] = []
-    for t in args:
+    for k, t in enumerate(args):
+        if t == "--":
+            out += args[k + 1 :]
+            break
         if t.startswith("-"):
             if "=" in t:
                 out.append(t.split("=", 1)[1])
@@ -1776,9 +3106,17 @@ def _arg_values(args: list[str]) -> list[str]:
     return out
 
 
-def _path_args(sub: str) -> list[str]:
-    """The non-flag arguments of ``sub`` (after sudo/env/... wrappers), plus the values of ``--flag=value``."""
-    return _arg_values(_argv(sub)[1:])
+def _path_args(sub: str, argv: list[str] | None = None, code: frozenset[int] | None = None) -> list[str]:
+    """The non-flag arguments of ``sub`` (after sudo/env/... wrappers), plus the values of ``--flag=value``. Not a sed
+    script or awk program read in full (_script_words): it names no file, its operands still count. ``argv`` and
+    ``code``: ``_argv(sub)`` and its _script_words, when the caller has them (each is a pass over the whole line)."""
+    argv = _argv(sub) if argv is None else argv
+    if code is None:
+        code = _script_words(argv)
+        # a word the shell rewrites is no script read here (`awk /etc/sha* f` reads what the glob matches): every word
+        # is a path then
+        code = frozenset() if code and _shell_rewrites(sub) else code
+    return _arg_values([a for k, a in enumerate(argv[1:], 1) if k not in code])
 
 
 def _arg_outside(arg: str, roots: list[str], cwd: str) -> bool:
@@ -1786,7 +3124,42 @@ def _arg_outside(arg: str, roots: list[str], cwd: str) -> bool:
         return False
     if arg.startswith("$"):
         return True  # a variable: an unknown path
-    return not _inside(_abs(arg, cwd), roots)
+    if _unknown_tilde(arg):
+        return True
+    return not all(_inside(p, roots) for p in _abs_forms(arg, cwd))
+
+
+#: ``~+`` ($PWD), ``~-`` ($OLDPWD), ``~N``/``~+N``/``~-N`` (the directory stack): no user name, the shell's own
+_SHELL_TILDE = re.compile(r"~(?:[+-][0-9]*|[0-9]+)(?:/|$)")
+
+
+def _unknown_tilde(arg: str) -> bool:
+    """``arg`` starts with a tilde the shell expands to a directory k3code cannot know (_SHELL_TILDE). Read as a
+    relative path (``~+/../../x``) it looked inside the project, so it is an unknown path, as an unknown variable is.
+    (A ``~user`` is looked up: hardline.expand_user.)"""
+    return bool(_SHELL_TILDE.match(arg))
+
+
+def _glob_hits(arg: str, cwd: str, budget: _GlobBudget) -> list[str] | None:
+    """The real paths the glob ``arg`` matches on disk now, each link resolved: the word as written may lie in the
+    project while a match is a link out of it (``cat l*`` with ``l-out -> /etc/x`` reads /etc/x). [] for a word with
+    no glob; None when the walk ran out of ``budget`` or has too many wildcards: the matches are unknown."""
+    if not _GLOB_CHARS & set(arg) or "$" in arg or "`" in arg or _unknown_tilde(arg):
+        return []
+    base, rest = cwd, arg
+    if arg.startswith("/"):
+        base, rest = "/", arg[1:]
+    elif arg.startswith("~"):
+        user, _, tail = arg.partition("/")
+        if (home := hardline.expand_user(user)) != user:
+            base, rest = home, tail
+    # the base is joined as it is, never matched (a `[1]` in the project's path is no wildcard); the rest is joined,
+    # not normalised: `ld*/../x` goes up from where the link points, as the kernel resolves it
+    parts = _fnmatch_glob(rest).split("/")
+    if sum(1 for p in parts if _GLOB_CHARS & set(p)) > _GLOB_MAX_WILD:
+        return None
+    hits = [_real(m) for m in _glob_walk(base, parts, budget) if budget.charge()]  # a realpath per hit: charged
+    return None if budget.spent else hits
 
 
 #: Characters that make a word other than the path it spells once the shell is done with it (quotes are already gone
@@ -1841,9 +3214,11 @@ def _outside_reads_ok(sub: str, roots: list[str], cwd: str) -> bool:
     metadata = os.path.basename(argv[0]) in _METADATA_READERS
     return all(
         _literal_word(a)
-        and check(_abs(a, cwd))
-        and _outside_root_ok(_abs(a, cwd))
-        and (metadata or _outside_content_ok(_abs(a, cwd), walker))
+        and all(
+            check(p) and _outside_root_ok(p) and (metadata or _outside_content_ok(p, walker))
+            for p in _abs_forms(a, cwd)
+            if not _inside(p, roots)
+        )
         for a in _path_args(sub)
         if _arg_outside(a, roots, cwd)
     )
@@ -1908,8 +3283,11 @@ def _runs_builtin_read(sub: str, ruleset: list[Rule]) -> bool:
     argv = _argv(sub)
     if not argv:
         return False
+    if os.path.basename(argv[0]) in _READS_NO_FILE:
+        return False  # job B1a: no file content to read; their allow still passes _voids_allow's path checks
     rule = evaluate("bash", " ".join(argv), [r for r in ruleset if r.layer == 0], default="ask")
-    return rule.action == "allow" and rule.pattern not in _SANDBOXED
+    # a cd reads nothing: the reads after it are judged from where it went (_where)
+    return rule.action == "allow" and rule.pattern not in _SANDBOXED and rule.pattern != "cd *"
 
 
 def _glob_reaches_secret(arg: str, cwd: str, budget: _GlobBudget | None = None) -> bool:
@@ -1919,13 +3297,19 @@ def _glob_reaches_secret(arg: str, cwd: str, budget: _GlobBudget | None = None) 
     cut = min((arg.index(c) for c in _GLOB_CHARS if c in arg), default=-1)
     if cut < 0 or "$" in arg[:cut] or "`" in arg[:cut]:
         return False
-    head = _abs(arg[:cut] + "x", cwd)  # the x keeps a partial name: `~/.ss*` is below a dot folder, `/etc/*` below /etc
-    if _guarded_tree(head) or not _shell_read_ok(head):
-        return True
-    base = os.path.dirname(head)
-    return any(_under(t, base) for t in (*_GUARDED_TREES, *_HOMES_DIRS)) or _glob_names_secret(
-        _abs(arg, cwd), budget or _GlobBudget()
-    )
+    # the literal folder in front of the glob in each form (_abs_forms): `el/../shad*` with `el -> /etc/ssl` is /etc
+    slash = arg.rfind("/", 0, cut) + 1
+    budget = budget or _GlobBudget()
+    for top in _abs_forms(arg[:slash] or ".", cwd):
+        head = os.path.join(top, arg[slash:cut] + "x")  # the x keeps a partial name: `~/.ss*` is below a dot folder
+        if _guarded_tree(head) or not _shell_read_ok(head):
+            return True
+        base = os.path.dirname(head)
+        if any(_under(t, base) for t in (*_GUARDED_TREES, *_HOMES_DIRS)) or _glob_names_secret(
+            os.path.normpath(os.path.join(top, arg[slash:])), budget
+        ):
+            return True
+    return False
 
 
 #: what a ``?`` or ``[...]`` in a glob is tried as when k3code asks whether the glob may name a secret
@@ -2061,7 +3445,16 @@ def _reads_secret_outside(
         return False
     line = line or sub
     walker = bool(argv) and _content_walker(argv)
-    args = _path_args(sub) if argv else []
+    # a sed script or awk program is no path (_path_args), but the joined argv splits it into words that are not
+    # (`awk {print $1} f`): those operands are read from the sub as written, tokenised once and for sed/awk only
+    scripted = bool(argv) and os.path.basename(argv[0]) in _AWKS | {"sed"}
+    spelled_argv = _argv(spelled) if spelled and scripted else []
+    code = _script_words(spelled_argv)
+    args: list[str] = []
+    if argv and code and _shell_rewrites(spelled):
+        args = _path_args(sub, argv, frozenset())  # as written, the script is a glob or `$'...'`: every word is a path
+    elif argv:
+        args = _path_args(spelled, spelled_argv, code) if code else _path_args(sub, argv)
     sources = _INPUT_REDIRECT.findall(_HARMLESS_REDIRECT.sub("", sub))
     literal = _dollar_literal_words(spelled or sub)
     pattern = 0 if _pattern_first(argv) else -1  # grep's pattern is no path: an unknown one in it forces no one
@@ -2227,11 +3620,15 @@ def _container_takeover(argv: list[str]) -> bool:
 
 
 def _mounts_forced(argv: list[str], cwd: str, line: str) -> bool:
-    """``argv`` binds one of _FORCED_MOUNTS or a bare home directory (``-v ~:/h``) into a container."""
+    """``argv`` binds one of _FORCED_MOUNTS or a bare home directory (``-v ~:/h``) into a container, as written or
+    with its links resolved (``-v ./el/..:/h`` with ``el -> /etc/ssl`` binds /etc)."""
     for source in _bind_mount_sources(argv):
         path = _var_resolved(source, line, cwd) if _PARAM.search(source) else source
-        if path is not None and (_abs(path, cwd) in _FORCED_MOUNTS or _abs(path, cwd) + "/" in _home_prefixes()):
-            return True
+        if path is None:
+            continue
+        for p in (_abs(path, cwd), _real(os.path.join(cwd, hardline.expand_user(path)))):
+            if p in _FORCED_MOUNTS or p + "/" in _home_prefixes():
+                return True
     return False
 
 
@@ -2245,7 +3642,9 @@ def _names_secret_outside(
     option reads. Only path-like values count (a ``/`` in them, a leading ``~`` or ``.``, or a file in ``cwd``):
     ``grep token src`` names no path. An argument the program only prints, tests or authenticates with
     (_credential_roles names neither it nor a value in it: ``echo X``, ``ssh -i X``) is exempt; a variable k3code
-    cannot resolve is skipped (the readers' check counts it for them)."""
+    cannot resolve is skipped (the readers' check counts it for them), a ``~+``/``~-``/``~N`` is not (_unknown_tilde),
+    and each match of an in-project glob counts as the word naming it (_glob_hits)."""
+    budget = budget or _GlobBudget()
     reads: list[str] = []
     argv = _argv(sub, reads)
     cut = _cut_redirects(sub)
@@ -2263,6 +3662,13 @@ def _names_secret_outside(
         prog = next((w for w in words if os.path.basename(w) == os.path.basename(argv[0])), None)
         if prog is not None:
             words.remove(prog)
+        # a sed script or awk program read in full names no file (_script_words); one word per script is dropped, so
+        # an operand spelled the same (`awk /etc/shadow /etc/shadow`) is still checked, and none when the shell rewrites
+        # a word as written (`awk /etc/sha* f`: the glob gives file names)
+        code = _script_words(argv)
+        for k in sorted(code if code and not _shell_rewrites(sub) else ()):
+            if argv[k] in words:
+                words.remove(argv[k])
     if _mounts_forced(argv, cwd, line) or _container_takeover(argv):
         return True
     sources = _INPUT_REDIRECT.findall(_HARMLESS_REDIRECT.sub("", sub))
@@ -2272,14 +3678,33 @@ def _names_secret_outside(
         for k, c in enumerate(_word_values(t)):
             if not c or (c.startswith("-") and k == 0):
                 continue
-            if not (c.startswith(("/", "~", ".")) or "/" in c or os.path.lexists(os.path.join(cwd, c))):
+            # a brace word may expand to one that starts with `~` (`{~-,y}`): its forms are checked one by one
+            if not (
+                c.startswith(("/", "~", "."))
+                or "/" in c
+                or "{" in c
+                or _GLOB_CHARS & set(c)
+                or os.path.lexists(os.path.join(cwd, c))
+            ):
                 continue
-            for w in _word_forms(c) or []:
+            forms = _word_forms(c)
+            if forms is None:
+                return True  # too many forms to check: any path
+            for w in forms:
                 a = _var_resolved(w, line, cwd) if _PARAM.search(w) else w
-                if a is None or not _arg_outside(a, roots, cwd):
+                if a is None:
                     continue
+                if not _arg_outside(a, roots, cwd):
+                    # an in-project glob may match a link out of the project (`uv run cat l*`, `l-npm -> ~/x/.npmrc`)
+                    hits = _glob_hits(a, cwd, budget)
+                    if hits is None or any(not _inside(h, roots) and not _shell_read_ok(h, strict=False) for h in hits):
+                        return True
+                    continue
+                if _unknown_tilde(a):
+                    return True  # `uv run cat ~+/../x/.npmrc`: any path (see _secret_word)
                 literal = _literal_word(a)
-                if (literal and not _shell_read_ok(_abs(a, cwd), strict=False)) or (
+                forms = [p for p in _abs_forms(a, cwd) if not _inside(p, roots)] if literal else []
+                if (literal and not all(_shell_read_ok(p, strict=False) for p in forms)) or (
                     not literal and _glob_reaches_secret(a, cwd, budget)
                 ):
                     return True
@@ -2290,7 +3715,7 @@ def _unknown_path(word: str, roots: list[str], cwd: str) -> bool:
     """``word`` (a variable k3code cannot resolve in it) may be any path: the text before its first ``$`` is empty
     (``$X``, ``"$1"``), absolute or ``~`` (``/etc/$X``, ``~/$X``), or lies outside the roots (``../$X``)."""
     prefix = re.sub(r"[\'\"\\]", "", word[: word.index("$")])
-    return not prefix or prefix.startswith(("/", "~")) or not _inside(_abs(prefix, cwd), roots)
+    return not prefix or prefix.startswith(("/", "~")) or _arg_outside(prefix, roots, cwd)
 
 
 #: readers whose first non-option word is a pattern, not a path, unless an option gives the pattern (``-e``, ``-f``)
@@ -2346,11 +3771,19 @@ def _secret_word(a: str, walks: bool, roots: list[str], cwd: str, budget: _GlobB
     """``a`` (one word, expansions done) lies outside the roots and holds a secret, or (``walks``) a tree with one; or
     is a glob that may match one (_glob_reaches_secret)."""
     if not _arg_outside(a, roots, cwd):
-        return False
+        # an in-project glob may match a link out of the project (`cat l*`, `l-npm -> ~/x/.npmrc`; a walker's
+        # `grep -r x ld*`, `ldir -> a tree with one`): each match counts as the literal word below does
+        hits = _glob_hits(a, cwd, budget or _GlobBudget())
+        return hits is None or any(
+            not _inside(h, roots) and (not _shell_read_ok(h) or (walks and _walk_holds_secret(h))) for h in hits
+        )
+    if _unknown_tilde(a):
+        return True  # `cat ~+/../x/.npmrc`: any path, so it counts as a secret (see _unknown_path)
     if not _literal_word(a):
         return _glob_reaches_secret(a, cwd, budget)
-    p = _abs(a, cwd)
-    return not _shell_read_ok(p) or (walks and _walk_holds_secret(p))
+    return any(
+        not _shell_read_ok(p) or (walks and _walk_holds_secret(p)) for p in _abs_forms(a, cwd) if not _inside(p, roots)
+    )
 
 
 def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
@@ -2364,18 +3797,25 @@ def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
     if not _inside(home, roots):
         return False  # no root covers $HOME: a path there is outside the roots, which voids a builtin allow already
     projects = [r for r in roots if not _inside(home, [r])]
+    globs = _GlobBudget()
+    # past `--` every word is a path as written, a leading dash too (`cat -- --/../.config/x` reads that file)
+    after = False
     for t in _argv(sub)[1:]:
-        if t.startswith("-"):
-            if "=" in t:
-                t = t.split("=", 1)[1]
-            elif not t.startswith("--") and "." in t:
-                return True
-            else:
+        if t.startswith("-") and not t.startswith("--") and "." in t:
+            return True  # after `--` too: that `--` may be an option's value (`grep -e -- -f.config/x`)
+        if t.startswith("-") and not after:
+            after = t == "--"
+            if "=" not in t:
                 continue
+            t = t.split("=", 1)[1]
         if not t or t.startswith("$"):
             continue
         lexical = _abs(t, cwd)
-        for p in dict.fromkeys((lexical, _real(os.path.join(cwd, hardline.expand_user(t))))):
+        # and each match of a glob (`cat l*` with `lx -> ~/.config/x`), as `cat lx` is checked on its realpath
+        hits = _glob_hits(t, cwd, globs)
+        if hits is None:
+            return True  # too large to resolve: a match may be in a dot folder
+        for p in dict.fromkeys((lexical, _real(os.path.join(cwd, hardline.expand_user(t))), *hits)):
             if projects and _inside(p, projects):
                 continue
             for h in homes:
@@ -3237,6 +4677,81 @@ def _where(parsed: hardline.Parsed, base: str | _Where, home: str) -> _Where:
     return _Where(tuple(dirs), unknown, home_moved, replaces, links)
 
 
+def _plain_cd(sub: str) -> str | None:
+    """The directory of ``sub`` when it is ``cd DIR`` or ``cd -- DIR`` spelled with no quote, escape or prefix (the
+    words as the shell sees them), else None."""
+    tokens = hardline.tokens(sub)
+    if tokens[:1] != ["cd"] or " ".join(tokens) != sub:
+        return None
+    operands = tokens[2:] if tokens[1:2] == ["--"] else tokens[1:]
+    return operands[0] if len(operands) == 1 else None
+
+
+def _cd_ok(sub: str, roots: list[str], bases: list[str], where: _Where | None) -> bool:
+    """``sub`` is a ``cd`` the builtin allowlist covers: a plain ``cd DIR`` (_plain_cd) with a literal DIR (no variable,
+    substitution, glob, brace or ``~user``; not ``-``, which is ``$OLDPWD`` even after ``--``) that is a directory
+    inside the roots from each directory the command may run in (``bases``), both as the shell spells it and resolved
+    through its symlinks, and the two agree: bash falls back to the resolved ``link/..`` (the parent of the link's
+    target) when the spelled one fails. A bare ``cd`` (the home directory), an option, a line whose directories are
+    unclear (``CDPATH=x``, ``HOME=x``) and a relative DIR the environment's ``CDPATH`` may take elsewhere ask."""
+    op = _plain_cd(sub)
+    if op is None or op.startswith("-") or not _literal_word(op):
+        return False
+    if where is not None and (where.unknown or where.home_moved):
+        return False
+    if os.environ.get("CDPATH") and op not in (".", "..") and not op.startswith(("/", "~", "./", "../")):
+        return False
+    target = hardline.expand_user(op)
+    for base in bases:
+        spelled = os.path.join(base, target)
+        if not os.path.isdir(spelled) or _real(os.path.normpath(spelled)) != _real(spelled):
+            return False
+        if not _inside(spelled, roots):
+            return False
+    return True
+
+
+#: Operators that start a new list: a command after one runs whether the ``cd`` before it worked or not.
+_LIST_SEPS = frozenset(";\n")
+
+
+def _sub_dirs(parsed: hardline.Parsed, where: _Where, home: str) -> list[list[str]]:
+    """Per sub of ``parsed``: the directories it may run in, each as written and with its symlinks resolved. Exact
+    where the line's only directory changes are its own plain ``cd DIR`` commands (_plain_cd), each a command of the
+    current shell (not a pipeline stage), on a line with no ``||``, ``&``, parentheses, loop or function: after ``cd
+    sub &&`` a command runs in sub, after ``cd sub;`` in sub or (the cd failed) where it was. A line with no directory
+    change: the session directory. Any other line: every directory the line can reach (_where_dirs: ``/`` for one
+    that cannot be worked out), for every sub."""
+    found = _cd_commands(parsed).found
+    if not found:
+        return [[where.dirs[0]]] * len(parsed.subs)
+    every = [_where_dirs(where)] * len(parsed.subs)
+    seps = parsed.seps
+    if where.unknown or where.home_moved or where.links or where.replaces or _loops(parsed):
+        return every
+    if len(seps) != len(parsed.subs) + 1 or any(s not in ("", "&&", "|", "|&") and set(s) - _LIST_SEPS for s in seps):
+        return every
+    plain = [_plain_cd(sub) for sub in parsed.subs]
+    if sum(op is not None for op in plain) != len(found):
+        return every  # a cd in a nested command, a wrapper's directory, `pushd`: not followed here
+    here, seen = [where.dirs[0]], [where.dirs[0]]
+    out: list[list[str]] = []
+    for k, op in enumerate(plain):
+        if seps[k] and seps[k] not in ("&&", "|", "|&"):
+            here = seen
+        out.append(list(dict.fromkeys(d for w in here for d in (w, _real(w)))))
+        if op is None:
+            continue
+        if {seps[k], seps[k + 1]} & {"|", "|&"}:
+            return every  # a pipeline stage runs in a subshell: its cd moves nothing after it
+        targets = _cd_targets(op, tuple(here), home, False)
+        if targets is None:
+            return every
+        here = list(dict.fromkeys(targets))
+        seen = list(dict.fromkeys([*seen, *here]))
+    return out
+
+
 def _sub_secret_access(
     sub: str, piped: bool, where: _Where, home: str, budget: _GlobBudget | None = None
 ) -> str | None:
@@ -3395,6 +4910,8 @@ def _decide_bash(
         return _too_large(mode, command, f"{words:,} words", f"{len(where.dirs):,} directories")
     # a relative path is read from every directory the line can be in: `cd /etc && cat shadow` reads /etc/shadow
     dirs = list(dict.fromkeys((cwd, *_where_dirs(where))))
+    # and the argument checks of each command judge its paths from the directories it may run in: after `cd sub &&`, sub
+    sub_dirs = _sub_dirs(parsed, where, home)
     budget = _GlobBudget()  # one for every glob walk of the decision: ten deep globs cost what one does
     secret = _secret_access(parsed, where, home, budget=budget)
     if secret == "deny":
@@ -3416,6 +4933,7 @@ def _decide_bash(
     home_dot = False
     outside_secret = False
     sandbox_only = False
+    slept = 0.0  # the seconds the builtin-allowed sleeps of the line wait in all
     user_parts: list[bool] = []  # per part: allowed by a user/project/session rule
     cwd_parts: list[bool] = []  # per part: a builtin read-only allow that may run in a cwd outside the roots
     for k, sub in enumerate(subs):
@@ -3427,7 +4945,7 @@ def _decide_bash(
             # sandbox-bound), an ask is kept; only a bare `*` catch-all is less specific than this allowlist
             mine = evaluate("bash", sub, [r for r in ruleset if r.layer > 0], default="ask")
             rule = mine if mine.layer > 0 and mine.pattern != "*" else rule
-        if rule.action == "allow" and rule.layer == 0 and _home_dot_path(sub, roots, cwd):
+        if rule.action == "allow" and rule.layer == 0 and any(_home_dot_path(sub, roots, d) for d in sub_dirs[k]):
             home_dot = True  # a person answers it, in auto mode too (see below)
             rule = Rule(tool="bash", pattern="*", action="ask")
         # the forced check goes by the program that runs, not the allow pattern the spelling matched (`/bin/cat`,
@@ -3444,13 +4962,20 @@ def _decide_bash(
         # no rule vouches for a program fed to an interpreter through a heredoc (`bash <<EOF`, `cat <<EOF | sh`): the
         # command line does not say what runs
         if rule.action == "allow" and (
-            parsed.code_heredoc[k] or _voids_allow(sub, rule, ruleset, roots, cwd, parsed.heredocs[k], where=where)
+            parsed.code_heredoc[k]
+            or _voids_allow(sub, rule, ruleset, roots, cwd, parsed.heredocs[k], where=where, dirs=sub_dirs[k])
         ):
             rule = Rule(tool="bash", pattern="*", action="ask")
         if rule.action == "allow" and rule.layer == 0 and "\n" in sub:
             unsafe = True  # the builtin read-only allowlist covers one-line commands only
-        user_parts.append(rule.action == "allow" and rule.layer > 0)
         argv = _argv(sub)
+        if rule.action == "allow" and rule.layer == 0 and argv and os.path.basename(argv[0]) == "sleep":
+            # the line waits for every sleep in it (`sleep 600; sleep 600`, a chain of them): the sum is bounded too
+            seconds = _sleep_seconds(argv[1:])
+            slept += math.inf if seconds is None else seconds
+            if slept > _SLEEP_MAX_SECONDS:
+                rule = Rule(tool="bash", pattern="*", action="ask")
+        user_parts.append(rule.action == "allow" and rule.layer > 0)
         cwd_parts.append(
             rule.action == "allow"
             and rule.layer == 0

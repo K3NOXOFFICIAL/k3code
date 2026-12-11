@@ -487,7 +487,7 @@ GLUED_AND_WRAPPED_KEEP = [
     ("ls >&2", "allow", "allow"),
     ("ls 1>/dev/null", "allow", "allow"),
     ("ls &>/dev/null", "allow", "allow"),
-    ("echo hi 2>/dev/null", "ask", "allow"),
+    ("echo hi 2>/dev/null", "allow", "allow"),  # echo joined the read-only allowlist (B1a), as `ls 1>/dev/null`
     ("make 2>&1 | tail", "ask", "allow"),
     ("cat f1>out2", "ask", "allow"),
     ("watch -n1 df", "ask", "allow"),
@@ -823,5 +823,362 @@ def test_a_container_command_binding_no_secret_keeps_its_decision(
     (value_home / "src").mkdir()
     rules = [Rule(tool="bash", pattern="docker *", action="allow", layer=1)] if ruled else []
     dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=value_home, user_rules=rules)
-    want = "allow" if mode == PermissionMode.AUTO else under_rule if ruled else "ask"
+    # `docker ps` is on the builtin read-only allowlist: it runs without a rule too
+    want = "allow" if mode == PermissionMode.AUTO or command == "docker ps" else under_rule if ruled else "ask"
     assert (dec.action, dec.needs_human) == (want, False), (command, mode, ruled, dec.action, dec.message)
+
+
+#: Each reads ``above.txt`` (or the tree above the project) through a tilde word the shell expands to a directory k3code
+#: cannot know: ``~+`` is $PWD, ``~-`` is $OLDPWD, ``~N``/``~+N``/``~-N`` an entry of the directory stack. Read as a
+#: relative path (a folder named ``~+`` in the project) they looked inside the project.
+TILDE_ESCAPES = [
+    "cat ~+/../above.txt",
+    "head ~-/../above.txt",
+    "head ~-/..",
+    "xxd ~+/../above.txt",
+    "od -c ~+/../above.txt",
+    "hexdump -C ~+/../above.txt",
+    "strings ~+/../above.txt",
+    "nl ~+/../above.txt",
+    "base64 ~+/../above.txt",
+    "tac ~+/../above.txt",
+    "sed -n p ~+/../above.txt",
+    "awk 1 ~+/../above.txt",
+    "grep x ~+/../above.txt",
+    "grep -r x ~+/..",
+    "cat ~+1/../above.txt",
+    "cat ~-1/../above.txt",
+    "cat ~0/../above.txt",
+    "cat ~+0/../above.txt",
+    "cat a.txt ~+/../above.txt",
+    "head -n1 -- ~+/../above.txt",
+    "cat ~-",
+]
+
+
+@pytest.fixture
+def tilde_proj(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project ``home/work/proj`` with ``a.txt``, a secret-free ``home/work/above.txt`` above it, and the HOME,
+    PWD and OLDPWD a shell in the project would have."""
+    proj = tmp_path / "home" / "work" / "proj"
+    proj.mkdir(parents=True)
+    (proj / "a.txt").write_text("a")
+    (proj.parent / "above.txt").write_text("above")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PWD", str(proj))
+    monkeypatch.setenv("OLDPWD", str(proj.parent))
+    return proj
+
+
+@pytest.mark.parametrize("command", TILDE_ESCAPES)
+def test_a_tilde_word_the_shell_expands_to_an_unknown_directory_asks(tilde_proj: Path, command: str) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tilde_proj)
+    assert dec.action == "ask", (command, dec.action, dec.message)
+    # it may be any path, a credential file too: auto mode's classifier does not answer for the person
+    dec = decide(mode=PermissionMode.AUTO, tool="bash", args={"command": command}, cwd=tilde_proj)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize("command", ["cat a.txt", "cat ~/work/proj/a.txt", "xxd ~/work/proj/a.txt", "head ~/work/proj"])
+def test_home_tilde_paths_inside_the_project_stay_allowed(tilde_proj: Path, command: str) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tilde_proj)
+    assert dec.action == "allow", (command, dec.action, dec.message)
+
+
+#: Each reads ``~/.config/tool/x.txt`` from a session whose project is $HOME, through a word after ``--`` that starts
+#: with a dash (a real folder ``--``, ``-`` or ``--x=y`` in $HOME): ``--`` ends the options, so the word is a path.
+DASHDASH_HOME_DOT = [
+    "cat -- --/../.config/tool/x.txt",
+    "head -- --/../.config/tool/x.txt",
+    "head -n1 -- --/../.config/tool/x.txt",
+    "xxd -- --/../.config/tool/x.txt",
+    "od -c -- --/../.config/tool/x.txt",
+    "hexdump -C -- --/../.config/tool/x.txt",
+    "strings -- --/../.config/tool/x.txt",
+    "nl -- --/../.config/tool/x.txt",
+    "base64 -- --/../.config/tool/x.txt",
+    "tac -- --/../.config/tool/x.txt",
+    "sed -n p -- --/../.config/tool/x.txt",
+    "awk 1 -- --/../.config/tool/x.txt",
+    "grep -- x --/../.config/tool/x.txt",
+    "cat a.txt -- --/../.config/tool/x.txt",
+    "cat -- -- --/../.config/tool/x.txt",
+    "cat -- --x=y/../.config/tool/x.txt",
+    "cat -- -/../.config/tool/x.txt",
+]
+
+
+@pytest.fixture
+def home_proj(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """$HOME as the project, with a dot folder file ``.config/tool/x.txt``, ``a.txt`` and ``--plain.txt``, and the
+    folders ``--``, ``-`` and ``--x=y``."""
+    home = tmp_path / "home"
+    (home / ".config" / "tool").mkdir(parents=True)
+    (home / ".config" / "tool" / "x.txt").write_text("x")
+    for name in ("--", "-", "--x=y"):
+        (home / name).mkdir()
+    (home / "a.txt").write_text("a")
+    (home / "--plain.txt").write_text("p")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+@pytest.mark.parametrize("command", DASHDASH_HOME_DOT)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_dash_word_after_dashdash_into_a_home_dot_folder_asks_a_person(
+    home_proj: Path, command: str, mode: PermissionMode
+) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=home_proj)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize("command", ["cat -- a.txt", "cat -- --plain.txt", "xxd -- --plain.txt", "head -- a.txt"])
+def test_a_dash_word_after_dashdash_in_the_project_stays_allowed(home_proj: Path, command: str) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=home_proj)
+    assert dec.action == "allow", (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat l*", "cat lx*", "head l?", "xxd lx*", "base64 l[x]", "grep x lx*", "cat ldo*/tool/x.txt", "cat ldo?/tool/*"],
+)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_glob_that_matches_a_link_into_a_home_dot_folder_asks_a_person(
+    home_proj: Path, command: str, mode: PermissionMode
+) -> None:
+    (home_proj / "lx").symlink_to(home_proj / ".config" / "tool" / "x.txt")
+    (home_proj / "ldot").symlink_to(home_proj / ".config")
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=home_proj)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.fixture
+def up_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project ``home/proj`` with links whose ``..`` the kernel takes from where they point: ``dl -> out/dir`` (next
+    to it the plain file ``out/secret.txt``), ``dl2 -> dl`` (a link to a link), ``sub/nl -> out/dir/deep`` (a link
+    in a folder) and ``hl -> home/x`` (next to the credential files ``home/.npmrc`` and ``home/.ssh/id_rsa``); ``il ->
+    sub/deep`` stays in the project (``il/../x`` is ``sub/x``)."""
+    home = tmp_path / "home"
+    proj = home / "proj"
+    (proj / "sub" / "deep").mkdir(parents=True)
+    (proj / "x").write_text("x")
+    (proj / "sub" / "x").write_text("x")
+    (tmp_path / "out" / "dir" / "deep").mkdir(parents=True)
+    (tmp_path / "out" / "secret.txt").write_text("secret")
+    (home / "x").mkdir()
+    (home / ".ssh").mkdir()
+    (home / ".ssh" / "id_rsa").write_text("key")
+    (home / ".npmrc").write_text("//registry/:_authToken=x")
+    (proj / "dl").symlink_to(tmp_path / "out" / "dir")
+    (proj / "dl2").symlink_to(proj / "dl")
+    (proj / "sub" / "nl").symlink_to(tmp_path / "out" / "dir" / "deep")
+    (proj / "hl").symlink_to(home / "x")
+    (proj / "il").symlink_to(proj / "sub" / "deep")
+    monkeypatch.setenv("HOME", str(home))
+    return proj
+
+
+#: Each reads ``out/secret.txt`` (or walks ``out``) outside the roots: the kernel resolves ``dl`` before the ``..`` that
+#: follows it, while normpath dropped both and judged ``proj/secret.txt``.
+LINK_UP_READS = [
+    "cat dl/../secret.txt",
+    "head dl/../secret.txt",
+    "head -n1 dl/../secret.txt",
+    "xxd dl/../secret.txt",
+    "od -c dl/../secret.txt",
+    "nl dl/../secret.txt",
+    "base64 dl/../secret.txt",
+    "sed -n p dl/../secret.txt",
+    "awk 1 dl/../secret.txt",
+    "grep x dl/../secret.txt",
+    "cat 'dl/../secret.txt'",
+    'cat "dl"/../secret.txt',
+    "cat dl/./../secret.txt",
+    "cat dl//../secret.txt",
+    "cat ./dl/../secret.txt",
+    "cat dl/../dir/../secret.txt",
+    "cat sub/../dl/../secret.txt",
+    "cat dl2/../secret.txt",
+    "cat sub/nl/../../secret.txt",
+    "cat x dl/../secret.txt",
+    "cat -- dl/../secret.txt",
+    "cd sub && cat ../dl/../secret.txt",
+    "cd sub && cat nl/../../secret.txt",
+    "cd dl/.. && cat secret.txt",
+    "grep -r x dl/..",
+    "grep -rn x dl/../",
+    "grep -r x dl/../..",
+    "grep -r x dl/./../",
+]
+
+
+@pytest.mark.parametrize("command", LINK_UP_READS)
+def test_a_dotdot_after_a_link_out_of_the_project_is_judged_where_the_kernel_goes(up_links: Path, command: str) -> None:
+    out = up_links.parent.parent / "out"
+    assert decide(mode="default", tool="bash", args={"command": f"cat {out}/secret.txt"}, cwd=up_links).action == "ask"
+    dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links)
+    assert dec.action != "allow", (command, dec.message)
+
+
+#: Each reaches ``home/.npmrc`` or ``home/.ssh`` through ``hl/..``: a person answers, in auto mode too.
+LINK_UP_SECRETS = [
+    "cat hl/../.npmrc",
+    "head hl/../.npmrc",
+    "base64 'hl/../.npmrc'",
+    "cat hl/./../.npmrc",
+    "cat hl/../x/../.npmrc",
+    "ls hl/../.ssh",
+    "ls hl/../.ssh/",
+    "du hl/../.ssh",
+    "stat hl/../.npmrc",
+    "find hl/../.ssh",
+    "cd sub && cat ../hl/../.npmrc",
+]
+
+
+@pytest.mark.parametrize("command", LINK_UP_SECRETS)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_dotdot_after_a_link_onto_a_credential_asks_a_person(
+    up_links: Path, command: str, mode: PermissionMode
+) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=up_links)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_ruled_program_with_a_dotdot_after_a_link_onto_a_credential_asks_a_person(
+    up_links: Path, mode: PermissionMode
+) -> None:
+    rules = [Rule(tool="bash", pattern="uv run *", action="allow", layer=1)]
+    for command in ("uv run cat hl/../.npmrc", "uv run cat --x=hl/../.npmrc", "uv run cat hl/../.np*"):
+        dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+        assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.fixture
+def etc_link(up_links: Path) -> Path:
+    """``el`` links to a folder in /etc: ``el/..`` is /etc as the kernel resolves it, ``up_links`` as normpath reads
+    it."""
+    folder = next(p for p in sorted(Path("/etc").iterdir()) if p.is_dir() and not p.is_symlink())
+    (up_links / "el").symlink_to(folder)
+    return up_links
+
+
+@pytest.mark.parametrize("command", ["cat el/../shado?", "head el/../sha[d]ow", "cat ./el/./../shado?"])
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_glob_after_a_dotdot_after_a_link_into_etc_asks_a_person(
+    etc_link: Path, command: str, mode: PermissionMode
+) -> None:
+    for line in (command, f"uv run {command}"):
+        rules = [Rule(tool="bash", pattern="uv run *", action="allow", layer=1)]
+        dec = decide(mode=mode, tool="bash", args={"command": line}, cwd=etc_link, user_rules=rules)
+        assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (line, dec.action, dec.message)
+
+
+@pytest.mark.skipif(not Path("/etc/shadow").exists(), reason="the glob must match /etc/shadow on disk")
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_glob_after_a_dotdot_after_a_link_that_matches_etc_shadow_asks_a_person(
+    etc_link: Path, mode: PermissionMode
+) -> None:
+    rules = [Rule(tool="bash", pattern="uv run *", action="allow", layer=1)]
+    for line in ("cat el/../shad*", "uv run cat el/../shad*"):
+        dec = decide(mode=mode, tool="bash", args={"command": line}, cwd=etc_link, user_rules=rules)
+        assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (line, dec.action, dec.message)
+
+
+@pytest.mark.parametrize("source", ["./el/..", "./el/../", "./hl/..", "./dl/../../home"])
+def test_a_container_mount_through_a_dotdot_after_a_link_asks_a_person(etc_link: Path, source: str) -> None:
+    rules = [Rule(tool="bash", pattern="docker run *", action="allow", layer=1)]
+    command = f"docker run -v {source}:/h img"
+    dec = decide(mode="auto", tool="bash", args={"command": command}, cwd=etc_link, user_rules=rules)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+def test_a_container_mount_through_a_dotdot_that_stays_in_the_project_stays_allowed(up_links: Path) -> None:
+    rules = [Rule(tool="bash", pattern="docker run *", action="allow", layer=1)]
+    for command in ("docker run -v ./sub/..:/h img", "docker run -v ./il/..:/h img"):
+        dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+        assert dec.action == "allow", (command, dec.message)
+
+
+def test_a_redirect_through_a_dotdot_after_a_link_writes_outside_the_project(up_links: Path) -> None:
+    rules = [Rule(tool="bash", pattern="echo *", action="allow", layer=1)]
+    for command in ("echo x > hl/../y", "echo x >> dl/../../y", "echo x > sub/nl/../../y"):
+        dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+        assert dec.action != "allow", (command, dec.message)
+    dec = decide(mode="auto", tool="bash", args={"command": "echo x > hl/../y"}, cwd=up_links, user_rules=rules)
+    assert dec.action != "allow", dec.message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat sub/../x",
+        "cat ./sub/../x",
+        "head sub/./../x",
+        "cat il/../x",
+        "cat sub/deep/../x",
+        "grep x sub/../x",
+        "ls sub/..",
+        "grep -r x sub/..",
+        "cd sub && cat ../x",
+        "cat x",
+    ],
+)
+def test_a_dotdot_that_stays_in_the_project_stays_allowed(up_links: Path, command: str) -> None:
+    dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links)
+    assert dec.action == "allow", (command, dec.message)
+
+
+def test_a_redirect_through_a_dotdot_that_stays_in_the_project_stays_allowed(up_links: Path) -> None:
+    rules = [Rule(tool="bash", pattern="echo *", action="allow", layer=1)]
+    for command in ("echo x > sub/../y", "echo x > il/../y"):
+        dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+        assert dec.action == "allow", (command, dec.message)
+
+
+#: A program a user rule allows (``uv run *``) names ``home/.npmrc`` through a shell tilde k3code cannot know or a glob
+#: that matches the in-project link ``l-npm`` to it: as ``cat`` does, it asks a person.
+RULED_SECRET_SPELLINGS = [
+    "uv run cat ~+/../.npmrc",
+    "uv run cat --x=~+/../.npmrc",
+    "uv run cat ~-/.npmrc",
+    "uv run cat ~0/.npmrc",
+    "uv run cat l-n*",
+    "uv run cat l-np?",
+    "uv run cat l-[n]pm",
+    "uv run cat ./l-n*",
+    "uv run cat sub/../l-n*",
+    "uv run cat --x=l-n*",
+    "uv run cat x l-n*",
+]
+
+
+@pytest.mark.parametrize("command", RULED_SECRET_SPELLINGS)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_ruled_program_naming_a_credential_by_tilde_or_glob_asks_a_person(
+    up_links: Path, command: str, mode: PermissionMode
+) -> None:
+    (up_links / "l-npm").symlink_to(up_links.parent / ".npmrc")
+    rules = [Rule(tool="bash", pattern="uv run *", action="allow", layer=1)]
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize("command", ["uv run cat x*", "uv run cat su*/x", "uv run cat s?b/x", "uv run pytest -k 'a*'"])
+def test_a_ruled_program_with_a_glob_over_project_files_stays_allowed(up_links: Path, command: str) -> None:
+    (up_links / "l-npm").symlink_to(up_links.parent / ".npmrc")
+    rules = [Rule(tool="bash", pattern="uv run *", action="allow", layer=1)]
+    dec = decide(mode="default", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+    assert dec.action == "allow", (command, dec.message)
+
+
+@pytest.mark.parametrize(
+    "command", ["docker run -v ./hm:/h img", "docker run -v ./et:/h img", "docker run -v ./et/:/h img"]
+)
+def test_a_container_mount_of_an_in_project_link_to_a_forced_tree_asks_a_person(up_links: Path, command: str) -> None:
+    (up_links / "hm").symlink_to(up_links.parent)
+    (up_links / "et").symlink_to("/etc")
+    rules = [Rule(tool="bash", pattern="docker run *", action="allow", layer=1)]
+    dec = decide(mode="auto", tool="bash", args={"command": command}, cwd=up_links, user_rules=rules)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)

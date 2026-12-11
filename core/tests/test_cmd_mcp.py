@@ -50,6 +50,24 @@ async def test_manager_lists_calls_and_searches():
         await mgr.close()
 
 
+async def test_the_tool_annotations_are_kept():
+    """tools/list's four hints reach McpToolInfo (the permission engine reads readOnlyHint/destructiveHint); a tool
+    without annotations has all four None."""
+    mgr = McpManager({"fake": fake_cfg()})
+    try:
+        await mgr.ensure_started()
+        echo, die, add = (mgr.find(f"mcp__fake__{n}") for n in ("echo", "die", "add"))
+        assert echo and die and add
+        keys = {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
+        assert set(echo.annotations) == set(die.annotations) == set(add.annotations) == keys
+        assert echo.annotations["readOnlyHint"] is True and echo.annotations["openWorldHint"] is False
+        assert echo.annotations["destructiveHint"] is None
+        assert die.annotations["readOnlyHint"] is False and die.annotations["destructiveHint"] is True
+        assert all(v is None for v in add.annotations.values())
+    finally:
+        await mgr.close()
+
+
 async def test_deferred_registration_and_tool_search():
     mgr = McpManager({"fake": fake_cfg()})
     try:

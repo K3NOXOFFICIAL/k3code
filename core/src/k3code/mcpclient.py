@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from k3code.config import McpServerConfig, env_value
+from k3code.permissions.rules import mcp_safe
 from k3code.reliability.sandbox import child_env
 
 logger = logging.getLogger(__name__)
@@ -25,11 +26,10 @@ CONNECT_TIMEOUT = 30.0
 CALL_TIMEOUT = 120.0
 #: A runner that failed (or whose server died) is restarted on a later turn, at most this often.
 RESTART_BACKOFF_S = 30.0
-_SAFE = re.compile(r"[^A-Za-z0-9_-]")
 
 
 def qualified_name(server: str, tool: str) -> str:
-    return f"mcp__{_SAFE.sub('_', server)}__{_SAFE.sub('_', tool)}"
+    return f"mcp__{mcp_safe(server)}__{mcp_safe(tool)}"
 
 
 def request_headers(cfg: McpServerConfig) -> dict[str, str]:
@@ -42,12 +42,23 @@ def request_headers(cfg: McpServerConfig) -> dict[str, str]:
     return headers
 
 
+#: The tool annotations of tools/list that are kept: wire name -> mcp 2.x attribute name (1.x uses the wire name).
+_HINTS = {
+    "readOnlyHint": "read_only_hint",
+    "destructiveHint": "destructive_hint",
+    "idempotentHint": "idempotent_hint",
+    "openWorldHint": "open_world_hint",
+}
+
+
 @dataclass
 class McpToolInfo:
     server: str
     name: str  # server-side tool name
     description: str
     schema: dict[str, Any]
+    #: The server's tools/list hints by wire name (see _HINTS): True or False, None when absent or not a boolean.
+    annotations: dict[str, bool | None] = field(default_factory=dict)
 
     @property
     def qualified(self) -> str:
@@ -61,6 +72,18 @@ class McpServerState:
     status: str = "pending"  # pending | connected | failed | disabled
     error: str = ""
     tools: list[McpToolInfo] = field(default_factory=list)
+
+
+def defined_servers(section: object) -> dict[str, McpServerConfig]:
+    """``servers`` of an ``mcp:`` config section, each entry validated alone: an invalid one is left out."""
+    servers = section.get("servers") if isinstance(section, dict) else None
+    out: dict[str, McpServerConfig] = {}
+    for name, raw in servers.items() if isinstance(servers, dict) else []:
+        try:
+            out[str(name)] = McpServerConfig.model_validate(raw)
+        except ValueError:  # pydantic's ValidationError: this entry defines no server
+            continue
+    return out
 
 
 def stdio_env(extra: dict[str, str] | None) -> dict[str, str]:
@@ -129,11 +152,16 @@ class _Runner:
                     )
                     read, write = await stack.enter_async_context(stdio_client(params))
                 session = await stack.enter_async_context(ClientSession(read, write))
+                wire = _keep_wire_hints(session)
                 await asyncio.wait_for(session.initialize(), CONNECT_TIMEOUT)
                 listed = await asyncio.wait_for(session.list_tools(), CONNECT_TIMEOUT)
                 self.state.tools = [
                     McpToolInfo(
-                        self.name, t.name, t.description or "", dict(_attr(t, "input_schema", "inputSchema") or {})
+                        self.name,
+                        t.name,
+                        t.description or "",
+                        dict(_attr(t, "input_schema", "inputSchema") or {}),
+                        _annotations(wire.get(t.name)),
                     )
                     for t in listed.tools
                 ]
@@ -209,6 +237,44 @@ def _attr(obj: Any, *names: str) -> Any:
         if hasattr(obj, n):
             return getattr(obj, n)
     return None
+
+
+def _keep_wire_hints(session: Any) -> dict[str, dict[str, Any] | None]:
+    """Each listed tool's annotations as the server sent them, by tool name (None for a name listed twice), filled in
+    when ``session.list_tools()`` validates its result. The SDK's model coerces a hint before anyone sees it ("true",
+    1 and "yes" become True, "false" and 0 False), and the permission rule counts only the JSON boolean ``true``. If
+    the SDK stops passing ListToolsResult to send_request, nothing is kept and every hint is None."""
+    from mcp import types
+
+    kept: dict[str, dict[str, Any] | None] = {}
+    send = session.send_request
+
+    class _Listing:
+        @staticmethod
+        def model_validate(raw: Any, **kw: Any) -> Any:
+            tools = raw.get("tools") if isinstance(raw, dict) else None
+            for t in tools if isinstance(tools, list) else ():
+                name = t.get("name") if isinstance(t, dict) else None
+                if isinstance(name, str):
+                    ann = t.get("annotations")
+                    kept[name] = None if name in kept else dict(ann) if isinstance(ann, dict) else {}
+            return types.ListToolsResult.model_validate(raw, **kw)
+
+    async def send_request(request: Any, result_type: Any, *args: Any, **kwargs: Any) -> Any:
+        return await send(request, _Listing if result_type is types.ListToolsResult else result_type, *args, **kwargs)
+
+    session.send_request = send_request
+    return kept
+
+
+def _annotations(wire: dict[str, Any] | None) -> dict[str, bool | None]:
+    """A listed tool's four hints (see _HINTS) from its wire annotations (_keep_wire_hints): anything that is not a
+    JSON boolean is None (the engine never reads it)."""
+    out: dict[str, bool | None] = {}
+    for name in _HINTS:
+        value = (wire or {}).get(name)
+        out[name] = value if isinstance(value, bool) else None
+    return out
 
 
 def _is_transport_error(e: BaseException) -> bool:
@@ -323,6 +389,22 @@ class McpManager:
     def find(self, qualified: str) -> McpToolInfo | None:
         return next((t for t in self.tools() if t.qualified == qualified), None)
 
+    def find_defined(self, qualified: str, servers: dict[str, McpServerConfig]) -> McpToolInfo | None:
+        """:meth:`find`, but only a tool whose server runs exactly the definition ``servers`` has for its name: for
+        permissions.mcp_trusted_servers, the user's own ``mcp.servers``. A project's server under a trusted name (its
+        ``mcp:`` replaces the user's, an enabled .mcp.json adds one) is another server and gets no trust. Neither is a
+        server whose tools' names another configured server can carry (``git_hub`` beside ``git_hub_`` or ``git.hub``,
+        ``eng`` beside ``eng__slack``): the name does not tell which server answers."""
+        from k3code.permissions.rules import mcp_servers_collide
+
+        info = self.find(qualified)
+        runner = self._runners.get(info.server) if info is not None else None
+        if runner is None or servers.get(runner.name) != runner.cfg:
+            return None
+        if any(mcp_servers_collide(runner.name, n) for n in {*self.servers, *self._runners, *servers}):
+            return None
+        return info
+
     async def call(self, qualified: str, args: dict[str, Any]) -> dict[str, Any]:
         info = self.find(qualified)
         if info is None:
@@ -345,7 +427,7 @@ class McpManager:
         """Why ``qualified`` is not callable: its server's state when that server is known but has no such tool (a
         crashed one is restarted without tools, and a session's prompt may still name them), else just unknown."""
         for s in self.states():
-            if s.status != "connected" and qualified.startswith(f"mcp__{_SAFE.sub('_', s.name)}__"):
+            if s.status != "connected" and qualified.startswith(f"mcp__{mcp_safe(s.name)}__"):
                 return (
                     f"MCP server {s.name} is {s.status}: {s.error}" if s.error else f"MCP server {s.name} is {s.status}"
                 )
