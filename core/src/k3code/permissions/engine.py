@@ -1858,6 +1858,9 @@ _GIT_CONFIG_SECRETISH = re.compile(r"url|credential|token|pass|secret|auth|key|h
 _GLOB_GUARDED |= frozenset({"printf"})
 # `test *` with files `-v` and `z[$(id)]` is `test -v 'z[$(id)]'`: bash evaluates the subscript, which runs `id`
 _GLOB_GUARDED |= frozenset({"test", "["})
+# job B1b: the viewers too: `od *` with a file `--width=2000000000` asks for 2 GB, `tac *` with `-s` reads a separator
+_GLOB_GUARDED |= frozenset({"xxd", "od", "strings", "nl", "tac", "rev", "column", "paste", "comm", "join", "fold"})
+_GLOB_GUARDED |= frozenset({"fmt", "expand", "unexpand", "base64", "seq", "nproc", "getconf", "arch"})
 #: jq/yq programs that read the environment (``env``, ``$ENV``, ``strenv``), load files or modules (``import``,
 #: ``modulemeta``), or run a command.
 #: yq's ``eval`` runs a string built at runtime (``eval("lo"+"ad_str(...)")``): no other spelling reaches those.
@@ -2228,6 +2231,10 @@ _VIEWER_WIDTHS = {
     "expand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
     "unexpand": (frozenset({"-t", "--tabs"}), re.compile(r"[/+]?[0-9]{1,2}(?:,[/+]?[0-9]{1,2})*")),
 }
+#: The od and strings options whose value sizes a buffer: od's line width (``-w``, glued only, and ``--width=``) and
+#: the shortest string od and strings print (``-S``/``--strings=``, ``-n``/``--bytes=``, strings' ``-NUM``), as
+#: (glued, valued, long) spellings. ``od -w2000000000`` asks for 2 GB; od reads ``-S 2G`` and ``0x...`` too.
+_BUFFER_SIZES = {"od": ("w", "S", ("--width=", "--strings=")), "strings": ("", "n", ("--bytes=",))}
 #: A ``getconf`` variable name (``PAGESIZE``, ``_NPROCESSORS_ONLN``): no ``=``, no path (``getconf PATH_MAX /etc``).
 _GETCONF_VAR = re.compile(r"_?[A-Z][A-Z0-9_]*")
 
@@ -2284,6 +2291,33 @@ def _widths_ok(name: str, args: list[str]) -> bool:
     keys, value = _VIEWER_WIDTHS[name]
     opts, _ = _options(args, _READONLY_OPTS[name].valued, _READONLY_OPTS[name].longs_val)
     return not _expands(args) and all(value.fullmatch(v) for k, v in opts if k in keys)
+
+
+def _buffer_sizes_ok(name: str, args: list[str]) -> bool:
+    """``od``/``strings ARGS`` (after _opts_ok): each _BUFFER_SIZES value is a plain number of at most
+    _FORMAT_MAX_DIGITS digits, and so are strings' ``-NUM`` digits, which it reads as one number across its words."""
+    glued, valued, longs = _BUFFER_SIZES[name]
+    short = re.compile(rf"[0-9]{{1,{_FORMAT_MAX_DIGITS}}}")
+    digits = ""
+    i = 0
+    while i < len(args):
+        a, i = args[i], i + 1
+        if a == "--":
+            break
+        if a.startswith(longs) and not short.fullmatch(a.partition("=")[2]):
+            return False
+        if a.startswith("--") or not a.startswith("-"):
+            continue
+        for k, ch in enumerate(a[1:], 1):
+            if ch in glued or ch in _READONLY_OPTS[name].valued:
+                value = a[k + 1 :]
+                if not value and ch not in glued:
+                    value, i = (args[i] if i < len(args) else ""), i + 1  # the next word, as _opts_ok skipped it
+                if ch in glued + valued and (not short.fullmatch(value) if value else ch in valued):
+                    return False  # a bare `-w` is od's default width
+                break
+            digits += ch if ch.isdigit() else ""
+    return len(digits) <= _FORMAT_MAX_DIGITS
 
 
 def _viewer_ok(name: str, args: list[str]) -> bool:
@@ -2772,6 +2806,8 @@ def _readonly_argv_ok(tokens: list[str], spelled: str = "") -> bool:
         return _ps_ok(_READONLY_OPTS["ps"], args)
     if name in _SYSINSPECT_OPERANDS:
         return _sysinspect_ok(name, _READONLY_OPTS[name], args)
+    if name in _BUFFER_SIZES and not _buffer_sizes_ok(name, args):
+        return False
     if name in _VIEWER_OPERANDS:
         return _viewer_ok(name, args)
     if name in _VIEWER_WIDTHS:

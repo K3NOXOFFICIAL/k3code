@@ -369,3 +369,78 @@ def test_dashed_operand_inside_the_project_still_allows(tmp_path) -> None:
     for command in ("od -c -- -x/../a.md", "cat -- -x/../a.md"):
         dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
         assert dec.action == "allow", (command, dec.message)
+
+
+#: A word the shell expands may become an option of a viewer: a planted file ``--width=2000000000`` makes ``od *``
+#: ask for 2 GB, ``-s`` makes ``tac`` read a separator. So no viewer allows such a word.
+VIEWER_GLOBS = [
+    "od [-]*",
+    "od a*",
+    "od -c *",
+    "tac [-]* a.md",
+    "tac ?",
+    "rev *",
+    "column [-]* a.md",
+    "paste * a.md",
+    "comm a.md *",
+    "join * a.md",
+    "fold *",
+    "fmt a.m?",
+    "base64 *",
+    "nproc *",
+    "arch *",
+    "getconf *",
+    "od {-w2000000000,a.md}",
+    "tac a.md [-]*",
+]
+
+
+@pytest.mark.parametrize("command", VIEWER_GLOBS)
+def test_viewer_word_the_shell_expands_asks(command: str, tmp_path) -> None:
+    (tmp_path / "a.md").write_text("a\n")
+    (tmp_path / "--width=2000000000").write_text("a\n")
+    for mode in (PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS):
+        dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=tmp_path)
+        assert dec.action in ("ask", "deny"), (command, mode, dec.action)
+
+
+#: od and strings size a buffer by their line width and shortest string (``od -w2000000000`` exhausts memory, and so
+#: do ``od -S`` and ``strings -n``); od reads ``-S 2G`` and ``0x...`` too.
+VIEWER_BUFFERS = [
+    "od -w2000000000 a.md",
+    "od -cw2000000000 a.md",
+    "od --width=2000000000 a.md",
+    "od -w9999 a.md",
+    "od -S 2000000000 a.md",
+    "od -S2000000000 a.md",
+    "od -S 2G a.md",
+    "od -S 0x7fffffff a.md",
+    "od --strings=2000000000 a.md",
+    "od -c -S 99999 a.md",
+    "strings -n 2000000000 a.md",
+    "strings -n2000000000 a.md",
+    "strings --bytes=2000000000 a.md",
+    "strings -2000000000 a.md",
+    "strings -a2000000000 a.md",
+    "strings -n 0x7fffffff a.md",
+    "strings -12 -34 a.md",
+]
+
+
+@pytest.mark.parametrize("command", VIEWER_BUFFERS)
+def test_viewer_buffer_size_that_is_no_short_number_asks(command: str, tmp_path) -> None:
+    (tmp_path / "a.md").write_text("a\n")
+    for mode in (PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS):
+        dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=tmp_path)
+        assert dec.action in ("ask", "deny"), (command, mode, dec.action)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["od -w8 a.md", "od -w a.md", "od --width=16 a.md", "od -S 4 a.md", "od -S4 a.md", "strings -n 8 a.md"]
+    + ["strings -8 a.md", "strings --bytes=10 a.md", "od -An -tx1 -w16 a.md"],
+)
+def test_viewer_short_buffer_size_still_allows(command: str, tmp_path) -> None:
+    (tmp_path / "a.md").write_text("a\n")
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=tmp_path)
+    assert dec.action == "allow", (command, dec.message)
