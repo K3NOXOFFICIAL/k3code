@@ -131,7 +131,12 @@ def _mcp_server_names(user_config: Path, project_dir: Path, project_text: str | 
         mcp = data.get("mcp") if isinstance(data, dict) else None
         servers = mcp.get("servers") if isinstance(mcp, dict) else None
         names |= {str(s) for s in servers} if isinstance(servers, dict) else set()
-    return frozenset(names | set(mcpjson.declared(project_dir)) | set(mcp_servers(project_dir)))
+    for read in (mcpjson.declared, mcp_servers):
+        try:
+            names |= set(read(project_dir))
+        except (RecursionError, ValueError, OSError):  # a file that cannot be parsed runs no server; never raise
+            continue
+    return frozenset(names)
 
 
 def _read_text(path: Path) -> str | None:

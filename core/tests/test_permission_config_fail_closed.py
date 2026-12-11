@@ -852,3 +852,24 @@ def test_an_invalid_mapping_entry_for_an_mcp_tool_or_server_denies_it(tmp_path, 
         dec = _state(tmp_path, body, mode).decide(tool, {"path": "/etc/passwd"})
         assert dec.action == "deny", (body, dec)
         assert not dec.auto_allowed
+
+
+@pytest.mark.parametrize("where", ["mcp-json", "recipe"])
+def test_a_source_of_mcp_servers_that_cannot_be_parsed_never_breaks_the_reload(tmp_path, monkeypatch, where):
+    """The reload reads the project's .mcp.json and recipe servers for their names; one nested too deep for the JSON
+    parser (RecursionError) defines no server that can run, and the rules still load."""
+    from k3code import trust
+    from k3code.learning import projectstate
+
+    st = _sourced_state(tmp_path, monkeypatch, _USER_ALLOWS_ENG_SLACK)
+    proj = tmp_path / "proj"
+    deep = "[" * 100_000
+    if where == "mcp-json":
+        (proj / ".mcp.json").write_text('{"mcpServers": ' + deep, encoding="utf-8")
+    else:
+        projectstate.mcp_path(proj).parent.mkdir(parents=True, exist_ok=True)
+        projectstate.mcp_path(proj).write_text('{"servers": ' + deep, encoding="utf-8")
+    assert trust.record(proj, trusted=True)
+    st.reload()
+    assert st.decide("mcp__eng__slack__post_message", {}).action == "allow"
+    assert st.decide("mcp__github__get_issue", {}).action == "ask"
