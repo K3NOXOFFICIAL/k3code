@@ -936,3 +936,17 @@ def test_a_dash_word_after_dashdash_into_a_home_dot_folder_asks_a_person(
 def test_a_dash_word_after_dashdash_in_the_project_stays_allowed(home_proj: Path, command: str) -> None:
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=home_proj)
     assert dec.action == "allow", (command, dec.action, dec.message)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat l*", "cat lx*", "head l?", "xxd lx*", "base64 l[x]", "grep x lx*", "cat ldo*/tool/x.txt", "cat ldo?/tool/*"],
+)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO])
+def test_a_glob_that_matches_a_link_into_a_home_dot_folder_asks_a_person(
+    home_proj: Path, command: str, mode: PermissionMode
+) -> None:
+    (home_proj / "lx").symlink_to(home_proj / ".config" / "tool" / "x.txt")
+    (home_proj / "ldot").symlink_to(home_proj / ".config")
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=home_proj)
+    assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)

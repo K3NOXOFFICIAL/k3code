@@ -1267,6 +1267,12 @@ def _voids_allow(
             # them in the session directory only, as `git -C sub status` asks
             return True
         args = _path_args(sub)
+        # the shell matches a glob on disk: `cat l*` reads where an in-project link `l-out -> /etc/x` points, which the
+        # word as written does not show (`cat l-out` asks); a glob too large to resolve is no builtin allow either
+        globs = _GlobBudget()
+        hits = [_glob_hits(a, d, globs) for d in bases for a in args if not _arg_outside(a, roots, d)]
+        if any(h is None or not all(_inside(p, roots) for p in h) for h in hits):
+            return True
         # a relative path is judged from each directory the command may run in: `cd sub && cat ../../x` reads above sub
         outside = any(_arg_outside(a, roots, d) for d in bases for a in args)
         return outside and not (
@@ -2807,6 +2813,20 @@ def _unknown_tilde(arg: str) -> bool:
     return bool(_SHELL_TILDE.match(arg))
 
 
+def _glob_hits(arg: str, cwd: str, budget: _GlobBudget) -> list[str] | None:
+    """The real paths the glob ``arg`` matches on disk now, each link resolved: the word as written may lie in the
+    project while a match is a link out of it (``cat l*`` with ``l-out -> /etc/x`` reads /etc/x). [] for a word with
+    no glob; None when the walk ran out of ``budget`` or has too many wildcards: the matches are unknown."""
+    if not _GLOB_CHARS & set(arg) or "$" in arg or "`" in arg or _unknown_tilde(arg):
+        return []
+    # joined, not normalised: `ld*/../x` goes up from where the link points, as the kernel resolves it
+    parts = _fnmatch_glob(os.path.join(cwd, hardline.expand_user(arg))).split("/")[1:]
+    if sum(1 for p in parts if _GLOB_CHARS & set(p)) > _GLOB_MAX_WILD:
+        return None
+    hits = [_real(m) for m in _glob_walk("/", parts, budget) if budget.charge()]  # a realpath per hit: charged
+    return None if budget.spent else hits
+
+
 #: Characters that make a word other than the path it spells once the shell is done with it (quotes are already gone
 #: from the tokens): a glob, a brace list, a variable or a substitution.
 _NOT_LITERAL = frozenset("*?[]{}$`\\\n")
@@ -3383,7 +3403,9 @@ def _secret_word(a: str, walks: bool, roots: list[str], cwd: str, budget: _GlobB
     """``a`` (one word, expansions done) lies outside the roots and holds a secret, or (``walks``) a tree with one; or
     is a glob that may match one (_glob_reaches_secret)."""
     if not _arg_outside(a, roots, cwd):
-        return False
+        # an in-project glob may match a link out of the project (`cat l*`, `l-npm -> ~/x/.npmrc`): each match counts
+        hits = _glob_hits(a, cwd, budget or _GlobBudget())
+        return hits is None or any(not _inside(h, roots) and not _shell_read_ok(h) for h in hits)
     if _unknown_tilde(a):
         return True  # `cat ~+/../x/.npmrc`: any path, so it counts as a secret (see _unknown_path)
     if not _literal_word(a):
@@ -3403,6 +3425,7 @@ def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
     if not _inside(home, roots):
         return False  # no root covers $HOME: a path there is outside the roots, which voids a builtin allow already
     projects = [r for r in roots if not _inside(home, [r])]
+    globs = _GlobBudget()
     # past `--` every word is a path as written, a leading dash too (`cat -- --/../.config/x` reads that file)
     after = False
     for t in _argv(sub)[1:]:
@@ -3416,7 +3439,11 @@ def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
         if not t or t.startswith("$"):
             continue
         lexical = _abs(t, cwd)
-        for p in dict.fromkeys((lexical, _real(os.path.join(cwd, hardline.expand_user(t))))):
+        # and each match of a glob (`cat l*` with `lx -> ~/.config/x`), as `cat lx` is checked on its realpath
+        hits = _glob_hits(t, cwd, globs)
+        if hits is None:
+            return True  # too large to resolve: a match may be in a dot folder
+        for p in dict.fromkeys((lexical, _real(os.path.join(cwd, hardline.expand_user(t))), *hits)):
             if projects and _inside(p, projects):
                 continue
             for h in homes:
