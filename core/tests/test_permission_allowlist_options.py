@@ -585,3 +585,57 @@ def test_sed_awk_script_word_the_shell_rewrites_to_a_path_asks(command: str, mod
 def test_sed_awk_quoted_or_inner_tilde_still_allows(command: str, notes) -> None:
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
     assert dec.action == "allow", (command, dec.message)
+
+
+#: sed scripts that grow the pattern or hold space without bound: each ``&`` or ``\N`` copies the match, a ``g``
+#: replacement goes in at every match, and the hold space carries over to the next line, so ``G;H`` doubles it on
+#: every line (2**lines). Each asks.
+SED_GROWTH = [
+    "sed '" + "s/.*/&&&&&&&&&&/;" * 10 + "' a.md",
+    "sed '" + "x;G;h;" * 30 + "' a.md",
+    "sed '" + "H;g;" * 30 + "' a.md",
+    "sed 'G;H' a.md",
+    "sed 'g;G;h' a.md",
+    "sed 'G;G;h' a.md",
+    "sed 'H;g;H' a.md",
+    "sed 'x;s/.*/&&/;x' a.md",
+    "sed '/x/{G;H}' a.md",
+    "sed -n 'h;G;G;G;x;p' a.md",
+    "sed 's/.*/&&&&&/;s/.*/&&&&&/' a.md",
+    "sed -e 's/.*/&&&&/' -e 's/.*/&&&&/' -e 's/.*/&&/' a.md",
+    "sed 's/\\(.*\\)/\\1\\1\\1\\1\\1/;s/.*/&&&&/' a.md",
+    "sed 's/x*/aaaaaaaaaaaaaaaa/g' a.md",
+    "sed 's/./aaaaa/g;s/./aaaaa/g' a.md",
+    "sed 's/a\\?/aaaaaaaaaaaaaaaaa/g' a.md",
+    "sed '$!N;$!N;s/.*/&&&&&&/' a.md",
+    "sed '1!G;h;s/.*/&&/;h' a.md",
+]
+
+#: Bounded growth still allows: a line copied a few times, ``g`` replacements of a non-empty match by short text,
+#: lines joined with ``N``, and the hold space used once per line (``1!G;h;$!d`` prints the lines in reverse).
+SED_GROWTH_BOUNDED = [
+    "sed 's/\\(x\\)/[\\1]/' a.md",
+    "sed '$!N' a.md",
+    "sed 'N;N;s/\\n/ /g' a.md",
+    "sed G a.md",
+    "sed '1!G;h;$!d' a.md",
+    "sed -n 'H;${x;s/\\n/,/g;p}' a.md",
+    "sed -n 'h;n;G;p' a.md",
+    "sed x a.md",
+    "sed 's/.*/&&&&&&&&&&/' a.md",
+    "sed 's/.*/&&/;s/x/yy/g' a.md",
+    "sed -e 's/a/b/g' -e 's/c/d/g' -e 's/e/f/g' -e 's/g/h/g' -e 's/i/j/g' -e 's/k/l/g' a.md",
+    "sed 's/\\t/    /g' a.md",
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", SED_GROWTH)
+def test_sed_script_that_grows_without_bound_asks(command: str, mode: PermissionMode, notes) -> None:
+    assert _action(command, mode, notes) in ("ask", "deny"), command
+
+
+@pytest.mark.parametrize("command", SED_GROWTH_BOUNDED)
+def test_sed_script_with_bounded_growth_still_allows(command: str, notes) -> None:
+    dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=notes)
+    assert dec.action == "allow", (command, dec.message)

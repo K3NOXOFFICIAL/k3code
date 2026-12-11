@@ -2387,6 +2387,13 @@ _SED_PLAIN = frozenset("pPdnNgGhHx=l")
 #: anchor or quote (``s|a|b|``, ``\,x,``). Any other asks.
 _SED_DELIMS = frozenset("/|,:#!@%+=~;._-")
 _SED_LABEL = re.compile(r"[A-Za-z0-9_.-]+")
+#: The most copies of a cycle's input (its lines and the hold space it starts with) a sed script may hold in its
+#: pattern or hold space (_sed_grow): ``s/.*/&&&&&&&&&&/`` ten times makes 10**10. The hold space must hold its old
+#: self at most once: it carries over to the next line, so ``G;H`` doubles it on every line (2**lines).
+_SED_MAX_GROWTH = 16
+#: A regex that may match the empty string at every place (``x*``, ``a\?``, ``\(\)``, ``\b``) or, empty, repeats the
+#: last one: a ``g`` replacement then goes in between every two characters.
+_SED_MAY_MATCH_EMPTY = re.compile(r"[*?{|(^$]|\\[?{|(bB<>`'+]")
 _SED_COUNT = re.compile(r"[ \t]*[0-9]*")
 _AWKS = frozenset({"awk", "gawk", "mawk"})
 #: awk words that run a program, read a file or the environment, or reach every variable by its name: with any of
@@ -2458,16 +2465,18 @@ def _sed_script_ok(s: str) -> bool:
     """``s`` is a sed script of only addresses, _SED_PLAIN commands, ``q``/``Q`` with an exit code, ``y``, ``s`` with
     the flags g p I i M m and a count, ``b``/``t``/``T``/``:`` labels and balanced ``{}`` blocks, read in full. Not a
     comment, not a command this does not list, not an ``s`` flag ``w`` or ``e``, not a branch back to a label before
-    it (``:a;ba`` never ends)."""
+    it (``:a;ba`` never ends), and not one that may grow without bound (_sed_grow, _SED_MAX_GROWTH)."""
     if "\0" in s:
         return False
     labels: set[str] = set()
+    sizes = ((1, 0), (0, 1))  # the pattern and hold space, as copies of (the lines read, the hold space before)
     depth, i, n = 0, 0, len(s)
     while True:
         while i < n and s[i] in " \t\n;":
             i += 1
         if i >= n:
-            return depth == 0
+            (pat_l, pat_h), (hold_l, hold_h) = sizes
+            return depth == 0 and hold_h <= 1 and max(pat_l, pat_h, hold_l) <= _SED_MAX_GROWTH
         c = s[i]
         if c == "}":
             depth -= 1
@@ -2507,19 +2516,61 @@ def _sed_script_ok(s: str) -> bool:
                 if s[i : i + 1] not in ("", " ", "\t", "\n", ";"):
                     return False  # `b}`: sed reads `}` as the label
             elif c == "s":
-                i = _sed_part(s, _sed_part(s, i + 1, s[i : i + 1], True), s[i : i + 1], False)
+                start = i + 1
+                mid = _sed_part(s, start, s[i : i + 1], True)
+                end = i = _sed_part(s, mid, s[i : i + 1], False)
                 while 0 <= i < n and s[i] in "gpIiMm0123456789":
                     i += 1
+                if end >= 0:
+                    sizes = _sed_grow(sizes, c, _sed_s_growth(s[start : mid - 1], s[mid : end - 1], s[end:i]))
             elif c == "y":
                 i = _sed_y(s, i)
             elif c not in _SED_PLAIN:
                 return False
+            else:
+                sizes = _sed_grow(sizes, c)
             if i < 0:
                 return False
         while i < n and s[i] in " \t":
             i += 1
         if i < n and s[i] not in ";\n}":
             return False
+
+
+_SedSizes = tuple[tuple[int, int], tuple[int, int]]
+
+
+def _sed_grow(sizes: _SedSizes, c: str, factor: int = 1) -> _SedSizes:
+    """``sizes`` (the pattern and hold space, see _sed_script_ok) after command ``c`` may run: an address or a branch
+    may skip it, so each takes the larger of both outcomes (``h`` keeps the larger of the old and the new hold space).
+    An ``s`` multiplies the pattern space by ``factor``; ``N`` and ``n`` read a line."""
+    pat, hold = sizes
+    most = (max(pat[0], hold[0]), max(pat[1], hold[1]))
+    grown = {
+        "s": ((pat[0] * factor, pat[1] * factor), hold),
+        "G": ((pat[0] + hold[0], pat[1] + hold[1]), hold),
+        "H": (pat, (hold[0] + pat[0], hold[1] + pat[1])),
+        "g": (most, hold),
+        "h": (pat, most),
+        "x": (most, most),
+        "N": ((pat[0] + 1, pat[1]), hold),
+        "n": ((max(pat[0], 1), pat[1]), hold),
+    }
+    return grown.get(c, sizes)
+
+
+def _sed_s_growth(regex: str, replacement: str, flags: str) -> int:
+    """How many times ``s/regex/replacement/flags`` may multiply the pattern space: each ``&`` or ``\\N`` copies the
+    match; with ``g`` every match is replaced, and the other text of the replacement goes in at each one, at every
+    character when the regex may match empty (_SED_MAY_MATCH_EMPTY)."""
+    parts = re.findall(r"\\.|.", replacement, re.DOTALL)
+    copies = sum(p == "&" or re.fullmatch(r"\\[0-9]", p) is not None for p in parts)
+    text = len(parts) - copies
+    if "g" not in flags:
+        return max(1, copies)
+    if not regex or _SED_MAY_MATCH_EMPTY.search(regex):
+        return max(1, copies) + text
+    return max(1, copies + text)
 
 
 def _sed_address(s: str, i: int) -> int:
