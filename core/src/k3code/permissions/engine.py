@@ -670,7 +670,8 @@ def k3code_install(path: str) -> bool:
 
 
 def protected_path(path: str) -> bool:
-    """``path`` (absolute) is a file the edit tools never change without a person (see _PROTECTED), a shell startup
+    """``path`` (absolute) is a file the edit tools never change without a person (see _PROTECTED and the bare
+    repository layout at _BARE_MARKERS), a shell startup
     file or git config in the home directory, under a credential directory (``~/.ssh``, ``~/.config/k3code``),
     under k3code's own state directory (see :func:`k3code_state`) or k3code's own install (see :func:`k3code_install`).
     Checked on the path as written and on its realpath, so a symlink does not hide the target."""
@@ -687,10 +688,47 @@ def protected_path(path: str) -> bool:
     for p in dict.fromkeys((os.path.normpath(path), _real(path))):
         if _PROTECTED.search(p.replace("\\", "/")):
             return True
+        if _in_bare_git_dir(p):
+            return True
         low = p.casefold()
         if any(low == g or low.startswith(g + os.sep) for g in guarded):
             return True
     return False
+
+
+#: git reads any directory that holds ``HEAD``, ``refs/`` and ``objects/`` as a bare repository, ``config`` and
+#: ``hooks`` included: a planted ``config`` (``remote.origin.url=ext::sh -c ...`` with ``protocol.ext.allow``, a
+#: filter, ``core.fsmonitor``) runs on the host when the next git reader opens it. So such a layout under any name is
+#: guarded as ``.git`` is. Both ``refs`` and ``objects`` are needed, so whichever comes second asks.
+_BARE_MARKERS = ("refs", "objects")
+_BARE_PARTS = frozenset({"refs", "objects", "hooks"})
+
+
+def _bare_git_dir(d: str) -> bool:
+    """Directory ``d`` holds an entry named ``refs`` or ``objects`` (any type, a dangling link too), so git may read
+    it as a bare repository. Only these two siblings are looked up, nothing is walked (this is on every edit). A
+    lookup that fails for any reason but a missing entry counts as a match (fail closed)."""
+    for marker in _BARE_MARKERS:
+        try:
+            os.lstat(os.path.join(d, marker))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+        return True
+    return False
+
+
+def _in_bare_git_dir(p: str) -> bool:
+    """``p`` (absolute) is the ``config`` or ``HEAD`` (any case) of a directory git may read as a bare repository, or
+    lies under such a directory's ``refs``, ``objects`` or ``hooks`` (a hook is code)."""
+    parts = p.split(os.sep)
+    if parts[-1].casefold() in ("config", "head") and _bare_git_dir(os.path.dirname(p)):
+        return True
+    return any(
+        parts[k].casefold() in _BARE_PARTS and _bare_git_dir(os.sep.join(parts[:k]) or os.sep)
+        for k in range(1, len(parts) - 1)
+    )
 
 
 def _stricter(a: Decision, b: Decision) -> Decision:
@@ -1828,6 +1866,21 @@ _REF_LIST: dict[str, tuple[frozenset[str], str]] = {
 }
 
 
+def _takes_next(spec: _Opts, a: str) -> bool:
+    """Option word ``a`` may take the next word as its value under ``spec``: a short cluster that ends in a valued
+    letter (``-e``, ``-ie``) or a valued long without ``=`` (``--unit``). That next word may be ``--``, which then
+    ends no options (``journalctl --unit -- -f`` follows forever)."""
+    if a.startswith("--"):
+        return a in spec.longs_val
+    if len(a) > 1 and a.startswith("-"):
+        for k, ch in enumerate(a[1:], 1):
+            if ch in spec.valued:
+                return k == len(a) - 1
+            if ch in spec.glued:
+                return False
+    return False
+
+
 def _opts_ok(spec: _Opts, args: list[str]) -> bool:
     """Every option in ``args`` is one ``spec`` lists, spelled exactly as listed."""
     i = 0
@@ -1842,6 +1895,10 @@ def _opts_ok(spec: _Opts, args: list[str]) -> bool:
             continue
         if a.startswith("--"):
             name, eq, _ = a.partition("=")
+            if _takes_next(spec, a) and args[i : i + 1] == ["--"]:
+                # a required value takes the `--` and the options go on, an optional one leaves it as the end: which
+                # one is not listed, so this asks (skipping the next word would let `--lines --rotate` through)
+                return False
             if name in spec.longs_val or (name in spec.longs and not eq):
                 continue
             return False
@@ -2624,10 +2681,12 @@ def _follows_links(name: str, args: list[str]) -> bool:
     ``ls -R`` with ``-L``, ``du -L`` and ``diff -r`` (diff follows them unless ``--no-dereference``). An in-project link
     (``docs -> ../../.ssh``, which a clone can ship) takes such a walk outside the roots and onto secrets, where no
     argument check looks: the arguments name the project only (``grep -R x .`` printed ``~/.ssh/id_rsa``). The walk is
-    not checked link by link, so these ask. A letter in an option's value counts too (stricter, never looser)."""
+    not checked link by link, so these ask. A letter in an option's value counts too (stricter, never looser). A
+    ``--`` that is an option's value ends nothing (``grep -e -- -R KEY .`` walks); without a spec none does."""
+    spec = _READONLY_OPTS.get(name)
     shorts, longs = "", set()
-    for a in args:
-        if a == "--":
+    for k, a in enumerate(args):
+        if a == "--" and spec is not None and (k == 0 or not _takes_next(spec, args[k - 1])):
             break
         if a.startswith("--"):
             longs.add(a.partition("=")[0])
