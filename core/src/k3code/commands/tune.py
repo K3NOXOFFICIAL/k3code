@@ -221,7 +221,7 @@ def current_model(config: Any, live: Any) -> str:
     return (live.stored.model if live is not None else "") or config.default_model
 
 
-def _chain_for(config: Any, key: str, provider: str = "") -> list[tuple[Any, str]]:
+def _chain_for(config: Any, key: str, provider: str = "", tier: Tier = Tier.MAIN) -> list[tuple[Any, str]]:
     """(provider, model id) pairs a turn on ``key`` sends to, in chain order.
 
     Exactly the specs the routers are built from (``TierRouters``, ``GatewayServer._active_model``): every provider
@@ -229,7 +229,7 @@ def _chain_for(config: Any, key: str, provider: str = "") -> list[tuple[Any, str
     model the turn goes to first even when only a later provider defines the key. ``provider`` (the session's /provider
     pick, else ``default_provider``) moves that block to the front, as the routers do.
     """
-    specs = tier_model_specs(config, Tier.MAIN, key=key)  # one per provider
+    specs = tier_model_specs(config, tier, key=key)  # one per provider; non-main tiers ignore ``key``
     first = active_provider(config, provider)
     blocks = sorted(zip(config.providers, specs, strict=True), key=lambda ps: ps[0].name != first)
     return [(p, model) for p, spec in blocks for model in ([spec] if isinstance(spec, str) else spec) if model]

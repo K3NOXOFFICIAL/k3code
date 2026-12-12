@@ -2602,8 +2602,11 @@ class GatewayServer:
             logger.exception("could not persist the session")
 
     def session_advisor(self, session: LiveSession) -> str:
-        """The session's advisor: a model key, ``advisor.STRONG`` or "" when off (``/advisor``)."""
-        return advisor.session_advisor(session.stored.meta, autonomy_cfg(self.config).get("advisor", ""))
+        """The session's advisor: a model key, ``advisor.STRONG`` or "" when off (``/advisor``); ``auto`` is resolved
+        against the session's model and provider (off when the advisor would be the main model itself)."""
+        return advisor.effective_advisor(
+            self.config, session.stored.meta, session.stored.model or self.config.default_model, session.stored.provider
+        )
 
     def _register_advisor(self, loop: AgentLoop, session: LiveSession) -> None:
         """Claude Code's advisor mode: with a session advisor set, the main model gets an ``advisor`` tool that asks
@@ -2613,9 +2616,7 @@ class GatewayServer:
             return
 
         async def handler(args: dict[str, Any], **_: Any) -> dict[str, Any]:
-            question = str(args.get("question") or "").strip()
-            if not question:
-                return {"error": "advisor needs a question"}
+            question = str(args.get("question") or "").strip()  # none: review the whole conversation
             messages = _serialize_messages(loop.turn_messages) if loop.turn_messages else session.stored.messages
             try:
                 ctx = await advisor.condensed_context(

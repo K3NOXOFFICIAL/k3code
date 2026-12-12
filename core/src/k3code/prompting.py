@@ -105,8 +105,13 @@ def prompt_sections(
     attended: bool = True,
     session_id: str | None = None,
     frozen: dict[str, Any] | None = None,
+    model_key: str = "",
+    provider: str = "",
 ) -> list[tuple[str, str]]:
     """The prompt as ``(name, text)`` sections in the order they are sent.
+
+    ``model_key`` and ``provider`` are the session's model and /provider pick: with the advisor on ``auto`` they decide
+    whether the advisor note is in the prompt (it is not when the advisor would be the main model itself).
 
     With ``session_id``, the settings are the session's own (``optimizer.session_settings``): a session in the
     treatment arm of a concurrent config experiment gets its memory and skills limits.
@@ -124,9 +129,10 @@ def prompt_sections(
     if style:
         parts.append(("style", style))
     from k3code.autonomy import advisor as _advisor
-    from k3code.autonomy import autonomy_cfg
 
-    if advisor and _advisor.session_advisor(session_meta, autonomy_cfg(config).get("advisor", "")):  # the tool exists
+    if advisor and _advisor.effective_advisor(
+        config, session_meta, model_key or config.default_model, provider
+    ):  # the tool exists
         parts.append(("advisor", _advisor.PROMPT_NOTE))
     ctx = getattr(config, "context", None) or {}  # M1: prompt-size knobs the optimizer may tune (defaults unchanged)
     if skills and (
