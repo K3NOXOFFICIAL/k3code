@@ -1,9 +1,15 @@
+import { parseCommandDispatch } from "@k3code/shared/slash";
+
 import type { SlashExecResponse } from "../../../gatewayTypes.js";
 import {
-  openPermissionsPicker,
+  openPermissionsHub,
   openSettingsPanel,
   openTunePicker,
 } from "../../overlayStore.js";
+import {
+  describeSlashExecError,
+  shouldFallbackToDispatch,
+} from "../../userMessages.js";
 import type { SlashCommand, SlashRunCtx } from "../types.js";
 
 /**
@@ -35,7 +41,7 @@ export function openProviderPopup(ctx: SlashRunCtx): void {
  * not the settings panel. Typed `/permissions ...` goes to the gateway.
  */
 export function openPermissionsPopup(ctx: SlashRunCtx): void {
-  if (!openPermissionsPicker()) {
+  if (!openPermissionsHub()) {
     ctx.transcript.sys(
       "answer the open prompt first, then run the command again",
     );
@@ -55,6 +61,59 @@ function runOnGateway(name: string, arg: string, ctx: SlashRunCtx) {
       }
     })
     .catch(ctx.guardedErr);
+}
+
+/**
+ * Typed `/mcp ...` keeps the generic slash route: slash.exec on the typed line (long output paged), and
+ * command.dispatch only when slash.exec refuses it as not its own.
+ */
+function mcpOnGateway(arg: string, ctx: SlashRunCtx, cmd: string) {
+  const { page, sys } = ctx.transcript;
+  const show = (raw: unknown) => {
+    const d = parseCommandDispatch(raw);
+    const r = raw as null | SlashExecResponse;
+    const dispatched =
+      d && (d.type === "exec" || d.type === "plugin" || d.type === "settings")
+        ? d.output
+        : undefined;
+    const body = d
+      ? dispatched || "(no output)"
+      : r?.output || "/mcp: no output";
+    const text = !d && r?.warning ? `warning: ${r.warning}\n${body}` : body;
+    const long =
+      text.length > 180 || text.split("\n").filter(Boolean).length > 2;
+
+    return long ? page(text, "Mcp") : sys(text);
+  };
+
+  return ctx.gateway.gw
+    .request<SlashExecResponse>("slash.exec", {
+      command: cmd.slice(1),
+      session_id: ctx.sid,
+    })
+    .then((r) => {
+      if (!ctx.stale()) {
+        show(r);
+      }
+    })
+    .catch((err: unknown) => {
+      if (!shouldFallbackToDispatch(err)) {
+        if (!ctx.stale()) {
+          sys(`error: ${describeSlashExecError("mcp", err)}`);
+        }
+
+        return;
+      }
+
+      return ctx.gateway.gw
+        .request("command.dispatch", { arg, name: "mcp", session_id: ctx.sid })
+        .then((raw: unknown) => {
+          if (!ctx.stale()) {
+            show(raw);
+          }
+        })
+        .catch(ctx.guardedErr);
+    });
 }
 
 // `/ultracode [on|off|status]`, `/ultraplan` and `/ultraresearch` are deliberately NOT here: the gateway owns them,
@@ -123,7 +182,22 @@ export const tuneCommands: SlashCommand[] = [
         return runOnGateway("permissions", arg.trim(), ctx);
       }
 
-      if (!openPermissionsPicker()) {
+      if (!openPermissionsHub()) {
+        ctx.transcript.sys("finish the pending prompt first");
+      }
+    },
+  },
+
+  {
+    help: "MCP servers (bare: the permissions hub on MCP; /mcp reload|enable|disable ... goes to the gateway)",
+    name: "mcp",
+    usage: "/mcp [reload | enable <name> | disable <name>]",
+    run: (arg, ctx, cmd) => {
+      if (arg.trim()) {
+        return mcpOnGateway(arg, ctx, cmd);
+      }
+
+      if (!openPermissionsHub("mcp")) {
         ctx.transcript.sys("finish the pending prompt first");
       }
     },

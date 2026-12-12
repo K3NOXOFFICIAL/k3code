@@ -257,6 +257,104 @@ export interface TuneSetResponse extends TuneGetResponse {
   ok?: boolean;
 }
 
+// ── Permissions + MCP hub ────────────────────────────────────────────
+
+export type PermAction = "allow" | "ask" | "deny";
+export type PermScope = "project" | "session" | "user";
+
+/** One rule in `permissions.snapshot`; `source` builtin rules are read-only. */
+export interface PermRule {
+  action: PermAction;
+  editable?: boolean;
+  id: string;
+  pattern: string;
+  scope?: string;
+  source: string;
+  tool: string;
+}
+
+/** One recent ask or deny the session recorded (newest last). */
+export interface AskRecord {
+  choice?: null | string;
+  command?: string;
+  pattern?: string;
+  reason?: string;
+  rid: string;
+  status: "allowed" | "denied" | "pending";
+  tool: string;
+  ts?: number;
+}
+
+/** One MCP server as `permissions.snapshot` / `mcp.list` report it. */
+export interface McpRow {
+  enabled: boolean;
+  error?: string;
+  name: string;
+  source?: string;
+  status?: string;
+  tool_rules?: PermRule[];
+  tools?: number | string[];
+}
+
+/** `permissions.snapshot` — everything the permissions hub shows. */
+export interface PermissionsSnapshotResponse {
+  mcp?: McpRow[];
+  mode?: string;
+  modes?: string[];
+  recent?: AskRecord[];
+  rules?: PermRule[];
+}
+
+export interface PermissionsSetParams {
+  action: PermAction;
+  pattern: string;
+  replace_id?: string;
+  scope: PermScope;
+  session_id?: string;
+  tool: string;
+}
+
+export interface PermissionsRemoveParams {
+  id: string;
+  session_id?: string;
+}
+
+export interface PermissionsRetryParams {
+  action?: PermAction;
+  /** Without it a side-effecting retry only answers with a preview. */
+  confirm?: boolean;
+  rid: string;
+  scope?: PermScope;
+  session_id?: string;
+}
+
+/** What a confirmed retry would run. */
+export interface PermissionsRetryPreview {
+  arguments?: null | Record<string, unknown>;
+  command?: null | string;
+  pattern?: null | string;
+  tool: string;
+}
+
+export interface PermissionsRetryResponse {
+  needs_confirm?: boolean;
+  preview?: PermissionsRetryPreview;
+  queued?: boolean;
+  reason?: string;
+  rule?: unknown;
+  scope?: PermScope;
+}
+
+export interface McpSetParams {
+  enabled: boolean;
+  name: string;
+  session_id?: string;
+}
+
+export interface McpReloadParams {
+  session_id?: string;
+}
+
 // ── Session lifecycle ────────────────────────────────────────────────
 
 export interface SessionCreateResponse {
