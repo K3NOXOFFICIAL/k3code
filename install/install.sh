@@ -39,6 +39,7 @@ REQS=""
 UV_TMP=""
 TUI_TMP=""
 GIT_ERR=""
+ANSWERS=""
 LOCK=""
 
 usage() {
@@ -55,6 +56,9 @@ Source (default: --from-git $DEFAULT_URL):
 Options:
   --prefix DIR          install into DIR/bin and DIR/share/k3code (default: ~/.local)
   --from-bundle FILE    after installing, import a k3code export (settings and sessions)
+  --with-tools          after installing, run 'k3code setup --step tools' when a k3code config exists (without one,
+                        the first run's onboarding does it); it seeds the tier-1 MCP servers only when mcp.servers is
+                        absent
   --yes, -y             accepted for older callers; with it, presetup never prompts for sudo
   --no-install-deps     fetch no toolchains (uv, Python, Node, Go, bubblewrap, Chromium; fail or skip with the hints
                         instead); PyPI, npm and Go module packages still download
@@ -101,6 +105,7 @@ cleanup() {
   if [ -n "$UV_TMP" ]; then rm -rf "$UV_TMP"; fi
   if [ -n "$TUI_TMP" ]; then rm -rf "$TUI_TMP"; fi
   if [ -n "$GIT_ERR" ]; then rm -f "$GIT_ERR"; fi
+  if [ -n "$ANSWERS" ]; then rm -f "$ANSWERS"; fi
   if [ -n "$LOCK" ]; then
     rmdir "$DATA/tmp" 2>/dev/null || true # empty once the build dirs above are gone
     rm -rf "$LOCK"
@@ -1115,9 +1120,10 @@ install_version() {
   BUILDING=$VERDIR
   if [ "${K3_STUB_VENV:-0}" = 1 ]; then # tests: a fake core command, no uv, no network
     mkdir -p "$VERDIR/venv/bin"
-    # the stub answers --version, and fails on `doctor` so the tests show that presetup ignores the doctor's status
+    # the stub answers --version, and fails on `doctor` so the tests show that presetup ignores the doctor's status;
+    # it echoes its arguments on `setup`, so the tests see how --with-tools calls it
     # shellcheck disable=SC2016 # the $1 belongs to the stub script, not to this shell
-    printf '#!/bin/sh\ncase "$1" in\ndoctor) echo "! browser: stub (K3_STUB_VENV) data=$K3CODE_DATA"; exit 1 ;;\n*) echo "k3code %s" ;;\nesac\n' "$VER" \
+    printf '#!/bin/sh\ncase "$1" in\ndoctor) echo "! browser: stub (K3_STUB_VENV) data=$K3CODE_DATA"; exit 1 ;;\nsetup) echo "stub-setup: $*" ;;\n*) echo "k3code %s" ;;\nesac\n' "$VER" \
       >"$VERDIR/venv/bin/k3code"
     chmod +x "$VERDIR/venv/bin/k3code"
   else
@@ -1286,6 +1292,24 @@ import_bundle() {
   "$DATA/current/venv/bin/k3code" import "$BUNDLE" --yes >&2 || die "import of $BUNDLE failed"
 }
 
+# --with-tools: seeds the tier-1 MCP servers (only when mcp.servers is absent). Runs only when a config exists: it
+# writes one, and first_run skips onboarding once a config is there. Never fails the install.
+setup_tools() {
+  if [ ! -f "${K3CODE_HOME:-$HOME/.k3code}/config.yaml" ]; then
+    log "--with-tools: no k3code config yet; the first run's onboarding sets up the tools"
+    return 0
+  fi
+  ANSWERS=$(mktemp "${TMPDIR:-/tmp}/k3code-answers.XXXXXX") || {
+    log "--with-tools: could not create an answers file; skipped"
+    return 0
+  }
+  printf '{}\n' >"$ANSWERS" # --answers needs an existing file; {} keeps every default
+  log "--with-tools: k3code setup --step tools"
+  "$DATA/current/venv/bin/k3code" setup --step tools --non-interactive --answers "$ANSWERS" --no-probe >&2 ||
+    log "--with-tools: the tools step did not finish; continuing"
+  return 0
+}
+
 # ---- presetup ----------------------------------------------------------------
 # Optional extras after activation (--minimal skips them all). Never fails the install: each step runs in its own
 # `||` context, so a failing step is reported and the next one still runs. Every step is safe to re-run: it
@@ -1434,7 +1458,7 @@ presetup_doctor() {
 main() {
   export GIT_TERMINAL_PROMPT=0
   FROM="" GIT_URL="" REF="" CHANNEL=stable WANT_VERSION="" PREFIX="$HOME/.local" BUNDLE=""
-  YES=0 NO_DEPS=0 CHECK=0 ACTIVATE=1 PRINT_VERSION=0 PRESETUP=1 ALLOW_ROOT=0 FORCE=0 NO_GIT=0
+  YES=0 NO_DEPS=0 CHECK=0 ACTIVATE=1 PRINT_VERSION=0 PRESETUP=1 ALLOW_ROOT=0 FORCE=0 NO_GIT=0 WITH_TOOLS=0
   if [ "${K3_NO_DOWNLOAD:-0}" = 1 ]; then NO_DEPS=1; fi
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1479,6 +1503,7 @@ main() {
       --yes | -y) YES=1 ;; # older callers; nothing is asked, and presetup never prompts for sudo
       --no-install-deps) NO_DEPS=1 ;;
       --minimal) PRESETUP=0 ;;
+      --with-tools) WITH_TOOLS=1 ;;
       --check) CHECK=1 ;;
       --allow-root) ALLOW_ROOT=1 ;;
       --force) FORCE=1 ;;
@@ -1547,6 +1572,7 @@ main() {
   fi
   if [ "$ACTIVATE" != 1 ]; then exit 0; fi
   if [ -n "$BUNDLE" ]; then import_bundle; fi
+  if [ "$WITH_TOOLS" = 1 ]; then setup_tools; fi
   if [ "$PRESETUP" = 1 ]; then presetup || log "presetup did not finish; k3code is installed and works without it"; fi
   case ":$PATH:" in
     *":$BIN:"*) ;;

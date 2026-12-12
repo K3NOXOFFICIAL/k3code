@@ -44,6 +44,10 @@ ANSWER_KEYS: dict[str, dict[str, str] | str] = {
         "test_mem0": VALUE,
         "test_searxng": VALUE,
     },
+    # the tier 2 toolset MCP servers (k3code/defaults/toolset.toml): on/off, URL, the NAME of the token's env var
+    "tools": dict.fromkeys(
+        ("metamcp", "metamcp_url", "metamcp_env", "github", "github_env", "obscura", "obscura_stealth"), VALUE
+    ),
     "theme": dict.fromkeys(("theme", "focus_mode", "keymap"), VALUE),
     "service": {"install": VALUE},
     "secrets": {"*": VALUE},

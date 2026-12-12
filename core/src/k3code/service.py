@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from k3code import daemon, paths
@@ -29,6 +30,9 @@ UNIT_TEMPLATE = """\
 Description=k3code daemon (keeps coding-agent sessions running 24/7)
 # No After/Wants=network-online.target: the user manager has no such target; the daemon's netwatch waits for the
 # network itself.
+# Start limit = the daemon's restart-storm guard (more than 5 starts in 10 minutes turn on safe mode, which pauses
+# background work and jobs): systemd allows one start more (6 in 600 s) before it gives up, so safe mode is already on
+# when it does. Restart=always below keeps restarting until then.
 StartLimitIntervalSec={start_interval}
 StartLimitBurst={start_burst}
 OnFailure={recover_unit}
@@ -173,6 +177,65 @@ def _systemctl(*args: str) -> subprocess.CompletedProcess[str]:
         raise ServiceError("systemd user manager not available (no systemctl)") from None
 
 
+def linger_command(user: str) -> str:
+    """The command that keeps the user's units running after logout. k3code never runs it (it needs sudo): it is
+    only printed."""
+    return f"loginctl enable-linger {user}"
+
+
+def linger_enabled(user: str, runner: Callable[..., subprocess.CompletedProcess[str]] | None = None) -> bool | None:
+    """Whether lingering is on for ``user``; ``None`` when that cannot be told (no ``loginctl``, it failed or hung, or
+    it answered something else). ``runner`` replaces ``subprocess.run`` in tests."""
+    run = runner or subprocess.run
+    try:
+        r = run(
+            ["loginctl", "show-user", user, "--property=Linger"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    return {"yes": True, "no": False}.get(r.stdout.strip().partition("=")[2])
+
+
+def linger_warning(user: str) -> str:
+    return (
+        "WARNING: lingering is off, so the daemon stops at logout. "
+        f"Run (needs sudo; k3code never runs it): {linger_command(user)}"
+    )
+
+
+def daemon_reachable(sock: Path | None = None) -> bool:
+    """True when something listens on the daemon's gateway socket (the systemd unit or a hand-started daemon)."""
+    import socket
+
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(2)
+        try:
+            probe.connect(str(sock or daemon.socket_path()))
+        except OSError:
+            return False
+    return True
+
+
+def jobs_prereq_warnings(user: str | None = None, *, probe_daemon: bool = True) -> list[str]:
+    """What stops background jobs from running unattended: they live in the daemon, and the daemon needs lingering to
+    outlast the login. Empty when all is well or cannot be told (no ``loginctl``). Warnings only: nothing is run.
+    Without ``probe_daemon`` the socket is not tried and an installed unit counts as the daemon being there."""
+    user = user or getpass.getuser()
+    warnings: list[str] = []
+    if not (daemon_reachable() if probe_daemon else is_installed()):
+        fix = "systemctl --user start k3code" if is_installed() else "k3code service install"
+        warnings.append(f"the k3code daemon is not running (jobs run inside it): {fix}")
+    if linger_enabled(user) is False:
+        warnings.append(linger_warning(user))
+    return warnings
+
+
 def manager_reachable() -> bool:
     """True when the systemd user manager answers (``systemctl --user show-environment``). ``systemctl`` alone proves
     nothing: WSL without systemd, containers and ``su``/``sudo -u`` shells have it but no user bus (#115)."""
@@ -202,9 +265,9 @@ def install(dry_run: bool = False) -> list[str]:
         "systemctl --user daemon-reload",
         f"systemctl --user enable --now {UNIT_NAME}",
     ]
+    user = getpass.getuser()
     advice = (
-        "To keep it running without a login session, run (needs sudo; k3code never runs it): "
-        f"loginctl enable-linger {getpass.getuser()}"
+        f"To keep it running without a login session, run (needs sudo; k3code never runs it): {linger_command(user)}"
     )
     if dry_run:  # every unit the real install writes, so the preview shows the recovery unit too
         return [
@@ -232,7 +295,11 @@ def install(dry_run: bool = False) -> list[str]:
         out.append(
             f"systemctl --user {' '.join(args)}: " + ("ok" if r.returncode == 0 else f"failed: {r.stderr.strip()}")
         )
-    out.append(advice)
+    linger = linger_enabled(user)
+    if linger is False:
+        out.append(linger_warning(user))
+    elif linger is None:  # cannot tell: the plain advice
+        out.append(advice)
     return out
 
 
@@ -280,4 +347,7 @@ def status() -> list[str]:
     out = [f"unit file: {unit_path()} ({'installed' if is_installed() else 'not installed'})"]
     if is_installed():
         out.append(f"state: {active_state()}")
+        user = getpass.getuser()
+        if linger_enabled(user) is False:
+            out.append(linger_warning(user))
     return out

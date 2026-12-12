@@ -6,6 +6,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Added
 
+- **Prerequisites for background jobs (service, lingering, doctor).** `k3code service install` and `k3code service status` print `loginctl enable-linger <user>` and a warning when lingering is off (k3code never runs it: it needs sudo); `service.linger_enabled`, `linger_command` and `jobs_prereq_warnings` are the pure helpers the later `/jobs create` uses. `k3code doctor` has a new `jobs` check that warns, never fails, when the daemon is not installed or not running or lingering is off. The unit's `StartLimitIntervalSec=600` and `StartLimitBurst=6` are now explained in the unit against the daemon's restart-storm guard and pinned by a test. New [`docs/jobs.md`](docs/jobs.md).
 - **`/learned` (issue #141).** Lists the project's gotchas, auto gotchas and learned notes plus the machine gotchas, preferences and overlays with an id each; `/learned forget <id>` removes one and `/learned purge --yes` clears auto gotchas, learned notes and overlays outside an active experiment.
 
 ### Fixed

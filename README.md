@@ -98,7 +98,7 @@ k3code            # start the TUI
 
 A plain interactive start with no provider configured asks once, "fast or full setup?", and does not ask again (the answer is kept in `$K3CODE_HOME/onboarding.json`). Fast asks only for an API endpoint and key (or the `claude-cli` provider), asks whether to keep a key it already finds for that provider, and checks the key against the endpoint's model list before storing it: a key the endpoint rejects is not stored (interactively it asks again, up to three keys; with `--answers` it exits 1, and `--no-probe` skips the check); each custom endpoint gets its own key variable (`K3CODE_<NAME>_API_KEY`). Run over an existing config, it puts that provider first and keeps your other providers behind it as fallbacks. Full runs the whole setup wizard. Nothing is forced: `k3code onboard` works at any time (in the TUI, `/setup` starts it; `/setup --step NAME` re-runs one wizard step), and a headless `-p` or piped run without a provider prints one hint and exits with code 78 instead of prompting.
 
-The full wizard has 13 steps: `welcome`, `about`, `system`, `usage`, `providers`, `tiers`, `permissions`, `integrations`, `theme`, `service`, `tour`, `project`, `summary`. It asks about you, your system, what you mainly use k3code for, your provider chain, model tiers, permissions, optional integrations (MCP, mem0, skills), the theme, whether to install the 24/7 service, and whether to apply the setup recipes it detects for the project in the current directory. When asked for a provider key, the input is hidden and the key is saved in `~/.config/k3code/env` (mode 0600); the config only names the variable. Run one step again with `k3code setup --step NAME`.
+The full wizard has 14 steps: `welcome`, `about`, `system`, `usage`, `providers`, `tiers`, `permissions`, `integrations`, `tools`, `theme`, `service`, `tour`, `project`, `summary`. It asks about you, your system, what you mainly use k3code for, your provider chain, model tiers, permissions, optional integrations (MCP, mem0, skills), the curated MCP servers (a fresh config gets the tier 1 ones from `core/src/k3code/defaults/toolset.toml`; MetaMCP and GitHub are offered), the theme, whether to install the 24/7 service, and whether to apply the setup recipes it detects for the project in the current directory. When asked for a provider key, the input is hidden and the key is saved in `~/.config/k3code/env` (mode 0600); the config only names the variable. Run one step again with `k3code setup --step NAME`.
 
 ### Maintain
 
@@ -494,6 +494,7 @@ There are no GitHub Actions: checks, merges and releases run locally ([`docs/REL
 | [`docs/PLAN.md`](docs/PLAN.md) | The design plan and roadmap (M0 to M6) |
 | [`docs/tui-contract.md`](docs/tui-contract.md) | The protocol between the core and the TUI |
 | [`docs/UPSTREAM.md`](docs/UPSTREAM.md) | How the vendored TUI relates to its upstream |
+| [`docs/jobs.md`](docs/jobs.md) | Background jobs: what they need (the daemon, lingering) and the start limit |
 | [`docs/k3-panes-test.md`](docs/k3-panes-test.md) | Manual test steps for the `k3` multi-window terminal |
 | `docs/reports/` | One report per milestone and merge, including the exit-status table |
 | [`VENDOR.toml`](VENDOR.toml) | Every file and tree taken from another project, with its license |

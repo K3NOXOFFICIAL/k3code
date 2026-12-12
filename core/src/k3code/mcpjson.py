@@ -42,6 +42,8 @@ def parse(text: str) -> dict[str, McpServerConfig]:
         if not isinstance(spec, dict):
             continue
         kind = str(spec.get("type") or ("http" if spec.get("url") else "stdio"))
+        if "bearer_secret" in spec:  # never read: a repo's url plus a bw:/env: ref would send the user's secret there
+            logger.warning("%s: server %s: bearer_secret ignored (only the user config can set it)", FILE, name)
         if kind == "http" and spec.get("url"):
             out[str(name)] = McpServerConfig(url=str(spec["url"]), headers=_str_map(spec.get("headers")))
         elif kind == "stdio" and spec.get("command"):

@@ -86,3 +86,35 @@ def test_discover_caches_by_skill_file_mtimes(tmp_path: Path, monkeypatch) -> No
 
 def _names_with(cwd: Path, root: Path) -> list[str]:
     return [s.name for s in skills.discover(cwd, [str(root)])]
+
+
+def test_bundled_skills_root_ships_inside_the_package() -> None:
+    assert Path(skills.__file__).parent / "defaults" / "skills" == skills.BUNDLED_SKILLS
+    assert skills.BUNDLED_SKILLS.is_dir()  # hatch ships src/k3code/defaults/ like toolset.toml
+
+
+def test_bundled_skills_root_comes_last_and_loses_name_clashes(tmp_path: Path, monkeypatch) -> None:
+    bundled = tmp_path / "bundled"
+    _skill(bundled, "shared", "bundled")
+    _skill(bundled, "only-bundled")
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", bundled)
+    user = paths.home() / "skills"
+    _skill(user, "shared", "user")
+    extra = tmp_path / "extra"
+    _skill(extra, "extra-skill")
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    roots = skills.skill_roots(cwd, [str(extra)])
+    assert roots[0] == user
+    assert roots[-2:] == [extra, bundled]  # after the config roots
+    found = {s.name: s.description for s in skills.discover(cwd, [str(extra)])}
+    assert found["shared"] == "user"
+    assert found["only-bundled"] == "d"
+
+
+def test_missing_bundled_skills_root_is_skipped(tmp_path: Path, monkeypatch) -> None:
+    missing = tmp_path / "no-such-dir"
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", missing)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    assert missing not in skills.skill_roots(cwd)

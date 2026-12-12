@@ -63,9 +63,13 @@ def _ordinary(value: str) -> bool:
 
 
 def _env_refs(obj: Any) -> set[str]:
-    """Names of the variables that ``*_env`` settings point at (``api_key_env``, ``bearer_env``): credentials."""
+    """Names of the variables that ``*_env`` settings (``api_key_env``, ``bearer_env``) and ``env:NAME`` secret refs
+    (``bearer_secret``) point at: credentials."""
     if isinstance(obj, dict):
         names = {v for k, v in obj.items() if str(k).endswith("_env") and isinstance(v, str) and v}
+        ref = obj.get("bearer_secret")
+        if isinstance(ref, str) and ref.startswith("env:") and ref[4:]:
+            names.add(ref[4:])
         return names.union(*(_env_refs(v) for v in obj.values()))
     if isinstance(obj, list):
         return set().union(*(_env_refs(v) for v in obj))
@@ -87,6 +91,7 @@ def secret_values(config: Any = None, *, guesses: bool = True) -> list[str]:
 
     ``config`` is a loaded config or a config file as written (a dict, any shape): one that does not load still names
     its secrets (K3NOX-519)."""
+    from k3code import bwsecret
     from k3code.config import env_value
 
     values: set[str] = set()
@@ -102,6 +107,7 @@ def secret_values(config: Any = None, *, guesses: bool = True) -> list[str]:
         keys = [getattr(p, "api_key", "") for p in getattr(config, "providers", None) or []]
     values.update(k for k in keys if isinstance(k, str) and k)
     values.update(env_value(name) for name in _env_refs(dump))
+    values.update(bwsecret.cached_values())  # bearer_secret bw:ITEM values resolved in this process
     # MCP env/headers are hidden in place whatever they hold; out of place only a value secret by name or not an
     # ordinary word, path or address (an MCP `HOST=127.0.0.1` must not hide a provider's `http://127.0.0.1:4000/v1`)
     mcp = dump.get("mcp")
