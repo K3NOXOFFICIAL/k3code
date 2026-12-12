@@ -378,6 +378,16 @@ describe("tunePicker overlay state", () => {
     expect(getOverlayState().tunePicker).toBe(true);
   });
 
+  it("opens on the provider section when asked to (bare /provider)", () => {
+    expect(openTunePicker("provider")).toBe(true);
+    expect(getOverlayState().tunePicker).toBe("provider");
+    expect($isBlocked.get()).toBe(true);
+    expect(hasFloatingPanel(getOverlayState())).toBe(true);
+
+    resetFlowOverlays();
+    expect(getOverlayState().tunePicker).toBe("provider");
+  });
+
   it.each([
     [
       "approval",

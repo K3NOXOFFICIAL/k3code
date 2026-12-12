@@ -1008,6 +1008,27 @@ describe("tuneSummary", () => {
     );
   });
 
+  it("names the model by its real id or alias from the reply, and the provider", () => {
+    const models = [
+      { alias: "", id: "glm-5.1", key: "main", label: "glm-5.1" },
+      { alias: "Speedy", id: "qwen3-coder", key: "fast", label: "Speedy" },
+    ];
+
+    expect(
+      tuneSummary(
+        { model: "main", provider: "zai", scope: "session" },
+        { changed: ["provider", "model"], models, ok: true },
+      ),
+    ).toBe("tune → provider zai · model glm-5.1");
+    expect(
+      tuneSummary({ model: "fast", scope: "session" }, { models, ok: true }),
+    ).toBe("tune → model Speedy");
+    // a key the reply does not list falls back to the key itself
+    expect(
+      tuneSummary({ model: "deep", scope: "session" }, { models, ok: true }),
+    ).toBe("tune → model deep");
+  });
+
   it("says so when the gateway reports nothing changed", () => {
     expect(
       tuneSummary(

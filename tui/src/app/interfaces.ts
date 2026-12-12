@@ -150,7 +150,8 @@ export interface OverlayState {
   providerPicker: boolean;
   /** /permissions popup: mode + effective rules (bare /permissions). */
   permissionsPicker: boolean;
-  tunePicker: boolean;
+  /** /tune popup; "provider" opens it on the provider section (bare /provider). */
+  tunePicker: boolean | "provider";
 }
 
 export interface PagerState {
