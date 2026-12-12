@@ -156,3 +156,15 @@ def test_the_env_file_path_in_the_unit_is_absolute_unquoted_and_escapes_percent(
 def test_an_explicit_exec_start_keeps_the_default_env_file(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     assert environment_file(service.render_unit("/usr/bin/k3code daemon")) == "%h/.config/k3code/env"
+
+
+def test_the_unit_start_limit_matches_the_daemon_restart_storm_guard() -> None:
+    from k3code import daemon
+
+    text = service.render_unit(service.DEFAULT_EXEC_START)
+    d = directives(text)
+    assert d["Restart"] == "always"
+    assert d["StartLimitIntervalSec"] == str(int(daemon.RESTART_WINDOW_S)) == "600"
+    # systemd gives up one start after the guard turned safe mode on (the guard fires above RESTART_LIMIT)
+    assert d["StartLimitBurst"] == str(daemon.RESTART_LIMIT + 1) == "6"
+    assert "restart-storm guard" in text  # the numbers are explained in the unit itself
