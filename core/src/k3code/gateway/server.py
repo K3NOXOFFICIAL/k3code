@@ -2649,7 +2649,11 @@ class GatewayServer:
                 )
             except Exception as exc:  # noqa: BLE001 - the main model carries on without advice
                 return {"error": f"advisor unavailable: {type(exc).__name__}: {exc}"}
-            label = "strong tier" if key == advisor.STRONG else key
+            label = key
+            if key == advisor.STRONG:  # name the model that answered, not the tier
+                tier = tier_for(TaskKind.ADVISOR, self.config.task_tiers)
+                chain = tune_cmd._chain_for(self.config, "", session.stored.provider, tier)
+                label = chain[0][1] if chain else "strong tier"
             return {"content": f"Advisor ({label}):\n{text}" if text else "The advisor returned no advice."}
 
         loop.tools.register(advisor.TOOL_SPEC, handler)
