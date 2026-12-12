@@ -59,7 +59,7 @@ const DOWN = "\u001b[B";
 const UP = "\u001b[A";
 const RIGHT = "\u001b[C";
 const ENTER = "\r";
-const TAB = "\t";
+const SPACE = " ";
 
 const snapshot = (over: Record<string, unknown> = {}) => ({
   default_model: "main",
@@ -163,7 +163,7 @@ describe("TunePicker", () => {
     await settle();
     t.stdin.send(RIGHT);
     await settle();
-    t.stdin.send(TAB);
+    t.stdin.send(SPACE);
     await settle();
     t.stdin.send(ENTER);
     await waitFor(() => expect(t.onApply).toHaveBeenCalledTimes(1));
@@ -258,7 +258,7 @@ describe("TunePicker", () => {
     await settle();
     t.stdin.send(RIGHT);
     await settle();
-    t.stdin.send(TAB);
+    t.stdin.send(SPACE);
     await settle();
     t.stdin.send(DOWN);
     await settle();
@@ -358,7 +358,7 @@ describe("TunePicker", () => {
     expect(frame).toContain("▲");
     expect(frame).toMatch(/default\s+low\s+medium\s+high\s+xhigh\s+max/);
     // 80 columns: the key line is the shortened one, Esc still named
-    expect(frame).toMatch(/Tab ultracode · Enter default · s session · Esc\s/);
+    expect(frame).toMatch(/Space ultracode · r rename · Enter default · s session · Esc\s/);
     // sixteen models crowd the wake footer off the 24 rows entirely (six
     // words fit nowhere at 80 columns once the list takes its floor).
     expect(frame).not.toContain("Wake words");
