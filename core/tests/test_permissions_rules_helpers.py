@@ -76,3 +76,42 @@ def test_remove_rule(tmp_path, monkeypatch):
     assert remove_rule(perms, "p1") is False  # gone: unknown id
     with pytest.raises(ValueError, match="Built-in rules cannot be removed"):
         remove_rule(perms, "b1")
+
+
+def test_set_rule_replace_keeps_the_old_rule_when_the_add_fails(tmp_path, monkeypatch):
+    perms = _perms(tmp_path, monkeypatch)
+    set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project")
+
+    def broken(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("k3code.commands.permissions_cmd.persist_rules", broken)
+    with pytest.raises(OSError, match="disk full"):
+        set_rule(perms, action="allow", tool="bash", pattern="ls -la *", scope="project", replace_id="p1")
+    perms.reload()
+    assert perms.project_rules == [Rule(tool="bash", pattern="ls *", action="allow")]
+
+
+def test_set_rule_replace_edits_a_pattern_in_place(tmp_path, monkeypatch):
+    perms = _perms(tmp_path, monkeypatch)
+    set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project")
+    set_rule(perms, action="allow", tool="bash", pattern="ls -la *", scope="project", replace_id="p1")
+    assert perms.project_rules == [Rule(tool="bash", pattern="ls -la *", action="allow")]
+    set_rule(perms, action="allow", tool="bash", pattern="ls -la *", scope="project", replace_id="p1")  # no change
+    assert perms.project_rules == [Rule(tool="bash", pattern="ls -la *", action="allow")]
+
+
+def test_set_rule_replace_in_the_session_and_across_scopes(tmp_path, monkeypatch):
+    perms = _perms(tmp_path, monkeypatch)
+    set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="session")
+    set_rule(perms, action="deny", tool="bash", pattern="ls *", scope="session", replace_id="s1")
+    assert perms.session_rules == [Rule(tool="bash", pattern="ls *", action="deny")]
+    set_rule(perms, action="deny", tool="bash", pattern="ls *", scope="user", replace_id="s1")
+    assert perms.session_rules == [] and perms.user_rules == [Rule(tool="bash", pattern="ls *", action="deny")]
+
+
+def test_set_rule_replace_of_a_builtin_writes_nothing(tmp_path, monkeypatch):
+    perms = _perms(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="Built-in rules cannot be removed"):
+        set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project", replace_id="b1")
+    assert not project_config_path(tmp_path).exists()

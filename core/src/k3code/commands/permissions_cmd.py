@@ -85,12 +85,20 @@ def remove_rule(perms: PermissionState, rule_id: str) -> bool:
 
     Raises ValueError for a built-in rule: those cannot be removed, only overridden.
     """
+    found = _find(perms, rule_id)
+    return found is not None and _remove(perms, *found)
+
+
+def _find(perms: PermissionState, rule_id: str) -> tuple[str, Rule] | None:
+    """(source, rule) listed as ``rule_id``; ValueError for a built-in rule."""
     found = {rid: (src, r) for rid, src, r in effective_rules(perms)}.get(rule_id)
-    if found is None:
-        return False
-    src, rule = found
-    if src == "builtin":
+    if found is not None and found[0] == "builtin":
         raise ValueError("Built-in rules cannot be removed; add an overriding rule instead.")
+    return found
+
+
+def _remove(perms: PermissionState, src: str, rule: Rule) -> bool:
+    """Remove ``rule`` (by value) from source ``src``; False when its config entry is gone."""
     if src == "session":
         perms.session_rules.remove(rule)
         return True
@@ -103,7 +111,7 @@ def remove_rule(perms: PermissionState, rule_id: str) -> bool:
 def set_rule(
     perms: PermissionState, *, action: str, tool: str, pattern: str, scope: Scope, replace_id: str | None = None
 ) -> dict[str, Any]:
-    """Add ``action tool pattern`` to ``scope`` (replacing rule ``replace_id`` first, when given); the stored rule.
+    """Add ``action tool pattern`` to ``scope`` (replacing rule ``replace_id``, when given); the stored rule.
 
     Raises ValueError for an unknown scope or action, a ``replace_id`` that names no rule, or a built-in one.
     """
@@ -111,7 +119,10 @@ def set_rule(
         raise ValueError(f"Unknown scope: {scope} (session, project or user)")
     if action not in _ACTIONS:
         raise ValueError(f"Unknown action: {action} (allow, ask or deny)")
-    if replace_id is not None and not remove_rule(perms, replace_id):
+    # Resolve the rule to replace before writing (ids shift once the new rule is in), and remove it only after the
+    # add succeeded, so a failing add keeps it.
+    old = _find(perms, replace_id) if replace_id is not None else None
+    if replace_id is not None and old is None:
         raise ValueError(f"No rule {replace_id}.")
     rule = Rule(tool=tool, pattern=expand(pattern), action=action)  # type: ignore[arg-type]
     path: Path | None = None
@@ -121,6 +132,12 @@ def set_rule(
         path = _config_path(perms, scope)
         persist_rules(path, [rule])
         perms.reload()
+    if old is not None:
+        src, old_rule = old
+        # persist_rules overwrote a config entry with the same tool and pattern: that entry is the new rule now
+        overwritten = scope != "session" and src == scope and (old_rule.tool, old_rule.pattern) == (tool, rule.pattern)
+        if not overwritten and not _remove(perms, src, old_rule):
+            raise ValueError(f"Added the new rule, but rule {replace_id} could not be removed.")
     return {
         "action": action,
         "tool": tool,
