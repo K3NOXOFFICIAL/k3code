@@ -475,7 +475,21 @@ def _offered_tools() -> list[Any]:
     """The tier 2 entries that become an ``mcp.servers`` entry (mem0 and searxng are integrations settings)."""
     from k3code.toolset import wizard_entries
 
-    return [e for e in wizard_entries() if e.kind == "mcp" and (e.url or e.ask.startswith("mcp.servers."))]
+    return [e for e in wizard_entries() if e.kind == "mcp" and (e.url or e.command or e.ask.startswith("mcp.servers."))]
+
+
+#: stdio entries with a dual-use variant: the flag goes in front of the entry's args only after a separate yes
+_STEALTH_FLAG = {"obscura": "--stealth"}
+
+
+def _stdio_server(c: Ctx, e: Any, old: dict[str, Any]) -> dict[str, Any]:
+    """A stdio entry's server: its command and args, plus the stealth flag when that gets its own explicit yes.
+    The binary is not looked for here: a missing one only makes the server unavailable at runtime."""
+    args = list(e.args)
+    flag = _STEALTH_FLAG.get(e.id)
+    if flag and c.p.confirm(f"tools.{e.id}_stealth", f"Use the {flag} variant of {e.id} (dual-use)?", False):
+        args = [flag, *args]
+    return {**old, "command": e.command, "args": args}
 
 
 def step_tools(c: Ctx) -> dict[str, Any]:
@@ -491,9 +505,14 @@ def step_tools(c: Ctx) -> dict[str, Any]:
         c.say(f"  default MCP servers: {', '.join(servers)}")
     for e in _offered_tools():
         old = servers.pop(e.id, None)
+        if e.note and c.p.interactive:
+            c.say(f"  {e.id}: {e.note}")
         if not c.p.confirm(f"tools.{e.id}", f"Add {e.id} ({e.description})?", old is not None):
             continue
         old = old if isinstance(old, dict) else {}
+        if e.command:
+            servers[e.id] = _stdio_server(c, e, old)
+            continue
         url = e.url or c.p.text(f"tools.{e.id}_url", f"{e.id} URL", str(old.get("url", "")))
         env = c.p.text(
             f"tools.{e.id}_env", "Env var that holds its token (the NAME)", old.get("bearer_env", e.bearer_env)

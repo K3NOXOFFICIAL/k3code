@@ -167,3 +167,72 @@ def test_fast_onboarding_seeds_and_unreachable_seeds_do_not_block_startup(
             await mgr.close()
 
     assert asyncio.run(start()) == {"gone": "failed", "closed": "failed"}
+
+
+@pytest.mark.parametrize(
+    ("tools", "args"),
+    [
+        ({"obscura": True}, ["mcp"]),
+        ({"obscura": True, "obscura_stealth": False}, ["mcp"]),
+        ({"obscura": True, "obscura_stealth": True}, ["--stealth", "mcp"]),
+        ({"obscura": False, "obscura_stealth": True}, None),
+        ({}, None),
+    ],
+)
+def test_tools_step_offers_the_stdio_obscura_and_its_stealth_variant_apart(
+    env: Path, tools: dict[str, object], args: list[str] | None
+) -> None:
+    run_setup(AnswerPrompter({"tools": tools}), only_step="tools", do_probe=False)
+    servers = _servers()
+    if args is None:
+        assert "obscura" not in servers
+    else:  # the binary is not looked for: this host need not have obscura installed
+        assert servers["obscura"] == {"command": "obscura", "args": args}
+
+
+@pytest.mark.parametrize("key", ["obscura", "obscura_stealth"])
+@pytest.mark.parametrize("value", ["yes", 1, ["mcp"]])
+def test_tools_step_rejects_a_non_bool_obscura_answer(env: Path, key: str, value: object) -> None:
+    with pytest.raises(AnswersError):
+        run_setup(AnswerPrompter({"tools": {"obscura": True, key: value}}), only_step="tools", do_probe=False)
+    assert not user_config_path().is_file() or "obscura" not in str(confio.read_yaml(user_config_path()))
+
+
+def test_answers_file_accepts_the_obscura_keys(tmp_path: Path) -> None:
+    f = tmp_path / "a.yaml"
+    f.write_text(yaml.safe_dump({"tools": {"obscura": True, "obscura_stealth": False}}))
+    AnswerPrompter.from_file(f)
+
+
+class _Interactive(AnswerPrompter):
+    interactive = True
+
+    def __init__(self, answers: dict[str, object]) -> None:
+        super().__init__(answers)
+        self.asked: list[str] = []
+        self.said: list[str] = []
+
+    def confirm(self, key: str, message: str, default: bool = True) -> bool:
+        self.asked.append(key)
+        return super().confirm(key, message, default)
+
+    def say(self, text: str = "") -> None:
+        self.said.append(text)
+
+
+def test_interactive_tools_step_shows_the_note_and_asks_stealth_separately(env: Path) -> None:
+    p = _Interactive({"tools": {"obscura": True}})
+    run_setup(p, only_step="tools", do_probe=False)
+    assert p.asked.index("tools.obscura") < p.asked.index("tools.obscura_stealth")
+    assert any("obscura" in s and "--stealth" in s for s in p.said)
+    assert _servers()["obscura"] == {"command": "obscura", "args": ["mcp"]}  # stealth defaults to no
+
+
+def test_excluded_entries_are_never_offered() -> None:
+    from k3code.setup.steps import _offered_tools
+    from k3code.toolset import load_toolset
+
+    offered = {e.id for e in _offered_tools()}
+    assert "obscura" in offered
+    assert not offered & {e.id for e in load_toolset() if e.excluded}
+    assert "context-mode" not in offered
