@@ -2120,6 +2120,8 @@ class GatewayServer:
                 attended=not (session.background or session.goal_continuation),
                 session_id=session.session_id,
                 frozen=session.prompt_frozen,
+                model_key=session.stored.model,
+                provider=session.stored.provider,
             ),
             max_turns=self.config.max_turns,
             headless=False,
@@ -2739,6 +2741,8 @@ class GatewayServer:
                 mcp=self.mcp,
                 session_id=session.session_id,
                 frozen=session.prompt_frozen,
+                model_key=session.stored.model,
+                provider=session.stored.provider,
             )
             session.overhead_tokens = overhead_tokens(prompt, build_tool_registry().specs())
         conversation = [m for m in session.stored.messages if m.get("role") != "system"]

@@ -208,6 +208,8 @@ def build_system_prompt(
     attended: bool = True,
     session_id: str | None = None,
     frozen: dict[str, Any] | None = None,
+    model_key: str = "",
+    provider: str = "",
 ) -> str:
     sections = prompt_sections(
         base,
@@ -220,6 +222,8 @@ def build_system_prompt(
         attended=attended,
         session_id=session_id,
         frozen=frozen,
+        model_key=model_key,
+        provider=provider,
     )
     return "\n\n".join(text for _, text in sections) + "\n"
 

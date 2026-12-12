@@ -60,9 +60,13 @@ TOOL_SPEC = ToolSpec(
     side_effect=False,
 )
 PROMPT_NOTE = (
-    "You have an advisor: a stronger model reachable through the `advisor` tool. Consult it before a large or risky "
-    "plan, when you are stuck, and before finishing a risky change; otherwise work on your own. It cannot run tools, "
-    "so give it the facts it needs."
+    "You have an advisor: a stronger model reachable through the `advisor` tool. It sees the whole conversation, so "
+    "call it with no arguments or with one precise question. Consult it before you commit to a large or risky plan "
+    "(after a first look at the code, before you write), when you are stuck after a couple of failed attempts, when "
+    "you must decide between approaches, and once before you declare a risky change done. Make your result durable "
+    "first (write the file, commit) so a slow call cannot lose it. Give its advice serious weight; if you have "
+    "primary evidence that contradicts it, say so in a second call instead of silently switching. Otherwise work on "
+    "your own. It cannot run tools, so put the facts it needs into the question."
 )
 
 
