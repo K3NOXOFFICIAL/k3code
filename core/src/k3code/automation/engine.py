@@ -51,7 +51,14 @@ class AutomationEngine:
         cfg = server.config.automation
         self.governor = Governor(GovernorConfig(max_total=max(1, cfg.max_concurrent), home=home))
         self.loops = LoopManager(self.db, self.runner, self.clock, wait_online=self._online, on_change=self.changed)
-        self.agent_jobs = JobManager(self.db, self.runner, self.clock, wait_online=self._online, on_change=self.changed)
+        self.agent_jobs = JobManager(
+            self.db,
+            self.runner,
+            self.clock,
+            wait_online=self._online,
+            on_change=self.changed,
+            on_tick=self._gamify_tick,
+        )
 
         def _jobs_retry_forever(srv=self.server) -> bool:
             fn = getattr(srv, "_retry_forever_on", None)
@@ -206,6 +213,11 @@ class AutomationEngine:
             (row["action"] or {}).get("session") == session_id or (row["trigger"] or {}).get("session") == session_id
             for row in self.db.rows("automations")
         )
+
+    def _gamify_tick(self, job_id: str, ok: bool) -> None:
+        game = getattr(self.server, "gamify", None)  # a test double has none
+        if game is not None:
+            game.job_tick(job_id, ok)
 
     def changed(self) -> None:
         """Push the ``⟳`` badge counts and the refreshed strip to attached clients."""
