@@ -137,7 +137,17 @@ class McpServerConfig(BaseModel):
     #: name of an environment variable (or of a key in ~/.config/k3code/env) whose value is sent as a bearer token;
     #: read when the server connects, so the secret itself never appears in config.yaml
     bearer_env: str = ""
+    #: a secret ref (``env:NAME`` or ``bw:ITEM``, see k3code.bwsecret) used when ``bearer_env`` yields nothing;
+    #: resolved when the server connects, so only the ref is ever stored
+    bearer_secret: str = ""
     enabled: bool = True
+
+    @field_validator("bearer_secret")
+    @classmethod
+    def validate_bearer_secret(cls, v: str) -> str:
+        from k3code.bwsecret import describe
+
+        return describe(v) if v else v
 
 
 def env_value(name: str) -> str:
