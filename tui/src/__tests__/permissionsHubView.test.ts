@@ -186,13 +186,97 @@ describe("hubScreen", () => {
     expect(confirm).toContain("Remove allow Bash(npm *)? y/n");
   });
 
-  it("shows the notice last", () => {
+  it("shows the notice just above the key legend, which is last", () => {
     const state: HubViewState = {
       ...initHubState(snap()),
       notice: "rule saved",
     };
+    const lines = hubScreen(state, at(80, 24));
 
-    expect(texts(hubScreen(state, at(80, 24))).at(-1)).toBe("rule saved");
+    expect(hubLineText(lines.at(-2)!)).toBe("rule saved");
+    expect(lines.at(-1)!.kind).toBe("keys");
+  });
+});
+
+describe("hub key legend", () => {
+  const legend = (state: HubViewState, cols = 80, rows = 24) =>
+    hubLineText(hubScreen(state, at(cols, rows)).at(-1)!);
+  const moded = snap({ modes: ["default", "auto"] });
+
+  it("lists each section's keys in one line; m only with another mode", () => {
+    expect(legend(initHubState(moded, { section: "project" }))).toBe(
+      "a/s/d set · e edit · r remove · n new · / search · S scope · m mode · Esc",
+    );
+    expect(legend(initHubState(moded))).toBe(
+      "a/s/d set · R retry · / search · S scope · m mode · Tab section · Esc",
+    );
+    expect(legend(initHubState(moded, { section: "mcp" }))).toBe(
+      "Space toggle · x reload · / search · m mode · Tab section · Esc",
+    );
+    expect(legend(initHubState(snap(), { section: "mcp" }))).toBe(
+      "Space toggle · x reload · / search · Tab section · Esc",
+    );
+  });
+
+  it("drops the items before Esc until the line fits, compact too", () => {
+    expect(legend(initHubState(moded, { section: "project" }), 40, 12)).toBe(
+      "a/s/d set · e edit · r remove · Esc",
+    );
+    expect(legend(initHubState(moded, { section: "mcp" }), 40, 12)).toBe(
+      "Space toggle · x reload · Esc",
+    );
+  });
+
+  it("follows the mode: search, edit, scope and confirm keys", () => {
+    const base = initHubState(moded, { section: "project" });
+
+    expect(legend({ ...base, mode: "search" })).toBe(
+      "Type to filter · Enter keep · Esc clear",
+    );
+    expect(
+      legend({
+        ...base,
+        draft: { action: "allow", tool: "" },
+        mode: "edit",
+      }),
+    ).toBe("Enter save to project · Esc cancel");
+    expect(
+      legend({
+        ...initHubState(moded),
+        draft: { action: "deny", rid: "r1", tool: "Bash" },
+        mode: "scope",
+      }),
+    ).toBe("Enter grant · R grant + retry · 1/2/3 S scope · Esc cancel");
+    expect(legend({ ...base, mode: "confirm" })).toBe(
+      "y remove · n or Esc keep",
+    );
+  });
+
+  it("compact edit, scope and confirm hide the search line for the mode line", () => {
+    const base: HubViewState = {
+      ...initHubState(moded, { section: "project" }),
+      draft: { action: "allow", ruleId: "p1", tool: "Bash" },
+      query: "npm",
+    };
+
+    for (const mode of ["edit", "scope", "confirm"] as const) {
+      const compact = hubScreen({ ...base, mode }, at(40, 12));
+      const roomy = hubScreen({ ...base, mode }, at(80, 24));
+
+      expect(
+        compact.some((l) => l.kind === "search"),
+        mode,
+      ).toBe(false);
+      expect(
+        roomy.some((l) => l.kind === "search"),
+        mode,
+      ).toBe(true);
+    }
+    expect(
+      hubScreen({ ...base, mode: "list" }, at(40, 12)).some(
+        (l) => l.kind === "search",
+      ),
+    ).toBe(true);
   });
 });
 
@@ -221,6 +305,7 @@ describe("hubScreen fits", () => {
         tools: 3,
       })),
       mode: long,
+      modes: [long, "auto"],
       recent: Array.from({ length: n }, (_, i) => ({
         command: long,
         pattern: long,
@@ -277,6 +362,13 @@ describe("hubScreen fits", () => {
                 `${section}/${mode}/${n}`,
               ).toBeLessThanOrEqual(layout.width);
             }
+            const where = `${section}/${mode}/${n}`;
+            expect(lines.at(-1)!.kind, where).toBe("keys");
+            expect(
+              hubLineText(lines.at(-1)!).split(" · ").at(-1),
+              where,
+            ).toMatch(/Esc/);
+            expect(lines.at(-2)!.kind, where).toBe("notice");
           }
         }
       }

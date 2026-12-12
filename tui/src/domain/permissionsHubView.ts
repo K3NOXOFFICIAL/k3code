@@ -6,6 +6,7 @@ import {
   type HubSection,
   hubRows,
   type HubState,
+  nextMode,
 } from "./permissionsHub.js";
 import {
   TUNE_OVERLAY_CHROME,
@@ -24,9 +25,9 @@ import {
 /** Longest row window, and the shortest one before the popup goes compact. */
 export const HUB_MAX_LIST = 12;
 export const HUB_MIN_LIST = 3;
-/** Worst-case lines around the rows: title, tabs, search, two blanks, two footer lines, notice. */
+/** Worst-case lines around the rows: title, tabs, search, two blanks, status or mode line, notice, legend. */
 const HUB_ROOMY_CHROME = 8;
-/** Compact keeps only tabs, search, one footer line and the notice. */
+/** Compact keeps only tabs, search or the mode line, the notice and the legend. */
 const HUB_COMPACT_CHROME = 4;
 
 export interface HubLayout {
@@ -112,9 +113,6 @@ const line = (kind: HubLine["kind"], ...segs: TuneSeg[]): HubLine => ({
 });
 
 const blank = (): HubLine => line("blank", seg(" ", "muted"));
-
-const fit = (candidates: string[], width: number) =>
-  candidates.find((c) => c.length <= width) ?? candidates.at(-1)!;
 
 const cut = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text;
@@ -305,46 +303,57 @@ function rowLines(
   return out;
 }
 
-const LIST_KEYS: Record<"mcp" | "recent" | "rules", string[]> = {
-  mcp: [
-    "Space toggle · x reload · / search · Tab section · Esc close",
-    "Space toggle · x reload · / search · Esc",
-    "Spc x / Tab Esc",
-  ],
-  recent: [
-    "a/s/d allow/ask/deny · R retry · / search · Tab section · Esc close",
-    "a/s/d set · R retry · / search · Esc",
-    "a/s/d R / Tab Esc",
-  ],
-  rules: [
-    "a/s/d set · e edit · r remove · n new · / search · Tab section · Esc",
-    "a/s/d · e edit · r remove · n new · / · Esc",
-    "a/s/d e r n / Esc",
-  ],
-};
+/** List-mode keys per section, most useful first; `m mode` only when there is another mode. */
+function listLegend(state: HubViewState): string[] {
+  const mode = nextMode(state.snapshot) ? ["m mode"] : [];
+  const keys =
+    state.section === "mcp"
+      ? ["Space toggle", "x reload", "/ search", ...mode]
+      : state.section === "recent"
+        ? ["a/s/d set", "R retry", "/ search", "S scope", ...mode]
+        : [
+            "a/s/d set",
+            "e edit",
+            "r remove",
+            "n new",
+            "/ search",
+            "S scope",
+            ...mode,
+          ];
 
-/** The mode's main footer line and the second one roomy layouts add. */
-function footer(state: HubViewState, width: number): [HubLine, string] {
-  const { draft, mode, scope } = state;
+  return [...keys, "Tab section", "Esc"];
+}
 
-  if (mode === "search") {
-    return [
-      line(
-        "keys",
-        seg(
-          fit(
-            [
-              "Type to filter · Enter keep · Esc clear",
-              "Enter keep · Esc clear",
-            ],
-            width,
-          ),
-          "muted",
-        ),
-      ),
-      "",
-    ];
+/** The legend's items in priority order; the last one, the way out, always stays. */
+function legendItems(state: HubViewState): string[] {
+  switch (state.mode) {
+    case "confirm":
+      return ["y remove", "n or Esc keep"];
+    case "edit":
+      return [`Enter save to ${state.scope}`, "Esc cancel"];
+    case "scope":
+      return ["Enter grant", "R grant + retry", "1/2/3 S scope", "Esc cancel"];
+    case "search":
+      return ["Type to filter", "Enter keep", "Esc clear"];
+    default:
+      return listLegend(state);
   }
+}
+
+/** Join with ` · `, dropping the items before the last one until it fits. */
+function legendText(items: string[], width: number): string {
+  let keep = items;
+
+  while (keep.length > 1 && keep.join(" · ").length > width) {
+    keep = [...keep.slice(0, -2), keep.at(-1)!];
+  }
+
+  return keep.join(" · ");
+}
+
+/** The edit, scope or confirm line; null in list and search mode. */
+function modeLine(state: HubViewState, width: number): HubLine | null {
+  const { draft, mode, scope } = state;
 
   if (mode === "edit") {
     const head = draft?.ruleId
@@ -352,31 +361,25 @@ function footer(state: HubViewState, width: number): [HubLine, string] {
       : "New rule (tool pattern): ";
     const label = cut(head, Math.floor(width / 2));
 
-    return [
-      line(
-        "footer",
-        seg(label, "label"),
-        seg(tail(state.text, width - label.length - 1), "plain"),
-        seg("▌", "accent"),
-      ),
-      `Enter save to ${scope} · Esc cancel`,
-    ];
+    return line(
+      "footer",
+      seg(label, "label"),
+      seg(tail(state.text, width - label.length - 1), "plain"),
+      seg("▌", "accent"),
+    );
   }
 
   if (mode === "scope") {
-    return [
-      line(
-        "footer",
-        seg(draft ? `${draft.action} → ` : "Scope: ", "label"),
-        ...HUB_SCOPES.flatMap((s, i) => [
-          ...(i > 0 ? [seg(" ", "muted")] : []),
-          s === scope
-            ? seg(`[${i + 1} ${s}]`, "accent", true)
-            : seg(`${i + 1} ${s}`, "muted"),
-        ]),
-      ),
-      "Enter grant · R grant + retry · S cycle · Esc cancel",
-    ];
+    return line(
+      "footer",
+      seg(draft ? `${draft.action} → ` : "Scope: ", "label"),
+      ...HUB_SCOPES.flatMap((s, i) => [
+        ...(i > 0 ? [seg(" ", "muted")] : []),
+        s === scope
+          ? seg(`[${i + 1} ${s}]`, "accent", true)
+          : seg(`${i + 1} ${s}`, "muted"),
+      ]),
+    );
   }
 
   if (mode === "confirm") {
@@ -386,50 +389,51 @@ function footer(state: HubViewState, width: number): [HubLine, string] {
         ? `${row.rule.action} ${ruleLabel(row.rule)}`
         : "this row";
 
-    return [
-      line(
-        "footer",
-        seg("Remove ", "label"),
-        seg(cut(what, width - "Remove ? y/n".length), "plain"),
-        seg("? y/n", "accent", true),
-      ),
-      "y remove · n or Esc keep",
-    ];
+    return line(
+      "footer",
+      seg("Remove ", "label"),
+      seg(cut(what, width - "Remove ? y/n".length), "plain"),
+      seg("? y/n", "accent", true),
+    );
   }
 
-  const keys =
-    state.section === "mcp"
-      ? LIST_KEYS.mcp
-      : state.section === "recent"
-        ? LIST_KEYS.recent
-        : LIST_KEYS.rules;
-  const modeNote = state.snapshot.mode ? ` · mode ${state.snapshot.mode}` : "";
-
-  return [
-    line("keys", seg(fit(keys, width), "muted")),
-    `Writes to ${scope} (S or 1/2/3)${modeNote}`,
-  ];
+  return null;
 }
 
-/** The whole hub, top to bottom; every line fits `layout.width`. */
+/** Roomy list mode: where a/s/d/n write to and the current mode. */
+function statusLine(state: HubViewState): HubLine {
+  const modeNote = state.snapshot.mode ? ` · mode ${state.snapshot.mode}` : "";
+
+  return line(
+    "footer",
+    seg(`Writes to ${state.scope} (S or 1/2/3)${modeNote}`, "muted"),
+  );
+}
+
+/**
+ * The whole hub, top to bottom; every line fits `layout.width`. The key
+ * legend is always the last line, the notice right above it. Compact shows
+ * the search line or the edit/scope/confirm line, never both.
+ */
 export function hubScreen(
   state: HubViewState,
   layout: HubLayout,
   opts: HubScreenOpts = {},
 ): HubLine[] {
   const roomy = !layout.compact;
-  const [main, second] = footer(state, layout.width);
+  const mode = modeLine(state, layout.width);
+  const status = roomy && state.mode === "list" ? [statusLine(state)] : [];
 
   const lines: HubLine[] = [
     ...(roomy ? [line("title", seg("Permissions", "accent", true))] : []),
     tabsLine(state, layout),
-    ...searchLine(state, layout),
+    ...(roomy || !mode ? searchLine(state, layout) : []),
     ...(roomy ? [blank()] : []),
     ...rowLines(state, layout, opts),
     ...(roomy ? [blank()] : []),
-    main,
-    ...(roomy && second ? [line("footer", seg(second, "muted"))] : []),
+    ...(mode ? [mode] : status),
     ...(state.notice ? [line("notice", seg(state.notice, "ok"))] : []),
+    line("keys", seg(legendText(legendItems(state), layout.width), "muted")),
   ];
 
   return lines.map((l) => clip(l, layout.width));
