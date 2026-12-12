@@ -58,9 +58,17 @@ const ULTRA_GAP = 3;
 
 // ── Snapshot ─────────────────────────────────────────────────────────
 
+/** A model's context window in tokens; `custom` when the user overrode the catalog value. */
+export interface TuneContextWindow {
+  custom: boolean;
+  value: number;
+}
+
 export interface TuneModel {
   /** The user's display name for `id`; "" when none. */
   alias: string;
+  /** null when the gateway reports none. */
+  contextWindow: null | TuneContextWindow;
   description: string;
   /** Whether the model takes an effort level; null when unknown. */
   effort: boolean | null;
@@ -107,6 +115,14 @@ const asString = (v: unknown) => (typeof v === "string" ? v : "");
 const asStrings = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [];
 
+const asContextWindow = (v: unknown): null | TuneContextWindow => {
+  const w = v && typeof v === "object" ? (v as Partial<TuneContextWindow>) : null;
+
+  return w && typeof w.value === "number" && Number.isSafeInteger(w.value) && w.value > 0
+    ? { custom: w.custom === true, value: w.value }
+    : null;
+};
+
 /** `tune.get` / `tune.set` result -> snapshot, or null when it is not the shape (no model at all). */
 export function normalizeTuneSnapshot(raw: unknown): null | TuneSnapshot {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -140,6 +156,7 @@ export function normalizeTuneSnapshot(raw: unknown): null | TuneSnapshot {
 
     models.push({
       alias,
+      contextWindow: asContextWindow(m.context_window),
       description: asString(m.description).trim(),
       effort: typeof m.effort === "boolean" ? m.effort : null,
       id,
@@ -196,6 +213,8 @@ export function normalizeTuneSnapshot(raw: unknown): null | TuneSnapshot {
 // ── State ────────────────────────────────────────────────────────────
 
 export interface TuneRow {
+  /** null when the gateway reports none: `w` then has nothing to edit. */
+  contextWindow: null | TuneContextWindow;
   current: boolean;
   description: string;
   effort: boolean | null;
@@ -236,6 +255,7 @@ export function buildTuneRows(snap: TuneSnapshot, provider = snap.provider): Tun
     const name = m?.label ?? key;
 
     return {
+      contextWindow: m?.contextWindow ?? null,
       current: own && key === snap.model,
       description: m?.description ?? "",
       effort: m?.effort ?? null,
@@ -267,12 +287,41 @@ export function buildTuneRows(snap: TuneSnapshot, provider = snap.provider): Tun
 
 export type TuneFocus = "effort" | "model" | "provider" | "ultra";
 
-/** An inline text prompt over the note line: a model's display name, or a provider's API key. */
+/** An inline text prompt over the note line: a model's display name or context window, or a provider's API key. */
 export interface TunePrompt {
-  kind: "alias" | "key";
-  /** The model id (alias) or provider name (key) the text is for. */
+  kind: "alias" | "context" | "key";
+  /** The model id (alias, context) or provider name (key) the text is for. */
   target: string;
   text: string;
+}
+
+const TOKEN_UNITS = { k: 1_000, m: 1_000_000 } as const;
+
+/** Tokens as the context prompt shows them: `1m`, `128k`, else the raw digits, so `parseTokens` gets the same number back. */
+export function formatTokens(n: number): string {
+  if (n > 0 && n % TOKEN_UNITS.m === 0) {
+    return `${n / TOKEN_UNITS.m}m`;
+  }
+
+  return n > 0 && n % TOKEN_UNITS.k === 0 ? `${n / TOKEN_UNITS.k}k` : String(n);
+}
+
+/** `128k`, `1.5m`, `200000` -> tokens; "" -> 0 (reset); null when not a whole token count. */
+export function parseTokens(text: string): null | number {
+  if (!text.trim()) {
+    return 0;
+  }
+
+  const m = /^(\d+(?:\.\d+)?)\s*([km])?$/i.exec(text.trim());
+
+  if (!m) {
+    return null;
+  }
+
+  const exact = Number(m[1]) * (m[2] ? TOKEN_UNITS[m[2].toLowerCase() as "k" | "m"] : 1);
+  const tokens = Math.round(exact);
+
+  return Math.abs(exact - tokens) < 1e-6 && Number.isSafeInteger(tokens) ? tokens : null;
 }
 
 export interface TuneState {
@@ -401,6 +450,8 @@ export type TuneAction =
   | { params: TuneSetParams; type: "apply" }
   /** Rename a model: the popup stays open and reloads from the reply. */
   | { params: TuneSetParams; type: "alias" }
+  /** Override a model's context window: the popup stays open and reloads from the reply. */
+  | { params: TuneSetParams; type: "context" }
   /** Save a pasted API key for a needs-setup provider (`model.save_key`). */
   | { apiKey: string; provider: string; type: "saveKey" }
   /** The "+ add provider" item: the caller prints ADD_PROVIDER_USAGE. */
@@ -524,6 +575,31 @@ function promptKey(
 
     const row = state.rows[state.cursor];
 
+    if (prompt.kind === "context") {
+      const tokens = parseTokens(text);
+
+      // a notice under an open prompt never shows: bad input closes it
+      if (tokens === null) {
+        return none({ ...close, notice: `Not a token count: ${text} (try 128k, 1m or 200000)` });
+      }
+
+      if (tokens === (row?.contextWindow?.value ?? 0)) {
+        return none(close);
+      }
+
+      return {
+        action: {
+          params: {
+            context_window: { model_id: prompt.target, tokens },
+            scope: "session",
+            ...(sessionId ? { session_id: sessionId } : {}),
+          },
+          type: "context",
+        },
+        state: close,
+      };
+    }
+
     // Enter on the unchanged name renames nothing
     if (text === (row?.name ?? "")) {
       return none(close);
@@ -586,7 +662,8 @@ function providerEnter(state: TuneState): null | TuneStep {
  * Effort ←/→ the mark, Ultracode ←/→ toggle. Outside Provider, ↑/↓ always move
  * the model cursor, and outside Effort and Ultracode ←/→ always move the effort
  * mark, so the old one-screen keys keep working. Space toggles ultracode, `r`
- * renames the highlighted model (inline prompt), Enter applies with scope
+ * renames the highlighted model (inline prompt), `w` edits its context window
+ * (inline prompt; only when the gateway reports one), Enter applies with scope
  * `default`, `s` with scope `session`, Esc closes. Locked (an approval /
  * question / password / confirm prompt is open) every key is ignored, and
  * without a session effort, ultracode and `s` are too.
@@ -690,6 +767,20 @@ export function tuneKey(
 
     return row?.id && from.focus !== "provider"
       ? to({ prompt: { kind: "alias", target: row.id, text: row.name } })
+      : same;
+  }
+
+  if (ch === "w" || ch === "W") {
+    const row = from.rows[from.cursor];
+
+    return row?.id && row.contextWindow && from.focus !== "provider"
+      ? to({
+          prompt: {
+            kind: "context",
+            target: row.id,
+            text: formatTokens(row.contextWindow.value),
+          },
+        })
       : same;
   }
 
@@ -911,7 +1002,11 @@ function modelLines(state: TuneState, layout: TuneLayout): TuneLine[] {
           ? "↓ "
           : "  ";
 
+    const ctx = row.contextWindow;
     const detail = [
+      ctx
+        ? `${formatTokens(ctx.value)} window${ctx.custom ? " (custom)" : ""}`
+        : "",
       row.tag,
       row.resolved,
       layout.descriptions ? row.description : "",
@@ -1022,7 +1117,8 @@ function effortLines(state: TuneState, layout: TuneLayout): TuneLine[] {
 }
 
 const KEYS_SESSION = [
-  "Tab section · ↑/↓ model · ←/→ effort · Space ultracode · r rename · Enter set as default · s this session only · Esc cancel",
+  "Tab section · ↑/↓ model · ←/→ effort · Space ultracode · r rename · w window · Enter set as default · s this session only · Esc cancel",
+  "Tab · Space ultracode · r rename · w window · Enter default · s session · Esc cancel",
   "Tab section · Space ultracode · r rename · Enter default · s session · Esc cancel",
   "Tab · ↑↓ ←→ · Space ultracode · r rename · Enter default · s session · Esc",
   "Tab ↑↓ ←→ Space · r rename · Enter default · s session · Esc",
@@ -1030,6 +1126,7 @@ const KEYS_SESSION = [
 ];
 
 const KEYS_NO_SESSION = [
+  "Tab section · ↑/↓ model · r rename · w window · Enter set as default · Esc cancel",
   "Tab section · ↑/↓ model · r rename · Enter set as default · Esc cancel",
   "Tab · ↑↓ model · r rename · Enter default · Esc",
   "↑↓ · r · Enter default · Esc",
@@ -1037,6 +1134,7 @@ const KEYS_NO_SESSION = [
 
 const KEYS_PROMPT = {
   alias: ["Enter save · empty resets to the model id · Esc cancel", "Enter save · empty resets · Esc"],
+  context: ["Enter save · 128k, 1m or digits · empty or 0 resets · Esc cancel", "Enter save · empty resets · Esc"],
   key: ["Enter save the key · Esc back", "Enter save · Esc"],
 };
 
@@ -1061,7 +1159,9 @@ export function tuneNote(state: TuneState, width = Infinity): string {
       return `API key for ${target}${env ? ` (${env})` : ""}: ${"•".repeat(Math.min(text.length, 40))}▎`;
     }
 
-    return `Name for ${target}: ${text}▎`;
+    return kind === "context"
+      ? `Context window for ${target}: ${text}▎`
+      : `Name for ${target}: ${text}▎`;
   }
 
   if (state.notice) {

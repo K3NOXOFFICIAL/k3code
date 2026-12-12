@@ -3,9 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   buildTuneRows,
   DEFAULT_ROW_LABEL,
+  formatTokens,
   initTuneState,
   lineText,
   normalizeTuneSnapshot,
+  parseTokens,
   TUNE_MIN_LIST,
   TUNE_OVERLAY_CHROME,
   tuneKey,
@@ -1036,5 +1038,102 @@ describe("tuneSummary", () => {
         { changed: [], ok: true },
       ),
     ).toBe("tune: nothing changed");
+  });
+});
+
+describe("context window", () => {
+  const windows = (over: Record<string, unknown> = {}) =>
+    state({
+      models: [
+        { context_window: { custom: false, value: 200_000 }, effort: true, id: "claude-main-4", key: "main" },
+        { context_window: { custom: true, value: 131_072 }, effort: true, id: "claude-fast-4", key: "fast" },
+        { effort: false, id: "tiny-1", key: "tiny" },
+      ],
+      ...over,
+    });
+
+  const BS: [string, Record<string, boolean>] = ["", { backspace: true }];
+  const CLEAR: [string, Record<string, boolean>] = ["u", { ctrl: true }];
+  const type = (text: string) => [CLEAR, ...[...text].map((c): [string] => [c])];
+
+  it("parses decimal k/m and plain digits; formatting round-trips", () => {
+    expect(parseTokens("128k")).toBe(128_000);
+    expect(parseTokens("1m")).toBe(1_000_000);
+    expect(parseTokens("1.5M")).toBe(1_500_000);
+    expect(parseTokens(" 200000 ")).toBe(200_000);
+    expect(parseTokens("")).toBe(0);
+    expect(parseTokens("0")).toBe(0);
+    expect(parseTokens("lots")).toBeNull();
+    expect(parseTokens("1.2345k")).toBeNull();
+    expect(parseTokens("-5k")).toBeNull();
+
+    for (const n of [128_000, 1_000_000, 1_500_000, 131_072, 200_000]) {
+      expect(parseTokens(formatTokens(n))).toBe(n);
+    }
+
+    expect(formatTokens(131_072)).toBe("131072");
+    expect(formatTokens(200_000)).toBe("200k");
+  });
+
+  it("`w` opens the prompt prefilled with the current value, only on a row that has one", () => {
+    const s = windows();
+
+    expect(press(s, ["w"]).state.prompt).toEqual({ kind: "context", target: "claude-fast-4", text: "131072" });
+    expect(press(s, UP, ["w"]).state.prompt).toEqual({ kind: "context", target: "claude-main-4", text: "200k" });
+    expect(press(s, DOWN, ["w"]).state.prompt).toBeNull();
+    expect(tuneNote(press(s, ["w"]).state)).toBe("Context window for claude-fast-4: 131072▎");
+  });
+
+  it("Enter sends the parsed tokens for the real model id; the same count is a no-op", () => {
+    const open = press(windows(), UP, ["w"]).state;
+
+    expect(press(open, ...type("1m"), ENTER).action).toEqual({
+      params: { context_window: { model_id: "claude-main-4", tokens: 1_000_000 }, scope: "session", session_id: "sid-1" },
+      type: "context",
+    });
+    // "200000" is the same count as the prefilled "200k"
+    const same = press(open, ...type("200000"), ENTER);
+
+    expect(same.action).toEqual({ type: "none" });
+    expect(same.state.prompt).toBeNull();
+    expect(press(open, ENTER).action).toEqual({ type: "none" });
+  });
+
+  it("empty or 0 resets the override", () => {
+    const open = press(windows(), ["w"]).state;
+
+    for (const keys of [[CLEAR], type("0")]) {
+      expect(press(open, ...keys, ENTER).action).toMatchObject({
+        params: { context_window: { model_id: "claude-fast-4", tokens: 0 } },
+        type: "context",
+      });
+    }
+  });
+
+  it("bad input closes the prompt and shows a notice", () => {
+    const step = press(press(windows(), ["w"]).state, BS, ["x"], ENTER);
+
+    expect(step.action).toEqual({ type: "none" });
+    expect(step.state.prompt).toBeNull();
+    expect(tuneNote(step.state)).toMatch(/^Not a token count: 13107x/);
+  });
+
+  it("shows the value first in the row detail, marked when custom", () => {
+    const s = windows();
+    const layout = tuneLayout({ cols: 100, rows: 40, stops: s.stops, total: s.rows.length, wakeWords: s.wakeWords });
+    const rows = tuneScreen(s, layout).filter((l) => l.kind === "model").map(lineText);
+
+    expect(rows[0]).toMatch(/Default \(recommended\) {2}200k window · claude-main-4$/);
+    expect(rows[1]).toMatch(/claude-fast-4 ✓\s+131072 window \(custom\) · fast$/);
+    expect(rows[2]).not.toContain("window");
+  });
+
+  it("names `w` in the key legend at the widest popup", () => {
+    const s = windows();
+    const layout = tuneLayout({ cols: 100, rows: 40, stops: s.stops, total: s.rows.length, wakeWords: s.wakeWords });
+    const keys = tuneScreen(s, layout).filter((l) => l.kind === "keys").map(lineText);
+
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatch(/ w window · .*Esc cancel$/);
   });
 });

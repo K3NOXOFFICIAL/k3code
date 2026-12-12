@@ -182,6 +182,8 @@ export interface SystemBatteryResponse {
 
 /** One model KEY of `tune.get` (keys repeat across providers in the fallback chain). */
 export interface TuneModelRow {
+  /** The model's context window in tokens; `custom` when the user overrode it. */
+  context_window?: { custom: boolean; value: number };
   current?: boolean;
   default?: boolean;
   description?: string;
@@ -239,6 +241,8 @@ export interface TuneGetResponse {
 export interface TuneSetParams {
   /** Rename a model for display (`name` "" removes the alias); requests keep the real id. */
   alias?: { model_id: string; name: string };
+  /** Override a model's context window (`tokens` 0 resets it to the catalog value). */
+  context_window?: { model_id: string; tokens: number };
   effort?: string;
   model?: string;
   provider?: string;

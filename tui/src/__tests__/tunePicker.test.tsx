@@ -483,6 +483,55 @@ describe("TunePicker", () => {
     expect(all.slice(all.lastIndexOf("╔"))).toContain("Main Renamed");
   });
 
+  it("`w` sets the context window through tune.set (real model id, session scope) and reloads", async () => {
+    let gets = 0;
+    const withWindow = (value: number, custom: boolean) => ({
+      ...BLOCKS,
+      models: [
+        { ...BLOCKS.models[0], context_window: { custom, value } },
+        ...BLOCKS.models.slice(1),
+      ],
+    });
+
+    const t = mount({
+      reply: (method) => {
+        if (method === "tune.set") {
+          return Promise.resolve({ ok: true });
+        }
+
+        gets += 1;
+
+        return Promise.resolve(
+          snapshot(gets === 1 ? withWindow(200_000, false) : withWindow(1_000_000, true)),
+        );
+      },
+    });
+
+    await settle();
+    t.stdin.send("w");
+    await settle();
+    t.stdin.send("\u0015");
+    await settle();
+    t.stdin.send("1m");
+    await settle();
+    t.stdin.send(ENTER);
+    await waitFor(() => expect(gets).toBe(2));
+    await settle(80);
+
+    expect(t.request).toHaveBeenCalledWith("tune.set", {
+      context_window: { model_id: "claude-main-4", tokens: 1_000_000 },
+      scope: "session",
+      session_id: "sid-1",
+    });
+    expect(t.onApply).not.toHaveBeenCalled();
+    expect(t.onCancel).not.toHaveBeenCalled();
+    t.stop();
+
+    const all = t.frame();
+
+    expect(all.slice(all.lastIndexOf("╔"))).toContain("1m window (custom)");
+  });
+
   it("a failed rename shows the error in the popup", async () => {
     const t = mount({
       reply: (method) =>

@@ -166,7 +166,7 @@ export function TunePicker({
       onCancel();
     } else if (step.action.type === "apply") {
       onApply(step.action.params);
-    } else if (step.action.type === "alias") {
+    } else if (step.action.type === "alias" || step.action.type === "context") {
       gw.request("tune.set", { ...step.action.params })
         .then(reload)
         .catch(fail);
