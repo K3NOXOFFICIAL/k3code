@@ -1431,12 +1431,15 @@ export function useMainApp(gw: GatewayClient) {
   );
 
   const answerApproval = useCallback(
-    (choice: string) => {
+    (choice: string, scope?: "project" | "user") => {
       if (!overlay.approval) {
         return;
       }
 
-      respondWith(overlay.approval.requestId, { choice }, () => {
+      // Older gateways send no scopes and get the reply they always got.
+      const reply = scope ? { choice, scope } : { choice };
+
+      respondWith(overlay.approval.requestId, reply, () => {
         patchOverlayState({ approval: null });
         patchTurnState({
           outcome: choice === "deny" ? "denied" : `approved (${choice})`,

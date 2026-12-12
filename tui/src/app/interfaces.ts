@@ -436,7 +436,7 @@ export interface SlashHandlerContext {
 }
 
 export interface AppLayoutActions {
-  answerApproval: (choice: string) => void;
+  answerApproval: (choice: string, scope?: "project" | "user") => void;
   answerClarify: (answer: string) => void;
   answerClarifyQuestion: (qid: string, answer: string) => void;
   answerSecret: (value: string) => void;
@@ -525,7 +525,7 @@ export interface AppOverlaysProps {
   cols: number;
   compIdx: number;
   completions: CompletionItem[];
-  onApprovalChoice: (choice: string) => void;
+  onApprovalChoice: (choice: string, scope?: "project" | "user") => void;
   onClarifyAnswer: (value: string) => void;
   onClarifyQuestionAnswer: (qid: string, value: string) => void;
   onActiveSessionSelect: (sessionId: string) => void;
