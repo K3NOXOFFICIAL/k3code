@@ -186,6 +186,23 @@ async def test_bg_with_a_ref_in_the_daemon_starts_a_paused_job(tmp_path, monkeyp
     await m.close()
 
 
+async def test_bg_of_an_imported_job_refuses_until_resume_has_created_its_session(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
+    m.create(session_id="", name="old", prompt="keep going", interval="5m", imported_notes=["a note"])
+    live_before = set(server.live)
+    out = await jobs(server, "bg old")
+    assert "has no session yet" in out and "/jobs resume" in out  # a clear refusal, not a crash
+    row = m.get("old")
+    assert row["state"] == "paused" and row["session_id"] == "" and set(server.live) == live_before
+    assert "active" in await jobs(server, "resume old")  # resume creates the session, then starts the job
+    row = m.get("old")
+    assert row["state"] == "active" and row["session_id"] in server.live
+    m.pause("old")
+    assert "is active in the daemon" in await jobs(server, "bg old")  # now it has a session: bg works as usual
+    assert m.get("old")["state"] == "active"
+    await m.close()
+
+
 # ── attach ──
 
 
