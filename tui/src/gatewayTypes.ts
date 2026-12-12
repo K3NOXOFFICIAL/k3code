@@ -317,9 +317,28 @@ export interface PermissionsRemoveParams {
 
 export interface PermissionsRetryParams {
   action?: PermAction;
+  /** Without it a side-effecting retry only answers with a preview. */
+  confirm?: boolean;
   rid: string;
   scope?: PermScope;
   session_id?: string;
+}
+
+/** What a confirmed retry would run. */
+export interface PermissionsRetryPreview {
+  arguments?: null | Record<string, unknown>;
+  command?: null | string;
+  pattern?: null | string;
+  tool: string;
+}
+
+export interface PermissionsRetryResponse {
+  needs_confirm?: boolean;
+  preview?: PermissionsRetryPreview;
+  queued?: boolean;
+  reason?: string;
+  rule?: unknown;
+  scope?: PermScope;
 }
 
 export interface McpSetParams {

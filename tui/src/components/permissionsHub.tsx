@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { $overlayState, tuneLocked } from "../app/overlayStore.js";
 import {
+  applyRetryResult,
   hubKey,
   hubRpcErrorNotice,
   type HubSection,
@@ -18,7 +19,10 @@ import {
 } from "../domain/permissionsHubView.js";
 import type { TuneTone } from "../domain/tune.js";
 import type { GatewayClient } from "../gatewayClient.js";
-import type { PermissionsSnapshotResponse } from "../gatewayTypes.js";
+import type {
+  PermissionsRetryParams,
+  PermissionsSnapshotResponse,
+} from "../gatewayTypes.js";
 import { asRpcResult } from "../lib/rpc.js";
 import type { Theme } from "../theme.js";
 
@@ -133,6 +137,22 @@ export function PermissionsHub({
 
   const fail = (e: unknown) => notify(hubRpcErrorNotice(e));
 
+  // A retry reply: a preview to confirm, or queued / not queued as the notice.
+  const retried = (raw: unknown, sent: PermissionsRetryParams) => {
+    if (live.current) {
+      const { notice: _notice, ...base } = live.current;
+      const { notice, state: next } = applyRetryResult(
+        base,
+        asRpcResult(raw),
+        sent,
+      );
+
+      if (notice || next !== base) {
+        put(notice ? { ...next, notice } : next);
+      }
+    }
+  };
+
   const layout = useMemo(
     () =>
       hubLayout({
@@ -172,6 +192,11 @@ export function PermissionsHub({
 
     if (action.type === "close") {
       onClose();
+    } else if (action.type === "rpc" && action.method === "permissions.retry") {
+      gw.request(action.method, { ...action.params })
+        .then((raw) => retried(raw, action.params))
+        .then(reload)
+        .catch(fail);
     } else if (action.type === "rpc") {
       gw.request(action.method, { ...action.params })
         .then(reload)

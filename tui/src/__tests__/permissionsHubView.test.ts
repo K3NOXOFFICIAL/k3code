@@ -15,6 +15,10 @@ import {
   hubScreen,
   type HubViewState,
 } from "../domain/permissionsHubView.js";
+import type {
+  PermissionsRetryParams,
+  PermissionsRetryPreview,
+} from "../gatewayTypes.js";
 
 const snap = (over: Record<string, unknown> = {}) =>
   normalizeSnapshot({
@@ -293,6 +297,56 @@ describe("ageLabel", () => {
   });
 });
 
+describe("retry confirm", () => {
+  const preview = {
+    arguments: { command: "npm  test\n  --watch", cwd: "/repo" },
+    command: "npm test",
+    pattern: "npm *",
+    tool: "Bash",
+  };
+  const asking = (
+    params: PermissionsRetryParams,
+    over: Partial<PermissionsRetryPreview> = {},
+  ): HubViewState => ({
+    ...initHubState(snap()),
+    mode: "retry-confirm",
+    retry: { params, preview: { ...preview, ...over } },
+  });
+  const rows = (state: HubViewState, cols = 80, lines = 24) =>
+    texts(
+      hubScreen(state, at(cols, lines)).filter((l) => l.kind === "row"),
+    ).map((t) => t.trim());
+
+  it("replaces the rows with the tool, the rule it writes and the arguments", () => {
+    const state = asking({ action: "allow", rid: "r1", scope: "project" });
+    const lines = hubScreen(state, at(80, 24));
+
+    expect(rows(state)).toEqual([
+      "Bash  npm test",
+      "writes allow to project",
+      "command: npm test --watch",
+      "cwd: /repo",
+    ]);
+    expect(hubLineText(lines.at(-2)!)).toBe("Retry Bash? y/n");
+    expect(lines.at(-1)!.kind).toBe("keys");
+    expect(hubLineText(lines.at(-1)!)).toBe("y/Enter retry · n or Esc back");
+  });
+
+  it("says no rule without a scope, falls back to the pattern, caps at listRows", () => {
+    const args = Object.fromEntries(
+      Array.from({ length: 50 }, (_, i) => [`k${i}`, { n: i }]),
+    );
+    const state = asking({ rid: "r1" }, { arguments: args, command: null });
+
+    expect(rows(state).slice(0, 3)).toEqual([
+      "Bash  npm *",
+      "no rule",
+      'k0: {"n":0}',
+    ]);
+    expect(rows(state, 40, 12).length).toBe(at(40, 12).listRows);
+  });
+});
+
 describe("hubScreen fits", () => {
   const long = "x".repeat(200);
   const many = (n: number) =>
@@ -325,7 +379,14 @@ describe("hubScreen fits", () => {
         })),
       ),
     });
-  const modes: HubMode[] = ["list", "search", "edit", "scope", "confirm"];
+  const modes: HubMode[] = [
+    "list",
+    "search",
+    "edit",
+    "scope",
+    "confirm",
+    "retry-confirm",
+  ];
 
   for (const [cols, rows] of [
     [40, 12],
@@ -349,6 +410,20 @@ describe("hubScreen fits", () => {
               mode,
               notice: long,
               query: n ? "x" : long,
+              retry: {
+                params: { action: "ask", rid: long, scope: "user" },
+                preview: {
+                  arguments: Object.fromEntries(
+                    Array.from({ length: n }, (_, i) => [
+                      `${long}${i}`,
+                      `${long}\n\t${long}`,
+                    ]),
+                  ),
+                  command: long,
+                  pattern: long,
+                  tool: long,
+                },
+              },
               text: long,
             };
             const lines = hubScreen(state, layout, { now: 1e9 });

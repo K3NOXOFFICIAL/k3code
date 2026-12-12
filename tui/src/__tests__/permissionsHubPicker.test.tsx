@@ -227,6 +227,43 @@ describe("PermissionsHub", () => {
     t.stop();
   });
 
+  it("a retry that needs confirming shows its preview; y resends it confirmed", async () => {
+    const t = mount({
+      reply: (method, params) =>
+        method !== "permissions.retry"
+          ? Promise.resolve(snapshot())
+          : Promise.resolve(
+              (params as { confirm?: boolean }).confirm
+                ? { queued: true, scope: "session" }
+                : {
+                    needs_confirm: true,
+                    preview: {
+                      arguments: { command: "rm -rf build" },
+                      command: "rm -rf build",
+                      pattern: "rm *",
+                      tool: "Bash",
+                    },
+                  },
+            ),
+    });
+
+    await waitFor(() => expect(t.frame()).toContain("rm -rf build"));
+    t.stdin.send("R");
+    await waitFor(() => expect(t.frame()).toContain("Retry Bash? y/n"));
+    expect(lastBox(t.frame()).join("\n")).toContain("command: rm -rf build");
+
+    t.stdin.send("y");
+    await waitFor(() => expect(t.frame()).toContain("retry queued"));
+    expect(
+      t.request.mock.calls.filter(([m]) => m === "permissions.retry"),
+    ).toEqual([
+      ["permissions.retry", { rid: "q1", session_id: "sid-1" }],
+      ["permissions.retry", { confirm: true, rid: "q1", session_id: "sid-1" }],
+    ]);
+    expect(t.onClose).not.toHaveBeenCalled();
+    t.stop();
+  });
+
   it("`m` hands `/permissions mode <next>` to onSlash, then reloads the snapshot", async () => {
     const t = mount();
 

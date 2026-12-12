@@ -260,11 +260,46 @@ function emptyHint(state: HubViewState): string {
       : `No ${SECTION_NAMES[state.section].toLowerCase()} rules. n adds one.`;
 }
 
+const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/** Retry-confirm rows: what runs, the rule it writes, then the arguments, capped at listRows. */
+function retryLines(
+  retry: NonNullable<HubViewState["retry"]>,
+  layout: HubLayout,
+): HubLine[] {
+  const { params, preview } = retry;
+  const what = flat(preview.command || preview.pattern || "");
+  const args = Object.entries(preview.arguments ?? {}).map(
+    ([k, v]) => `${k}: ${flat(typeof v === "string" ? v : JSON.stringify(v))}`,
+  );
+  const texts = [
+    `${preview.tool}${what ? `  ${what}` : ""}`,
+    params.scope
+      ? `writes ${params.action ?? "allow"} to ${params.scope}`
+      : "no rule",
+    ...args,
+  ];
+
+  return texts
+    .slice(0, layout.listRows)
+    .map((text, i) =>
+      line(
+        "row",
+        seg("  ", "muted"),
+        seg(cut(text, layout.width - 2), i === 0 ? "plain" : "label", i === 0),
+      ),
+    );
+}
+
 function rowLines(
   state: HubViewState,
   layout: HubLayout,
   opts: HubScreenOpts,
 ): HubLine[] {
+  if (state.mode === "retry-confirm" && state.retry) {
+    return retryLines(state.retry, layout);
+  }
+
   const rows = hubRows(state);
 
   if (rows.length === 0) {
@@ -331,6 +366,8 @@ function legendItems(state: HubViewState): string[] {
       return ["y remove", "n or Esc keep"];
     case "edit":
       return [`Enter save to ${state.scope}`, "Esc cancel"];
+    case "retry-confirm":
+      return ["y/Enter retry", "n or Esc back"];
     case "scope":
       return ["Enter grant", "R grant + retry", "1/2/3 S scope", "Esc cancel"];
     case "search":
@@ -351,7 +388,7 @@ function legendText(items: string[], width: number): string {
   return keep.join(" · ");
 }
 
-/** The edit, scope or confirm line; null in list and search mode. */
+/** The edit, scope, confirm or retry-confirm line; null in list and search mode. */
 function modeLine(state: HubViewState, width: number): HubLine | null {
   const { draft, mode, scope } = state;
 
@@ -393,6 +430,15 @@ function modeLine(state: HubViewState, width: number): HubLine | null {
       "footer",
       seg("Remove ", "label"),
       seg(cut(what, width - "Remove ? y/n".length), "plain"),
+      seg("? y/n", "accent", true),
+    );
+  }
+
+  if (mode === "retry-confirm" && state.retry) {
+    return line(
+      "footer",
+      seg("Retry ", "label"),
+      seg(cut(state.retry.preview.tool, width - "Retry ? y/n".length), "plain"),
       seg("? y/n", "accent", true),
     );
   }

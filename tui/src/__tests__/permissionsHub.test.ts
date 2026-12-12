@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  applyRetryResult,
   type HubKey,
   hubKey,
   hubRows,
@@ -360,6 +361,72 @@ describe("recent asks", () => {
       type: "rpc",
     });
     expect(press(hub("project"), "R").action).toEqual({ type: "none" });
+  });
+});
+
+describe("retry confirm", () => {
+  const sent = {
+    action: "allow" as const,
+    rid: "q1",
+    scope: "session" as const,
+    session_id: "sid",
+  };
+  const preview = {
+    arguments: { command: "rm -rf build" },
+    command: "rm -rf build",
+    pattern: "rm *",
+    tool: "Bash",
+  };
+  const asking = () =>
+    applyRetryResult(hub("recent"), { needs_confirm: true, preview }, sent);
+
+  it("needs_confirm opens retry-confirm with what was sent and the preview", () => {
+    const { notice, state } = asking();
+
+    expect(notice).toBeUndefined();
+    expect(state.mode).toBe("retry-confirm");
+    expect(state.retry).toEqual({ params: sent, preview });
+  });
+
+  it("queued says so; not queued shows the reason; anything else changes nothing", () => {
+    const base = hub("recent");
+
+    expect(applyRetryResult(base, { queued: true }, sent)).toEqual({
+      notice: "retry queued",
+      state: base,
+    });
+    expect(
+      applyRetryResult(base, { queued: false, reason: "session gone" }, sent),
+    ).toEqual({ notice: "session gone", state: base });
+    expect(applyRetryResult(base, normalizeSnapshot(wire()), sent)).toEqual({
+      state: base,
+    });
+    expect(applyRetryResult(base, null, sent)).toEqual({ state: base });
+  });
+
+  it("y or Enter resend the retry with confirm: true and go back to the list", () => {
+    for (const key of ["y", { return: true }] as const) {
+      const step = press(asking().state, key);
+
+      expect(step.action).toEqual({
+        method: "permissions.retry",
+        params: { ...sent, confirm: true },
+        type: "rpc",
+      });
+      expect(step.state.mode).toBe("list");
+      expect(step.state.retry).toBeNull();
+    }
+  });
+
+  it("n or Esc go back to the list and send nothing; other keys wait", () => {
+    for (const key of ["n", { escape: true }] as const) {
+      const step = press(asking().state, key);
+
+      expect(step.action).toEqual({ type: "none" });
+      expect(step.state.mode).toBe("list");
+      expect(step.state.retry).toBeNull();
+    }
+    expect(press(asking().state, "a").state.mode).toBe("retry-confirm");
   });
 });
 

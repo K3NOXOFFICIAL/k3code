@@ -8,6 +8,8 @@ import type {
   PermAction,
   PermissionsRemoveParams,
   PermissionsRetryParams,
+  PermissionsRetryPreview,
+  PermissionsRetryResponse,
   PermissionsSetParams,
   PermissionsSnapshotResponse,
   PermRule,
@@ -21,7 +23,8 @@ import type {
  */
 
 export type HubSection = "mcp" | "project" | "recent" | "session" | "user";
-export type HubMode = "confirm" | "edit" | "list" | "scope" | "search";
+export type HubMode =
+  "confirm" | "edit" | "list" | "retry-confirm" | "scope" | "search";
 
 /** Section order for Tab / Shift-Tab / Left / Right. */
 export const HUB_SECTIONS: readonly HubSection[] = [
@@ -98,6 +101,11 @@ export interface HubState {
   draft: HubDraft | null;
   mode: HubMode;
   query: string;
+  /** The retry waiting for y/n in retry-confirm mode: what was sent, what it would run. */
+  retry: null | {
+    params: PermissionsRetryParams;
+    preview: PermissionsRetryPreview;
+  };
   /** Scope a/s/d/n write to; follows the section, `S`/1/2/3 change it. */
   scope: PermScope;
   section: HubSection;
@@ -127,6 +135,7 @@ export function initHubState(
     draft: null,
     mode: "list",
     query: "",
+    retry: null,
     scope: sectionScope(section),
     section,
     snapshot: snap,
@@ -221,6 +230,7 @@ const toList = (state: HubState, patch: Partial<HubState> = {}): HubState => ({
   ...state,
   draft: null,
   mode: "list",
+  retry: null,
   text: "",
   ...patch,
 });
@@ -413,6 +423,24 @@ function scopeModeKey({ ch, key, opts, state }: Ctx): HubStep {
   return stay(state);
 }
 
+/** A side-effecting retry's preview: y or Enter send it again confirmed, n or Esc drop it. */
+function retryConfirmKey({ ch, key, opts, state }: Ctx): HubStep {
+  const { retry } = state;
+
+  if (retry && (ch === "y" || key.return)) {
+    return rpc(
+      toList(state),
+      {
+        method: "permissions.retry",
+        params: { ...retry.params, confirm: true },
+      },
+      opts.sessionId,
+    );
+  }
+
+  return !retry || ch === "n" || key.escape ? stay(toList(state)) : stay(state);
+}
+
 function moveKey({ key, opts, state }: Ctx): HubStep | null {
   const last = Math.max(0, hubRows(state).length - 1);
   const page = opts.pageSize ?? HUB_PAGE_SIZE;
@@ -586,7 +614,8 @@ function listKey(ctx: Ctx): HubStep {
  * pattern, r/Delete remove after y/n, n adds `tool pattern`, S or 1/2/3 pick
  * the scope, R retries a Recent row, Space toggles an MCP server, x reloads
  * MCP, m switches to the next permission mode (`/permissions mode <next>`,
- * as the old picker did). Esc leaves search/edit/scope/confirm first, then closes. Locked (a
+ * as the old picker did). Retry-confirm (see applyRetryResult): y/Enter
+ * resend with confirm, n/Esc back. Esc leaves search/edit/scope/confirm first, then closes. Locked (a
  * prompt is open) every key is ignored.
  */
 export function hubKey(
@@ -606,6 +635,8 @@ export function hubKey(
       return confirmKey(ctx);
     case "edit":
       return editKey(ctx);
+    case "retry-confirm":
+      return retryConfirmKey(ctx);
     case "scope":
       return scopeModeKey(ctx);
     case "search":
@@ -613,6 +644,43 @@ export function hubKey(
     default:
       return listKey(ctx);
   }
+}
+
+/**
+ * A `permissions.retry` reply. needs_confirm (a side-effecting tool, nothing
+ * ran) opens retry-confirm with `sent` kept for the confirmed resend; queued
+ * or not is the notice; any other reply leaves the hub as it is.
+ */
+export function applyRetryResult(
+  state: HubState,
+  res: unknown,
+  sent: PermissionsRetryParams,
+): { notice?: string; state: HubState } {
+  const r: PermissionsRetryResponse = isObject(res) ? res : {};
+
+  if (r.needs_confirm === true && isObject(r.preview)) {
+    const preview = r.preview as PermissionsRetryPreview;
+
+    if (asString(preview.tool)) {
+      return {
+        state: {
+          ...toList(state),
+          mode: "retry-confirm",
+          retry: { params: sent, preview },
+        },
+      };
+    }
+  }
+
+  if (r.queued === true) {
+    return { notice: "retry queued", state };
+  }
+
+  if (r.queued === false) {
+    return { notice: asString(r.reason) || "retry not queued", state };
+  }
+
+  return { state };
 }
 
 /** JSON-RPC "method not found"; the same code as app/userMessages' RPC_UNKNOWN_METHOD. */
