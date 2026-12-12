@@ -1246,6 +1246,16 @@ class GatewayServer:
         except Exception:
             logger.exception("unhandled error processing frame")
 
+    def _job_fields(self, s: LiveSession) -> dict[str, Any]:
+        """``job_name``, ``job_state``, ``last_tick_at`` for the agents view when ``s`` is a job session."""
+        if s.stored.meta.get("origin") != "job" or self.automation is None:
+            return {}
+        db = self.automation.agent_jobs.db
+        job = next(iter(db.rows("agent_jobs", "session_id=?", (s.session_id,))), None)
+        if job is None:
+            return {}
+        return {"job_name": job["name"], "job_state": job["state"], "last_tick_at": job["last_tick_at"]}
+
     def _active_rows(self, current: str | None) -> list[dict[str, Any]]:
         rows = []
         for s in sorted(self.live.values(), key=lambda x: x.stored.updated_at, reverse=True):
@@ -1269,6 +1279,7 @@ class GatewayServer:
                     "background": s.background,
                     "origin": s.stored.meta.get("origin", ""),
                     "title": s.stored.title or "Session",
+                    **self._job_fields(s),
                 }
             )
         for h in self.subagents.handles.values():  # sub-agent / fan-out children share the strip

@@ -99,7 +99,7 @@ async def gateway(tmp_path, monkeypatch, *, daemon: bool):
     await start(server, tmp_path)
     c = clock()
     manager = JobManager(make_db(tmp_path), BlockedRunner(), c)
-    server.automation = SimpleNamespace(agent_jobs=manager)
+    server.automation = SimpleNamespace(agent_jobs=manager, counts=dict)
     if daemon:
         server.socket_path = tmp_path / "gateway.sock"
     return server, manager, c
@@ -204,4 +204,18 @@ async def test_with_a_daemon_the_command_is_forwarded_and_nothing_runs_here(tmp_
     command, kw = seen[0]
     assert shlex.split(command)[:3] == ["jobs", "create", "--cwd"] and kw["cwd"] == str(Path(tmp_path))
     assert "--model" in shlex.split(command) and "mine" in shlex.split(command)  # the user's own value comes later
+    await m.close()
+
+
+async def test_agent_rows_carry_the_job_of_a_job_session(tmp_path, monkeypatch):
+    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
+    await jobs(server, "create --name nightly keep going")
+    row = m.get("nightly")
+    m.db.update_agent_job(row["id"], last_tick_at=c.now())
+    m.pause("nightly")
+    rows = {r["id"]: r for r in (await call(server, "session.active_list"))["sessions"]}
+    mine = rows[row["session_id"]]
+    assert (mine["job_name"], mine["job_state"], mine["last_tick_at"]) == ("nightly", "paused", c.now())
+    ordinary = rows[server.session.session_id]
+    assert "job_name" not in ordinary and "job_state" not in ordinary
     await m.close()
