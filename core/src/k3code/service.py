@@ -200,7 +200,10 @@ def linger_enabled(user: str, runner: Callable[..., subprocess.CompletedProcess[
 
 
 def linger_warning(user: str) -> str:
-    return f"WARNING: lingering is off, so the daemon stops at logout. Run (needs sudo; k3code never runs it): {linger_command(user)}"
+    return (
+        "WARNING: lingering is off, so the daemon stops at logout. "
+        f"Run (needs sudo; k3code never runs it): {linger_command(user)}"
+    )
 
 
 def manager_reachable() -> bool:
