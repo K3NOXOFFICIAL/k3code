@@ -4113,7 +4113,7 @@ def _model_capabilities(entry: Any) -> dict[str, dict[str, bool]]:
     return out
 
 
-def _provider_option(entry: Any, active: str) -> dict[str, Any]:
+def _provider_option(entry: Any, active: str, config: Any) -> dict[str, Any]:
     """One ``model.options`` provider row (the ``ModelOptionProvider`` shape the TUI picker reads)."""
     keyed = entry.kind != "claude-cli" and bool(entry.api_key_env)  # claude-cli and keyless endpoints take no key
     row: dict[str, Any] = {
@@ -4121,6 +4121,10 @@ def _provider_option(entry: Any, active: str) -> dict[str, Any]:
         "name": entry.name,
         "models": sorted(entry.models.keys()),  # the keys /model and --provider take
         "model_ids": {k: _first_model_id(spec) for k, spec in entry.models.items()},  # key -> the model id it sends
+        # key -> what the model is shown as: its alias (model_aliases, the block's aliases), else the real id
+        "labels": {
+            k: tune_cmd.model_label(config, _first_model_id(spec), entry.name) for k, spec in entry.models.items()
+        },
         "descriptions": {k: v for k, v in entry.descriptions.items() if v},  # key -> config `descriptions` text
         "capabilities": _model_capabilities(entry),
         "api_url": entry.base_url,
@@ -4139,7 +4143,7 @@ async def _model_options(server: GatewayServer, params: dict[str, Any]) -> dict[
     # the session asked about (else the current one): its model key and its /provider pick, not only the defaults
     session = server._session_for(params.get("session_id"))
     active = active_provider(server.config, session.stored.provider if session is not None else "")
-    providers = [_provider_option(p, active) for p in server.config.providers]
+    providers = [_provider_option(p, active, server.config) for p in server.config.providers]
     return {"providers": providers, "model": tune_cmd.current_model(server.config, session), "provider": active}
 
 
@@ -4231,7 +4235,7 @@ def _option_for(server: GatewayServer, params: dict[str, Any], slug: str) -> dic
     session = server._session_for(params.get("session_id"))
     active = active_provider(server.config, session.stored.provider if session is not None else "")
     entry = next((p for p in server.config.providers if p.name == slug), None)
-    return _provider_option(entry, active) if entry is not None else None
+    return _provider_option(entry, active, server.config) if entry is not None else None
 
 
 async def _model_save_key(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:

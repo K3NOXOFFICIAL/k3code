@@ -142,6 +142,36 @@ def set_default_provider(name: str, home: Path | None = None) -> tuple[bool, str
     return _set_top_level("default_provider", name, home)
 
 
+def set_model_alias(model_id: str, name: str, home: Path | None = None) -> tuple[bool, str]:
+    """Show ``model_id`` as ``name`` (``model_aliases`` in the user config); an empty ``name`` removes the alias.
+    Saved like :func:`set_default_model` (validate, back up, atomic write). The caller has validated both."""
+    path = config_path(home)
+    with confio.locked(path):
+        try:
+            data = confio.read_yaml(path)
+        except (confio.ConfigError, yaml.YAMLError, OSError) as e:
+            raise ChainEditError(f"cannot read {path}: {e}") from e
+        aliases = dict(data.get("model_aliases") or {})
+        if aliases.get(model_id, "") == name:
+            return False, ""
+        if name:
+            aliases[model_id] = name
+        else:
+            aliases.pop(model_id, None)
+        if aliases:
+            data["model_aliases"] = aliases
+        else:
+            data.pop("model_aliases", None)
+        try:
+            confio.validate(data)
+            backup = confio.write_yaml(path, data)
+        except confio.ConfigError as e:
+            raise ChainEditError(f"{path} would be invalid: {e}") from e
+        except OSError as e:
+            raise ChainEditError(f"cannot write {path}: {e}") from e
+        return True, str(backup or "")
+
+
 def _set_top_level(field: str, value: str, home: Path | None) -> tuple[bool, str]:
     path = config_path(home)
     with confio.locked(path):

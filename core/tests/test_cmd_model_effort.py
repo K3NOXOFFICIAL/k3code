@@ -19,7 +19,7 @@ async def test_model_command_switches_the_sessions_model_and_rejects_unknown_key
     out = await call(server, "command.dispatch", {"name": "model", "arg": "cheapp", "session_id": sid})
     assert "Unknown model key: cheapp" in out["message"] and live.stored.model == "cheap"
     out = await call(server, "command.dispatch", {"name": "model", "arg": "", "session_id": sid})
-    assert out["message"] == "Current model key: cheap"
+    assert out["message"] == "Current model: c (key cheap)"
 
 
 async def test_effort_is_stored_on_the_session_and_reported_in_session_info(tmp_path, monkeypatch):
