@@ -4427,6 +4427,35 @@ async def _permissions_remove(server: GatewayServer, params: dict[str, Any]) -> 
     return {"ok": ok, "snapshot": _permissions_snapshot_for(server, params)}
 
 
+async def _mcp_list(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``mcp.list {session_id?}``: the permissions hub's MCP rows (config and ``.mcp.json`` servers)."""
+    return {"servers": _mcp_rows(server, params)}
+
+
+async def _mcp_set(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``mcp.set {name, enabled, session_id?}``: what ``/mcp enable|disable <name>`` does, for a ``.mcp.json``
+    server. The new set is configured, not started (as /mcp, the next use or ``mcp.reload`` starts it)."""
+    name = str(_require(params, "name"))
+    enabled = _require(params, "enabled")
+    if not isinstance(enabled, bool):
+        raise _InvalidParams("enabled must be true or false")
+    if name in server.config.mcp.servers:
+        raise _InvalidParams(f"{name!r} is declared in config (mcp.servers): change it there, not here")
+    cwd = _session_cwd(server, params) or default_project_dir()
+    servers = mcpjson.declared(cwd)
+    if name not in servers:
+        raise _InvalidParams(f"no server {name!r} in this project's .mcp.json (or the project is not trusted)")
+    mcpjson.set_enabled(cwd, name, servers[name] if enabled else None)
+    server.apply_file_config(cwd)
+    return {"ok": True, "servers": _mcp_rows(server, params)}
+
+
+async def _mcp_reload(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``mcp.reload {session_id?}``: ``/mcp reload`` (re-read the config, restart the MCP servers)."""
+    await _reload_mcp(server, params)
+    return {"ok": True, "servers": _mcp_rows(server, params)}
+
+
 def _option_for(server: GatewayServer, params: dict[str, Any], slug: str) -> dict[str, Any] | None:
     session = server._session_for(params.get("session_id"))
     active = active_provider(server.config, session.stored.provider if session is not None else "")
@@ -5100,6 +5129,9 @@ _HANDLERS: dict[str, Any] = {
     "permissions.snapshot": _permissions_snapshot,
     "permissions.set": _permissions_set,
     "permissions.remove": _permissions_remove,
+    "mcp.list": _mcp_list,
+    "mcp.set": _mcp_set,
+    "mcp.reload": _mcp_reload,
     "settings.get": _settings_get,
     "tune.set": _tune_set,
     "model.save_key": _model_save_key,

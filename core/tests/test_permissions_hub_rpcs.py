@@ -114,3 +114,77 @@ async def test_set_and_remove_reject_builtin_bad_params_and_sessionless_session_
     await _error(server, "permissions.set", {"action": "maybe", "tool": "bash", "pattern": "x", "scope": "user"})
     await _error(server, "permissions.set", {"action": "allow", "tool": "bash", "pattern": "x", "scope": "galaxy"})
     await _error(server, "permissions.set", {"action": "allow", "pattern": "x", "scope": "user"})
+
+
+def _mcp_project(tmp_path, monkeypatch):
+    """A server with a (disabled) config MCP server and a trusted project whose .mcp.json declares ``fake``."""
+    import json
+    import sys
+    from pathlib import Path
+
+    from k3code import trust
+    from test_permissions_gateway import make_server
+
+    cfg = {"servers": {"cfgsrv": {"command": "unused", "enabled": False}}}
+    server, _ = make_server(tmp_path, ["ok"], monkeypatch, mcp=cfg)
+    fake = str(Path(__file__).parent / "fake_mcp_server.py")
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"fake": {"command": sys.executable, "args": [fake]}}}), encoding="utf-8"
+    )
+    trust.record(tmp_path, trusted=True)
+    return server
+
+
+def _mcp_row(rows: list[dict], name: str) -> dict:
+    (row,) = [r for r in rows if r["name"] == name]
+    return row
+
+
+async def test_snapshot_lists_config_and_mcp_json_servers(tmp_path, monkeypatch):
+    from test_permissions_gateway import call
+
+    server = _mcp_project(tmp_path, monkeypatch)
+    await call(server, "session.create", {"cwd": str(tmp_path)})
+    rows = (await call(server, "permissions.snapshot", {}))["mcp"]
+    assert _mcp_row(rows, "cfgsrv")["source"] == "config" and _mcp_row(rows, "cfgsrv")["enabled"] is False
+    fake = _mcp_row(rows, "fake")
+    assert fake == {"name": "fake", "source": ".mcp.json", "enabled": False, "status": "available", "tools": 0}
+    assert (await call(server, "mcp.list", {}))["servers"] == rows
+
+
+async def test_mcp_set_toggles_a_mcp_json_server_and_rejects_config_and_unknown(tmp_path, monkeypatch):
+    from k3code import mcpjson
+    from test_permissions_gateway import call
+
+    server = _mcp_project(tmp_path, monkeypatch)
+    sid = (await call(server, "session.create", {"cwd": str(tmp_path)}))["session_id"]
+    res = await call(server, "mcp.set", {"name": "fake", "enabled": True, "session_id": sid})
+    assert res["ok"] is True and list(mcpjson.split(tmp_path)[0]) == ["fake"]
+    fake = _mcp_row(res["servers"], "fake")
+    assert fake["enabled"] is True and fake["status"] == "pending"  # enabled, not started (no ensure_started)
+    assert "fake" in server.mcp.servers and server.mcp.states() == []
+
+    res = await call(server, "mcp.set", {"name": "fake", "enabled": False, "session_id": sid})
+    assert mcpjson.split(tmp_path) == ({}, ["fake"]) and "fake" not in server.mcp.servers
+    assert _mcp_row(res["servers"], "fake")["status"] == "available"
+
+    err = await _error(server, "mcp.set", {"name": "cfgsrv", "enabled": True, "session_id": sid})
+    assert "config" in err["message"]
+    assert "nope" in (await _error(server, "mcp.set", {"name": "nope", "enabled": True, "session_id": sid}))["message"]
+    await _error(server, "mcp.set", {"name": "fake", "enabled": "yes", "session_id": sid})
+
+
+async def test_mcp_reload_restarts_the_enabled_servers(tmp_path, monkeypatch):
+    from test_permissions_gateway import call
+
+    server = _mcp_project(tmp_path, monkeypatch)
+    sid = (await call(server, "session.create", {"cwd": str(tmp_path)}))["session_id"]
+    try:
+        await call(server, "mcp.set", {"name": "fake", "enabled": True, "session_id": sid})
+        res = await call(server, "mcp.reload", {"session_id": sid})
+        assert res["ok"] is True
+        fake = _mcp_row(res["servers"], "fake")
+        assert fake["status"] == "connected" and fake["tools"] == 4
+        assert _mcp_row(res["servers"], "cfgsrv")["enabled"] is False
+    finally:
+        await server.close()
