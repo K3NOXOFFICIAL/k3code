@@ -135,6 +135,7 @@ class JobManager:
         model: str = "",
         permission_mode: str = "",
         allow: Sequence[str] = (),
+        deny: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Validate and store a job, and start it. Interval XOR continuous: ``interval`` set means interval mode.
         Without ``forever`` the job gets a turn cap (default 50); with it, none (``max_turns`` is then an error)."""
@@ -165,6 +166,7 @@ class JobManager:
             model=model,
             permission_mode=permission_mode,
             allow=list(allow),
+            deny=list(deny),
             created_at=now,
             # Intervals and continuous jobs tick right away; cron-style ("daily 09:00") wait for the occurrence.
             next_run_at=sched.next_after(now) if sched is not None and sched.kind == "cron" else now,

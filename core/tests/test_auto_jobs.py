@@ -394,11 +394,19 @@ def test_create_validates_its_input(tmp_path, monkeypatch):
 
 async def test_create_stores_caps_budget_and_names(tmp_path, monkeypatch):
     c, db, r, m = mk(tmp_path, monkeypatch)
-    plain = m.create(session_id="s", prompt="p", interval="10m", name="nightly", allow=["Bash(git status)"])
+    plain = m.create(
+        session_id="s",
+        prompt="p",
+        interval="10m",
+        name="nightly",
+        allow=["Bash(git status)"],
+        deny=["Bash(rm *)"],
+    )
     forever = m.create(session_id="s", prompt="p", forever=True, budget_usd=2.5, max_tokens=900, budget_per="day")
     assert plain["caps"] == {"max_turns": 50} and plain["forever"] == 0 and plain["mode"] == "interval"
     assert plain["allow"] == ["Bash(git status)"] and plain["interval"] == "10m"
-    assert forever["caps"] == {} and forever["forever"] == 1
+    assert plain["deny"] == ["Bash(rm *)"]
+    assert forever["caps"] == {} and forever["forever"] == 1 and forever["deny"] == []
     assert forever["budget"] == {"usd": 2.5, "tokens": 900, "per": "day"}
     with pytest.raises(ValueError, match="already in use"):
         m.create(session_id="s", prompt="p", name="nightly")

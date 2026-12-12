@@ -34,8 +34,9 @@ CREATE TABLE IF NOT EXISTS agent_jobs (
     mode TEXT NOT NULL DEFAULT 'interval', forever INTEGER NOT NULL DEFAULT 0, caps TEXT NOT NULL DEFAULT '{}',
     budget TEXT NOT NULL DEFAULT '{}', spent TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'active',
     cwd TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', permission_mode TEXT NOT NULL DEFAULT '',
-    allow TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL, last_tick_at REAL, next_run_at REAL,
-    ticks INTEGER NOT NULL DEFAULT 0, stop_reason TEXT NOT NULL DEFAULT '', last_result TEXT NOT NULL DEFAULT '',
+    allow TEXT NOT NULL DEFAULT '[]', deny TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL,
+    last_tick_at REAL, next_run_at REAL, ticks INTEGER NOT NULL DEFAULT 0, stop_reason TEXT NOT NULL DEFAULT '',
+    last_result TEXT NOT NULL DEFAULT '',
     guard_hash TEXT NOT NULL DEFAULT '', guard_count INTEGER NOT NULL DEFAULT 0,
     error_streak INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS job_runs (
@@ -56,13 +57,13 @@ CREATE TABLE IF NOT EXISTS suggestions (
     created_at REAL NOT NULL, resolved_at REAL);
 """
 
-JSON_COLS = {"schedule", "retry", "trigger", "action", "policy", "spec", "caps", "budget", "spent", "allow"}
+JSON_COLS = {"schedule", "retry", "trigger", "action", "policy", "spec", "caps", "budget", "spent", "allow", "deny"}
 TABLES = {"loops", "jobs", "job_runs", "automations", "suggestions", "agent_jobs"}
 # Writable columns of agent_jobs (everything but the id); update_agent_job refuses any other name.
 _AGENT_JOB_COLS = frozenset(
     {
         *("name", "session_id", "prompt", "interval", "mode", "forever", "caps", "budget", "spent", "state"),
-        *("cwd", "model", "permission_mode", "allow", "created_at", "last_tick_at", "next_run_at", "ticks"),
+        *("cwd", "model", "permission_mode", "allow", "deny", "created_at", "last_tick_at", "next_run_at", "ticks"),
         *("stop_reason", "last_result", "guard_hash", "guard_count", "error_streak"),
     }
 )
@@ -79,7 +80,14 @@ class AutomationDB:
         self._db = sqlstore.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        self._migrate()
         self._db.commit()
+
+    def _migrate(self) -> None:
+        """Additive column changes for databases made by an older version (CREATE TABLE IF NOT EXISTS skips them)."""
+        cols = {r["name"] for r in self._db.execute("PRAGMA table_info(agent_jobs)")}
+        if "deny" not in cols:
+            self._db.execute("ALTER TABLE agent_jobs ADD COLUMN deny TEXT NOT NULL DEFAULT '[]'")
 
     # ── generic helpers ──────────────────────────────────────────────
 

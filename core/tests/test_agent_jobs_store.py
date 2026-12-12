@@ -183,3 +183,33 @@ def test_prune_runs_keeps_runs_owned_by_an_agent_job(db):
 
     assert dropped == ["run-orphan"]
     assert [r["owner"] for r in db.runs(job["id"])] == [job["id"]]
+
+
+def test_deny_rules_round_trip_and_default_empty(db):
+    plain = db.create_agent_job(name="plain", session_id="s", prompt="p", mode="continuous")
+    job = db.create_agent_job(name="d", session_id="s", prompt="p", mode="continuous", deny=["Bash(rm *)"])
+
+    assert plain["deny"] == []
+    assert db.get_agent_job(job["id"])["deny"] == ["Bash(rm *)"]
+    db.update_agent_job(job["id"], deny=["Read(.env)"])
+    assert db.get_agent_job(job["id"])["deny"] == ["Read(.env)"]
+
+
+def test_an_older_database_without_the_deny_column_gains_it_and_keeps_its_rows(tmp_path):
+    path = tmp_path / "automation.db"
+    first = AutomationDB(path)
+    first.create_agent_job(name="old", session_id="s", prompt="p", mode="continuous", allow=["Read"])
+    first.close()
+    raw = sqlite3.connect(path)
+    raw.execute("ALTER TABLE agent_jobs DROP COLUMN deny")  # what a database made before the column looks like
+    raw.commit()
+    raw.close()
+
+    reopened = AutomationDB(path)
+    try:
+        old = reopened.resolve_agent_job_ref("old")
+        assert old["deny"] == [] and old["allow"] == ["Read"]
+        reopened.update_agent_job(old["id"], deny=["Bash(rm *)"])
+        assert reopened.get_agent_job(old["id"])["deny"] == ["Bash(rm *)"]
+    finally:
+        reopened.close()
