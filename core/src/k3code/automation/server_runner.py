@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -98,10 +99,13 @@ class ServerRunner:
         perm_mode, perm_rules = resolve_unattended(permission_mode, allow_rules, yolo_ok, deny_rules)
         srv = self.server
         if getattr(srv, "halted", False):  # /daemon pause: catch-all for every unattended start
-            return RunResult(status="interrupted", error="daemon halted (/daemon pause)")
-        if srv.background_paused:
+            return RunResult(status="interrupted", error="daemon halted (/daemon pause)", extra={"held": True})
+        if srv.background_paused:  # held, not failed: a job retries later instead of counting an error
             return RunResult(
-                status="failed", error="background work is paused (restart-storm safe mode)", failure_kind="other"
+                status="failed",
+                error="background work is paused (restart-storm safe mode)",
+                failure_kind="other",
+                extra={"held": True},
             )
         existing = session_id is not None
         if existing:
@@ -133,6 +137,7 @@ class ServerRunner:
             prev_background = live.background
             live.background = True
             live.extra_tools = [_schedule_next_installer(tick)] if tick is not None else []
+            tick_start = time.time()
             live.task_kind = kind  # tier policy: loop_tick / cron_job / background_turn (cheap by default)
             if model and not existing:
                 live.stored.model = model
@@ -174,6 +179,7 @@ class ServerRunner:
             api_calls=live.last_api_calls,
             error=live.last_error,
             session_id=live.session_id,
+            extra=_turn_usage(srv, live.session_id, tick_start),
         )
         if result.status == "failed":
             result.failure_kind, result.retry_after = classify_failure(live.last_error or text, live.last_exc)
@@ -254,3 +260,17 @@ class ServerRunner:
         if key:
             payload["key"] = key
         self.server.broadcast("notification.show", payload)
+
+
+def _turn_usage(srv: Any, session_id: str, since: float) -> dict[str, Any]:
+    """Tokens, cost and tool calls the session spent since ``since`` (a job's budget and loop-guard read these)."""
+    try:
+        rows = [r for r in srv.usage.rows(since=since) if r["session"] == session_id]
+    except Exception:  # noqa: BLE001 - usage accounting must never fail a turn
+        return {}
+    calls = [r for r in rows if r["kind"] == "call"]
+    return {
+        "tokens": sum(int(r["tokens_in"] or 0) + int(r["tokens_out"] or 0) for r in calls),
+        "cost_usd": sum(float(r["cost_usd"] or 0.0) for r in calls),
+        "tool_calls": [str(r["detail"]) for r in rows if r["kind"] == "tool"],
+    }

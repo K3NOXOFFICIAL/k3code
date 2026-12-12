@@ -33,6 +33,7 @@ class TaskKind(StrEnum):
     COMPACTION = "compaction"
     GOAL_JUDGE = "goal_judge"
     LOOP_TICK = "loop_tick"
+    JOB_TICK = "job_tick"
     CRON_JOB = "cron_job"
     REVIEW = "review"
     PLAN = "plan"
@@ -51,6 +52,7 @@ DEFAULT_POLICY: dict[TaskKind, Tier] = {
     TaskKind.COMPACTION: Tier.CHEAP,
     TaskKind.GOAL_JUDGE: Tier.CHEAP,
     TaskKind.LOOP_TICK: Tier.CHEAP,
+    TaskKind.JOB_TICK: Tier.CHEAP,
     TaskKind.CRON_JOB: Tier.CHEAP,
     TaskKind.REVIEW: Tier.STRONG,
     TaskKind.PLAN: Tier.STRONG,

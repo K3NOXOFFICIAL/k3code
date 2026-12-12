@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,16 @@ CREATE TABLE IF NOT EXISTS jobs (
     model TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'active', next_run_at REAL, created_at REAL NOT NULL,
     retry TEXT, quota_hold_until REAL, grace_s REAL NOT NULL DEFAULT 21600, last_status TEXT NOT NULL DEFAULT '',
     run_requested INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL DEFAULT 'auto', run_count INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS agent_jobs (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, prompt TEXT NOT NULL, interval TEXT,
+    mode TEXT NOT NULL DEFAULT 'interval', forever INTEGER NOT NULL DEFAULT 0, caps TEXT NOT NULL DEFAULT '{}',
+    budget TEXT NOT NULL DEFAULT '{}', spent TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'active',
+    cwd TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', permission_mode TEXT NOT NULL DEFAULT '',
+    allow TEXT NOT NULL DEFAULT '[]', deny TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL,
+    last_tick_at REAL, next_run_at REAL, ticks INTEGER NOT NULL DEFAULT 0, stop_reason TEXT NOT NULL DEFAULT '',
+    last_result TEXT NOT NULL DEFAULT '',
+    guard_hash TEXT NOT NULL DEFAULT '', guard_count INTEGER NOT NULL DEFAULT 0,
+    error_streak INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS job_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, owner_kind TEXT NOT NULL DEFAULT 'job',
     scheduled_for REAL, started_at REAL NOT NULL, finished_at REAL, status TEXT NOT NULL DEFAULT 'running',
@@ -46,8 +57,16 @@ CREATE TABLE IF NOT EXISTS suggestions (
     created_at REAL NOT NULL, resolved_at REAL);
 """
 
-JSON_COLS = {"schedule", "retry", "trigger", "action", "policy", "spec"}
-TABLES = {"loops", "jobs", "job_runs", "automations", "suggestions"}
+JSON_COLS = {"schedule", "retry", "trigger", "action", "policy", "spec", "caps", "budget", "spent", "allow", "deny"}
+TABLES = {"loops", "jobs", "job_runs", "automations", "suggestions", "agent_jobs"}
+# Writable columns of agent_jobs (everything but the id); update_agent_job refuses any other name.
+_AGENT_JOB_COLS = frozenset(
+    {
+        *("name", "session_id", "prompt", "interval", "mode", "forever", "caps", "budget", "spent", "state"),
+        *("cwd", "model", "permission_mode", "allow", "deny", "created_at", "last_tick_at", "next_run_at", "ticks"),
+        *("stop_reason", "last_result", "guard_hash", "guard_count", "error_streak"),
+    }
+)
 
 
 def new_id() -> str:
@@ -61,7 +80,14 @@ class AutomationDB:
         self._db = sqlstore.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        self._migrate()
         self._db.commit()
+
+    def _migrate(self) -> None:
+        """Additive column changes for databases made by an older version (CREATE TABLE IF NOT EXISTS skips them)."""
+        cols = {r["name"] for r in self._db.execute("PRAGMA table_info(agent_jobs)")}
+        if "deny" not in cols:
+            self._db.execute("ALTER TABLE agent_jobs ADD COLUMN deny TEXT NOT NULL DEFAULT '[]'")
 
     # ── generic helpers ──────────────────────────────────────────────
 
@@ -153,7 +179,8 @@ class AutomationDB:
         behind. Kept: every run of the last ``max_age_days`` days and at least the newest ``keep_per_owner`` of each
         owner. Runs whose owner (loop, job, automation) no longer exists go regardless of age.
         """
-        owners = {r[0] for t in ("loops", "jobs", "automations") for r in self._db.execute(f"SELECT id FROM {t}")}  # noqa: S608
+        owner_tables = ("loops", "jobs", "automations", "agent_jobs")
+        owners = {r[0] for t in owner_tables for r in self._db.execute(f"SELECT id FROM {t}")}  # noqa: S608
         cutoff = now - max_age_days * 86400
         doomed: list[tuple[int, str]] = []
         seen: dict[str, int] = {}
@@ -168,6 +195,69 @@ class AutomationDB:
             self._db.executemany("DELETE FROM job_runs WHERE id=?", [(rid,) for rid, _ in doomed])
             self._db.commit()
         return [sid for _, sid in doomed if sid]
+
+    # ── agent jobs (background /jobs; not the cron ``jobs`` table of JobScheduler) ──
+
+    def create_agent_job(self, **fields: Any) -> dict[str, Any]:
+        """Insert an agent job and return the stored row. ``id`` defaults to a fresh one, ``created_at`` to now.
+
+        Unset JSON columns take their schema default (``{}`` / ``[]``). A name already in use raises ValueError.
+        """
+        fields.setdefault("id", new_id())
+        fields.setdefault("created_at", time.time())
+        fields.setdefault("name", fields["id"])
+        unknown = sorted(set(fields) - _AGENT_JOB_COLS - {"id"})
+        if unknown:
+            raise ValueError(f"unknown agent job field(s): {', '.join(unknown)}")
+        try:
+            self.insert("agent_jobs", **fields)
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(self._agent_job_conflict(fields, exc)) from exc
+        return self.get_agent_job(fields["id"])  # type: ignore[return-value]
+
+    def get_agent_job(self, job_id: str) -> dict[str, Any] | None:
+        return self.get("agent_jobs", job_id)
+
+    def list_agent_jobs(self, state: str | None = None) -> list[dict[str, Any]]:
+        return self.rows("agent_jobs", "state=?", (state,)) if state else self.rows("agent_jobs")
+
+    def update_agent_job(self, job_id: str, **fields: Any) -> None:
+        unknown = sorted(set(fields) - _AGENT_JOB_COLS)
+        if unknown:
+            raise ValueError(f"unknown agent job field(s): {', '.join(unknown)}")
+        try:
+            self.update("agent_jobs", job_id, **fields)
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(self._agent_job_conflict(fields, exc)) from exc
+
+    def delete_agent_job(self, job_id: str) -> bool:
+        return self.delete("agent_jobs", job_id)
+
+    def resolve_agent_job_ref(self, ref: str) -> dict[str, Any]:
+        """Job by exact id, then exact name, then a unique prefix of an id or a name.
+
+        An exact id never loses to a name that merely equals another job's id prefix. Several prefix matches raise
+        ValueError naming each candidate; no match raises KeyError.
+        """
+        if ref:
+            if (row := self.get_agent_job(ref)) is not None:
+                return row
+            named = self.rows("agent_jobs", "name=?", (ref,))
+            if named:
+                return named[0]
+            hits = [j for j in self.rows("agent_jobs") if j["id"].startswith(ref) or j["name"].startswith(ref)]
+            if len(hits) == 1:
+                return hits[0]
+            if hits:
+                listing = ", ".join(f"{j['id']} ({j['name']})" for j in hits)
+                raise ValueError(f"job ref {ref!r} is ambiguous: {listing}")
+        raise KeyError(ref)
+
+    @staticmethod
+    def _agent_job_conflict(fields: dict[str, Any], exc: sqlite3.IntegrityError) -> str:
+        if "agent_jobs.name" in str(exc):
+            return f"job name {fields.get('name')!r} is already in use"
+        return f"agent job rejected: {exc}"
 
     def interrupt_stale_runs(self, now: float) -> int:
         """Runs still marked 'running' when the daemon starts belong to a process that is gone."""

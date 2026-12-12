@@ -1,0 +1,231 @@
+"""/jobs: the command line parser, and the command against a gateway with a JobManager on fake clock and runner."""
+
+from __future__ import annotations
+
+import asyncio
+import shlex
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from auto_helpers import clock, make_db
+from k3code.automation.jobs import JobManager
+from k3code.commands.jobs import JobsUsageError, parse_create
+from test_autonomy_gateway import call, make, start
+
+NO_GATE = {"autonomy": {"plan_first": False, "proposals": False}}
+
+
+def parse(line: str):
+    return parse_create(shlex.split(line))
+
+
+# ── parser ──
+
+
+def test_no_interval_is_continuous_and_the_defaults_hold():
+    spec = parse("write the docs")
+    assert spec.interval is None and spec.mode == "auto" and spec.forever is False
+    assert spec.prompt == "write the docs" and spec.budget_per == "job" and spec.allow == [] and spec.deny == []
+
+
+def test_flags_before_the_prompt_quotes_and_equals_form():
+    spec = parse(
+        "--name nightly --interval 5m --budget-usd=1.5 --max-tokens 9000 --budget-per day --cwd /w --model m1 "
+        '--mode accept-edits --allow "Bash(git status)" --allow Read "fix the build" --now'
+    )
+    assert (spec.name, spec.interval, spec.budget_usd, spec.max_tokens, spec.budget_per) == (
+        "nightly",
+        "5m",
+        1.5,
+        9000,
+        "day",
+    )
+    assert (spec.cwd, spec.model, spec.mode) == ("/w", "m1", "accept-edits")
+    assert spec.allow == ["Bash(git status)", "Read"]
+    assert spec.prompt == "fix the build --now"  # everything after the flags is the prompt, even a flag-looking word
+
+
+def test_double_dash_ends_the_flags_and_a_cron_interval_may_be_quoted():
+    spec = parse('--interval "daily 09:00" -- --forever is the prompt')
+    assert spec.interval == "daily 09:00" and spec.forever is False and spec.prompt == "--forever is the prompt"
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ("--forever", "needs a prompt"),
+        ("--bogus x do it", "unknown flag '--bogus'"),
+        ("--interval", "needs a value"),
+        ("--mode wild do it", "--mode must be one of"),
+        ("--mode yolo do it", "--yolo-ok"),
+        ("--allow Read do it", "--allow only works with"),
+        ("--mode yolo --yolo-ok --deny Read do it", "--deny only works with --mode auto"),
+        ("--mode accept-edits --deny Read do it", "--deny only works with --mode auto"),
+        ("--budget-per week --budget-usd 1 do it", "--budget-per must be one of"),
+        ("--max-turns two do it", "--max-turns needs a whole number"),
+        ("--budget-usd lots do it", "--budget-usd needs a number"),
+        ("--forever --max-turns 3 do it", "exclude each other"),
+    ],
+)
+def test_invalid_command_lines_are_rejected_with_a_clear_message(line, message):
+    with pytest.raises(JobsUsageError, match=message):
+        parse(line)
+
+
+def test_valid_permission_combinations():
+    assert parse("--mode auto --deny Read do it").deny == ["Read"]
+    assert parse("--mode yolo --yolo-ok --allow Read do it").mode == "yolo"
+    assert parse("--mode accept-edits --allow Read do it").allow == ["Read"]
+
+
+# ── the command ──
+
+
+class BlockedRunner:
+    """Every tick waits forever: the job stays active while the test looks at it."""
+
+    def __init__(self):
+        self.prompts = []
+
+    async def run_prompt(self, prompt, **kw):
+        self.prompts.append((prompt, kw))
+        await asyncio.Event().wait()
+
+
+async def gateway(tmp_path, monkeypatch, *, daemon: bool):
+    server = make(tmp_path, monkeypatch, [], **NO_GATE)
+    await start(server, tmp_path)
+    c = clock()
+    manager = JobManager(make_db(tmp_path), BlockedRunner(), c)
+    server.automation = SimpleNamespace(agent_jobs=manager, counts=dict)
+    if daemon:
+        server.socket_path = tmp_path / "gateway.sock"
+    return server, manager, c
+
+
+async def jobs(server, line: str) -> str:
+    return (await call(server, "slash.exec", {"command": f"jobs {line}".strip()}))["output"]
+
+
+async def test_create_makes_a_job_session_and_stop_pause_resume_rm_follow(tmp_path, monkeypatch):
+    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
+    out = await jobs(
+        server, "create --name nightly --interval 5m --model m-x --allow Read --mode accept-edits keep it tidy"
+    )
+    row = m.get("nightly")
+    assert "nightly" in out and "/jobs stop nightly" in out and row["interval"] == "5m"
+    assert row["allow"] == ["Read"] and row["permission_mode"] == "accept-edits" and row["model"] == "m-x"
+    job_session = server.live[row["session_id"]]
+    assert job_session.stored.meta["origin"] == "job" and job_session.stored.model == "m-x"
+    assert job_session.stored.cwd == str(tmp_path)
+    assert row["session_id"] != server.session.session_id
+    assert "pause" in await jobs(server, "pause nightly") and m.get("nightly")["state"] == "paused"
+    assert "active" in await jobs(server, "resume nigh")  # a unique prefix is enough
+    assert m.get("nightly")["state"] == "active"
+    assert "stopped" in await jobs(server, "stop nightly") and m.get("nightly")["state"] == "stopped"
+    assert "Removed job nightly" in await jobs(server, "rm nightly")
+    assert m.list() == []
+    assert (await jobs(server, "")) == "No jobs."
+    await m.close()
+
+
+async def test_forever_prints_the_guards_and_a_deny_list_is_stored(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
+    out = await jobs(server, "create --forever --budget-usd 2 --budget-per day --deny 'Bash(rm *)' work all night")
+    assert "--forever" in out and "loop guard" in out and "$2 per day" in out
+    assert m.list()[0]["deny"] == ["Bash(rm *)"] and m.list()[0]["forever"] == 1 and m.list()[0]["mode"] == "continuous"
+    await m.close()
+
+
+async def test_a_rejected_job_leaves_no_session_behind(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
+    before = set(server.live)
+    out = await jobs(server, "create --interval nonsense do it")
+    assert "/jobs create:" in out and m.list() == [] and set(server.live) == before
+    assert "needs a prompt" in await jobs(server, "create --forever")
+    await m.close()
+
+
+async def test_list_status_logs_and_ambiguous_refs(tmp_path, monkeypatch):
+    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
+    await jobs(server, "create --name alpha one")
+    await jobs(server, "create --name alps two")
+    table = await jobs(server, "list")
+    assert table.splitlines()[0].split() == ["name", "state", "mode", "ticks", "last", "tick", "spent"]
+    assert "alpha" in table and "alps" in table and "continuous" in table and "$0.00" in table
+    amb = await jobs(server, "status al")
+    assert "ambiguous" in amb and "alpha" in amb and "alps" in amb
+    assert "No job matches 'zzz'" in await jobs(server, "stop zzz")
+    assert "needs a job" in await jobs(server, "stop")
+    detail = await jobs(server, "status alpha")
+    assert "alpha" in detail and "continuous" in detail and "prompt: one" in detail
+    log = await jobs(server, "logs -n 1 alpha")
+    assert len(log.splitlines()) == 1 and "created continuous job 'alpha'" in log
+    assert "created continuous job 'alps'" in await jobs(server, "logs alps")
+    await m.close()
+
+
+async def test_attach_and_bg_are_reserved(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
+    assert "not available yet (next build job)" in await jobs(server, "attach x")
+    assert "not available yet (next build job)" in await jobs(server, "bg")
+    assert "Unknown /jobs subcommand" in await jobs(server, "frobnicate")
+    await m.close()
+
+
+async def test_without_a_daemon_the_job_runs_here_with_a_warning(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=False)
+    seen = []
+
+    async def no_daemon(command, **kw):
+        seen.append(command)
+        raise FileNotFoundError("gateway.sock")
+
+    monkeypatch.setattr("k3code.daemon.slash_via_daemon", no_daemon)
+    out = await jobs(server, "create --name solo do it")
+    assert "no k3code daemon is running" in out and "Job solo" in out and m.get("solo")["state"] == "active"
+    assert seen and seen[0].startswith("jobs create --cwd ") and "do it" in seen[0]
+    await m.close()
+
+
+async def test_with_a_daemon_the_command_is_forwarded_and_nothing_runs_here(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=False)
+    seen = []
+
+    async def daemon(command, **kw):
+        seen.append((command, kw))
+        return "Job remote (abc12345) started"
+
+    monkeypatch.setattr("k3code.daemon.slash_via_daemon", daemon)
+    out = await jobs(server, "create --model mine --name remote do it")
+    assert out == "Job remote (abc12345) started" and m.list() == []
+    command, kw = seen[0]
+    assert shlex.split(command)[:3] == ["jobs", "create", "--cwd"] and kw["cwd"] == str(Path(tmp_path))
+    assert "--model" in shlex.split(command) and "mine" in shlex.split(command)  # the user's own value comes later
+    await m.close()
+
+
+async def test_agent_rows_carry_the_job_of_a_job_session(tmp_path, monkeypatch):
+    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
+    await jobs(server, "create --name nightly keep going")
+    row = m.get("nightly")
+    m.db.update_agent_job(row["id"], last_tick_at=c.now())
+    m.pause("nightly")
+    rows = {r["id"]: r for r in (await call(server, "session.active_list"))["sessions"]}
+    mine = rows[row["session_id"]]
+    assert (mine["job_name"], mine["job_state"], mine["last_tick_at"]) == ("nightly", "paused", c.now())
+    ordinary = rows[server.session.session_id]
+    assert "job_name" not in ordinary and "job_state" not in ordinary
+    await m.close()
+
+
+async def test_jobs_is_completed_and_listed_under_autonomy_in_the_help(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
+    items = (await call(server, "complete.slash", {"text": "/job"}))["items"]
+    assert [i["text"] for i in items if i["kind"] == "command"] == ["/jobs"]
+    catalog = await call(server, "commands.catalog", {})
+    autonomy = next(c for c in catalog["categories"] if c["name"] == "Autonomy")
+    assert "/jobs" in [p[0] for p in autonomy["pairs"]] and catalog["canon"]["/jobs"] == "/jobs"
+    await m.close()

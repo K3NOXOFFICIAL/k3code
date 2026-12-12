@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from k3code.automation.automations import AutomationManager
 from k3code.automation.clock import Clock, SystemClock
+from k3code.automation.jobs import JobManager
 from k3code.automation.loops import LoopManager
 from k3code.automation.runner import Runner, WaitOnline
 from k3code.automation.scheduler import JobScheduler
@@ -50,6 +51,7 @@ class AutomationEngine:
         cfg = server.config.automation
         self.governor = Governor(GovernorConfig(max_total=max(1, cfg.max_concurrent), home=home))
         self.loops = LoopManager(self.db, self.runner, self.clock, wait_online=self._online, on_change=self.changed)
+        self.agent_jobs = JobManager(self.db, self.runner, self.clock, wait_online=self._online, on_change=self.changed)
 
         def _jobs_retry_forever(srv=self.server) -> bool:
             fn = getattr(srv, "_retry_forever_on", None)
@@ -125,6 +127,7 @@ class AutomationEngine:
         self.prune()
         self._maintenance = asyncio.get_running_loop().create_task(self._maintenance_loop(), name="automation-prune")
         n = self.loops.resume_all()
+        self.agent_jobs.resume_all()
         self.jobs.start()
         await self.automations.start()
         logger.info("automation engine started (%d loops resumed, %d jobs)", n, self.jobs.active_count())
@@ -163,6 +166,7 @@ class AutomationEngine:
                 await self._maintenance
             self._maintenance = None
         await self.loops.close()
+        await self.agent_jobs.close()
         await self.jobs.close()
         await self.automations.stop()
         if self._rel is not None:

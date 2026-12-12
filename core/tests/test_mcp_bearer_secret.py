@@ -8,7 +8,7 @@ import sys
 import types
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 import yaml
 from pydantic import ValidationError
@@ -72,19 +72,20 @@ def _assert_no_value(*texts: str) -> None:
 
 async def test_resolved_bw_secret_is_sent_as_the_real_bearer_header(bw, monkeypatch):
     seen: list[str] = []
-    real_client = httpx.AsyncClient
+    requests: list[str] = []
+    real_client = httpx2.AsyncClient  # the client class the installed mcp transport builds and uses
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request.headers.get("authorization", ""))
-        return httpx.Response(401)
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request.headers.get("authorization", ""))
+        return httpx2.Response(401)
 
     class SpyClient(real_client):
         def __init__(self, *a, **kw):
-            kw["transport"] = httpx.MockTransport(handler)  # never touch the network
+            seen.append(kw.get("headers", {}).get("Authorization", ""))  # what reaches the constructor
+            kw["transport"] = httpx2.MockTransport(handler)  # never touch the network
             super().__init__(*a, **kw)
-            seen.append(self.headers.get("authorization", ""))  # what every request from this client would carry
 
-    monkeypatch.setattr(httpx, "AsyncClient", SpyClient)
+    monkeypatch.setattr(httpx2, "AsyncClient", SpyClient)
     mgr = McpManager({"remote": McpServerConfig(url=DEAD_URL, bearer_secret="bw:example-item")})
     try:
         await mgr.ensure_started()
@@ -92,6 +93,7 @@ async def test_resolved_bw_secret_is_sent_as_the_real_bearer_header(bw, monkeypa
     finally:
         await mgr.close()
     assert seen and set(seen) == {f"Bearer {FAKE_VALUE}"}, (state.status, state.error)
+    assert requests and set(requests) == {f"Bearer {FAKE_VALUE}"}, (state.status, state.error)  # the transport used it
     assert state.auth == "bw:example-item"
     _assert_no_value(state.error)
 
@@ -106,7 +108,7 @@ async def test_resolved_secret_never_reaches_logs_or_state(bw, caplog):
     finally:
         await mgr.close()
     assert bw == [["bw", "get", "password", "example-item", "--nointeraction"]]
-    assert state.status == "failed" and state.error  # nothing listens on port 9
+    assert state.status == "failed" and state.error.startswith("ConnectError")  # nothing listens on port 9
     _assert_no_value(caplog.text, state.error, repr(cfg), repr(state), yaml.safe_dump(cfg.model_dump()))
 
 

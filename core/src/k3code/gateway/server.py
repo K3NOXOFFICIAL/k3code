@@ -1250,6 +1250,16 @@ class GatewayServer:
         except Exception:
             logger.exception("unhandled error processing frame")
 
+    def _job_fields(self, s: LiveSession) -> dict[str, Any]:
+        """``job_name``, ``job_state``, ``last_tick_at`` for the agents view when ``s`` is a job session."""
+        if s.stored.meta.get("origin") != "job" or self.automation is None:
+            return {}
+        db = self.automation.agent_jobs.db
+        job = next(iter(db.rows("agent_jobs", "session_id=?", (s.session_id,))), None)
+        if job is None:
+            return {}
+        return {"job_name": job["name"], "job_state": job["state"], "last_tick_at": job["last_tick_at"]}
+
     def _active_rows(self, current: str | None) -> list[dict[str, Any]]:
         rows = []
         for s in sorted(self.live.values(), key=lambda x: x.stored.updated_at, reverse=True):
@@ -1273,6 +1283,7 @@ class GatewayServer:
                     "background": s.background,
                     "origin": s.stored.meta.get("origin", ""),
                     "title": s.stored.title or "Session",
+                    **self._job_fields(s),
                 }
             )
         for h in self.subagents.handles.values():  # sub-agent / fan-out children share the strip
@@ -3446,6 +3457,21 @@ class GatewayServer:
         self._watch_background(live, origin.session_id)
         return live
 
+    def create_job_session(
+        self, origin: LiveSession, *, prompt: str, cwd: str | None = None, model: str = ""
+    ) -> LiveSession:
+        """``/jobs create``: the session a background job ticks in. No turn starts; the job manager sends the prompts.
+
+        It inherits ``origin``'s settings like ``/bg`` does, with ``cwd`` and ``model`` when given, and is marked
+        ``origin=job`` so the agents view can tell it from an ordinary background session."""
+        live = self._fresh_session_like(origin, background=True, cwd=cwd)
+        live.stored.meta["origin"] = "job"
+        if model:
+            live.stored.model = model
+        live.stored.title = " ".join(prompt.split())[:60]
+        self.store.save(live.stored)
+        return live
+
     def background_current(self, session: LiveSession, client: Client | None) -> LiveSession:
         """Ctrl+B: the running turn keeps going as a background session; the client gets a fresh foreground one."""
         session.background = True
@@ -5087,7 +5113,7 @@ HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "Autonomy",
-        ("goal", "loop", "schedule", "automations", "go", "scope", "proposals", "advisor", "preview", "review"),
+        ("goal", "loop", "jobs", "schedule", "automations", "go", "scope", "proposals", "advisor", "preview", "review"),
     ),
     ("Orchestration", ("ultraplan", "ultracode", "ultraresearch", "artifacts")),
     ("Knowledge", ("memory", "skills", "mcp", "learn", "optimizer", "self-improve")),
