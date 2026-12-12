@@ -92,7 +92,6 @@ describe("AgentViewView", () => {
   it("groups rows under the three headers with the strip's glyphs and counts, past rows last", () => {
     const out = dump(mixed(), {}, { ...IDLE_VIEW_NAV, index: 1 });
 
-    
     const lines = out.split("\n");
 
     expect(lines[0]).toContain("Agents");
@@ -157,6 +156,47 @@ describe("AgentViewView", () => {
 
     expect(order.every((i) => i >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it("shows a Jobs group with count, job state and last tick age; hidden when empty; collapsible", () => {
+    const jobs = [
+      row(7, {
+        group: "jobs",
+        jobState: "active",
+        lastTickAgeS: 125,
+        state: "idle",
+        elapsedSeconds: null,
+        title: "nightly-tests",
+      }),
+      row(8, {
+        group: "jobs",
+        jobState: "paused",
+        state: "idle",
+        elapsedSeconds: null,
+        title: "docs-sweep",
+      }),
+    ];
+    const out = dump([row(1), ...jobs]);
+
+    expect(out).toContain("1 working · 2 jobs");
+    expect(out).toMatch(/▾ Jobs\s+2/);
+    expect(out).toContain("nightly-tests");
+    expect(out).toContain("active · tick 2m 5s ago");
+    expect(out).toContain("paused");
+    expect(out.indexOf("Working")).toBeLessThan(out.indexOf("Jobs"));
+    expect(dump([row(1)])).not.toContain("Jobs");
+
+    const folded = dump(
+      [row(1), ...jobs],
+      {},
+      {
+        ...IDLE_VIEW_NAV,
+        collapsedGroups: ["jobs"],
+      },
+    );
+
+    expect(folded).toMatch(/▸ Jobs\s+2/);
+    expect(folded).not.toContain("nightly-tests");
   });
 
   it("omits headers of empty groups", () => {

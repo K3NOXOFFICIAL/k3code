@@ -250,10 +250,16 @@ export type LiveSessionStatus =
 export interface SessionActiveItem {
   current?: boolean;
   id: string;
+  /** Job name, when `origin` is "job". */
+  job_name?: string;
+  /** Job lifecycle (active, paused, failed), when `origin` is "job". */
+  job_state?: string;
   last_active?: number;
+  /** Epoch s of the job's last tick, when `origin` is "job". */
+  last_tick_at?: number;
   message_count?: number;
   model?: string;
-  /** "subagent" for fan-out / task() children (they also arrive through the in-turn roster), else who started it. */
+  /** "subagent" for fan-out / task() children (they also arrive through the in-turn roster), else who started it ("job" = a session moved to the background as a job). */
   origin?: string;
   preview?: string;
   session_key?: string;
