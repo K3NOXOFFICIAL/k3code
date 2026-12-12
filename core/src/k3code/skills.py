@@ -13,6 +13,7 @@ from k3code.paths import home
 _FM = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.S)
 MAX_DEPTH = 4
 PROMPT_LIMIT = 30  # skills named in the system prompt; the rest are reachable via the skill tool
+BUNDLED_SKILLS = Path(__file__).parent / "defaults" / "skills"  # shipped with k3code; every other root wins
 
 
 @dataclass
@@ -61,13 +62,14 @@ def import_claude_enabled() -> bool:
 
 def skill_roots(cwd: str | Path, extra: list[str] | None = None) -> list[Path]:
     """The user's skills (``$K3CODE_HOME/skills``, then ``~/.claude/skills`` unless ``skills.import_claude`` is
-    false), the project's (only once the project is trusted, see k3code.trust), then config roots."""
+    false), the project's (only once the project is trusted, see k3code.trust), then config roots, then the skills
+    bundled with k3code (``BUNDLED_SKILLS``)."""
     from k3code import trust
 
     user = [home() / "skills", *([claude_user_skills()] if import_claude_enabled() else [])]
     project = [Path(cwd) / d for d in PROJECT_SKILL_DIRS] if trust.content_allowed(cwd) else []
     roots, seen = [], set()
-    for r in (*user, *project, *(Path(r).expanduser() for r in extra or [])):
+    for r in (*user, *project, *(Path(r).expanduser() for r in extra or []), BUNDLED_SKILLS):
         key = r.resolve() if r.is_dir() else None
         if key is not None and key not in seen:
             seen.add(key)
