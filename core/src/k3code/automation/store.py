@@ -64,7 +64,18 @@ TABLES = {"loops", "jobs", "job_runs", "automations", "suggestions", "agent_jobs
 _AGENT_JOB_COLS = frozenset(
     {
         *("name", "session_id", "prompt", "interval", "mode", "forever", "caps", "budget", "spent", "state"),
-        *("cwd", "model", "permission_mode", "allow", "deny", "yolo_ok", "created_at", "last_tick_at", "next_run_at", "ticks"),
+        *(
+            "cwd",
+            "model",
+            "permission_mode",
+            "allow",
+            "deny",
+            "yolo_ok",
+            "created_at",
+            "last_tick_at",
+            "next_run_at",
+            "ticks",
+        ),
         *("stop_reason", "last_result", "guard_hash", "guard_count", "error_streak"),
     }
 )
