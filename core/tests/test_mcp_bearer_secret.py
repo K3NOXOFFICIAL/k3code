@@ -11,7 +11,7 @@ from k3code.config import McpServerConfig
 FAKE_VALUE = "FAKE-SECRET-VALUE"
 
 
-@pytest.mark.parametrize("ref", ["env:HASS_TOKEN", "bw:k3nox-mcp token", "bw:item.name_1-2"])
+@pytest.mark.parametrize("ref", ["env:HASS_TOKEN", "bw:example item", "bw:item.name_1-2"])
 def test_bearer_secret_accepts_refs(ref):
     assert McpServerConfig(url="https://h.example/mcp", bearer_secret=ref).bearer_secret == ref
 
@@ -28,7 +28,7 @@ def test_bearer_secret_defaults_empty_and_bearer_env_unchanged():
 
 
 def test_config_round_trip_stores_only_the_ref():
-    cfg = McpServerConfig(url="https://h.example/mcp", bearer_secret="bw:k3nox-mcp")
+    cfg = McpServerConfig(url="https://h.example/mcp", bearer_secret="bw:example-item")
     text = yaml.safe_dump(cfg.model_dump())
-    assert "bw:k3nox-mcp" in text and FAKE_VALUE not in text and FAKE_VALUE not in repr(cfg)
+    assert "bw:example-item" in text and FAKE_VALUE not in text and FAKE_VALUE not in repr(cfg)
     assert McpServerConfig(**yaml.safe_load(text)) == cfg
