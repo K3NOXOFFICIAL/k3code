@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 
@@ -69,6 +69,67 @@ def _remove_from_config(path: Path, rule: Rule) -> bool:
     return True
 
 
+Scope = Literal["session", "project", "user"]
+_SCOPES = ("session", "project", "user")
+_ACTIONS = ("allow", "ask", "deny")
+
+
+def _config_path(perms: PermissionState, scope: str) -> Path:
+    # NOTE: the project file is keyed on perms.cwd, as /permissions always did; the approval "always" path
+    # (gateway server) writes to project_config_path(project_dir or cwd), which differs for a subdirectory cwd.
+    return user_config_path() if scope == "user" else project_config_path(perms.cwd)
+
+
+def remove_rule(perms: PermissionState, rule_id: str) -> bool:
+    """Remove the rule listed as ``rule_id``; False when there is no such rule (or its config entry is gone).
+
+    Raises ValueError for a built-in rule: those cannot be removed, only overridden.
+    """
+    found = {rid: (src, r) for rid, src, r in effective_rules(perms)}.get(rule_id)
+    if found is None:
+        return False
+    src, rule = found
+    if src == "builtin":
+        raise ValueError("Built-in rules cannot be removed; add an overriding rule instead.")
+    if src == "session":
+        perms.session_rules.remove(rule)
+        return True
+    if not _remove_from_config(_config_path(perms, src), rule):
+        return False
+    perms.reload()
+    return True
+
+
+def set_rule(
+    perms: PermissionState, *, action: str, tool: str, pattern: str, scope: Scope, replace_id: str | None = None
+) -> dict[str, Any]:
+    """Add ``action tool pattern`` to ``scope`` (replacing rule ``replace_id`` first, when given); the stored rule.
+
+    Raises ValueError for an unknown scope or action, a ``replace_id`` that names no rule, or a built-in one.
+    """
+    if scope not in _SCOPES:
+        raise ValueError(f"Unknown scope: {scope} (session, project or user)")
+    if action not in _ACTIONS:
+        raise ValueError(f"Unknown action: {action} (allow, ask or deny)")
+    if replace_id is not None and not remove_rule(perms, replace_id):
+        raise ValueError(f"No rule {replace_id}.")
+    rule = Rule(tool=tool, pattern=expand(pattern), action=action)  # type: ignore[arg-type]
+    path: Path | None = None
+    if scope == "session":
+        perms.session_rules.append(rule)
+    else:
+        path = _config_path(perms, scope)
+        persist_rules(path, [rule])
+        perms.reload()
+    return {
+        "action": action,
+        "tool": tool,
+        "pattern": rule.pattern,
+        "scope": scope,
+        "path": str(path) if path else None,
+    }
+
+
 def handle(ctx: Any, session_id: str | None, args: list[str]) -> dict[str, Any] | None:
     """Handle every sub-command except ``suggest``; None = not mine."""
     live = ctx.sessions.get(session_id) if session_id else None
@@ -96,14 +157,11 @@ def handle(ctx: Any, session_id: str | None, args: list[str]) -> dict[str, Any] 
         if len(rest) < 2:
             return reply(USAGE)
         tool, pattern = rest[0], " ".join(rest[1:])
-        rule = Rule(tool=tool, pattern=expand(pattern), action=sub)  # type: ignore[arg-type]
-        if session:
-            perms.session_rules.append(rule)
-            where = "session"
-        else:
-            path = user_config_path() if user and not project else project_config_path(perms.cwd)
-            persist_rules(path, [rule])
-            perms.reload()
+        scope: Scope = "session" if session else "user" if user and not project else "project"
+        stored = set_rule(perms, action=sub, tool=tool, pattern=pattern, scope=scope)
+        where = "session"
+        if stored["path"] is not None:
+            path = Path(stored["path"])
             where = f"{'user' if path == user_config_path() else 'project'} ({path})"
         return reply(f"{sub} {tool} {pattern} added to {where}.")
     if sub == "rm":
@@ -113,15 +171,15 @@ def handle(ctx: Any, session_id: str | None, args: list[str]) -> dict[str, Any] 
         found = by_id.get(args[1])
         if found is None:
             return reply(f"No rule {args[1]}.")
-        src, rule = found
-        if src == "builtin":
-            return reply("Built-in rules cannot be removed; add an overriding rule instead.")
+        src = found[0]
+        try:
+            removed = remove_rule(perms, args[1])
+        except ValueError as e:  # a built-in rule
+            return reply(str(e))
         if src == "session":
-            perms.session_rules.remove(rule)
             return reply(f"Removed {args[1]}.")
-        path = user_config_path() if src == "user" else project_config_path(perms.cwd)
-        if not _remove_from_config(path, rule):
+        path = _config_path(perms, src)
+        if not removed:
             return reply(f"{args[1]} was not found in {path}.")
-        perms.reload()
         return reply(f"Removed {args[1]} from {path}.")
     return None
