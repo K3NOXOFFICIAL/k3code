@@ -1726,6 +1726,46 @@ def slash_cmd(command: tuple[str, ...], socket_opt: Path | None) -> None:
     click.echo(out)
 
 
+# ── jobs (k3jobs spec import) ─────────────────────────────────────────
+
+
+@cli.group("jobs")
+def jobs_group() -> None:
+    """Manage /jobs (currently: import old k3jobs specs)."""
+
+
+@jobs_group.command("import")
+@click.argument("paths", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--dry-run/--apply", "dry_run", default=True, help="Show the mapped rows (default); --apply is not available yet"
+)
+def jobs_import(paths: tuple[Path, ...], dry_run: bool) -> None:
+    """Read old k3jobs YAML specs and show the /jobs rows they map to (read-only; nothing is stored)."""
+    import json
+
+    from k3code.automation.jobs_import import SpecError, parse_k3jobs_spec, to_job_row
+
+    if not dry_run:
+        raise click.ClickException(
+            "--apply is not available yet: the jobs store has not landed. Re-run without it for a dry run."
+        )
+    click.echo("Dry run: no jobs are stored.")
+    failed = False
+    for path in paths:
+        try:
+            spec = parse_k3jobs_spec(path)
+        except SpecError as e:
+            failed = True
+            click.echo(f"{path}: error: {e}")
+            continue
+        click.echo(f"{path}:")
+        click.echo(json.dumps(to_job_row(spec), indent=2))
+        for warning in spec.warnings:
+            click.echo(f"  warning: {warning}")
+    if failed:
+        raise click.exceptions.Exit(1)
+
+
 # Keep the guard last: every @cli.command / @cli.group above must be registered before cli() runs.
 if __name__ == "__main__":
     cli()
