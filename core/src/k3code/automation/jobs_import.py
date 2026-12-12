@@ -1,4 +1,4 @@
-"""Import of old k3jobs YAML specs (parse and map only; nothing is stored here).
+"""Import of old k3jobs YAML specs: parse, map, and (on request) store as paused jobs.
 
 The old engine (~/k3jobs on k3server) ran one `k3code -p` worker per job from a spec file. This module reads such a
 spec and maps it onto the row shape of the new /jobs store. Anything that has no direct equivalent (per-job guards,
@@ -10,9 +10,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
+
+if TYPE_CHECKING:
+    from k3code.automation.jobs import JobManager
 
 _PATH_HINT_MAX = 4096
 
@@ -175,3 +178,24 @@ def to_job_row(spec: JobSpec) -> dict[str, Any]:
         if value is not None:
             row[key] = value
     return row
+
+
+def apply_spec(jobs: JobManager, spec: JobSpec) -> tuple[bool, str]:
+    """Store one spec as a paused job through ``JobManager.create`` (never started, no session yet).
+
+    Returns (imported, message). A name already in use is skipped, never overwritten. The spec's warnings, and the
+    mapped fields the store has no column for, are kept as the job's notes (``last_result`` and its log).
+    """
+    if any(row["name"] == spec.name for row in jobs.list()):
+        return False, f"skipped {spec.name}: a job with that name already exists"
+    row = to_job_row(spec)
+    notes = list(spec.warnings)
+    if "max_cycles_per_day" in row:
+        notes.append(
+            f"max_cycles_per_day: {row.pop('max_cycles_per_day')} is not applied (/jobs has no per-day cycle cap)"
+        )
+    row["cwd"] = row["cwd"] or ""
+    row["model"] = row["model"] or ""
+    row.pop("mode")  # derived from the interval by create
+    created = jobs.create(session_id="", imported_notes=notes, **row)
+    return True, f"imported {spec.name} ({created['id']}): paused, session is created on /jobs resume"

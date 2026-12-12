@@ -301,6 +301,15 @@ class JobsCommand(CommandDef):
             return reply(f"No job matches {rest[0]!r}. List them with /jobs.")
         except ValueError as e:
             return reply(str(e))
+        if sub == "resume" and row["state"] == "paused" and not row["session_id"]:  # an imported job
+            origin = ctx.sessions.get(session_id) if session_id else None
+            if origin is None:
+                return reply("No active session.")
+            live = ctx.create_job_session(origin, prompt=row["prompt"], cwd=row["cwd"], model=row["model"])
+            jobs.db.update_agent_job(
+                row["id"], session_id=live.session_id, cwd=live.stored.cwd or row["cwd"], model=live.stored.model
+            )
+            row = jobs.get(row["id"])
         return self._act(jobs, sub, row, ctx)
 
     def _act(self, jobs: Any, sub: str, row: dict[str, Any], ctx: Any = None) -> dict[str, Any]:

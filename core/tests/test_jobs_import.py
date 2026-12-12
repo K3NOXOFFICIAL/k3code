@@ -7,7 +7,10 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from k3code.automation.jobs_import import JobSpec, SpecError, parse_k3jobs_spec, to_job_row
+from auto_helpers import FakeRunner, clock, make_db
+from k3code.automation.jobs import JobManager
+from k3code.automation.jobs_import import JobSpec, SpecError, apply_spec, parse_k3jobs_spec, to_job_row
+from k3code.automation.store import AutomationDB
 from k3code.cli import cli
 
 INTERVAL_SPEC = """\
@@ -113,11 +116,93 @@ def test_cli_import_defaults_to_dry_run(tmp_path: Path) -> None:
     assert "mystery_key" in result.output
 
 
-def test_cli_import_apply_is_not_available_yet(tmp_path: Path) -> None:
-    good = _write(tmp_path, "inbox-triage.yaml", CONTINUOUS_SPEC)
-    result = CliRunner().invoke(cli, ["jobs", "import", "--apply", str(good)])
-    assert result.exit_code != 0
-    assert "--apply is not available yet" in result.output
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path / "home"))
+    return tmp_path / "home"
+
+
+def _stored(home: Path) -> list[dict]:
+    db = AutomationDB(home / "automation.db")
+    try:
+        return db.list_agent_jobs()
+    finally:
+        db.close()
+
+
+def _apply(*paths: Path):
+    return CliRunner().invoke(cli, ["jobs", "import", "--apply", *map(str, paths)])
+
+
+def test_apply_stores_paused_jobs_with_the_mapped_fields(tmp_path: Path, home: Path) -> None:
+    result = _apply(_write(tmp_path, "docs-tidy.yaml", INTERVAL_SPEC), _write(tmp_path, "inbox.yaml", CONTINUOUS_SPEC))
+    assert result.exit_code == 0, result.output
+    assert result.output.strip().splitlines()[-1] == "imported 2, skipped 0"
+    rows = {r["name"]: r for r in _stored(home)}
+    tidy = rows["docs-tidy"]
+    assert (tidy["state"], tidy["stop_reason"], tidy["session_id"]) == ("paused", "imported", "")
+    assert (tidy["mode"], tidy["interval"], tidy["forever"], tidy["cwd"], tidy["model"]) == (
+        "interval",
+        "85m",
+        1,
+        "/tmp/work/docs-tidy",
+        "auto/free",
+    )
+    assert tidy["prompt"] == "Tidy the docs folder, one small fix per cycle.\n" and tidy["permission_mode"] == "auto"
+    inbox = rows["inbox"]
+    assert (inbox["mode"], inbox["interval"], inbox["model"], inbox["allow"]) == (
+        "continuous",
+        None,
+        "cheap",
+        ["Bash(git status)"],
+    )
+
+
+def test_apply_keeps_every_warning_in_last_result_and_the_log(tmp_path: Path, home: Path) -> None:
+    assert _apply(_write(tmp_path, "docs-tidy.yaml", INTERVAL_SPEC)).exit_code == 0
+    job = _stored(home)[0]
+    for needle in ("allowed_paths", "guards", "hardline", "k3jobs/docs-tidy", "KILL", "max_cycles_per_day: 8"):
+        assert needle in job["last_result"], needle
+    log = (home / "jobs" / f"{job['id']}.log").read_text(encoding="utf-8")
+    assert "allowed_paths" in log and "KILL" in log and "imported" in log
+
+
+def test_apply_skips_a_name_collision_and_never_overwrites(tmp_path: Path, home: Path) -> None:
+    spec = _write(tmp_path, "inbox.yaml", CONTINUOUS_SPEC)
+    assert _apply(spec).exit_code == 0
+    first = _stored(home)[0]
+    changed = _write(tmp_path, "inbox2.yaml", CONTINUOUS_SPEC.replace("model: cheap", "model: other") + "name: inbox\n")
+    result = _apply(changed)
+    assert result.exit_code == 0, result.output
+    assert "skipped inbox" in result.output and result.output.strip().splitlines()[-1] == "imported 0, skipped 1"
+    assert _stored(home) == [first]
+
+
+def test_dry_run_writes_nothing(tmp_path: Path, home: Path) -> None:
+    result = CliRunner().invoke(cli, ["jobs", "import", str(_write(tmp_path, "inbox.yaml", CONTINUOUS_SPEC))])
+    assert result.exit_code == 0, result.output
+    assert not (home / "automation.db").exists()
+    assert "imported" not in result.output.replace("imported 0", "")
+
+
+def test_apply_reports_a_bad_spec_and_still_imports_the_rest(tmp_path: Path, home: Path) -> None:
+    bad = _write(tmp_path, "bad.yaml", "interval: 5m\n")
+    broken_interval = _write(tmp_path, "slow.yaml", "prompt: p\ninterval: every blue moon\n")
+    good = _write(tmp_path, "inbox.yaml", CONTINUOUS_SPEC)
+    result = _apply(bad, broken_interval, good)
+    assert result.exit_code == 1
+    assert "bad.yaml" in result.output and "prompt" in result.output and "slow.yaml: error" in result.output
+    assert result.output.strip().splitlines()[-1] == "imported 1, skipped 0"
+    assert [r["name"] for r in _stored(home)] == ["inbox"]
+
+
+def test_import_never_starts_a_tick(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    manager = JobManager(make_db(tmp_path), runner, clock())
+    done, _ = apply_spec(manager, parse_k3jobs_spec(_write(tmp_path, "inbox.yaml", CONTINUOUS_SPEC)))
+    assert done and runner.prompts == [] and manager._tasks == {}
+    with pytest.raises(ValueError, match="no session"):
+        manager.start("inbox")  # only /jobs resume, which creates the session first, may start it
 
 
 def test_cli_import_reports_bad_spec_and_exits_nonzero(tmp_path: Path) -> None:

@@ -1737,31 +1737,48 @@ def jobs_group() -> None:
 @jobs_group.command("import")
 @click.argument("paths", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option(
-    "--dry-run/--apply", "dry_run", default=True, help="Show the mapped rows (default); --apply is not available yet"
+    "--dry-run/--apply",
+    "dry_run",
+    default=True,
+    help="Show the mapped rows (default); --apply stores them as paused jobs (never started)",
 )
 def jobs_import(paths: tuple[Path, ...], dry_run: bool) -> None:
-    """Read old k3jobs YAML specs and show the /jobs rows they map to (read-only; nothing is stored)."""
+    """Read old k3jobs YAML specs and show the /jobs rows they map to; --apply stores them paused."""
     import json
 
-    from k3code.automation.jobs_import import SpecError, parse_k3jobs_spec, to_job_row
+    from k3code.automation.clock import SystemClock
+    from k3code.automation.jobs import JobManager
+    from k3code.automation.jobs_import import SpecError, apply_spec, parse_k3jobs_spec, to_job_row
+    from k3code.automation.store import AutomationDB
+    from k3code.daemon import k3_home
 
-    if not dry_run:
-        raise click.ClickException(
-            "--apply is not available yet: the jobs store has not landed. Re-run without it for a dry run."
-        )
-    click.echo("Dry run: no jobs are stored.")
+    manager = None
+    if dry_run:
+        click.echo("Dry run: no jobs are stored.")
+    else:
+        # CRUD only, like `k3code schedule`: the daemon ticks jobs, and these are stored paused
+        manager = JobManager(AutomationDB(k3_home() / "automation.db"), None, SystemClock())  # type: ignore[arg-type]
     failed = False
+    imported = skipped = 0
     for path in paths:
         try:
             spec = parse_k3jobs_spec(path)
-        except SpecError as e:
+            if manager is not None:
+                done, message = apply_spec(manager, spec)
+        except (SpecError, ValueError) as e:
             failed = True
             click.echo(f"{path}: error: {e}")
             continue
         click.echo(f"{path}:")
-        click.echo(json.dumps(to_job_row(spec), indent=2))
+        if manager is None:
+            click.echo(json.dumps(to_job_row(spec), indent=2))
+        else:
+            click.echo(f"  {message}")
+            imported, skipped = imported + done, skipped + (not done)
         for warning in spec.warnings:
             click.echo(f"  warning: {warning}")
+    if manager is not None:
+        click.echo(f"imported {imported}, skipped {skipped}")
     if failed:
         raise click.exceptions.Exit(1)
 

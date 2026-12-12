@@ -40,6 +40,7 @@ LOG_REPLY_CHARS = 500
 LAST_RESULT_CHARS = 300
 DEFAULT_PERMISSION_MODE = "auto"  # a job created without a mode runs like /jobs create's default
 BUDGET_PERIODS = ("job", "day")
+IMPORTED_REASON = "imported"  # stop_reason of a job made by `k3code jobs import --apply`
 
 _FOOTER_CONTINUOUS = (
     "\n\n[job tick {n}] This prompt is re-sent automatically as soon as you finish. When the task is fully "
@@ -139,10 +140,16 @@ class JobManager:
         allow: Sequence[str] = (),
         deny: Sequence[str] = (),
         yolo_ok: bool = False,
+        imported_notes: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Validate and store a job, and start it. Interval XOR continuous: ``interval`` set means interval mode.
-        Without ``forever`` the job gets a turn cap (default 50); with it, none (``max_turns`` is then an error)."""
-        if not session_id or not prompt.strip():
+        Without ``forever`` the job gets a turn cap (default 50); with it, none (``max_turns`` is then an error).
+
+        ``imported_notes`` (even empty) marks an imported job: stored paused with stop_reason ``imported``, never
+        started, and ``session_id`` may be empty (``/jobs resume`` creates the session). The notes go to the job's
+        ``last_result`` and its log, so nothing the importer could not map is lost."""
+        imported = imported_notes is not None
+        if (not session_id and not imported) or not prompt.strip():
             raise ValueError("a job needs a session and a prompt")
         sched: Schedule | None = parse_schedule(interval) if interval else None
         if mode is not None and mode != ("interval" if sched else "continuous"):
@@ -174,11 +181,21 @@ class JobManager:
             deny=list(deny),
             yolo_ok=int(yolo_ok),
             created_at=now,
+            **(
+                {"state": "paused", "stop_reason": IMPORTED_REASON, "last_result": "\n".join(imported_notes or ())}
+                if imported
+                else {}
+            ),
             # Intervals and continuous jobs tick right away; cron-style ("daily 09:00") wait for the occurrence.
             next_run_at=sched.next_after(now) if sched is not None and sched.kind == "cron" else now,
         )
-        self._log(job_id, f"created {row['mode']} job {row['name']!r} session={session_id}")
-        self._spawn(job_id)
+        if imported:
+            self._log(job_id, f"imported {row['mode']} job {row['name']!r} (paused, no session yet)")
+            for note in imported_notes or ():
+                self._log(job_id, f"import note: {note}")
+        else:
+            self._log(job_id, f"created {row['mode']} job {row['name']!r} session={session_id}")
+            self._spawn(job_id)
         self.on_change()
         return self.db.get_agent_job(job_id) or row
 
@@ -187,6 +204,8 @@ class JobManager:
         row = self.db.resolve_agent_job_ref(ref)
         if row["state"] == "active":
             return row
+        if not row["session_id"]:
+            raise ValueError(f"job {row['name']} has no session yet: /jobs resume creates it")
         fields: dict[str, Any] = {
             "state": "active",
             "stop_reason": "",

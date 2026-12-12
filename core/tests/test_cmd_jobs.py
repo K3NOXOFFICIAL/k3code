@@ -238,3 +238,14 @@ async def test_create_persists_yolo_ok_only_when_the_flag_is_given(tmp_path, mon
     assert "--yolo-ok" in await jobs(server, "create --name bad --mode yolo do it")
     assert [j["name"] for j in m.list()] == ["plain", "wild"]
     await m.close()
+
+
+async def test_resume_of_an_imported_job_creates_its_session_first(tmp_path, monkeypatch):
+    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
+    m.create(session_id="", name="old", prompt="keep going", interval="5m", imported_notes=["a note"])
+    assert m.get("old")["state"] == "paused" and m.get("old")["session_id"] == ""
+    assert "active" in await jobs(server, "resume old")
+    row = m.get("old")
+    assert row["state"] == "active" and row["session_id"] in server.live
+    assert server.live[row["session_id"]].stored.meta["origin"] == "job"
+    await m.close()
