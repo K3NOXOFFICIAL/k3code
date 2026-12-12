@@ -414,21 +414,13 @@ def check_linger() -> Check:
     import getpass
 
     user = getpass.getuser()
-    if shutil.which("loginctl") is None:
-        return Check("linger", OK, "loginctl not found; cannot tell")
-    try:
-        r = subprocess.run(
-            ["loginctl", "show-user", user, "-p", "Linger"], capture_output=True, text=True, check=False, timeout=5
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return Check("linger", OK, "loginctl did not answer; cannot tell")
-    value = r.stdout.strip().partition("=")[2]
-    if r.returncode != 0 or not value:
-        return Check("linger", OK, "loginctl could not report lingering; cannot tell")
-    if value == "yes":
+    value = service.linger_enabled(user)
+    if value is None:
+        return Check("linger", OK, "loginctl cannot tell; no warning")
+    if value:
         return Check("linger", OK, "lingering enabled; the daemon survives logout")
     return Check(
-        "linger", WARN, "daemon stops at logout (lingering is off)", f"loginctl enable-linger {user} (needs sudo)"
+        "linger", WARN, "daemon stops at logout (lingering is off)", f"{service.linger_command(user)} (needs sudo)"
     )
 
 
