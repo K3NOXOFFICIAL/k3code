@@ -3,7 +3,9 @@ first on PATH inside tmp_path; the real gear is never installed, downloaded or r
 
 from __future__ import annotations
 
+import asyncio
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -80,7 +82,10 @@ async def _call(ctx, arg: str) -> str:
 
 def _without_gear(env, monkeypatch) -> None:
     env.gear.unlink()
-    monkeypatch.setenv("PATH", str(env.tmp / "bin"))  # only the fake npm: gear is truly missing
+    gitbin = env.tmp / "gitbin"
+    gitbin.mkdir()
+    (gitbin / "git").symlink_to(shutil.which("git"))
+    monkeypatch.setenv("PATH", f"{env.tmp / 'bin'}{os.pathsep}{gitbin}")  # the fake npm and git: gear is truly missing
 
 
 # ── registration + /refine status ──
@@ -126,3 +131,127 @@ async def test_status_times_out_a_hanging_version_call(env):
 
 async def test_unknown_subcommand_shows_usage(env):
     assert "/refine run" in await env.run("frobnicate")
+
+
+# ── /refine run ──
+
+
+def _branches(repo: Path) -> list[str]:
+    return _git(repo, "branch", "--format=%(refname:short)").split()
+
+
+def _wt_listing(repo: Path) -> str:
+    return _git(repo, "worktree", "list", "--porcelain")
+
+
+@pytest.mark.parametrize("name", ["main", "master", "Main", "MASTER"])
+async def test_run_refuses_protected_branch_names(env, name):
+    text = await env.run(f"run --yes --branch {name} -- go")
+    assert "refus" in text.lower() and name in text
+    assert not (env.home / "refine").exists()
+    assert _branches(env.repo) == ["main"]
+
+
+async def test_run_refuses_an_existing_branch(env):
+    _git(env.repo, "branch", "feature-x")
+    text = await env.run("run --yes --branch feature-x -- go")
+    assert "already exists" in text
+    assert "feature-x" in _branches(env.repo) and not (env.home / "refine").exists()
+
+
+async def test_run_refuses_an_invalid_branch_name(env):
+    assert "not a valid branch name" in await env.run("run --yes --branch '-x..y' -- go")
+
+
+async def test_run_without_yes_only_asks(env):
+    text = await env.run("run --branch gear/try --env FAKE_SECRET --timeout 60 -- --iterations 3")
+    assert "gear refine --iterations 3" in text
+    assert "gear/try" in text and str(env.home / "refine" / "worktrees" / "gear-try") in text
+    assert "FAKE_SECRET" in text and CANARY not in text  # names only, never values
+    assert "PATH" in text and "HOME" in text
+    assert "/refine run --branch gear/try --timeout 60 --env FAKE_SECRET --yes -- --iterations 3" in text
+    assert _branches(env.repo) == ["main"] and not (env.home / "refine").exists()
+
+
+async def test_default_branch_is_gear_utc_timestamp(env):
+    text = await env.run("run --dry-run -- go")
+    assert "branch:   gear/" in text
+    stamp = text.split("branch:   gear/")[1].split()[0]
+    assert len(stamp) == 16 and stamp.endswith("Z") and stamp[8] == "T"
+
+
+async def test_dry_run_runs_nothing_even_with_yes(env):
+    text = await env.run("run --dry-run --yes --branch gear/d -- go")
+    assert "--dry-run: nothing was created or run" in text
+    assert _branches(env.repo) == ["main"] and not (env.home / "refine").exists()
+    assert (env.repo / "README.md").read_text() == "hello\n"
+
+
+async def test_yes_creates_a_worktree_branch_and_runs_gear_there(env):
+    base = _git(env.repo, "rev-parse", "HEAD").strip()
+    text = await env.run("run --yes --branch gear/one -- --iterations 3")
+    wt = env.home / "refine" / "worktrees" / "gear-one"
+    log = env.home / "refine" / "gear-one.log"
+    assert "gear/one" in _branches(env.repo) and wt.is_dir()
+    assert str(wt) in text and str(log) in text
+    assert "README.md | 1 +" in text and "untracked: refined.txt" in text  # the diff stat vs the base
+    body = log.read_text()
+    assert f"cwd={wt.resolve()}" in body and "args=refine --iterations 3" in body
+    assert _git(env.repo, "rev-parse", "main").strip() == base  # main is untouched
+    assert (env.repo / "README.md").read_text() == "hello\n"  # the session checkout is untouched
+    assert "more" in (wt / "README.md").read_text()
+    assert "nothing was merged, applied or pushed" in text.lower()
+
+
+async def test_canary_env_is_not_passed_unless_named(env):
+    await env.run("run --yes --branch gear/e1 -- go")
+    body = (env.home / "refine" / "gear-e1.log").read_text()
+    assert "FAKE_SECRET=<unset>" in body and "OTHER_VAR=<unset>" in body
+
+    await env.run("run --yes --branch gear/e2 --env OTHER_VAR -- go")
+    body = (env.home / "refine" / "gear-e2.log").read_text()
+    assert "OTHER_VAR=other-value" in body and "FAKE_SECRET=<unset>" in body
+
+
+async def test_log_is_private_and_scrubbed(env):
+    await env.run("run --yes --branch gear/s --env FAKE_SECRET -- go")
+    log = env.home / "refine" / "gear-s.log"
+    assert stat.S_IMODE(log.stat().st_mode) == 0o600
+    assert stat.S_IMODE((env.home / "refine").stat().st_mode) == 0o700
+    body = log.read_text()
+    assert "FAKE_SECRET=" in body and CANARY not in body and "a1B2c3D4e5" not in body
+
+
+async def test_gateway_env_names_are_refused(env):
+    assert "never passed" in await env.run("run --yes --env K3CODE_GATEWAY_SOCKET -- go")
+    assert "not a valid" in await env.run("run --yes --env 'A=b' -- go")
+
+
+async def test_missing_gear_refuses_a_confirmed_run_with_install_text(env, monkeypatch):
+    _without_gear(env, monkeypatch)
+    text = await env.run("run --yes --branch gear/m -- go")
+    assert "npm install -g rsi-gear" in text and not env.npm_marker.exists()
+    assert _branches(env.repo) == ["main"]
+
+
+async def test_timeout_kills_only_the_child_it_started(env):
+    sibling = subprocess.Popen(["sleep", "300"])
+    pidfile = env.tmp / "grandchild.pid"
+    try:
+        text = await env.run(f"run --yes --branch gear/t --timeout 1 -- hang {pidfile}")
+        assert "timed out" in text
+        body = (env.home / "refine" / "gear-t.log").read_text()
+        assert "timed out" in body
+        grandchild = int(pidfile.read_text())
+        for _ in range(50):  # the group is SIGKILLed; give the kernel a moment to reap
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                break
+            await asyncio.sleep(0.1)
+        else:
+            pytest.fail("the child's own process group survived the timeout")
+        assert sibling.poll() is None  # an unrelated process is not touched
+    finally:
+        sibling.kill()
+        sibling.wait()
