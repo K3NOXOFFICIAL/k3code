@@ -255,6 +255,39 @@ def test_hand_written_mcp_server_is_kept(env: Path) -> None:
     assert out["mcp"] == {"docs": {"url": "https://mcp.example.com/mcp"}}
 
 
+def _k3suite_installed(monkeypatch: pytest.MonkeyPatch, installed: bool) -> None:
+    from k3code.setup import steps
+
+    monkeypatch.setattr(
+        steps.shutil, "which", lambda name: "/usr/bin/k3suite" if installed and name == "k3suite" else None
+    )
+
+
+def test_k3suite_is_not_registered_without_a_yes(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _k3suite_installed(monkeypatch, True)
+    assert "k3suite" not in _integrations({})["mcp"]
+
+
+def test_k3suite_is_registered_on_a_yes(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _k3suite_installed(monkeypatch, True)
+    out = _integrations({"integrations": {"k3suite": True}})
+    assert out["mcp"]["k3suite"] == {"command": "k3suite", "args": ["mcp"]}
+
+
+def test_k3suite_is_not_offered_when_the_binary_is_missing(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _k3suite_installed(monkeypatch, False)
+    assert "k3suite" not in _integrations({"integrations": {"k3suite": True}})["mcp"]
+
+
+def test_k3suite_registration_survives_a_rerun(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from k3code import confio
+    from k3code.paths import user_config_path
+
+    _k3suite_installed(monkeypatch, True)
+    confio.write_yaml(user_config_path(), {"mcp": {"servers": {"k3suite": {"command": "k3suite", "args": ["mcp"]}}}})
+    assert _integrations({})["mcp"]["k3suite"] == {"command": "k3suite", "args": ["mcp"]}
+
+
 def test_bearer_is_read_when_connecting(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from k3code.config import McpServerConfig
     from k3code.mcpclient import request_headers
