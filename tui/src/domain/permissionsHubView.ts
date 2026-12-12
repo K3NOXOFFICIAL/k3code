@@ -1,4 +1,7 @@
+import { stripAnsi } from "@k3code/shared/ansi";
+
 import type { AskRecord, McpRow, PermRule } from "../gatewayTypes.js";
+import { visibleControls } from "../lib/text.js";
 import {
   HUB_SCOPES,
   HUB_SECTIONS,
@@ -260,33 +263,106 @@ function emptyHint(state: HubViewState): string {
       : `No ${SECTION_NAMES[state.section].toLowerCase()} rules. n adds one.`;
 }
 
-const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Any gateway value as text; JSON for non-strings, never a throw. */
+function toText(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
 
-/** Retry-confirm rows: what runs, the rule it writes, then the arguments, capped at listRows. */
+  if (value == null) {
+    return "";
+  }
+
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * Gateway text made safe to paint in the retry preview: escape sequences
+ * stripped, a newline shown as ⏎, a tab as a space, and every other C0/C1
+ * control or bidi override as a visible symbol (visibleControls).
+ */
+const safeText = (value: unknown) =>
+  visibleControls(
+    stripAnsi(toText(value)).replace(/\n/g, "⏎").replace(/\t/g, " "),
+  );
+
+const truncatedMark = (n: number) => ` … (truncated, ${n} more chars)`;
+
+/** `text` hard-wrapped to at most `max` rows of `width`; a cut ends the last row with the truncated marker. */
+function wrapMarked(text: string, width: number, max: number): string[] {
+  const w = Math.max(1, width);
+  const rows: string[] = [];
+  let at = 0;
+
+  while (rows.length < max - 1 && text.length - at > w) {
+    rows.push(text.slice(at, at + w));
+    at += w;
+  }
+
+  const rest = text.length - at;
+
+  if (rest <= w) {
+    return [...rows, text.slice(at)];
+  }
+
+  const keep = Math.max(0, w - truncatedMark(rest).length);
+
+  return [
+    ...rows,
+    cut(`${text.slice(at, at + keep)}${truncatedMark(rest - keep)}`, w),
+  ];
+}
+
+/** Longest the command wraps before it is cut with the marker. */
+const RETRY_COMMAND_ROWS = 3;
+
+/**
+ * Retry-confirm rows: what runs (wrapped, never cut silently), the rule it
+ * writes, then the arguments, one marked row each; arguments past listRows
+ * become one "more not shown" row.
+ */
 function retryLines(
   retry: NonNullable<HubViewState["retry"]>,
   layout: HubLayout,
 ): HubLine[] {
   const { params, preview } = retry;
-  const what = flat(preview.command || preview.pattern || "");
-  const args = Object.entries(preview.arguments ?? {}).map(
-    ([k, v]) => `${k}: ${flat(typeof v === "string" ? v : JSON.stringify(v))}`,
+  const width = layout.width - 2;
+  const tool = safeText(preview.tool);
+  const what = safeText(preview.command) || safeText(preview.pattern);
+  const args = Object.entries(
+    preview.arguments && typeof preview.arguments === "object"
+      ? preview.arguments
+      : {},
+  ).map(([k, v]) => `${safeText(k)}: ${safeText(v)}`);
+  const headRows = Math.min(
+    RETRY_COMMAND_ROWS,
+    Math.max(1, layout.listRows - 1 - (args.length ? 1 : 0)),
   );
-  const texts = [
-    `${preview.tool}${what ? `  ${what}` : ""}`,
-    params.scope
-      ? `writes ${params.action ?? "allow"} to ${params.scope}`
-      : "no rule",
-    ...args,
-  ];
+  const head = wrapMarked(what ? `${tool}  ${what}` : tool, width, headRows);
+  const rule = params.scope
+    ? `writes ${safeText(params.action ?? "allow")} to ${safeText(params.scope)}`
+    : "no rule";
+  const room = Math.max(0, layout.listRows - head.length - 1);
+  const shown =
+    args.length > room
+      ? [
+          ...args.slice(0, Math.max(0, room - 1)),
+          `… ${args.length - Math.max(0, room - 1)} more not shown`,
+        ]
+      : args;
+  const body = [rule, ...shown].map((t) => wrapMarked(t, width, 1)[0]!);
 
-  return texts
+  return [...head, ...body]
     .slice(0, layout.listRows)
     .map((text, i) =>
       line(
         "row",
         seg("  ", "muted"),
-        seg(cut(text, layout.width - 2), i === 0 ? "plain" : "label", i === 0),
+        seg(cut(text, width), i < head.length ? "plain" : "label", i === 0),
       ),
     );
 }
@@ -367,7 +443,7 @@ function legendItems(state: HubViewState): string[] {
     case "edit":
       return [`Enter save to ${state.scope}`, "Esc cancel"];
     case "retry-confirm":
-      return ["y/Enter retry", "n or Esc back"];
+      return ["y retry", "n, Enter or Esc back"];
     case "scope":
       return ["Enter grant", "R grant + retry", "1/2/3 S scope", "Esc cancel"];
     case "search":
@@ -438,7 +514,10 @@ function modeLine(state: HubViewState, width: number): HubLine | null {
     return line(
       "footer",
       seg("Retry ", "label"),
-      seg(cut(state.retry.preview.tool, width - "Retry ? y/n".length), "plain"),
+      seg(
+        cut(safeText(state.retry.preview.tool), width - "Retry ? y/n".length),
+        "plain",
+      ),
       seg("? y/n", "accent", true),
     );
   }

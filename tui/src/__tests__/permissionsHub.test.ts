@@ -377,8 +377,12 @@ describe("retry confirm", () => {
     pattern: "rm *",
     tool: "Bash",
   };
-  const asking = () =>
-    applyRetryResult(hub("recent"), { needs_confirm: true, preview }, sent);
+  /** R on the first Recent row, then the gateway's reply to that send. */
+  const sending = () => press(hub("recent"), "R").state;
+  const reply = (state: HubState, res: unknown, seq = 1) =>
+    applyRetryResult(state, res, sent, seq);
+  const asking = () => reply(sending(), { needs_confirm: true, preview });
+  const discarded = "retry preview discarded (view changed)";
 
   it("needs_confirm opens retry-confirm with what was sent and the preview", () => {
     const { notice, state } = asking();
@@ -404,8 +408,45 @@ describe("retry confirm", () => {
     expect(applyRetryResult(base, null, sent)).toEqual({ state: base });
   });
 
-  it("y or Enter resend the retry with confirm: true and go back to the list", () => {
-    for (const key of ["y", { return: true }] as const) {
+  it("records the view and a counter at send time", () => {
+    const once = sending();
+
+    expect(once.retrySent).toEqual({
+      mode: "list",
+      rid: "q1",
+      section: "recent",
+      seq: 1,
+    });
+    expect(press(once, "R").state.retrySent?.seq).toBe(2);
+    expect(press(hub("recent"), "a", "1", "R").state.retrySent).toEqual({
+      mode: "list",
+      rid: "q1",
+      section: "recent",
+      seq: 1,
+    });
+  });
+
+  it("a stale needs_confirm does not open the confirm", () => {
+    const res = { needs_confirm: true, preview };
+    const switched = press(sending(), { tab: true }).state;
+    const moved = press(sending(), { downArrow: true }).state;
+    const searching = press(sending(), "/").state;
+    const twice = press(sending(), "R").state;
+
+    for (const [state, seq] of [
+      [switched, 1],
+      [moved, 1],
+      [searching, 1],
+      [twice, 1],
+      [hub("recent"), 1],
+    ] as const) {
+      expect(reply(state, res, seq)).toEqual({ notice: discarded, state });
+    }
+    expect(reply(twice, res, 2).state.mode).toBe("retry-confirm");
+  });
+
+  it("only y resends the retry with confirm: true and goes back to the list", () => {
+    for (const key of ["y"] as const) {
       const step = press(asking().state, key);
 
       expect(step.action).toEqual({
@@ -418,8 +459,8 @@ describe("retry confirm", () => {
     }
   });
 
-  it("n or Esc go back to the list and send nothing; other keys wait", () => {
-    for (const key of ["n", { escape: true }] as const) {
+  it("n, Esc or Enter go back to the list and send nothing; other keys wait", () => {
+    for (const key of ["n", { escape: true }, { return: true }] as const) {
       const step = press(asking().state, key);
 
       expect(step.action).toEqual({ type: "none" });

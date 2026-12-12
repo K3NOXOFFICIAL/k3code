@@ -324,12 +324,85 @@ describe("retry confirm", () => {
     expect(rows(state)).toEqual([
       "Bash  npm test",
       "writes allow to project",
-      "command: npm test --watch",
+      "command: npm  test⏎  --watch",
       "cwd: /repo",
     ]);
     expect(hubLineText(lines.at(-2)!)).toBe("Retry Bash? y/n");
     expect(lines.at(-1)!.kind).toBe("keys");
-    expect(hubLineText(lines.at(-1)!)).toBe("y/Enter retry · n or Esc back");
+    expect(hubLineText(lines.at(-1)!)).toBe("y retry · n, Enter or Esc back");
+  });
+
+  // Any C0/C1 control, DEL or bidi override left in painted text.
+  // eslint-disable-next-line no-control-regex
+  const CONTROL = /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
+  const painted = (state: HubViewState, cols = 80, lines = 24) =>
+    texts(hubScreen(state, at(cols, lines)));
+
+  it("paints no control characters from ANSI/OSC, C1, bidi or newlines", () => {
+    const evil =
+      "\x1b]0;pwned\x07echo \x1b[31mhi\x1b[0m\nls /\x9b2J\u202eok\tend";
+    const state = asking(
+      { action: "allow", rid: "r1", scope: "project" },
+      {
+        arguments: { [`k\x1b[1m`]: evil, cmd: "a\nb" },
+        command: evil,
+        tool: "Ba\x1b]8;;x\x07sh",
+      },
+    );
+
+    for (const [cols, lines] of [
+      [80, 24],
+      [40, 12],
+    ] as const) {
+      for (const text of painted(state, cols, lines)) {
+        expect(text).not.toMatch(CONTROL);
+      }
+    }
+    expect(rows(state)[0]).toBe("Bash  echo hi⏎ls /\\x9b2J\\u202eok end");
+    expect(rows(state)).toContain("cmd: a⏎b");
+  });
+
+  it("wraps a long command over three rows, then marks the cut", () => {
+    const command = "x".repeat(500);
+    const state = asking({ action: "allow", rid: "r1", scope: "project" }, {
+      command,
+    });
+    const shown = rows(state);
+    const mark = / … \(truncated, (\d+) more chars\)$/;
+
+    expect(shown[0]!.startsWith("Bash  xxx")).toBe(true);
+    expect(shown[1]).toMatch(/^x+$/);
+    expect(shown[2]).toMatch(mark);
+    expect(shown[3]).toBe("writes allow to project");
+    const kept = `Bash  ${command}`.length - Number(shown[2]!.match(mark)![1]);
+
+    expect(shown.slice(0, 3).join("").replace(mark, "")).toBe(
+      `Bash  ${command}`.slice(0, kept),
+    );
+  });
+
+  it("renders non-string command, pattern and argument values without throwing", () => {
+    const loop: Record<string, unknown> = { a: 1 };
+
+    loop.self = loop;
+    const state = asking(
+      { rid: "r1" },
+      {
+        arguments: { big: 10n, loop, nested: { y: [1] }, nil: null },
+        command: { run: "ls" } as unknown as string,
+        pattern: 42 as unknown as string,
+        tool: "Bash",
+      },
+    );
+
+    expect(rows(state)).toEqual([
+      'Bash  {"run":"ls"}',
+      "no rule",
+      "big: 10",
+      "loop: [object Object]",
+      'nested: {"y":[1]}',
+      "nil:",
+    ]);
   });
 
   it("says no rule without a scope, falls back to the pattern, caps at listRows", () => {

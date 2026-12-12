@@ -106,6 +106,16 @@ export interface HubState {
     params: PermissionsRetryParams;
     preview: PermissionsRetryPreview;
   };
+  /**
+   * The last retry sent: the view it left (mode, section, cursor row rid) and
+   * a counter. A needs_confirm reply opens the confirm only while all still match.
+   */
+  retrySent: null | {
+    mode: HubMode;
+    rid: string;
+    section: HubSection;
+    seq: number;
+  };
   /** Scope a/s/d/n write to; follows the section, `S`/1/2/3 change it. */
   scope: PermScope;
   section: HubSection;
@@ -136,6 +146,7 @@ export function initHubState(
     mode: "list",
     query: "",
     retry: null,
+    retrySent: null,
     scope: sectionScope(section),
     section,
     snapshot: snap,
@@ -236,6 +247,26 @@ const toList = (state: HubState, patch: Partial<HubState> = {}): HubState => ({
 });
 
 /** An RPC step: `session_id` only when there is a session (like tuneParams). */
+/** Send a retry from `state` (the view after the key), recording it for applyRetryResult. */
+function sendRetry(
+  state: HubState,
+  params: PermissionsRetryParams,
+  sessionId?: null | string,
+): HubStep {
+  const retrySent = {
+    mode: state.mode,
+    rid: params.rid,
+    section: state.section,
+    seq: (state.retrySent?.seq ?? 0) + 1,
+  };
+
+  return rpc(
+    { ...state, retrySent },
+    { method: "permissions.retry", params },
+    sessionId,
+  );
+}
+
 function rpc(
   state: HubState,
   call: HubRpc,
@@ -410,12 +441,9 @@ function scopeModeKey({ ch, key, opts, state }: Ctx): HubStep {
   }
 
   if (ch === "R") {
-    return rpc(
+    return sendRetry(
       toList(state),
-      {
-        method: "permissions.retry",
-        params: { action: draft.action, rid: draft.rid, scope: state.scope },
-      },
+      { action: draft.action, rid: draft.rid, scope: state.scope },
       opts.sessionId,
     );
   }
@@ -423,22 +451,21 @@ function scopeModeKey({ ch, key, opts, state }: Ctx): HubStep {
   return stay(state);
 }
 
-/** A side-effecting retry's preview: y or Enter send it again confirmed, n or Esc drop it. */
+/** A side-effecting retry's preview: only y sends it again confirmed; n, Esc or Enter drop it. */
 function retryConfirmKey({ ch, key, opts, state }: Ctx): HubStep {
   const { retry } = state;
 
-  if (retry && (ch === "y" || key.return)) {
-    return rpc(
+  if (retry && ch === "y") {
+    return sendRetry(
       toList(state),
-      {
-        method: "permissions.retry",
-        params: { ...retry.params, confirm: true },
-      },
+      { ...retry.params, confirm: true },
       opts.sessionId,
     );
   }
 
-  return !retry || ch === "n" || key.escape ? stay(toList(state)) : stay(state);
+  return !retry || ch === "n" || key.escape || key.return
+    ? stay(toList(state))
+    : stay(state);
 }
 
 function moveKey({ key, opts, state }: Ctx): HubStep | null {
@@ -502,11 +529,7 @@ function rowKey({ ch, key, opts, state }: Ctx, row: HubRow): HubStep {
     }
 
     return ch === "R"
-      ? rpc(
-          state,
-          { method: "permissions.retry", params: { rid: row.ask.rid } },
-          opts.sessionId,
-        )
+      ? sendRetry(state, { rid: row.ask.rid }, opts.sessionId)
       : stay(state);
   }
 
@@ -614,8 +637,8 @@ function listKey(ctx: Ctx): HubStep {
  * pattern, r/Delete remove after y/n, n adds `tool pattern`, S or 1/2/3 pick
  * the scope, R retries a Recent row, Space toggles an MCP server, x reloads
  * MCP, m switches to the next permission mode (`/permissions mode <next>`,
- * as the old picker did). Retry-confirm (see applyRetryResult): y/Enter
- * resend with confirm, n/Esc back. Esc leaves search/edit/scope/confirm first, then closes. Locked (a
+ * as the old picker did). Retry-confirm (see applyRetryResult): only y
+ * resends with confirm; n/Esc/Enter go back. Esc leaves search/edit/scope/confirm first, then closes. Locked (a
  * prompt is open) every key is ignored.
  */
 export function hubKey(
@@ -646,15 +669,32 @@ export function hubKey(
   }
 }
 
+/** The hub still shows what retry `seq` was sent from: same mode, section and cursor row. */
+function retryStillCurrent(state: HubState, seq: number): boolean {
+  const sent = state.retrySent;
+  const row = hubRows(state)[state.cursor];
+
+  return (
+    sent?.seq === seq &&
+    sent.mode === state.mode &&
+    sent.section === state.section &&
+    row?.kind === "recent" &&
+    row.ask.rid === sent.rid
+  );
+}
+
 /**
- * A `permissions.retry` reply. needs_confirm (a side-effecting tool, nothing
- * ran) opens retry-confirm with `sent` kept for the confirmed resend; queued
- * or not is the notice; any other reply leaves the hub as it is.
+ * A `permissions.retry` reply to the send numbered `seq` (retrySent.seq at
+ * send time). needs_confirm (a side-effecting tool, nothing ran) opens
+ * retry-confirm with `sent` kept for the confirmed resend, but only while the
+ * hub still shows the view the retry left; otherwise the preview is dropped
+ * with a notice. Queued or not is the notice; any other reply changes nothing.
  */
 export function applyRetryResult(
   state: HubState,
   res: unknown,
   sent: PermissionsRetryParams,
+  seq: number,
 ): { notice?: string; state: HubState } {
   const r: PermissionsRetryResponse = isObject(res) ? res : {};
 
@@ -662,6 +702,10 @@ export function applyRetryResult(
     const preview = r.preview as PermissionsRetryPreview;
 
     if (asString(preview.tool)) {
+      if (!retryStillCurrent(state, seq)) {
+        return { notice: "retry preview discarded (view changed)", state };
+      }
+
       return {
         state: {
           ...toList(state),

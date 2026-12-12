@@ -138,13 +138,18 @@ export function PermissionsHub({
   const fail = (e: unknown) => notify(hubRpcErrorNotice(e));
 
   // A retry reply: a preview to confirm, or queued / not queued as the notice.
-  const retried = (raw: unknown, sent: PermissionsRetryParams) => {
+  const retried = (
+    raw: unknown,
+    sent: PermissionsRetryParams,
+    seq: number,
+  ) => {
     if (live.current) {
       const { notice: _notice, ...base } = live.current;
       const { notice, state: next } = applyRetryResult(
         base,
         asRpcResult(raw),
         sent,
+        seq,
       );
 
       if (notice || next !== base) {
@@ -193,8 +198,10 @@ export function PermissionsHub({
     if (action.type === "close") {
       onClose();
     } else if (action.type === "rpc" && action.method === "permissions.retry") {
+      const seq = step.state.retrySent?.seq ?? 0;
+
       gw.request(action.method, { ...action.params })
-        .then((raw) => retried(raw, action.params))
+        .then((raw) => retried(raw, action.params, seq))
         .then(reload)
         .catch(fail);
     } else if (action.type === "rpc") {
