@@ -328,3 +328,18 @@ def test_sessions_built_by_reliability_share_the_process_day_ledger():
 
     a, b = Reliability.from_settings(None, session="a"), Reliability.from_settings(None, session="b")
     assert a.governor.day_ledger is b.governor.day_ledger is DAY_LEDGER
+
+
+def test_agent_cap_drops_to_one_when_thermal_hot(tmp_path: Path) -> None:
+    import json
+    import time
+
+    state = tmp_path / "thermal.json"
+    g = Governor(GovernorConfig(psi_path=str(tmp_path / "psi"), home=tmp_path / "k3home", thermal_path=str(state)))
+    assert g.agent_cap(3) == 3  # no thermal file: unknown never blocks
+    state.write_text(json.dumps({"hot": True, "ts": time.time()}))
+    assert g.agent_cap(3) == 1
+    state.write_text(json.dumps({"hot": True, "ts": time.time() - 3600}))
+    assert g.agent_cap(3) == 3  # stale reading is ignored
+    state.write_text(json.dumps({"hot": False, "ts": time.time()}))
+    assert g.agent_cap(3) == 3
