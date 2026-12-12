@@ -213,3 +213,23 @@ def test_an_older_database_without_the_deny_column_gains_it_and_keeps_its_rows(t
         assert reopened.get_agent_job(old["id"])["deny"] == ["Bash(rm *)"]
     finally:
         reopened.close()
+
+
+def test_an_older_database_without_the_yolo_ok_column_gains_it_off(tmp_path):
+    path = tmp_path / "automation.db"
+    first = AutomationDB(path)
+    first.create_agent_job(name="old", session_id="s", prompt="p", mode="continuous")
+    first.close()
+    raw = sqlite3.connect(path)
+    raw.execute("ALTER TABLE agent_jobs DROP COLUMN yolo_ok")  # what a database made before the column looks like
+    raw.commit()
+    raw.close()
+
+    reopened = AutomationDB(path)
+    try:
+        old = reopened.resolve_agent_job_ref("old")
+        assert old["yolo_ok"] == 0
+        reopened.update_agent_job(old["id"], yolo_ok=1)
+        assert reopened.get_agent_job(old["id"])["yolo_ok"] == 1
+    finally:
+        reopened.close()

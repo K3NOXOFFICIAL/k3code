@@ -112,11 +112,11 @@ async def jobs(server, line: str) -> str:
 async def test_create_makes_a_job_session_and_stop_pause_resume_rm_follow(tmp_path, monkeypatch):
     server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
     out = await jobs(
-        server, "create --name nightly --interval 5m --model m-x --allow Read --mode accept-edits keep it tidy"
+        server, "create --name nightly --interval 5m --model m-x --allow 'Read(*)' --mode accept-edits keep it tidy"
     )
     row = m.get("nightly")
     assert "nightly" in out and "/jobs stop nightly" in out and row["interval"] == "5m"
-    assert row["allow"] == ["Read"] and row["permission_mode"] == "accept-edits" and row["model"] == "m-x"
+    assert row["allow"] == ["Read(*)"] and row["permission_mode"] == "accept-edits" and row["model"] == "m-x"
     job_session = server.live[row["session_id"]]
     assert job_session.stored.meta["origin"] == "job" and job_session.stored.model == "m-x"
     assert job_session.stored.cwd == str(tmp_path)
@@ -228,4 +228,15 @@ async def test_jobs_is_completed_and_listed_under_autonomy_in_the_help(tmp_path,
     catalog = await call(server, "commands.catalog", {})
     autonomy = next(c for c in catalog["categories"] if c["name"] == "Autonomy")
     assert "/jobs" in [p[0] for p in autonomy["pairs"]] and catalog["canon"]["/jobs"] == "/jobs"
+    await m.close()
+
+
+async def test_create_persists_yolo_ok_only_when_the_flag_is_given(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
+    await jobs(server, "create --name plain do it")
+    await jobs(server, "create --name wild --mode yolo --yolo-ok do it")
+    assert m.get("plain")["yolo_ok"] == 0 and m.get("plain")["permission_mode"] == "auto"
+    assert m.get("wild")["yolo_ok"] == 1 and m.get("wild")["permission_mode"] == "yolo"
+    assert "--yolo-ok" in await jobs(server, "create --name bad --mode yolo do it")
+    assert [j["name"] for j in m.list()] == ["plain", "wild"]
     await m.close()

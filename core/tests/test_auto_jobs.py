@@ -442,3 +442,61 @@ async def test_engine_resumes_active_jobs_on_start_and_closes_them_on_stop(tmp_p
     assert len(r.prompts) == 2 and r.prompts[0]["kind"] == "job_tick"
     await eng.stop()
     assert eng.agent_jobs._tasks == {}
+
+
+# ── per-job unattended permissions reach every tick ─────────────────
+
+
+def _perm_args(prompt: dict) -> tuple:
+    return (prompt["permission_mode"], prompt["allow_rules"], prompt["deny_rules"], prompt["yolo_ok"])
+
+
+async def test_accept_edits_job_passes_its_mode_and_allow_rules_on_every_tick(tmp_path, monkeypatch):
+    c, db, r, m = mk(tmp_path, monkeypatch)
+    m.create(session_id="s", prompt="p", max_turns=3, permission_mode="accept-edits", allow=["Bash(git status)"])
+    await settle()
+    assert len(r.prompts) == 3
+    for tick in r.prompts:
+        assert tick["kind"] == "job_tick"
+        assert _perm_args(tick) == ("accept-edits", ["Bash(git status)"], [], False)
+    await m.close()
+
+
+async def test_auto_job_with_deny_rules_passes_them_on_every_tick(tmp_path, monkeypatch):
+    c, db, r, m = mk(tmp_path, monkeypatch)
+    m.create(session_id="s", prompt="p", max_turns=2, permission_mode="auto", deny=["Bash(rm *)"])
+    await settle()
+    assert len(r.prompts) == 2
+    assert all(_perm_args(t) == ("auto", [], ["Bash(rm *)"], False) for t in r.prompts)
+    await m.close()
+
+
+async def test_a_job_without_permission_settings_runs_in_auto_mode(tmp_path, monkeypatch):
+    c, db, r, m = mk(tmp_path, monkeypatch)
+    m.create(session_id="s", prompt="p", max_turns=1)
+    await settle()
+    assert _perm_args(r.prompts[0]) == ("auto", [], [], False)
+    await m.close()
+
+
+async def test_yolo_job_needs_yolo_ok_and_only_then_reaches_run_prompt(tmp_path, monkeypatch):
+    c, db, r, m = mk(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="yolo_ok"):
+        m.create(session_id="s", prompt="p", permission_mode="yolo")
+    await settle()
+    assert r.prompts == [] and db.list_agent_jobs() == []
+    row = m.create(session_id="s", prompt="p", max_turns=2, permission_mode="yolo", yolo_ok=True)
+    await settle()
+    assert row["yolo_ok"] == 1
+    assert all(_perm_args(t) == ("yolo", [], [], True) for t in r.prompts) and len(r.prompts) == 2
+    await m.close()
+
+
+async def test_an_invalid_permission_request_is_rejected_at_create(tmp_path, monkeypatch):
+    c, db, r, m = mk(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="not allowed unattended"):
+        m.create(session_id="s", prompt="p", permission_mode="plan")
+    with pytest.raises(ValueError, match="invalid deny rule"):
+        m.create(session_id="s", prompt="p", deny=["nopattern"])
+    assert db.list_agent_jobs() == []
+    await m.close()

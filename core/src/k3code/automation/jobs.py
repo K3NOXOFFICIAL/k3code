@@ -24,6 +24,7 @@ from k3code.automation.clock import Clock
 from k3code.automation.cronexpr import Schedule, parse_schedule
 from k3code.automation.runner import LOOP_COMPLETE, Runner, RunResult, WaitOnline
 from k3code.automation.store import AutomationDB, new_id
+from k3code.automation.unattended_perms import resolve_unattended
 from k3code.paths import ensure_private_dir, home
 from k3code.redact import scrub_text
 
@@ -37,6 +38,7 @@ INTERRUPTED_DELAY_S = 30.0  # a stopped turn is not an error, but never re-sent 
 GUARD_TICKS = 3  # identical consecutive ticks that pause the job
 LOG_REPLY_CHARS = 500
 LAST_RESULT_CHARS = 300
+DEFAULT_PERMISSION_MODE = "auto"  # a job created without a mode runs like /jobs create's default
 BUDGET_PERIODS = ("job", "day")
 
 _FOOTER_CONTINUOUS = (
@@ -136,6 +138,7 @@ class JobManager:
         permission_mode: str = "",
         allow: Sequence[str] = (),
         deny: Sequence[str] = (),
+        yolo_ok: bool = False,
     ) -> dict[str, Any]:
         """Validate and store a job, and start it. Interval XOR continuous: ``interval`` set means interval mode.
         Without ``forever`` the job gets a turn cap (default 50); with it, none (``max_turns`` is then an error)."""
@@ -149,6 +152,8 @@ class JobManager:
         if max_turns is not None and max_turns < 1:
             raise ValueError("max turns must be at least 1")
         budget = _budget(budget_usd, max_tokens, budget_per)
+        # the same check run_prompt makes on every tick: a job that could never run is refused here, not stored
+        resolve_unattended(permission_mode or DEFAULT_PERMISSION_MODE, allow, yolo_ok, deny)
         now = self.clock.now()
         job_id = new_id()
         row = self.db.create_agent_job(
@@ -167,6 +172,7 @@ class JobManager:
             permission_mode=permission_mode,
             allow=list(allow),
             deny=list(deny),
+            yolo_ok=int(yolo_ok),
             created_at=now,
             # Intervals and continuous jobs tick right away; cron-style ("daily 09:00") wait for the occurrence.
             next_run_at=sched.next_after(now) if sched is not None and sched.kind == "cron" else now,
@@ -290,6 +296,10 @@ class JobManager:
                 cwd=row["cwd"],
                 model=row["model"],
                 kind="job_tick",
+                permission_mode=row["permission_mode"] or DEFAULT_PERMISSION_MODE,
+                allow_rules=row["allow"],
+                deny_rules=row["deny"],
+                yolo_ok=bool(row["yolo_ok"]),
             )
         except asyncio.CancelledError:
             self.db.update("job_runs", run_id, status="interrupted", finished_at=self.clock.now())

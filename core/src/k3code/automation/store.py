@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS agent_jobs (
     mode TEXT NOT NULL DEFAULT 'interval', forever INTEGER NOT NULL DEFAULT 0, caps TEXT NOT NULL DEFAULT '{}',
     budget TEXT NOT NULL DEFAULT '{}', spent TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'active',
     cwd TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', permission_mode TEXT NOT NULL DEFAULT '',
-    allow TEXT NOT NULL DEFAULT '[]', deny TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL,
+    allow TEXT NOT NULL DEFAULT '[]', deny TEXT NOT NULL DEFAULT '[]', yolo_ok INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
     last_tick_at REAL, next_run_at REAL, ticks INTEGER NOT NULL DEFAULT 0, stop_reason TEXT NOT NULL DEFAULT '',
     last_result TEXT NOT NULL DEFAULT '',
     guard_hash TEXT NOT NULL DEFAULT '', guard_count INTEGER NOT NULL DEFAULT 0,
@@ -63,7 +64,7 @@ TABLES = {"loops", "jobs", "job_runs", "automations", "suggestions", "agent_jobs
 _AGENT_JOB_COLS = frozenset(
     {
         *("name", "session_id", "prompt", "interval", "mode", "forever", "caps", "budget", "spent", "state"),
-        *("cwd", "model", "permission_mode", "allow", "deny", "created_at", "last_tick_at", "next_run_at", "ticks"),
+        *("cwd", "model", "permission_mode", "allow", "deny", "yolo_ok", "created_at", "last_tick_at", "next_run_at", "ticks"),
         *("stop_reason", "last_result", "guard_hash", "guard_count", "error_streak"),
     }
 )
@@ -88,6 +89,8 @@ class AutomationDB:
         cols = {r["name"] for r in self._db.execute("PRAGMA table_info(agent_jobs)")}
         if "deny" not in cols:
             self._db.execute("ALTER TABLE agent_jobs ADD COLUMN deny TEXT NOT NULL DEFAULT '[]'")
+        if "yolo_ok" not in cols:
+            self._db.execute("ALTER TABLE agent_jobs ADD COLUMN yolo_ok INTEGER NOT NULL DEFAULT 0")
 
     # ── generic helpers ──────────────────────────────────────────────
 

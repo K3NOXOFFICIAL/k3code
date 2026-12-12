@@ -33,6 +33,10 @@ class FakeRunner:
         mode="auto",
         tick: TickContext | None = None,
         kind="background_turn",
+        permission_mode=None,
+        allow_rules=None,
+        deny_rules=None,
+        yolo_ok=False,
     ):
         i = len(self.prompts)
         self.prompts.append(
@@ -44,6 +48,10 @@ class FakeRunner:
                 "name": name,
                 "mode": mode,
                 "kind": kind,
+                "permission_mode": permission_mode,
+                "allow_rules": allow_rules,
+                "deny_rules": deny_rules,
+                "yolo_ok": yolo_ok,
             }
         )
         if tick is not None and i < len(self.pace) and self.pace[i] is not None:

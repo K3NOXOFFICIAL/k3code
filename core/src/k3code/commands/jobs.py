@@ -61,6 +61,7 @@ class CreateSpec:
     mode: str = DEFAULT_MODE
     allow: list[str] = field(default_factory=list)
     deny: list[str] = field(default_factory=list)
+    yolo_ok: bool = False
 
 
 def _number(flag: str, raw: str, kind: type) -> Any:
@@ -144,6 +145,7 @@ def parse_create(tokens: list[str]) -> CreateSpec:
         mode=mode,
         allow=allow,
         deny=deny,
+        yolo_ok="--yolo-ok" in switches,
     )
 
 
@@ -359,6 +361,7 @@ class JobsCommand(CommandDef):
                 permission_mode=spec.mode,
                 allow=spec.allow,
                 deny=spec.deny,
+                yolo_ok=spec.yolo_ok,
             )
         except (ValueError, ScheduleError) as e:  # a rejected job leaves no session behind
             ctx.store.delete(live.session_id)
