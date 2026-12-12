@@ -255,3 +255,42 @@ async def test_timeout_kills_only_the_child_it_started(env):
     finally:
         sibling.kill()
         sibling.wait()
+
+
+# ── /refine report ──
+
+
+async def test_report_shows_the_log_tail_and_diff_stat(env):
+    await env.run("run --yes --branch gear/r -- go")
+    text = await env.run("report gear/r")
+    assert "gear/r" in text and "args=refine go" in text and "exit code 0" in text
+    assert "README.md | 1 +" in text and "untracked: refined.txt" in text
+
+
+async def test_report_without_a_branch_uses_the_latest_run(env):
+    await env.run("run --yes --branch gear/first -- go")
+    await env.run("run --yes --branch gear/second -- go")
+    assert "gear/second" in await env.run("report")
+
+
+async def test_report_tails_the_last_40_lines(env):
+    await env.run("run --yes --branch gear/long -- go")
+    log = env.home / "refine" / "gear-long.log"
+    log.write_text("".join(f"line {n}\n" for n in range(100)))
+    text = await env.run("report gear/long")
+    assert "line 99" in text and "line 60" in text and "line 59" not in text
+
+
+async def test_report_after_the_branch_has_commits_still_diffs_against_the_base(env):
+    await env.run("run --yes --branch gear/c -- go")
+    wt = env.home / "refine" / "worktrees" / "gear-c"
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-m", "gear change")
+    text = await env.run("report gear/c")
+    assert "2 files changed" in text and "README.md" in text and "refined.txt" in text
+
+
+async def test_report_for_an_unknown_branch_or_before_any_run(env):
+    assert "no refine run" in (await env.run("report")).lower()
+    assert "no refine run" in (await env.run("report gear/nope")).lower()
+    assert "no refine run" in (await env.run("report ../../etc/passwd")).lower()

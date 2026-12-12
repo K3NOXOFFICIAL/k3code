@@ -14,6 +14,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -47,6 +48,8 @@ ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 GIT_TIMEOUT = 60
 LOG_MAX_CHARS = 1_000_000  # the tail of a longer output is kept
 KILL_GRACE = 5
+REPORT_LINES = 40
+META_KEYS = ("branch", "base", "repo", "worktree", "log")
 
 
 class RefineUsageError(ValueError):
@@ -223,6 +226,10 @@ class RefineCommand(CommandDef):
             except RefineUsageError as e:
                 return reply(f"/refine run: {e}\n{USAGE}")
             return reply(self._run(session_cwd(ctx, session_id), spec))
+        if sub == "report":
+            if len(args) > 2:
+                return reply(f"/refine report takes at most one branch.\n{USAGE}")
+            return reply(self._report(args[1] if len(args) == 2 else ""))
         return reply(f"Unknown /refine subcommand {sub!r}.\n{USAGE}")
 
     def _status(self) -> str:
@@ -292,6 +299,52 @@ class RefineCommand(CommandDef):
                 "Nothing was merged, applied or pushed. Review the branch, then merge it yourself if you want it.",
             ]
         )
+
+    # ── report ──
+
+    def _report(self, branch: str) -> str:
+        root = paths.home() / "refine"
+        meta = _load_meta(root, branch)
+        if meta is None:
+            return f"No refine run recorded{f' for {branch!r}' if branch else ''}. Start one with /refine run."
+        worktree, base = Path(meta["worktree"]), meta["base"]
+        try:
+            with Path(meta["log"]).open(encoding="utf-8", errors="replace") as f:
+                tail = [line.rstrip("\n") for line in deque(f, maxlen=REPORT_LINES)]
+        except OSError:
+            tail = ["(no log)"]
+        if worktree.is_dir():
+            stat = _diff_stat(worktree, base)
+        else:  # the worktree was removed: the committed work is still on the branch
+            _, stat = _git(Path(meta["repo"]), "diff", "--stat", base, meta["branch"])
+        return "\n".join(
+            [
+                f"branch:   {meta['branch']} (base {base[:12]})",
+                f"worktree: {worktree}",
+                f"log:      {meta['log']} (last {REPORT_LINES} lines)",
+                *tail,
+                "diff stat vs base:",
+                stat or "(no change)",
+            ]
+        )
+
+
+def _load_meta(root: Path, branch: str) -> dict[str, str] | None:
+    """The record a run saved: the named branch's, or the newest one. ``None`` when there is none."""
+    if branch:
+        if "/" in _slug(branch) or ".." in branch:
+            return None
+        candidates = [root / f"{_slug(branch)}.json"]
+    else:
+        candidates = sorted(root.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:1]
+    for path in candidates:
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict) and all(isinstance(meta.get(k), str) for k in META_KEYS):
+            return meta
+    return None
 
 
 def _diff_stat(worktree: Path, base: str) -> str:
