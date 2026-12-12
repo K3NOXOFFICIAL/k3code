@@ -159,6 +159,7 @@ Type `/` to browse the live list (completion shows each command's help), or run 
 | **Automation** | `/schedule` (cron) · `/automations` (file, git, webhook, session, network and idle triggers) |
 | **Review and learning** | `/review` · `/proposals` · `/project` (detected stacks and recipe proposals; `/project rescan`) · `/learn` · `/learned` (list what was learned; `/learned forget <id>`; `/learned purge [--all] --yes`) · `/optimizer` · `/self-improve` |
 | **Config and memory** | `/settings` · `/config` · `/update-config` (change settings in plain words) · `/permissions` · `/memory` · `/skills` · `/mcp` · `/export` · `/import` · `/artifacts` |
+| **Shell history and clipboard** (needs `k3suite` on `PATH`) | `/hist [query]` (the last 20 shell commands, from `k3suite list cmd`) · `/clip [query]` (the last 10 clipboard entries, from `k3suite list clip`). Credential shapes are masked in the reply; clipboard entries also hide any long token-like run. Only `k3suite list` runs, never the vault, with a 10 s limit |
 | **Operations** | `/doctor` · `/stats` · `/debug` · `/daemon` · `/update` · `/help` |
 | **Look and feel** (TUI) | `/pet` (`on`, `off`, `random` or a pet name: blob, cat, crab, duck, ghost, hamster, owl, robot; shown at 100+ columns) · `/indicator` (`ascii` for terminals without Unicode glyphs) · `/theme` · `/statusbar` · `/focus`. These choices are saved to `display` in `~/.k3code/config.yaml`. Set `K3_NO_ANIMATION=1` to stop the spinner, messages and pet from moving. |
 

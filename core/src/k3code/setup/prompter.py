@@ -43,6 +43,7 @@ ANSWER_KEYS: dict[str, dict[str, str] | str] = {
         "searxng_url": VALUE,
         "test_mem0": VALUE,
         "test_searxng": VALUE,
+        "k3suite": VALUE,
     },
     # the tier 2 toolset MCP servers (k3code/defaults/toolset.toml): on/off, URL, the NAME of the token's env var
     "tools": dict.fromkeys(
