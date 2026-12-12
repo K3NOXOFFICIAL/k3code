@@ -415,7 +415,7 @@ export interface SlashHandlerContext {
     newLiveSession: (msg?: string, title?: string) => void;
     newSession: (msg?: string, title?: string) => void;
     resetVisibleHistory: (info?: null | SessionInfo) => void;
-    resumeById: (id: string) => void;
+    resumeById: (id: string) => Promise<unknown> | void;
     setSessionStartedAt: StateSetter<number>;
   };
   slashFlightRef: MutableRefObject<number>;
