@@ -4859,7 +4859,7 @@ HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "Autonomy",
-        ("goal", "loop", "schedule", "automations", "go", "scope", "proposals", "advisor", "preview", "review"),
+        ("goal", "loop", "jobs", "schedule", "automations", "go", "scope", "proposals", "advisor", "preview", "review"),
     ),
     ("Orchestration", ("ultraplan", "ultracode", "ultraresearch", "artifacts")),
     ("Knowledge", ("memory", "skills", "mcp", "learn", "optimizer", "self-improve")),

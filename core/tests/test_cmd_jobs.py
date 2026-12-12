@@ -219,3 +219,13 @@ async def test_agent_rows_carry_the_job_of_a_job_session(tmp_path, monkeypatch):
     ordinary = rows[server.session.session_id]
     assert "job_name" not in ordinary and "job_state" not in ordinary
     await m.close()
+
+
+async def test_jobs_is_completed_and_listed_under_autonomy_in_the_help(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
+    items = (await call(server, "complete.slash", {"text": "/job"}))["items"]
+    assert [i["text"] for i in items if i["kind"] == "command"] == ["/jobs"]
+    catalog = await call(server, "commands.catalog", {})
+    autonomy = next(c for c in catalog["categories"] if c["name"] == "Autonomy")
+    assert "/jobs" in [p[0] for p in autonomy["pairs"]] and catalog["canon"]["/jobs"] == "/jobs"
+    await m.close()
