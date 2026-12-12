@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import shutil
 import time
 from collections.abc import AsyncIterator, Callable
@@ -141,6 +142,9 @@ class GovernorConfig:
     max_parallel_agents: int = 3  # sub-agent fan-out width; IO-heavy work is capped at max_io_heavy
     per_provider_streams: int = 4
     min_free_bytes: int = 2 * 1024 * 1024 * 1024  # 2 GB
+    # Thermal state written by k3hub from k3power ({"hot": bool, "ts": epoch}); missing or stale means unknown.
+    thermal_path: str = "~/.local/state/k3nox/thermal.json"
+    thermal_max_age_s: float = 300.0
     home: Path = field(default_factory=k3code_home)  # disk-guard target ($K3CODE_HOME), read per instance
     # USD costs: rough default per-token prices (input, output) for budgeting
     # when the router does not report cost directly.
@@ -187,7 +191,17 @@ class Governor:
     def agent_cap(self, requested: int, *, io_heavy: bool = False) -> int:
         """How many sub-agents may run at once: the request, bounded by ``max_parallel_agents`` (and the IO cap)."""
         cap = min(max(1, requested), self.config.max_parallel_agents)
+        if self.thermal_hot():
+            return 1  # k3power guard is hot: run one agent at a time
         return min(cap, self.config.max_io_heavy) if io_heavy else cap
+
+    def thermal_hot(self) -> bool:
+        """True only when a fresh k3power reading says hot; unknown never blocks."""
+        try:
+            data = json.loads(Path(self.config.thermal_path).expanduser().read_text())
+            return bool(data["hot"]) and time.time() - float(data["ts"]) <= self.config.thermal_max_age_s
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
 
     def io_admission_ok(self) -> bool:
         return self.io_pressure() < self.config.psi_io_threshold
