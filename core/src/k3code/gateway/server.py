@@ -3237,7 +3237,8 @@ class GatewayServer:
         return n
 
     def remove_session_files(self, sid: str) -> None:
-        """A deleted or swept session's files: its tool journal, transcript checkpoint and stored pastes.
+        """A deleted or swept session's files: its tool journal, transcript checkpoint, stored pastes and compaction
+        archive.
 
         ``sid`` comes from a client (session.delete): only a plain name is used, never ``.``, ``..`` or a path (``..``
         would have made the pastes directory ``$K3CODE_HOME`` itself)."""
@@ -3248,11 +3249,13 @@ class GatewayServer:
         pastes = home / PASTES_DIR / sid
         if pastes.is_dir() and not pastes.is_symlink():
             shutil.rmtree(pastes, ignore_errors=True)
+        compaction.remove_archive(home, sid)
 
     def prune_retention(self, *, now: float | None = None) -> dict[str, int]:
         """Daemon start: usage rows past ``retention.usage_days``, journal files of sessions that are not live and not
-        written for ``retention.journal_days`` (the oldest ones beyond ``retention.journal_mb`` too), learning decisions
-        past ``retention.decisions_days`` (debug bundles are pruned as each is written)."""
+        written for ``retention.journal_days`` (the oldest ones beyond ``retention.journal_mb`` too),
+        compaction archives by ``retention.compaction_days`` / ``compaction_mb`` the same way, learning decisions past
+        ``retention.decisions_days`` (debug bundles are pruned as each is written)."""
         keep = retention(self.config)
         rows = self.usage.prune(keep["usage_days"], now=now)
         files = prune_journals(
@@ -3262,8 +3265,15 @@ class GatewayServer:
             max_bytes=keep["journal_mb"] * 1024 * 1024,
             now=now,
         )
+        archives = compaction.prune_archives(
+            self._home(),
+            keep=lambda sid: sid in self.live,
+            max_age_s=keep["compaction_days"] * 86400,
+            max_bytes=keep["compaction_mb"] * 1024 * 1024,
+            now=now,
+        )
         decisions = self.learning.log.prune(keep["decisions_days"])
-        return {"usage_rows": rows, "journal_files": files, "decisions": decisions}
+        return {"usage_rows": rows, "journal_files": files, "decisions": decisions, "compaction_dirs": archives}
 
     def compact_storage(self) -> int:
         """Daemon start: return the pages that deleted transcripts left in ``sessions.db`` to the filesystem."""
