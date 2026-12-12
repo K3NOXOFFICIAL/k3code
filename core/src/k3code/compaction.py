@@ -14,12 +14,16 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import shutil
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from k3code import paths
+from k3code.redact import redact_session_json, scrub_text
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +47,76 @@ OFFLOAD_EXEMPT_TOOLS = frozenset({"read"})
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
+def _archive_name(session_id: str) -> str:
+    return _SAFE.sub("_", session_id or "") or "session"
+
+
 def archive_dir(session_id: str) -> Path:
     """``$K3CODE_HOME/compaction/<session>`` (read at call time, never cached)."""
-    return paths.home() / "compaction" / (_SAFE.sub("_", session_id or "") or "session")
+    return paths.home() / "compaction" / _archive_name(session_id)
+
+
+def remove_archive(home: Path, session_id: str) -> None:
+    """Delete a session's archive directory; a symlink in its place is left alone (never followed)."""
+    directory = home / "compaction" / _archive_name(session_id)
+    if directory.is_dir() and not directory.is_symlink():
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def _tree_stats(directory: Path) -> tuple[float, int]:
+    """(newest mtime, total bytes) of the regular files under ``directory``; symlinks are not followed."""
+    newest, total = directory.lstat().st_mtime, 0
+    for root, _dirs, files in os.walk(directory):
+        for name in files:
+            try:
+                st = (Path(root) / name).lstat()
+            except OSError:
+                continue
+            newest, total = max(newest, st.st_mtime), total + st.st_size
+    return newest, total
+
+
+def prune_archives(
+    home: Path,
+    *,
+    keep: Callable[[str], bool],
+    max_age_s: float,
+    max_bytes: int | None = None,
+    now: float | None = None,
+) -> int:
+    """Remove archive directories not written for ``max_age_s`` whose session is not ``keep(session)`` (live).
+
+    When the directories left still add up to more than ``max_bytes``, the oldest closed ones go until they fit.
+    Returns the directories removed."""
+    root = home / "compaction"
+    if not root.is_dir():
+        return 0
+    cutoff = (time.time() if now is None else now) - max_age_s
+    removed, total = 0, 0
+    left: list[tuple[float, int, Path]] = []  # closed directories that survived the age check
+    for directory in root.iterdir():
+        if directory.is_symlink() or not directory.is_dir():
+            continue
+        try:
+            newest, size = _tree_stats(directory)
+        except OSError:
+            continue
+        if keep(directory.name):
+            total += size
+        elif newest < cutoff:
+            shutil.rmtree(directory, ignore_errors=True)
+            removed += 1
+        else:
+            total += size
+            left.append((newest, size, directory))
+    if max_bytes is not None:
+        for _newest, size, directory in sorted(left):
+            if total <= max_bytes:
+                break
+            shutil.rmtree(directory, ignore_errors=True)
+            removed += 1
+            total -= size
+    return removed
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -58,7 +129,8 @@ def archive_messages(directory: Path, messages: list[dict[str, Any]]) -> str | N
     """Write the folded messages whole (one JSON object per line); the path, or None when it cannot be written."""
     path = directory / f"{time.time_ns() // 1_000_000}-{len(messages)}.jsonl"
     try:
-        _write_private(path, "".join(json.dumps(m, ensure_ascii=False, default=str) + "\n" for m in messages))
+        scrubbed = redact_session_json(messages)  # an archive outlives the session's own redaction: scrub it once here
+        _write_private(path, "".join(json.dumps(m, ensure_ascii=False, default=str) + "\n" for m in scrubbed))
     except OSError:
         logger.warning("could not archive the compacted messages", exc_info=True)
         return None
@@ -138,7 +210,7 @@ def offload_tool_result(session_id: str, call_id: str, name: str | None, text: A
         archive_dir(session_id) / "results" / f"{_SAFE.sub('_', call_id or 'call')}-{time.time_ns() // 1_000_000}.txt"
     )
     try:
-        _write_private(path, text)
+        _write_private(path, scrub_text(text))
     except OSError:
         logger.warning("could not store a large tool result", exc_info=True)
         return text

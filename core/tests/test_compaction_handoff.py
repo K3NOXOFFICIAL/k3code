@@ -109,3 +109,19 @@ def test_the_agent_loop_stores_a_large_result_whole(tmp_path, monkeypatch):
         ToolCall(id="t1", name="bash", arguments={}), {"stdout": big, "stderr": "", "exit_code": 0}
     )
     assert "stored at " in out and len(out) < 20_000
+
+
+SECRET = "sk-ant-api03-" + "A1b2C3d4E5f6G7h8I9j0" * 3
+
+
+async def test_archived_messages_and_stored_results_are_scrubbed(tmp_path, monkeypatch):
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path))
+    messages = [{"role": "user", "content": f"use the key {SECRET} to log in"}]
+    ref = compaction.archive_messages(compaction.archive_dir("s1"), messages)
+    archived = Path(ref).read_text()
+    assert SECRET not in archived and "use the key" in archived
+    assert json.loads(archived)["content"].startswith("use the key ")  # still one valid JSON object per line
+    big = f"token {SECRET}\n" + "line\n" * 30_000
+    out = compaction.offload_tool_result("s1", "c1", "bash", big)
+    stored = Path(out.rsplit("stored at ", 1)[1].rstrip("]")).read_text()
+    assert SECRET not in stored and stored.count("line\n") == 30_000

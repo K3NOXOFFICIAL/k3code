@@ -62,6 +62,7 @@ from k3code.context_budget import compact_threshold, context_window, overhead_to
 from k3code.context_select import decide, decision_settings
 from k3code.errors import AllProvidersUnreachable, ChainExhausted, ContextOverflow
 from k3code.extratools import register_mcp_tools, register_skill_tool
+from k3code.gamify import Gamify
 from k3code.gateway import auth as gw_auth
 from k3code.gateway import tui_display
 from k3code.gateway.asks import AskRecord, AskRing
@@ -690,6 +691,7 @@ class GatewayServer:
         self.stopping = False
         self._client_seq = 0
         self.usage = UsageDB(self._home() / "usage.db")
+        self.gamify = Gamify(lambda: self.config.gamify, self._emit_gamify)
         self.artifacts = ArtifactStore(self._home() / "artifacts.db")
         self._tiers: TierRouters | None = None
         self._router_cache: dict[Any, TierRouters] = {}  # one TierRouters per model key [and first block]
@@ -897,6 +899,14 @@ class GatewayServer:
         line = encode_event(event_type, payload, importance)
         for client in self._targets(session):
             self._send(client, line)
+
+    def _emit_gamify(self, payload: dict[str, Any], session_id: str) -> None:
+        """A ``gamify.event`` toast to the session that earned it (every client when it has none, e.g. a job)."""
+        live = self.live.get(session_id) if session_id else None
+        if live is not None:
+            live.emit("gamify.event", payload)
+        else:
+            self.broadcast("gamify.event", payload)
 
     def broadcast(self, event_type: str, payload: dict[str, Any] | None = None) -> None:
         """Send an event to every attached client, whatever session it is looking at (strip, status badge)."""
@@ -1910,6 +1920,8 @@ class GatewayServer:
                 retry_forever=self._retry_forever_on(),
             )
             self.learning.turn_judged(session.turn_id, decision.verdict, decision.gate)
+            if decision.status == "done" and not implicit:
+                self.gamify.goal_done(session.session_id)
             self.emit_goal(session)
             if decision.message:
                 session.emit(
@@ -2850,6 +2862,7 @@ class GatewayServer:
         if tc.id in session.announced_tools:
             return
         session.announced_tools.add(tc.id)
+        self.gamify.note_call(session.session_id, tc.id, tc.name, tc.arguments)
         session.emit("tool.generating", {"name": tc.name})
         session.emit("tool.start", {"tool_id": tc.id, "name": tc.name, "args": tc.arguments})
 
@@ -2877,6 +2890,9 @@ class GatewayServer:
                 if msg.name == "todo":  # the TUI's todo panel reads the list from tool.complete
                     payload["todos"] = list(session.stored.meta.get("todos") or [])
                 session.emit("tool.complete", payload)
+                self.gamify.on_tool_result(
+                    session.session_id, msg.tool_call_id or "", msg.name or "", msg.content or ""
+                )
             elif msg.role == "assistant":
                 provider, model = session.last_entry
                 u = msg.usage
@@ -3237,7 +3253,8 @@ class GatewayServer:
         return n
 
     def remove_session_files(self, sid: str) -> None:
-        """A deleted or swept session's files: its tool journal, transcript checkpoint and stored pastes.
+        """A deleted or swept session's files: its tool journal, transcript checkpoint, stored pastes and compaction
+        archive.
 
         ``sid`` comes from a client (session.delete): only a plain name is used, never ``.``, ``..`` or a path (``..``
         would have made the pastes directory ``$K3CODE_HOME`` itself)."""
@@ -3248,11 +3265,13 @@ class GatewayServer:
         pastes = home / PASTES_DIR / sid
         if pastes.is_dir() and not pastes.is_symlink():
             shutil.rmtree(pastes, ignore_errors=True)
+        compaction.remove_archive(home, sid)
 
     def prune_retention(self, *, now: float | None = None) -> dict[str, int]:
         """Daemon start: usage rows past ``retention.usage_days``, journal files of sessions that are not live and not
-        written for ``retention.journal_days`` (the oldest ones beyond ``retention.journal_mb`` too), learning decisions
-        past ``retention.decisions_days`` (debug bundles are pruned as each is written)."""
+        written for ``retention.journal_days`` (the oldest ones beyond ``retention.journal_mb`` too),
+        compaction archives by ``retention.compaction_days`` / ``compaction_mb`` the same way, learning decisions past
+        ``retention.decisions_days`` (debug bundles are pruned as each is written)."""
         keep = retention(self.config)
         rows = self.usage.prune(keep["usage_days"], now=now)
         files = prune_journals(
@@ -3262,8 +3281,15 @@ class GatewayServer:
             max_bytes=keep["journal_mb"] * 1024 * 1024,
             now=now,
         )
+        archives = compaction.prune_archives(
+            self._home(),
+            keep=lambda sid: sid in self.live,
+            max_age_s=keep["compaction_days"] * 86400,
+            max_bytes=keep["compaction_mb"] * 1024 * 1024,
+            now=now,
+        )
         decisions = self.learning.log.prune(keep["decisions_days"])
-        return {"usage_rows": rows, "journal_files": files, "decisions": decisions}
+        return {"usage_rows": rows, "journal_files": files, "decisions": decisions, "compaction_dirs": archives}
 
     def compact_storage(self) -> int:
         """Daemon start: return the pages that deleted transcripts left in ``sessions.db`` to the filesystem."""
@@ -4768,6 +4794,8 @@ SETTABLE_CONFIG_KEYS = frozenset(
         "goal.max_turns",
         "goal.gate_max_retries",
         "goal.judge_model",
+        "gamify.level",
+        "gamify.reduce_motion",
     }
 )
 
@@ -5178,7 +5206,7 @@ HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     ("Orchestration", ("ultraplan", "ultracode", "ultraresearch", "artifacts")),
     ("Knowledge", ("memory", "skills", "mcp", "learn", "optimizer", "self-improve")),
-    ("System", ("help", "doctor", "update", "stats", "debug", "daemon")),
+    ("System", ("help", "doctor", "update", "stats", "vibe", "debug", "daemon")),
 )
 
 
@@ -5215,6 +5243,13 @@ async def _commands_catalog(server: GatewayServer, params: dict[str, Any]) -> di
         "skill_count": len(skills),
         "sub": {},
     }
+
+
+async def _gamify_snapshot(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``gamify.snapshot``: level, XP, streak, quick wins, achievements and the focus timer; also fires any due
+    focus check-in as a ``gamify.event``."""
+    server.gamify.tick(str(params.get("session_id") or ""))
+    return server.gamify.snapshot()
 
 
 async def _delegation_status(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
@@ -5312,6 +5347,7 @@ _HANDLERS: dict[str, Any] = {
     "reload.env": _reload_env,
     "skills.reload": _skills_reload,
     "delegation.status": _delegation_status,
+    "gamify.snapshot": _gamify_snapshot,
     "delegation.pause": _delegation_pause,
     "subagent.steer": _subagent_steer,
 }

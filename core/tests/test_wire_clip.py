@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from k3code import prompting
 from k3code.agent.loop import AgentLoop
+from k3code.compaction import USER_WORDS_BUDGET
 from k3code.gateway.server import _estimate_tokens
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage, messages_to_openai
 from k3code.reliability import Reliability
@@ -142,9 +143,9 @@ def test_the_volatile_part_of_the_system_prompt_comes_last(tmp_path, monkeypatch
     cfg = SimpleNamespace(skills=SimpleNamespace(roots=[]), output_style="default")
     monkeypatch.setattr(prompting, "skills_prompt", lambda cwd, roots, **kw: "## Skills\n\n- deploy: ship it")
     monkeypatch.setattr(prompting, "memory_prompt", lambda cwd, **kw: "## User memory\n\nold preference")
-    before = prompting.build_system_prompt("BASE PROMPT", cwd=tmp_path, config=cfg)
+    before = prompting.build_system_prompt("BASE PROMPT", cwd=tmp_path, config=cfg, advisor=False)
     monkeypatch.setattr(prompting, "memory_prompt", lambda cwd, **kw: "## User memory\n\nnew preference")
-    after = prompting.build_system_prompt("BASE PROMPT", cwd=tmp_path, config=cfg)
+    after = prompting.build_system_prompt("BASE PROMPT", cwd=tmp_path, config=cfg, advisor=False)
     assert before.startswith("BASE PROMPT")
     assert before.index("## Skills") < before.index("## User memory")
     cut = before.index("## User memory")
@@ -167,7 +168,10 @@ async def test_after_compaction_a_turn_sends_the_summary_and_the_tail_not_the_ol
     await server._run_turn(live, "first request")  # the ~34 kB of old history is folded into a summary here
     provider.sizes.clear()
     await server._run_turn(live, "second request")
-    assert provider.sizes and provider.sizes[-1] < 8_000  # the next request does not resend the old exchanges
+    # system + anchor + summary + tail stay under 8 kB; the compaction handoff adds the verbatim user-words block
+    # (at most USER_WORDS_BUDGET) and the controller's state block (~0.3 kB). The ~34 kB of old exchanges is not resent.
+    handoff_allowance = USER_WORDS_BUDGET + 1_000
+    assert provider.sizes and provider.sizes[-1] < 8_000 + handoff_allowance
     await server.close()
 
 

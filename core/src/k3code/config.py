@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -217,6 +217,14 @@ class AutomationConfig(BaseModel):
     suggestions: bool = True
 
 
+class GamifyConfig(BaseModel):
+    """Gamification (k3code.gamify): ``level`` off | gentle (calm toast, no sound) | full (sound, confetti);
+    ``reduce_motion`` keeps even ``full`` still and silent."""
+
+    level: Literal["off", "gentle", "full"] = "gentle"
+    reduce_motion: bool = False
+
+
 class Settings(BaseModel):
     """Runtime settings for k3code."""
 
@@ -252,6 +260,7 @@ class Settings(BaseModel):
     goal: GoalConfig = Field(default_factory=GoalConfig)
     subagents: SubagentsConfig = Field(default_factory=SubagentsConfig)
     automation: AutomationConfig = Field(default_factory=AutomationConfig)
+    gamify: GamifyConfig = Field(default_factory=GamifyConfig)
 
     # router knobs: {max_inline_wait: 20, quota_cooldown: 3600}; see router.router.Router
     router: dict[str, Any] = Field(default_factory=dict)
@@ -352,13 +361,16 @@ class Settings(BaseModel):
 
 
 #: ``retention`` defaults: usage.db rows (days), closed sessions' journal files (days), the journal directory's size
-#: cap (MB; the oldest closed files go first), debug bundles kept (count), learning decisions (days).
+#: cap (MB; the oldest closed files go first), debug bundles kept (count), learning decisions (days), compaction
+#: archives under ``compaction/`` (days; MB total, the oldest closed sessions' go first).
 RETENTION_DEFAULTS: dict[str, int] = {
     "usage_days": 180,
     "journal_days": 30,
     "journal_mb": 512,
     "debug_bundles": 10,
     "decisions_days": 365,
+    "compaction_days": 30,
+    "compaction_mb": 512,
 }
 
 

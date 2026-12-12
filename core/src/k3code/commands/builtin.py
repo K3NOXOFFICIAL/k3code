@@ -14,6 +14,7 @@ from k3code.commands.doctor import DoctorCommand
 from k3code.commands.stats import StatsCommand
 from k3code.commands.tune import TuneCommand
 from k3code.commands.update_cmd import UpdateCommand
+from k3code.commands.vibe import VibeCommand
 from k3code.config import load_config
 from k3code.providers.effort import LEVELS as EFFORT_LEVELS
 from k3code.routing.tiers import active_provider
@@ -420,6 +421,7 @@ def build_registry() -> CommandRegistry:
         UpdateCommand(),
         StatsCommand(),
         DebugCommand(),
+        VibeCommand(),
         DaemonCommand(),
         ScopeCommand(),
         ProposalsCommand(),

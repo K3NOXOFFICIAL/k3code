@@ -4,6 +4,10 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ## Unreleased
 
+### Security
+
+- **Compaction archives are scrubbed and no longer kept forever.** The folded messages and the whole large tool results written under `$K3CODE_HOME/compaction/<session>/` are masked with the credential scrubber before they are written. Deleting or sweeping a session removes its archive directory (a symlink in its place is never followed), and the daemon start prunes archives of closed sessions older than 30 days and the oldest ones beyond 512 MB in total (`retention: {compaction_days, compaction_mb}`).
+
 ### Added
 
 - **`/refine` (optional, docs and skill).** `/refine status|run|report` runs the external `gear refine` tool (not bundled, not audited) in a dedicated worktree on a new branch, with a scrubbed environment and a timeout, and reports the diff; it never merges, applies or pushes. New [`docs/refine.md`](docs/refine.md) and the bundled `gear-refine` skill describe the safe way to use it.

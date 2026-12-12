@@ -115,12 +115,14 @@ class JobManager:
         *,
         wait_online: WaitOnline | None = None,
         on_change: Callable[[], None] | None = None,
+        on_tick: Callable[[str, bool], None] | None = None,
     ) -> None:
         self.db = db
         self.runner = runner
         self.clock = clock
         self.wait_online = wait_online
         self.on_change = on_change or (lambda: None)
+        self.on_tick = on_tick or (lambda job_id, ok: None)  # gamify: a finished tick (never raises)
         self._tasks: dict[str, asyncio.Task[None]] = {}
 
     # ── files ────────────────────────────────────────────────────────
@@ -478,6 +480,7 @@ class JobManager:
             self._hold(current, result, now)
             return
         fields = self._record(current, result, n, now)
+        self.on_tick(job_id, result.status != "failed")
         if current["state"] != "active":  # stopped or paused while the tick ran: keep the state, keep the numbers
             self.db.update_agent_job(job_id, **fields)
             return
