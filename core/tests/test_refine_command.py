@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from k3code.commands import refine
 from k3code.commands.builtin import build_registry
 from k3code.commands.refine import RefineCommand
 
@@ -294,3 +295,18 @@ async def test_report_for_an_unknown_branch_or_before_any_run(env):
     assert "no refine run" in (await env.run("report")).lower()
     assert "no refine run" in (await env.run("report gear/nope")).lower()
     assert "no refine run" in (await env.run("report ../../etc/passwd")).lower()
+
+
+def test_git_calls_run_without_hooks_and_without_secrets(monkeypatch) -> None:
+    """A repo's own hooks/fsmonitor must not run with the daemon's environment (provider keys)."""
+    seen: dict[str, object] = {}
+
+    def fake_run(argv, **kw):  # noqa: ANN001
+        seen["argv"], seen["env"] = argv, kw["env"]
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setenv("K3CODE_API_KEY", "canary-key")
+    monkeypatch.setattr(refine.subprocess, "run", fake_run)
+    refine._git(".", "status")
+    assert "core.hooksPath=/dev/null" in " ".join(seen["argv"]) or "hooksPath" in " ".join(seen["argv"])
+    assert "K3CODE_API_KEY" not in seen["env"]

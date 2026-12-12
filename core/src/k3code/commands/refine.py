@@ -24,6 +24,7 @@ from typing import Any
 from k3code import paths, redact
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, session_cwd, split_args
+from k3code.reliability import sandbox
 
 USAGE = (
     "/refine [status]: is the optional `gear` CLI (rsi-gear) installed, and which version\n"
@@ -120,17 +121,13 @@ def child_env(extra: tuple[str, ...]) -> dict[str, str]:
     return {n: os.environ[n] for n in (*BASE_ENV, *extra) if n in os.environ}
 
 
-def _git_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-
-
 def _git(cwd: Path | str, *args: str) -> tuple[int, str]:
     """git as an arg list in ``cwd``: (exit code, stdout + stderr). Never raises."""
     try:
         done = subprocess.run(
-            ["git", *args],
+            sandbox.harness_git_argv(*args),  # hooks and fsmonitor off: the repo is not trusted
             cwd=cwd,
-            env=_git_env(),
+            env=sandbox.harness_git_env(),  # no provider keys, no gateway socket, no user git config
             capture_output=True,
             text=True,
             errors="replace",
