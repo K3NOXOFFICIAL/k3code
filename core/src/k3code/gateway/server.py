@@ -2892,6 +2892,8 @@ class GatewayServer:
                         or arguments.get("pattern")
                         or "",
                         "choices": ["once", "session", "always", "deny"],
+                        # where "always" may store its rule; the reply's ``scope`` picks one (default "project")
+                        "scopes": ["project", "user"],
                         "allow_permanent": True,
                         "allow_session": True,
                         "tool_name": tool_name,
@@ -2911,11 +2913,15 @@ class GatewayServer:
             if choice == "deny":
                 session.turn_denials += 1
             reason = str(result.get("reason") or result.get("text") or "").strip()
-            _resolve_ask(session, rid, choice, reason or None)
+            scope = _always_scope(result.get("scope")) if choice == "always" else None
+            # the ask record names where an "always" rule went: ``scope=user`` (``scope=user; <reason>`` with a reason)
+            recorded = "; ".join(x for x in (f"scope={scope}" if scope else "", reason) if x)
+            _resolve_ask(session, rid, choice, recorded or None)
             if choice in ("session", "always"):
                 session.perms.session_rules.extend(rules)
             if choice == "always" and rules:
-                persist_rules(project_config_path(where.project_dir or where.cwd), rules)
+                target = _user_cfg() if scope == "user" else project_config_path(where.project_dir or where.cwd)
+                persist_rules(target, rules)
             self.learning.approval(
                 session, tool_name, pattern, choice, reason=reason, command=_command_for_tool(tool_name, arguments)
             )
@@ -3601,6 +3607,15 @@ def _stored_tool_call(tc: ToolCall) -> dict[str, Any]:
 def _listed_rules(rules: list[Rule], scope: str) -> list[str]:
     """``allow bash touch * [project]``: rules as /permissions lists them, for the approval prompt."""
     return [f"{r.action} {r.tool} {r.pattern} [{scope}]" for r in rules]
+
+
+def _always_scope(value: Any) -> str:
+    """The config an "always" reply stores its rule in: ``user`` or ``project`` (the default, also for a client that
+    predates ``scope``); anything else is treated as ``project``, logged without the value."""
+    if value is None or value in ("project", "user"):
+        return value or "project"
+    logger.warning("approval reply has an unknown scope; storing the rule in the project config")
+    return "project"
 
 
 def _record_ask(
