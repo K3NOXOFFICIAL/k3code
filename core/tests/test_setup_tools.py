@@ -1,0 +1,121 @@
+"""The setup `tools` step: the toolset's tier 1 MCP seed, the tier 2 offers, and how it shares mcp.servers."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from k3code import confio
+from k3code.cli import cli
+from k3code.paths import user_config_path
+from k3code.setup.prompter import AnswerPrompter, AnswersError
+from k3code.setup.wizard import run_setup
+from k3code.toolset import default_seed
+from test_setup import ANSWERS
+
+TIER1 = {"context7", "playwright", "codebase-memory-mcp", "fetch", "serena"}
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path / ".k3code"))
+    monkeypatch.setenv("K3CODE_DATA", str(tmp_path / "data"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    for k in ("OMNIROUTE_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    return tmp_path
+
+
+def _servers() -> dict[str, dict[str, object]]:
+    return confio.read_yaml(user_config_path())["mcp"]["servers"]
+
+
+def _strings(node: object) -> list[str]:
+    if isinstance(node, dict):
+        return [s for v in node.values() for s in _strings(v)]
+    if isinstance(node, list):
+        return [s for v in node for s in _strings(v)]
+    return [node] if isinstance(node, str) else []
+
+
+def test_full_setup_seeds_the_tier1_servers_next_to_the_users_own(env: Path) -> None:
+    answers = env / "answers.yaml"
+    answers.write_text(yaml.safe_dump(ANSWERS))
+    r = CliRunner().invoke(cli, ["setup", "--non-interactive", "--answers", str(answers), "--no-probe"])
+    assert r.exit_code == 0, r.output
+    servers = _servers()
+    assert set(servers) == TIER1 | {"docs"}
+    assert servers["docs"] == {"url": "http://127.0.0.1:9/mcp"}
+    assert servers["context7"] == {"url": "https://mcp.context7.com/mcp"}
+    from k3code.toolset import looks_like_secret
+
+    cfg = confio.read_yaml(user_config_path())
+    assert not [s for s in _strings(cfg) if looks_like_secret(s) or "SECRET" in s]
+
+
+def test_tools_rerun_keeps_what_is_there_and_never_reseeds(env: Path) -> None:
+    confio.write_yaml(
+        user_config_path(),
+        {"mcp": {"servers": {"context7": {"url": "https://mcp.context7.com/mcp"}, "docs": {"url": "http://x.test"}}}},
+    )
+    run_setup(AnswerPrompter({}), only_step="tools", do_probe=False)
+    assert set(_servers()) == {"context7", "docs"}  # playwright & co were removed by the user: they stay removed
+
+    run_setup(AnswerPrompter({"tools": {"github": True}}), only_step="tools", do_probe=False)
+    assert _servers()["github"] == {
+        "url": "https://api.githubcopilot.com/mcp/",
+        "bearer_env": "GITHUB_PERSONAL_ACCESS_TOKEN",
+    }
+    assert {"context7", "docs"} <= set(_servers())
+
+    run_setup(
+        AnswerPrompter({"tools": {"metamcp": True, "metamcp_url": "https://meta.test/mcp", "metamcp_env": "META_KEY"}}),
+        only_step="tools",
+        do_probe=False,
+    )
+    servers = _servers()
+    assert servers["metamcp"] == {"url": "https://meta.test/mcp", "bearer_env": "META_KEY"}
+    assert "github" in servers  # turned on before, so it defaults to on
+
+
+def test_tools_step_seeds_only_when_mcp_servers_is_absent(env: Path) -> None:
+    confio.write_yaml(user_config_path(), {"output_style": "concise"})
+    run_setup(AnswerPrompter({}), only_step="tools", do_probe=False)
+    assert _servers() == default_seed()
+    assert set(default_seed()) == TIER1
+
+
+def test_integrations_rerun_keeps_the_toolset_servers(env: Path) -> None:
+    confio.write_yaml(
+        user_config_path(),
+        {"mcp": {"servers": {"context7": {"url": "https://mcp.context7.com/mcp"}, "docs": {"url": "http://x.test"}}}},
+    )
+    run_setup(AnswerPrompter({"integrations": {"mcp": []}}), only_step="integrations", do_probe=False)
+    assert _servers() == {"context7": {"url": "https://mcp.context7.com/mcp"}}
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [
+        {"github": True, "github_env": "ghp_" + "a1" * 18},  # a pasted token, not its env var name
+        {"github": True, "github_env": "not a name"},
+        {"metamcp": True, "metamcp_url": "meta.test/mcp"},
+    ],
+)
+def test_tools_step_rejects_a_bad_answer(env: Path, tools: dict[str, object]) -> None:
+    with pytest.raises(AnswersError):
+        run_setup(AnswerPrompter({"tools": tools}), only_step="tools", do_probe=False)
+    assert not user_config_path().is_file() or "github" not in str(confio.read_yaml(user_config_path()))
+
+
+def test_answers_file_accepts_the_tools_keys(tmp_path: Path) -> None:
+    f = tmp_path / "a.yaml"
+    f.write_text(yaml.safe_dump({"tools": {"github": True, "metamcp_url": "https://m.test"}}))
+    AnswerPrompter.from_file(f)
+    f.write_text(yaml.safe_dump({"tools": {"bogus": True}}))
+    with pytest.raises(AnswersError):
+        AnswerPrompter.from_file(f)

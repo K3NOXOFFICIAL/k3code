@@ -55,6 +55,11 @@ def _strings(raw: dict[str, Any]) -> list[str]:
     return out
 
 
+def looks_like_secret(value: str) -> bool:
+    """An API key or token pasted where only its NAME belongs."""
+    return any(p.search(value) for p in _SECRET_RES)
+
+
 def _validate(raw: dict[str, Any]) -> ToolEntry:
     tid = raw.get("id") or "<missing id>"
     if unknown := set(raw) - _KNOWN_KEYS:
@@ -66,7 +71,7 @@ def _validate(raw: dict[str, Any]) -> ToolEntry:
     if raw.get("auth", "none") not in AUTHS:
         raise ValueError(f"toolset entry {tid}: unknown auth {raw.get('auth')!r}")
     for s in _strings(raw):
-        if any(p.search(s) for p in _SECRET_RES):
+        if looks_like_secret(s):
             raise ValueError(f"toolset entry {tid}: a value looks like a secret; store only its NAME")
     for key in ("secret_ref", "bearer_env"):
         if (name := raw.get(key, "")) and not _NAME_RE.match(name):
