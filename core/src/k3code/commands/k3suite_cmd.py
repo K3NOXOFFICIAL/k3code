@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -30,11 +31,12 @@ LIST_KINDS = ("cmd", "clip", "pin")
 
 def _allowed(args: list[str]) -> bool:
     """The only k3suite argv shapes k3code runs: ``list cmd|clip|pin -n N [-- query]`` and
-    ``suggest -n N [--cwd /abs/dir]``. Everything else (the vault above all) is refused before a child exists."""
+    ``suggest --limit N --json [--cwd /abs/dir]``. Everything else (the vault above all) is refused before a child
+    exists."""
     match args:
         case ["list", kind, "-n", n, *rest] if kind in LIST_KINDS and n.isdigit():
             return rest == [] or (len(rest) == 2 and rest[0] == "--")
-        case ["suggest", "-n", n, *rest] if n.isdigit():
+        case ["suggest", "--limit", n, "--json", *rest] if n.isdigit():
             return rest == [] or (len(rest) == 2 and rest[0] == "--cwd" and rest[1].startswith("/"))
     return False
 
@@ -109,8 +111,6 @@ class ClipCommand(_K3suiteListCommand):
 #: ``complete.suggest`` limit when the client sends none, and the most it may ask for
 SUGGEST_DEFAULT = 8
 SUGGEST_MAX = 20
-#: ``k3suite suggest`` puts the reason after the last occurrence of this (the command itself may hold ``#``)
-WHY_SEP = "  # "
 #: a pin line starts with k3suite's local time, like ``list cmd|clip``
 _PIN_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?\s+")
 
@@ -123,20 +123,20 @@ def clamp_limit(value: Any) -> int:
 
 
 def parse_suggest(raw: str) -> list[tuple[str, str]]:
-    """``(text, why)`` from ``k3suite suggest`` lines ``<score> <text>  # <why>``; a line without a numeric score
-    is skipped."""
+    """``(text, why)`` from ``k3suite suggest --json``, an array of ``{cmd, why, score}`` in k3suite's rank order.
+    Output that is not such an array is no items; an entry without a ``cmd`` string is skipped."""
+    try:
+        rows = json.loads(raw)
+    except ValueError:
+        return []
+    if not isinstance(rows, list):
+        return []
     items: list[tuple[str, str]] = []
-    for line in raw.splitlines():
-        head, sep, why = line.rpartition(WHY_SEP)
-        if not sep:
-            head, why = line, ""
-        score, _, text = head.strip().partition(" ")
-        try:
-            float(score)
-        except ValueError:
-            continue
-        if text.strip():
-            items.append((text.strip(), why.strip()))
+    for row in rows:
+        text = row.get("cmd") if isinstance(row, dict) else None
+        if isinstance(text, str) and text.strip():
+            why = row.get("why")
+            items.append((text.strip(), why.strip() if isinstance(why, str) else ""))
     return items
 
 
@@ -162,7 +162,7 @@ async def suggest_items(cwd: str, limit: int, query: str) -> list[dict[str, str]
         return []
     fetch = SUGGEST_MAX if query else limit
     pin_args = ["list", "pin", "-n", str(fetch)] + (["--", query] if query else [])
-    suggest_args = ["suggest", "-n", str(fetch), "--cwd", os.path.abspath(cwd)]
+    suggest_args = ["suggest", "--limit", str(fetch), "--json", "--cwd", os.path.abspath(cwd)]
     (pin_rc, pin_out, _), (sug_rc, sug_out, _) = await asyncio.gather(
         _k3suite_run(binary, pin_args), _k3suite_run(binary, suggest_args)
     )
