@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import shlex
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
 from k3code.automation.cronexpr import ScheduleError
-from k3code.automation.jobs import BUDGET_PERIODS, GUARD_TICKS, MAX_ERROR_STREAK
+from k3code.automation.jobs import (
+    BUDGET_PERIODS,
+    DEFAULT_TICK_LIST,
+    GUARD_TICKS,
+    MAX_ERROR_STREAK,
+)
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, split_args
 
@@ -17,11 +24,14 @@ USAGE = (
     "/jobs [list] | status <job>\n"
     "/jobs create [--name N] [--interval 5m|cron] [--forever] [--max-turns N] [--budget-usd X] [--max-tokens N]\n"
     "             [--budget-per job|day] [--cwd P] [--model M] [--mode auto|accept-edits|yolo] [--yolo-ok]\n"
-    "             [--allow RULE]... [--deny RULE]... <prompt>\n"
+    "             [--allow RULE]... [--deny RULE]... [--request-key K] [--plan] <prompt>\n"
+    "             --request-key K: safe to repeat (same key + same flags = the same job; other flags = an error)\n"
+    "             --plan: show what would be created and change nothing\n"
     "/jobs bg [create flags] [<job>]: move this session to the daemon as a job (keeps running after k3code exits);\n"
     "             with a <job> (paused/stopped) it starts that job again in the daemon\n"
     "/jobs attach <job>: open the job's session (k3code attach <session id>); detaching leaves the job running\n"
-    "/jobs stop|pause|resume|rm <job> | logs [-n N] <job>\n"
+    "/jobs stop|pause|resume|rm <job> | logs [-n N] <job> | ticks [-n N] <job> (recorded ticks, read-only)\n"
+    "/jobs resume looks at the job first (last tick, held, KILL file) and says what it found.\n"
     "no --interval: the next request goes out as soon as the previous one finishes. <job>: id, name or unique prefix."
 )
 
@@ -41,8 +51,9 @@ _VALUE_FLAGS = (
     "--mode",
     "--allow",
     "--deny",
+    "--request-key",
 )
-_BOOL_FLAGS = ("--forever", "--yolo-ok")
+_BOOL_FLAGS = ("--forever", "--yolo-ok", "--plan")
 
 
 class JobsUsageError(ValueError):
@@ -65,6 +76,8 @@ class CreateSpec:
     allow: list[str] = field(default_factory=list)
     deny: list[str] = field(default_factory=list)
     yolo_ok: bool = False
+    request_key: str = ""
+    plan: bool = False
 
 
 def _number(flag: str, raw: str, kind: type) -> Any:
@@ -122,6 +135,9 @@ def parse_bg(tokens: list[str]) -> tuple[CreateSpec, str]:
     if len(words) > 1:
         raise JobsUsageError("/jobs bg takes one job (id, name or unique prefix) or none")
     ref = words[0] if words else ""
+    for only_create in ("--plan", "--request-key"):
+        if only_create in switches or only_create in values:
+            raise JobsUsageError(f"{only_create} belongs to /jobs create, not /jobs bg")
     if ref and (values or switches):
         raise JobsUsageError("flags only apply when /jobs bg moves this session: drop them to resume a job")
     return _spec(values, switches, ADOPT_PROMPT), ref
@@ -164,6 +180,8 @@ def _spec(values: dict[str, list[str]], switches: set[str], prompt: str) -> Crea
         allow=allow,
         deny=deny,
         yolo_ok="--yolo-ok" in switches,
+        request_key=last("--request-key") or "",
+        plan="--plan" in switches,
     )
 
 
@@ -237,6 +255,56 @@ def _detail(row: dict[str, Any], now: float, log: str) -> str:
     return "\n".join(lines)
 
 
+def _take_count(rest: list[str], default: int) -> tuple[int, list[str], str]:
+    """``-n N`` / ``-n=N`` out of ``rest``: the count, the other words and an error message ("" when fine)."""
+    args = list(rest)
+    for i, a in enumerate(args):
+        if a == "-n" and i + 1 < len(args):
+            raw = args[i + 1]
+            del args[i : i + 2]
+        elif a.startswith("-n="):
+            raw = a[3:]
+            del args[i]
+        else:
+            continue
+        if not raw.isdigit() or int(raw) < 1:
+            return default, args, f"-n needs a positive whole number, not {raw!r}"
+        return int(raw), args, ""
+    return default, args, ""
+
+
+def _found_lines(found: dict[str, Any], now: float) -> list[str]:
+    """What ``JobManager.inspect`` saw, for ``/jobs resume``."""
+    last = found["last_run"]
+    lines = [
+        f"  was {found['state']}"
+        + (f" ({found['stop_reason']})" if found["stop_reason"] else "")
+        + f"; {found['ticks']} tick(s) done, error streak {found['error_streak']}"
+    ]
+    if last:
+        when = f"{_age(now - last['finished_at'])} ago" if last["finished_at"] else "still running or cut short"
+        lines.append(
+            f"  last tick: {last['status']}, {when}" + (f", error: {last['error'][:120]}" if last["error"] else "")
+        )
+    else:
+        lines.append("  last tick: none recorded")
+    if found["held"]:
+        lines.append("  the last tick was held (daemon halted or in safe mode): it is retried by itself")
+    if found["kill_pending"]:
+        lines.append("  a KILL file is waiting")
+    return lines
+
+
+def _ticks_table(recorded: list[dict[str, Any]]) -> str:
+    stamp = "%Y-%m-%d %H:%M:%S"
+    out = []
+    for r in recorded:
+        at = time.strftime(stamp, time.localtime(r["started_at"]))
+        tail = r["error"] or r["summary"]
+        out.append(f"{at}  {r['status']:<11} calls={r['api_calls']}  {' '.join(tail.split())[:100]}".rstrip())
+    return "\n".join(out)
+
+
 def _guards(spec: CreateSpec) -> str:
     budget = []
     if spec.budget_usd is not None:
@@ -278,7 +346,7 @@ class JobsCommand(CommandDef):
             return await self._bg(ctx, session_id, rest)
         if sub == "adopt":  # internal: the TUI's process hands a released session to the daemon
             return await self._adopt(ctx, rest)
-        if sub not in ("list", "status", "create", "stop", "pause", "resume", "rm", "logs", "attach"):
+        if sub not in ("list", "status", "create", "stop", "pause", "resume", "rm", "logs", "ticks", "attach"):
             return reply(f"Unknown /jobs subcommand {sub!r}.\n{USAGE}")
         if sub == "create":
             try:
@@ -293,6 +361,8 @@ class JobsCommand(CommandDef):
             return reply(_table(rows, jobs.clock.now()) if rows else "No jobs.")
         if sub == "logs":
             return self._logs(jobs, rest)
+        if sub == "ticks":
+            return self._ticks(jobs, rest)
         if not rest:
             return reply(f"/jobs {sub} needs a job: id, name or unique prefix.")
         try:
@@ -321,25 +391,47 @@ class JobsCommand(CommandDef):
         if sub == "rm":
             jobs.remove(job_id)
             return reply(f"Removed job {name} ({job_id}). Its log stays at {jobs.log_path(job_id)}.", job=job_id)
-        done = {"stop": jobs.stop, "pause": jobs.pause, "resume": jobs.resume}[sub](job_id)
+        if sub == "resume":
+            return self._resume(jobs, job_id)
+        done = {"stop": jobs.stop, "pause": jobs.pause}[sub](job_id)
         return reply(f"Job {name} ({job_id}) is now {done['state']}.", job=job_id, state=done["state"])
 
+    def _resume(self, jobs: Any, job_id: str) -> dict[str, Any]:
+        """Look at the job (last tick, held, KILL file), retry it only when that allows it, and say what was found."""
+        found = jobs.inspect(job_id)
+        done = jobs.resume(job_id)
+        name = done["name"]
+        head = f"Job {name} ({job_id}) is now {done['state']}."
+        if found["state"] == "paused" and done["state"] == "paused" and found["kill_pending"]:
+            head = (
+                f"Job {name} ({job_id}) stays paused: its KILL file is still there ({jobs.kill_path(job_id)}) "
+                "and would stop it again on the first tick. Remove the file, then /jobs resume."
+            )
+        return reply("\n".join([head, *_found_lines(found, jobs.clock.now())]), job=job_id, state=done["state"])
+
+    def _ticks(self, jobs: Any, rest: list[str]) -> dict[str, Any]:
+        count, args, error = _take_count(rest, DEFAULT_TICK_LIST)
+        if error:
+            return reply(f"/jobs ticks: {error}")
+        if not args:
+            return reply("/jobs ticks [-n N] <job>")
+        try:
+            row = jobs.get(args[0])
+            recorded = jobs.ticks(row["id"], count)
+        except KeyError:
+            return reply(f"No job matches {args[0]!r}. List them with /jobs.")
+        except ValueError as e:
+            return reply(str(e))
+        if not recorded:
+            return reply(f"Job {row['name']} has no recorded ticks.", job=row["id"])
+        return reply(
+            f"{row['name']} ({row['state']}), last {len(recorded)} tick(s):\n" + _ticks_table(recorded), job=row["id"]
+        )
+
     def _logs(self, jobs: Any, rest: list[str]) -> dict[str, Any]:
-        args = list(rest)
-        count = DEFAULT_LOG_LINES
-        for i, a in enumerate(args):
-            if a == "-n" and i + 1 < len(args):
-                raw = args[i + 1]
-                del args[i : i + 2]
-            elif a.startswith("-n="):
-                raw = a[3:]
-                del args[i]
-            else:
-                continue
-            if not raw.isdigit() or int(raw) < 1:
-                return reply(f"/jobs logs: -n needs a positive whole number, not {raw!r}")
-            count = int(raw)
-            break
+        count, args, error = _take_count(rest, DEFAULT_LOG_LINES)
+        if error:
+            return reply(f"/jobs logs: {error}")
         if not args:
             return reply("/jobs logs [-n N] <job>")
         try:
@@ -459,12 +551,24 @@ class JobsCommand(CommandDef):
 
     # ── create ───────────────────────────────────────────────────────
 
+    async def _plan(self, ctx: Any, spec: CreateSpec, cwd: str, model: str) -> dict[str, Any]:
+        """``/jobs create --plan``: validate exactly like create and describe the job. Nothing is stored or started."""
+        eng = await ctx.ensure_automation()
+        try:
+            plan = eng.agent_jobs.plan(request_key=spec.request_key, **_job_kwargs(spec, cwd, model))
+        except (ValueError, ScheduleError) as e:
+            return reply(f"/jobs create: {e}")
+        return reply(_plan_text(plan, spec), plan=True)
+
     async def _create(self, ctx: Any, session_id: str | None, spec: CreateSpec, tokens: list[str]) -> dict[str, Any]:
         origin = ctx.sessions.get(session_id) if session_id else None
         if origin is None:
             return reply("No active session.")
-        cwd = spec.cwd or origin.stored.cwd or ""
+        # One spelling per directory (what the job session stores), so a repeat of a keyed create compares equal.
+        cwd = os.path.realpath(spec.cwd or origin.stored.cwd or ".")
         model = spec.model or origin.stored.model or ""
+        if spec.plan:
+            return await self._plan(ctx, spec, cwd, model)
         if getattr(ctx, "socket_path", None) is None:  # not the daemon: the daemon owns the ticking
             forwarded = await _via_daemon(tokens, cwd, model)
             if forwarded is not None:
@@ -476,6 +580,18 @@ class JobsCommand(CommandDef):
         else:
             warnings = []
         eng = await ctx.ensure_automation()
+        if spec.request_key:  # a repeat is answered before it builds a session for a job that already exists
+            try:
+                known = eng.agent_jobs.find_request(spec.request_key, **_job_kwargs(spec, cwd, model))
+            except (ValueError, ScheduleError) as e:  # RequestKeyConflict is a ValueError
+                return reply(f"/jobs create: {e}")
+            if known is not None:
+                return reply(
+                    f"Job {known['name']} ({known['id']}) already exists for request key {spec.request_key!r} "
+                    f"({known['state']}); nothing new was created.",
+                    job=known["id"],
+                    session_id=known["session_id"],
+                )
         live = ctx.create_job_session(origin, prompt=spec.prompt, cwd=cwd, model=model)
         try:
             row = _new_job(eng, live.session_id, spec, live.stored.cwd or cwd, live.stored.model or model)
@@ -494,24 +610,55 @@ class JobsCommand(CommandDef):
         return reply("\n".join(lines), job=row["id"], session_id=live.session_id)
 
 
+def _job_kwargs(spec: CreateSpec, cwd: str, model: str) -> dict[str, Any]:
+    """The job parameters of ``spec`` as ``JobManager.create`` / ``plan`` / ``find_request`` take them."""
+    return {
+        "prompt": spec.prompt,
+        "name": spec.name,
+        "interval": spec.interval,
+        "forever": spec.forever,
+        "max_turns": spec.max_turns,
+        "budget_usd": spec.budget_usd,
+        "max_tokens": spec.max_tokens,
+        "budget_per": spec.budget_per,
+        "cwd": cwd,
+        "model": model,
+        "permission_mode": spec.mode,
+        "allow": spec.allow,
+        "deny": spec.deny,
+        "yolo_ok": spec.yolo_ok,
+    }
+
+
+def _plan_text(plan: dict[str, Any], spec: CreateSpec) -> str:
+    limits = "no tick/turn cap (--forever)" if plan["forever"] else f"max {plan['max_turns']} turns"
+    budget = plan["budget"]
+    if budget:
+        parts = ([f"${budget['usd']:g}"] if "usd" in budget else []) + (
+            [f"{budget['tokens']} tokens"] if "tokens" in budget else []
+        )
+        limits += f"; budget {' / '.join(parts)} per {budget['per']}"
+    lines = [
+        f"Plan for {plan['name']}: {'every ' + plan['interval'] if plan['interval'] else 'continuous'}, "
+        f"permissions {plan['permission_mode']}",
+        f"  {limits}",
+        f"  cwd {plan['cwd'] or '-'}  model {plan['model'] or '-'}",
+        f"  prompt: {' '.join(plan['prompt'].split())[:200]}",
+    ]
+    if plan["request"] == "exists":
+        lines.append(
+            f"  request key {spec.request_key!r}: job {plan['job']} exists with these flags, create would return it"
+        )
+    elif plan["request"] == "new":
+        lines.append(f"  request key {spec.request_key!r}: unused, create would make a new job")
+    if spec.forever:
+        lines.append("  " + _guards(spec))
+    lines.append("Dry run: nothing was created.")
+    return "\n".join(lines)
+
+
 def _new_job(eng: Any, session_id: str, spec: CreateSpec, cwd: str, model: str) -> dict[str, Any]:
-    return eng.agent_jobs.create(
-        session_id=session_id,
-        prompt=spec.prompt,
-        name=spec.name,
-        interval=spec.interval,
-        forever=spec.forever,
-        max_turns=spec.max_turns,
-        budget_usd=spec.budget_usd,
-        max_tokens=spec.max_tokens,
-        budget_per=spec.budget_per,
-        cwd=cwd,
-        model=model,
-        permission_mode=spec.mode,
-        allow=spec.allow,
-        deny=spec.deny,
-        yolo_ok=spec.yolo_ok,
-    )
+    return eng.agent_jobs.create(session_id=session_id, request_key=spec.request_key, **_job_kwargs(spec, cwd, model))
 
 
 def _daemon_up() -> bool:
