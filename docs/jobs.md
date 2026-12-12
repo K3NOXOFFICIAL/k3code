@@ -2,14 +2,23 @@
 
 `/jobs` runs a prompt in the background, on an interval or continuously, inside the k3code daemon. The daemon keeps
 running after the terminal closes, so a job goes on until it is stopped, finishes, or a guard pauses it.
-This page covers what a job needs from the machine. The `/jobs` command itself is built in later steps.
+This page covers the `/jobs` commands and what a job needs from the machine.
 
-## What `/jobs` will do
+## What `/jobs` does
 
 - `/jobs create [--interval 5m] [--forever] <prompt>` registers a named job in the daemon. Without an interval the next
   request starts as soon as the last one ends.
-- `/jobs list`, `stop`, `pause`, `resume`, `logs`, `rm` manage jobs; `/jobs bg` hands the current session to the daemon
-  and `/jobs attach <ref>` takes it back.
+- `/jobs list`, `stop`, `pause`, `resume`, `logs`, `rm` manage jobs.
+- `/jobs bg [--interval 5m] [--forever] [--max-turns N] [--budget-usd X] [--mode ...] [--allow/--deny ...] [--name N]`
+  moves the current session to the daemon, so it keeps working after k3code exits. The flags are the ones `/jobs create`
+  takes; the prompt is "Continue the task you were working on.". The session keeps its id and history and shows in the
+  agents view under Jobs. Your terminal process releases the session first and gets a fresh one; only then does the
+  daemon start ticking, so the session is never written from two processes. `/jobs bg` waits for a running turn
+  (it refuses while one runs, or while a loop is bound to the session). Without a daemon it refuses, changes nothing
+  and prints the service and linger commands.
+- `/jobs bg <ref>` starts a paused, stopped or finished job again in the daemon.
+- `/jobs attach <ref>` prints `k3code attach <session id>`; inside a TUI attached to the daemon it opens the session.
+  Detaching does not stop the job. A prompt you type while a tick runs waits behind the tick and runs after it.
 - Jobs inherit the daemon's guards: restart-storm safe mode (more than 5 daemon starts in 10 minutes pauses background
   work), `/daemon pause`, and the halt file.
 
