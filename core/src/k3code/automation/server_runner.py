@@ -91,10 +91,11 @@ class ServerRunner:
         kind: str = "background_turn",
         permission_mode: str | None = None,
         allow_rules: list[str] | None = None,
+        deny_rules: list[str] | None = None,
         yolo_ok: bool = False,
     ) -> RunResult:
         # a per-job permission request is validated before any session is created or changed (ValueError)
-        perm_mode, perm_rules = resolve_unattended(permission_mode, allow_rules, yolo_ok)
+        perm_mode, perm_rules = resolve_unattended(permission_mode, allow_rules, yolo_ok, deny_rules)
         srv = self.server
         if getattr(srv, "halted", False):  # /daemon pause: catch-all for every unattended start
             return RunResult(status="interrupted", error="daemon halted (/daemon pause)")

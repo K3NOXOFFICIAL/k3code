@@ -3,7 +3,7 @@
 import pytest
 
 from k3code.automation.server_runner import ServerRunner
-from k3code.automation.unattended_perms import AskRecord, denial_streak, parse_allow_rule
+from k3code.automation.unattended_perms import AskRecord, denial_streak, parse_allow_rule, parse_rule
 from k3code.permissions.engine import PermissionMode
 from m1cmd_helpers import make_server, new_session
 
@@ -108,6 +108,82 @@ async def test_session_rules_do_not_leak_to_other_sessions(tmp_path, monkeypatch
     assert other.perms.mode == PermissionMode(server.config.permission_mode)
     assert not (tmp_path / ".k3code" / "config.yaml").exists()  # nothing persisted to the project
     await server.close()
+
+
+async def test_auto_with_deny_rule_denies_matching_and_allows_unmatched(tmp_path, monkeypatch):
+    server, live, seen, res = await _run(tmp_path, monkeypatch, permission_mode="auto", deny_rules=["Bash(git push *)"])
+    assert res.status == "completed"
+    assert [(r.tool, r.pattern, r.action) for r in seen["rules"]] == [("bash", "git push *", "deny")]  # before the tick
+    assert live.perms.decide("bash", {"command": "git push origin main"}, headless=True).action == "deny"
+    assert live.perms.decide("bash", {"command": "git status -s"}, headless=True).action == "allow"
+    await server.close()
+
+
+async def test_auto_without_rules_allows(tmp_path, monkeypatch):
+    server, live, _, _ = await _run(tmp_path, monkeypatch, permission_mode="auto")
+    assert live.perms.decide("bash", {"command": "git commit -m x"}, headless=True).action == "allow"
+    assert live.perms.decide("bash", {"command": "make build"}, headless=True).action == "allow"
+    await server.close()
+
+
+async def test_accept_edits_allow_rule_allows_only_the_matching_command(tmp_path, monkeypatch):
+    server, live, _, _ = await _run(
+        tmp_path, monkeypatch, permission_mode="accept-edits", allow_rules=["bash make test*"]
+    )
+    assert live.perms.decide("bash", {"command": "make test-fast"}, headless=True).action == "allow"
+    assert live.perms.decide("bash", {"command": "make deploy"}, headless=True).action == "deny"
+    await server.close()
+
+
+@pytest.mark.parametrize("mode", ["auto", "accept-edits"])
+async def test_deny_beats_allow_for_the_same_command(tmp_path, monkeypatch, mode):
+    server, live, _, _ = await _run(
+        tmp_path, monkeypatch, permission_mode=mode, allow_rules=["Bash(git *)"], deny_rules=["Bash(git push *)"]
+    )
+    assert live.perms.decide("bash", {"command": "git push origin main"}, headless=True).action == "deny"
+    assert live.perms.decide("bash", {"command": "git status"}, headless=True).action == "allow"
+    await server.close()
+
+
+@pytest.mark.parametrize(("mode", "extra"), [("auto", {}), ("accept-edits", {}), ("yolo", {"yolo_ok": True})])
+async def test_hardline_denied_with_broad_allow_in_every_mode(tmp_path, monkeypatch, mode, extra):
+    server, live, _, _ = await _run(
+        tmp_path, monkeypatch, permission_mode=mode, allow_rules=["Bash(*)"], deny_rules=["Bash(rm -rf *)"], **extra
+    )
+    dec = live.perms.decide("bash", {"command": HARDLINE_CMD}, headless=True)
+    assert dec.action == "deny" and dec.hardline == "pipe-to-shell"
+    outside = live.perms.decide("bash", {"command": "echo x > /etc/k3code-zz"}, headless=True).action
+    assert outside == ("allow" if mode == "yolo" else "deny")  # yolo skips the workspace path rule, never the hardline
+    await server.close()
+
+
+async def test_invalid_deny_rule_raises_before_any_session_mutation(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path, monkeypatch, ["x"])
+    sid = await new_session(server, tmp_path)
+    live = server.live[sid]
+    mode_before = live.perms.mode
+    with pytest.raises(ValueError, match="deny rule"):
+        await ServerRunner(server).run_prompt(
+            "t", session_id=sid, permission_mode="auto", deny_rules=["Bash(git push *)", "Bash()"]
+        )
+    assert live.perms.session_rules == [] and live.perms.mode == mode_before
+    await server.close()
+
+
+async def test_deny_rules_do_not_leak_to_other_sessions(tmp_path, monkeypatch):
+    server, _, _, _ = await _run(tmp_path, monkeypatch, permission_mode="auto", deny_rules=["Bash(git push *)"])
+    other = server.live[await new_session(server, tmp_path)]
+    assert other.perms.session_rules == []
+    assert other.perms.mode == PermissionMode(server.config.permission_mode)
+    await server.close()
+
+
+def test_parse_rule_grammar_for_both_actions():
+    r = parse_rule("Bash(git push *)", "deny")
+    assert (r.tool, r.pattern, r.action) == ("bash", "git push *", "deny")
+    assert parse_rule("bash git push *", "deny") == r
+    with pytest.raises(ValueError, match="deny rule"):
+        parse_rule("Bash()", "deny")
 
 
 def test_parse_allow_rule_grammar():
