@@ -64,6 +64,7 @@ from k3code.errors import AllProvidersUnreachable, ChainExhausted, ContextOverfl
 from k3code.extratools import register_mcp_tools, register_skill_tool
 from k3code.gateway import auth as gw_auth
 from k3code.gateway import tui_display
+from k3code.gateway.asks import AskRecord, AskRing
 from k3code.gateway.protocol import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -313,6 +314,11 @@ class LiveSession:
         self.user_stopped = False
         #: Approval prompts of the turn in flight the user answered "deny".
         self.turn_denials = 0
+        #: Advisor consultations of the turn in flight (``autonomy.advisor_max_calls`` caps them).
+        self.advisor_calls = 0
+        #: The latest permission asks and how they were answered (the permissions hub's Recent list); lives as long as
+        #: the session, not the turn.
+        self.asks = AskRing()
         self.scope_override: str | None = None
         #: Estimated tokens of the system prompt + tool schemas of this session's latest loop (0 = none built yet).
         self.overhead_tokens = 0
@@ -2120,6 +2126,8 @@ class GatewayServer:
                 attended=not (session.background or session.goal_continuation),
                 session_id=session.session_id,
                 frozen=session.prompt_frozen,
+                model_key=session.stored.model,
+                provider=session.stored.provider,
             ),
             max_turns=self.config.max_turns,
             headless=False,
@@ -2131,6 +2139,7 @@ class GatewayServer:
                 "permission.auto_allowed",
                 {"session_id": session.session_id, "tool": tool, "command": _command_for_tool(tool, args)},
             ),
+            on_denied=lambda tool, args, dec: _record_denial(session, tool, args, dec),
             permissions=session.perms,
             reliability=reliability,
             session=session.session_id,
@@ -2259,7 +2268,7 @@ class GatewayServer:
         tiers = self._ensure_router(session.stored.model or None, session.stored.provider)
         assert self.router is not None
         session.turn_id = uuid.uuid4().hex[:12]
-        session.user_stopped, session.turn_denials = False, 0
+        session.user_stopped, session.turn_denials, session.advisor_calls = False, 0, 0
         # where this turn's messages start in the stored conversation: an /undo that cuts there removes this turn
         msg_start = len(session.stored.messages)
         session.perms.cwd = Path(session.stored.cwd or Path.cwd())  # session cwd, never the process cwd
@@ -2444,6 +2453,10 @@ class GatewayServer:
                     f"The previous attempt stalled ({reason}). Continue the task from where it left off, "
                     "with a different approach if needed."
                 )
+                # the strong tier is the advisor's own model: nothing to ask there
+                advice = await self._escalation_advice(session, loop) if new_tier is not Tier.STRONG else ""
+                if advice:
+                    prompt += f"\n\nAdvisor review of the stalled attempt:\n{advice}"
                 loop = self._build_loop(
                     session,
                     reliability,
@@ -2602,8 +2615,11 @@ class GatewayServer:
             logger.exception("could not persist the session")
 
     def session_advisor(self, session: LiveSession) -> str:
-        """The session's advisor: a model key, ``advisor.STRONG`` or "" when off (``/advisor``)."""
-        return advisor.session_advisor(session.stored.meta, autonomy_cfg(self.config).get("advisor", ""))
+        """The session's advisor: a model key, ``advisor.STRONG`` or "" when off (``/advisor``); ``auto`` is resolved
+        against the session's model and provider (off when the advisor would be the main model itself)."""
+        return advisor.effective_advisor(
+            self.config, session.stored.meta, session.stored.model or self.config.default_model, session.stored.provider
+        )
 
     def _register_advisor(self, loop: AgentLoop, session: LiveSession) -> None:
         """Claude Code's advisor mode: with a session advisor set, the main model gets an ``advisor`` tool that asks
@@ -2613,9 +2629,12 @@ class GatewayServer:
             return
 
         async def handler(args: dict[str, Any], **_: Any) -> dict[str, Any]:
-            question = str(args.get("question") or "").strip()
-            if not question:
-                return {"error": "advisor needs a question"}
+            cap = int(autonomy_cfg(self.config).get("advisor_max_calls", 5) or 0)  # 0 = no cap
+            if cap and session.advisor_calls >= cap:
+                # a result, not an error: errors count towards tool_errors and could escalate the turn
+                return {"content": f"Advisor limit reached ({cap} calls this turn): carry on without it."}
+            session.advisor_calls += 1
+            question = str(args.get("question") or "").strip()  # none: review the whole conversation
             messages = _serialize_messages(loop.turn_messages) if loop.turn_messages else session.stored.messages
             try:
                 ctx = await advisor.condensed_context(
@@ -2639,10 +2658,43 @@ class GatewayServer:
                 )
             except Exception as exc:  # noqa: BLE001 - the main model carries on without advice
                 return {"error": f"advisor unavailable: {type(exc).__name__}: {exc}"}
-            label = "strong tier" if key == advisor.STRONG else key
+            label = key
+            if key == advisor.STRONG:  # name the model that answered, not the tier
+                tier = tier_for(TaskKind.ADVISOR, self.config.task_tiers)
+                chain = tune_cmd._chain_for(self.config, "", session.stored.provider, tier)
+                label = chain[0][1] if chain else "strong tier"
             return {"content": f"Advisor ({label}):\n{text}" if text else "The advisor returned no advice."}
 
         loop.tools.register(advisor.TOOL_SPEC, handler)
+
+    async def _escalation_advice(self, session: LiveSession, loop: AgentLoop) -> str:
+        """The advisor's diagnosis of an attempt that stalled, for the continuation prompt of the next tier ("" when
+        the advisor is off, the per-turn cap is used up, or it fails: the turn goes on without it)."""
+        key = self.session_advisor(session)
+        cap = int(autonomy_cfg(self.config).get("advisor_max_calls", 5) or 0)  # 0 = no cap
+        if not key or (cap and session.advisor_calls >= cap):
+            return ""
+        session.advisor_calls += 1
+        try:
+            ctx = await advisor.condensed_context(
+                self.model_caller,
+                _serialize_messages(loop.turn_messages),
+                threshold=int(autonomy_cfg(self.config)["advisor_compact_chars"]),
+                session_id=session.session_id,
+            )
+            return await advisor.advise(
+                self.model_caller,
+                ctx,
+                "The agent's attempt stalled. Say why, and give concrete next steps with a different approach.",
+                session_id=session.session_id,
+                system=advisor.TOOL_SYSTEM,
+                router=None if key == advisor.STRONG else self._router_for(key),
+                max_tokens=1000,
+                timeout=120,
+            )
+        except Exception:  # noqa: BLE001 - the escalation carries on without advice
+            logger.warning("advisor: escalation advice failed", exc_info=True)
+            return ""
 
     def _checkpoint_turn(self, session: LiveSession, *, force: bool = False) -> None:
         """After a tool result: persist the in-flight turn (throttled, one at a time, off the event loop) so kill -9,
@@ -2738,6 +2790,8 @@ class GatewayServer:
                 mcp=self.mcp,
                 session_id=session.session_id,
                 frozen=session.prompt_frozen,
+                model_key=session.stored.model,
+                provider=session.stored.provider,
             )
             session.overhead_tokens = overhead_tokens(prompt, build_tool_registry().specs())
         conversation = [m for m in session.stored.messages if m.get("role") != "system"]
@@ -2822,6 +2876,8 @@ class GatewayServer:
             pattern = ", ".join(r.pattern for r in rules)
             self.usage.record("approval", session=session.session_id, detail=tool_name)
             preview = await _change_preview(tool_name, arguments, where.cwd)
+            listed = {"session": _listed_rules(rules, "session"), "always": _listed_rules(rules, "project")}
+            rid = _record_ask(session, tool_name, arguments, decision, pattern, listed).rid
             try:
                 result = await self._ask_client(
                     "approval",
@@ -2836,20 +2892,20 @@ class GatewayServer:
                         or arguments.get("pattern")
                         or "",
                         "choices": ["once", "session", "always", "deny"],
+                        # where "always" may store its rule; the reply's ``scope`` picks one (default "project")
+                        "scopes": ["project", "user"],
                         "allow_permanent": True,
                         "allow_session": True,
                         "tool_name": tool_name,
                         "pattern": pattern,
                         # the rules each choice adds, as /permissions lists them: "always" on `touch a.txt` stores
                         # `allow bash touch * [project]`, and the prompt must say so before it is stored
-                        "rules": {
-                            "session": _listed_rules(rules, "session"),
-                            "always": _listed_rules(rules, "project"),
-                        },
+                        "rules": listed,
                     },
                     session.session_id,
                 )
             except (asyncio.CancelledError, RuntimeError):
+                _resolve_ask(session, rid, "deny", "approval request cancelled")
                 return ApprovalResult("deny", "approval request cancelled")
             choice = str(result.get("choice", "deny")).lower()
             if choice not in ("once", "session", "always"):
@@ -2857,10 +2913,15 @@ class GatewayServer:
             if choice == "deny":
                 session.turn_denials += 1
             reason = str(result.get("reason") or result.get("text") or "").strip()
+            scope = _always_scope(result.get("scope")) if choice == "always" else None
+            # the ask record names where an "always" rule went: ``scope=user`` (``scope=user; <reason>`` with a reason)
+            recorded = "; ".join(x for x in (f"scope={scope}" if scope else "", reason) if x)
+            _resolve_ask(session, rid, choice, recorded or None)
             if choice in ("session", "always"):
                 session.perms.session_rules.extend(rules)
             if choice == "always" and rules:
-                persist_rules(project_config_path(where.project_dir or where.cwd), rules)
+                target = _user_cfg() if scope == "user" else project_config_path(where.project_dir or where.cwd)
+                persist_rules(target, rules)
             self.learning.approval(
                 session, tool_name, pattern, choice, reason=reason, command=_command_for_tool(tool_name, arguments)
             )
@@ -3548,6 +3609,49 @@ def _listed_rules(rules: list[Rule], scope: str) -> list[str]:
     return [f"{r.action} {r.tool} {r.pattern} [{scope}]" for r in rules]
 
 
+def _always_scope(value: Any) -> str:
+    """The config an "always" reply stores its rule in: ``user`` or ``project`` (the default, also for a client that
+    predates ``scope``); anything else is treated as ``project``, logged without the value."""
+    if value is None or value in ("project", "user"):
+        return value or "project"
+    logger.warning("approval reply has an unknown scope; storing the rule in the project config")
+    return "project"
+
+
+def _record_ask(
+    session: LiveSession,
+    tool: str,
+    arguments: dict[str, Any],
+    decision: Any,
+    pattern: str,
+    rules: dict[str, list[str]],
+) -> AskRecord:
+    """A pending ask in ``session.asks``; command, pattern and rules are scrubbed too (a `curl -H "Authorization: …"`
+    pattern keeps its token), the ring redacts the arguments."""
+    return session.asks.add(
+        tool,
+        arguments,
+        command=scrub_text(_command_for_tool(tool, arguments)),
+        pattern=scrub_text(pattern),
+        rules={scope: [scrub_text(r) for r in listed] for scope, listed in rules.items()},
+        decision_message=scrub_text(getattr(decision, "message", None) or ""),
+    )
+
+
+def _record_denial(session: LiveSession, tool: str, arguments: dict[str, Any], decision: Any) -> None:
+    """A call refused without a prompt, in ``session.asks`` as denied; the reason says why: ``hardline``, a deny
+    ``rule``, or ``unattended`` (an ask nobody is there to answer)."""
+    reason = "hardline" if decision.hardline else "rule" if decision.action == "deny" else "unattended"
+    rid = _record_ask(session, tool, arguments, decision, ", ".join(decision.patterns), {}).rid
+    _resolve_ask(session, rid, "deny", reason)
+
+
+def _resolve_ask(session: LiveSession, rid: str, choice: str, reason: str | None) -> None:
+    """Answer ask ``rid``; one already dropped off the ring (concurrent sub-agent asks) is not an error."""
+    with contextlib.suppress(KeyError):
+        session.asks.resolve(rid, status="denied" if choice == "deny" else "allowed", choice=choice, reason=reason)  # type: ignore[arg-type]
+
+
 async def _change_preview(tool_name: str, arguments: dict[str, Any], cwd: Path) -> str | None:
     """The approval prompt's diff for a write/edit (see tools.preview), read off the event loop; None for other tools
     and whenever it cannot be made: a preview must never stand in the way of the prompt itself."""
@@ -4113,7 +4217,7 @@ def _model_capabilities(entry: Any) -> dict[str, dict[str, bool]]:
     return out
 
 
-def _provider_option(entry: Any, active: str) -> dict[str, Any]:
+def _provider_option(entry: Any, active: str, config: Any) -> dict[str, Any]:
     """One ``model.options`` provider row (the ``ModelOptionProvider`` shape the TUI picker reads)."""
     keyed = entry.kind != "claude-cli" and bool(entry.api_key_env)  # claude-cli and keyless endpoints take no key
     row: dict[str, Any] = {
@@ -4121,6 +4225,10 @@ def _provider_option(entry: Any, active: str) -> dict[str, Any]:
         "name": entry.name,
         "models": sorted(entry.models.keys()),  # the keys /model and --provider take
         "model_ids": {k: _first_model_id(spec) for k, spec in entry.models.items()},  # key -> the model id it sends
+        # key -> what the model is shown as: its alias (model_aliases, the block's aliases), else the real id
+        "labels": {
+            k: tune_cmd.model_label(config, _first_model_id(spec), entry.name) for k, spec in entry.models.items()
+        },
         "descriptions": {k: v for k, v in entry.descriptions.items() if v},  # key -> config `descriptions` text
         "capabilities": _model_capabilities(entry),
         "api_url": entry.base_url,
@@ -4139,7 +4247,7 @@ async def _model_options(server: GatewayServer, params: dict[str, Any]) -> dict[
     # the session asked about (else the current one): its model key and its /provider pick, not only the defaults
     session = server._session_for(params.get("session_id"))
     active = active_provider(server.config, session.stored.provider if session is not None else "")
-    providers = [_provider_option(p, active) for p in server.config.providers]
+    providers = [_provider_option(p, active, server.config) for p in server.config.providers]
     return {"providers": providers, "model": tune_cmd.current_model(server.config, session), "provider": active}
 
 
@@ -4227,11 +4335,205 @@ async def _permissions_get(server: GatewayServer, params: dict[str, Any]) -> dic
     return {"mode": perms.mode.value, "modes": list(MODE_CYCLE_NAMES), "rules": rules}
 
 
+def _hub_perms(server: GatewayServer, params: dict[str, Any]) -> tuple[LiveSession | None, Any]:
+    """(live session or None, its permission state): without a session, a fresh state of the project dir."""
+    session = server._session_for(params.get("session_id"))
+    if session is not None:
+        return session, session.perms
+    from k3code.commands._util import session_cwd
+    from k3code.permissions.state import PermissionState
+
+    perms = PermissionState(cwd=session_cwd(server, params.get("session_id")))
+    perms.reload()
+    return None, perms
+
+
+def _mcp_rows(server: GatewayServer, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per MCP server: the running set (config and enabled .mcp.json servers) plus the available ones."""
+    cwd = _session_cwd(server, params) or default_project_dir()
+    enabled, available = mcpjson.split(cwd)
+    config_servers = server.config.mcp.servers
+    states = {st.name: st for st in server.mcp.states()}
+    rows: list[dict[str, Any]] = []
+    for name in [*server.mcp.servers, *(n for n in available if n not in server.mcp.servers)]:
+        from_config = name in config_servers
+        on = config_servers[name].enabled if from_config else name in enabled
+        st = states.get(name)
+        row: dict[str, Any] = {
+            "name": name,
+            "source": "config" if from_config else ".mcp.json",
+            "enabled": on,
+            "status": st.status if st is not None else ("pending" if on else "available"),
+            "tools": len(st.tools) if st is not None else 0,
+        }
+        if st is not None and st.error:
+            row["error"] = st.error
+        rows.append(row)
+    return rows
+
+
+def _permissions_snapshot_for(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    from k3code.commands import permissions_cmd
+
+    session, perms = _hub_perms(server, params)
+    if session is not None:
+        perms.reload()
+    rules = [
+        {
+            "id": rid,
+            "source": src,
+            "scope": None if src == "builtin" else src,
+            "action": r.action,
+            "tool": r.tool,
+            "pattern": r.pattern,
+            "editable": src != "builtin",
+        }
+        for rid, src, r in permissions_cmd.effective_rules(perms)
+    ]
+    return {
+        "mode": perms.mode.value,
+        "modes": list(MODE_CYCLE_NAMES),
+        "rules": rules,
+        "recent": recent_asks(session, 50) if session is not None else [],
+        "mcp": _mcp_rows(server, params),
+    }
+
+
+async def _permissions_snapshot(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``permissions.snapshot {session_id?}``: the permissions hub (mode, rules, recent asks, MCP servers)."""
+    return _permissions_snapshot_for(server, params)
+
+
+async def _permissions_set(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``permissions.set {session_id?, action, tool, pattern, scope, replace_id?}``: add or replace one rule."""
+    from k3code.commands import permissions_cmd
+
+    session, perms = _hub_perms(server, params)
+    scope = str(_require(params, "scope"))
+    if scope == "session" and session is None:
+        raise _InvalidParams("a session-scope rule needs a live session")
+    replace_id = params.get("replace_id")
+    try:
+        rule = permissions_cmd.set_rule(
+            perms,
+            action=str(_require(params, "action")),
+            tool=str(_require(params, "tool")),
+            pattern=str(_require(params, "pattern")),
+            scope=scope,  # type: ignore[arg-type]  # set_rule rejects an unknown scope
+            replace_id=str(replace_id) if replace_id else None,
+        )
+    except ValueError as e:
+        raise _InvalidParams(str(e)) from None
+    return {"ok": True, "rule": rule, "snapshot": _permissions_snapshot_for(server, params)}
+
+
+async def _permissions_remove(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``permissions.remove {session_id?, id}``: remove one rule; ``ok`` false when there is no such rule."""
+    from k3code.commands import permissions_cmd
+
+    session, perms = _hub_perms(server, params)
+    rule_id = str(_require(params, "id"))
+    if rule_id.startswith("s") and session is None:
+        raise _InvalidParams("removing a session rule needs a live session")
+    try:
+        ok = permissions_cmd.remove_rule(perms, rule_id)
+    except ValueError as e:
+        raise _InvalidParams(str(e)) from None
+    return {"ok": ok, "snapshot": _permissions_snapshot_for(server, params)}
+
+
+def _read_only_tool(name: str) -> bool:
+    """A built-in tool whose spec changes nothing (as the loop's parallel batches judge it); MCP, web, task and skill
+    tools are not in the built-in registry and count as side-effecting."""
+    from k3code.permissions import EXIT_PLAN_TOOL
+
+    found = None if name in ("bash", EXIT_PLAN_TOOL) else build_tool_registry().get(name)
+    return found is not None and not found[0].side_effect
+
+
+def _queue_automated_turn(server: GatewayServer, session: LiveSession, text: str) -> str | None:
+    """Run ``text`` as an automated prompt of ``session`` (queued behind a running turn); None, or why it cannot."""
+    if server.halted:
+        return "daemon is halted (/daemon pause); resume with /daemon resume"
+    if session.turn_in_flight:
+        session.pending_prompts.append(text)
+        return None
+    if session.background and server.background_paused:
+        return "background work is paused (restart-storm safe mode); resume with /daemon resume"
+    session.turn_task = asyncio.get_running_loop().create_task(server._run_turn(session, text))
+    return None
+
+
+async def _permissions_retry(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``permissions.retry {session_id?, rid, scope?, action?, confirm?}``: a denied call is finished, so it is not
+    replayed; optionally store a rule for it, then ask the model to retry in an automated turn. A side-effecting tool
+    needs ``confirm`` true first; without it the reply is a preview and nothing changes."""
+    from k3code.commands import permissions_cmd
+
+    session = server._session_for(params.get("session_id"))
+    rid = str(_require(params, "rid"))
+    rec = session.asks.get(rid) if session is not None else None
+    if session is None or rec is None:
+        raise _InvalidParams(f"unknown ask: {rid}")
+    if not _read_only_tool(rec.tool) and params.get("confirm") is not True:
+        preview = {"tool": rec.tool, "command": rec.command, "pattern": rec.pattern, "arguments": rec.arguments}
+        return {"needs_confirm": True, "preview": preview}
+    out: dict[str, Any] = {}
+    if scope := params.get("scope"):
+        if not rec.pattern:
+            raise _InvalidParams(f"ask {rid} has no pattern to store a rule for")
+        try:
+            out["rule"] = permissions_cmd.set_rule(
+                session.perms,
+                action=str(params.get("action") or "allow"),
+                tool=rec.tool,
+                pattern=rec.pattern,
+                scope=str(scope),  # type: ignore[arg-type]  # set_rule rejects an unknown scope
+            )
+        except ValueError as e:
+            raise _InvalidParams(str(e)) from None
+        out["scope"] = scope
+    target = " ".join(x for x in (rec.tool, rec.pattern) if x)
+    reason = _queue_automated_turn(
+        server, session, f"Permission is now granted for {target}; retry the previous request."
+    )
+    return {"queued": True, **out} if reason is None else {"queued": False, "reason": reason, **out}
+
+
+async def _mcp_list(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``mcp.list {session_id?}``: the permissions hub's MCP rows (config and ``.mcp.json`` servers)."""
+    return {"servers": _mcp_rows(server, params)}
+
+
+async def _mcp_set(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``mcp.set {name, enabled, session_id?}``: what ``/mcp enable|disable <name>`` does, for a ``.mcp.json``
+    server. The new set is configured, not started (as /mcp, the next use or ``mcp.reload`` starts it)."""
+    name = str(_require(params, "name"))
+    enabled = _require(params, "enabled")
+    if not isinstance(enabled, bool):
+        raise _InvalidParams("enabled must be true or false")
+    if name in server.config.mcp.servers:
+        raise _InvalidParams(f"{name!r} is declared in config (mcp.servers): change it there, not here")
+    cwd = _session_cwd(server, params) or default_project_dir()
+    servers = mcpjson.declared(cwd)
+    if name not in servers:
+        raise _InvalidParams(f"no server {name!r} in this project's .mcp.json (or the project is not trusted)")
+    mcpjson.set_enabled(cwd, name, servers[name] if enabled else None)
+    server.apply_file_config(cwd)
+    return {"ok": True, "servers": _mcp_rows(server, params)}
+
+
+async def _mcp_reload(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``mcp.reload {session_id?}``: ``/mcp reload`` (re-read the config, restart the MCP servers)."""
+    await _reload_mcp(server, params)
+    return {"ok": True, "servers": _mcp_rows(server, params)}
+
+
 def _option_for(server: GatewayServer, params: dict[str, Any], slug: str) -> dict[str, Any] | None:
     session = server._session_for(params.get("session_id"))
     active = active_provider(server.config, session.stored.provider if session is not None else "")
     entry = next((p for p in server.config.providers if p.name == slug), None)
-    return _provider_option(entry, active) if entry is not None else None
+    return _provider_option(entry, active, server.config) if entry is not None else None
 
 
 async def _model_save_key(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
@@ -4729,6 +5031,11 @@ async def _session_save(server: GatewayServer, params: dict[str, Any]) -> dict[s
     return {"file": str(path)}
 
 
+def recent_asks(session: LiveSession, limit: int | None = None) -> list[dict[str, Any]]:
+    """The session's latest permission asks, newest first (the permissions hub's Recent list)."""
+    return session.asks.recent(limit)
+
+
 def _session_cwd(server: GatewayServer, params: dict[str, Any]) -> str | None:
     session = server._session_for(params.get("session_id"))
     return str(session.perms.cwd) if session is not None else None
@@ -4892,6 +5199,13 @@ _HANDLERS: dict[str, Any] = {
     "model.options": _model_options,
     "tune.get": _tune_get,
     "permissions.get": _permissions_get,
+    "permissions.snapshot": _permissions_snapshot,
+    "permissions.set": _permissions_set,
+    "permissions.remove": _permissions_remove,
+    "permissions.retry": _permissions_retry,
+    "mcp.list": _mcp_list,
+    "mcp.set": _mcp_set,
+    "mcp.reload": _mcp_reload,
     "settings.get": _settings_get,
     "tune.set": _tune_set,
     "model.save_key": _model_save_key,

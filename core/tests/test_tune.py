@@ -213,14 +213,14 @@ async def test_tune_without_a_session_sets_the_default_model_in_memory_like_mode
 
 async def test_bare_tune_reports_the_state(server, tmp_path):
     res = await m1.cmd(server, "/tune")
-    assert res["message"] == "Model: default (gpt-5.1) · Effort and ultracode need an active session"
+    assert res["message"] == "Model: gpt-5.1 (key default) · Effort and ultracode need an active session"
     sid = await _session(server, tmp_path)
     assert (await m1.cmd(server, "/tune", sid))[
         "message"
-    ] == "Model: default (gpt-5.1) · Effort: default · Ultracode: off"
+    ] == "Model: gpt-5.1 (key default) · Effort: default · Ultracode: off"
     await m1.cmd(server, "/tune deep high ultracode", sid)
     # the label is the model a turn goes to first: provider a has no 'deep' and falls back to its default
-    assert (await m1.cmd(server, "/tune", sid))["message"] == "Model: deep (gpt-5.1) · Effort: high · Ultracode: on"
+    assert (await m1.cmd(server, "/tune", sid))["message"] == "Model: gpt-5.1 (key deep) · Effort: high · Ultracode: on"
 
 
 async def test_apply_is_all_or_nothing(server, tmp_path):
@@ -257,7 +257,7 @@ async def test_tune_provider_pins_the_session_and_the_labels_follow_it(server, t
     assert server.store.get(sid).provider == "b"
     # the model ids are provider b's, the block a turn now tries first
     assert _infos(server, sid)[-1]["model"] == "claude-haiku-5-5" == server._active_model(live)
-    assert tune.state_line(server.config, live).startswith("Model: cheap (claude-haiku-5-5) · ")
+    assert tune.state_line(server.config, live).startswith("Model: claude-haiku-5-5 (key cheap) · ")
     row = next(r for r in tune.snapshot(server, live)["models"] if r["key"] == "cheap")
     assert row["providers"][0] == "b" and row["resolved"][0] == "claude-haiku-5-5"
     assert (await m1.cmd(server, "/tune --provider a", sid))["message"] == "Provider set to: a"
@@ -347,6 +347,10 @@ async def test_tune_get_lists_one_row_per_model_key(server, tmp_path):
     assert [r["key"] for r in res["models"]] == ["default", "cheap", "plain", "deep", "local"]  # default first
     assert rows["default"] == {
         "key": "default",
+        "id": "gpt-5.1",  # the real id a turn on the key sends first
+        "alias": "",
+        "label": "gpt-5.1",
+        "context_window": {"value": 128_000, "custom": False},  # no family, no override: the fallback window
         "providers": ["a", "b", "c"],  # c has no 'default' either and falls back to its first model
         "resolved": ["gpt-5.1", "claude-sonnet-5-5", "sonnet"],
         "description": "Everyday coding",  # a's is empty: the first non-empty one wins
@@ -387,7 +391,7 @@ async def test_tune_reports_the_chain_a_turn_on_the_key_really_uses(server, tmp_
         assert row["providers"] == list(dict.fromkeys(e.provider_name for e in chain)), key
         live.stored.model = key
         assert row["resolved"][0] == server._active_model(live), key  # where the turn goes first
-        assert tune.state_line(server.config, live).startswith(f"Model: {key} ({server._active_model(live)}) · ")
+        assert tune.state_line(server.config, live).startswith(f"Model: {server._active_model(live)} (key {key}) · ")
     # the models of the key that only provider b / c define are not where a turn on it starts
     assert rows["deep"]["resolved"][0] == "gpt-5.1" and rows["local"]["resolved"][0] == "gpt-5.1"
     assert rows["local"]["effort"] is True  # gpt-5.1 takes an effort level; "this model ignores effort" would be wrong
@@ -766,9 +770,9 @@ async def test_model_and_effort_aliases_keep_their_messages(server, tmp_path):
     assert (await m1.cmd(server, "/effort high"))["message"] == "No active session."
     assert (await m1.cmd(server, "/effort turbo"))["message"].startswith("Unknown effort: turbo")
     sid = await _session(server, tmp_path)
-    assert (await m1.cmd(server, "/model", sid))["message"] == "Current model key: default"
+    assert (await m1.cmd(server, "/model", sid))["message"] == "Current model: gpt-5.1 (key default)"
     assert (await m1.cmd(server, "/model cheap", sid))["message"] == "Model key set to: cheap"
-    assert (await m1.cmd(server, "/model", sid))["message"] == "Current model key: cheap"
+    assert (await m1.cmd(server, "/model", sid))["message"] == "Current model: gpt-4o-mini (key cheap)"
     msg = (await m1.cmd(server, "/model cheapp", sid))["message"]
     assert msg == "Unknown model key: cheapp (known: cheap, deep, default, local, plain)"
     assert (await m1.cmd(server, "/effort", sid))["message"].startswith("Reasoning effort: default. Usage: /effort ")

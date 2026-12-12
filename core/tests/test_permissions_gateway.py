@@ -142,6 +142,41 @@ async def test_always_persists_project_rule_and_new_session_skips(tmp_path, monk
     assert rows[0]["choice"] == "always" and rows[0]["detail"]["tool"] == "bash" and rows[0]["cwd"] == str(tmp_path)
 
 
+async def test_always_prompt_offers_project_and_user_scopes(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path, [bash("git commit -m x", "1"), "ok"], monkeypatch)
+    await call(server, "session.create", {"cwd": str(tmp_path)})
+    seen = await run_turn(server, "go", [{"choice": "always"}])
+    assert seen[0]["params"]["scopes"] == ["project", "user"]
+    (rec,) = server.session.asks.recent()
+    assert (rec["choice"], rec["reason"]) == ("always", "scope=project")
+
+
+async def test_always_with_user_scope_writes_the_user_config(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path, [bash("git commit -m x", "1"), bash("git commit -m y", "2"), "ok"], monkeypatch)
+    await call(server, "session.create", {"cwd": str(tmp_path)})
+    seen = await run_turn(server, "go", [{"choice": "always", "scope": "user"}])
+    assert len(seen) == 1  # the live session rule list has the rule: the second commit does not ask
+    user_cfg = tmp_path.parent / f"{tmp_path.name}-k3home" / "config.yaml"
+    assert "git commit *" in user_cfg.read_text()
+    project_cfg = tmp_path / ".k3code" / "config.yaml"
+    assert not project_cfg.exists() or "git commit *" not in project_cfg.read_text()
+    (rec,) = server.session.asks.recent()
+    assert (rec["choice"], rec["reason"]) == ("always", "scope=user")
+
+
+async def test_always_with_unknown_scope_stores_in_the_project(tmp_path, monkeypatch, caplog):
+    server, _ = make_server(tmp_path, [bash("git commit -m x", "1"), "ok"], monkeypatch)
+    await call(server, "session.create", {"cwd": str(tmp_path)})
+    with caplog.at_level("WARNING", logger="k3code.gateway"):
+        await run_turn(server, "go", [{"choice": "always", "scope": "global-xyz"}])
+    assert "git commit *" in (tmp_path / ".k3code" / "config.yaml").read_text()
+    user_cfg = tmp_path.parent / f"{tmp_path.name}-k3home" / "config.yaml"
+    assert not user_cfg.exists() or "git commit *" not in user_cfg.read_text()
+    assert "unknown scope" in caplog.text and "global-xyz" not in caplog.text
+    (rec,) = server.session.asks.recent()
+    assert rec["reason"] == "scope=project"
+
+
 def listed(rules: list[Rule], scope: str) -> list[str]:
     """Rules as /permissions lists them: ``allow bash touch * [project]``."""
     return [f"{r.action} {r.tool} {r.pattern} [{scope}]" for r in rules]

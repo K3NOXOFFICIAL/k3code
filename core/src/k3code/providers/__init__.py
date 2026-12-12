@@ -18,7 +18,7 @@ def provider_signature(entry: ProviderEntry) -> dict[str, Any]:
     The model lists are left out: the routers read them from the config, so editing them never needs a new provider.
     A field added to ``ProviderEntry`` is part of the signature until it is excluded here.
     """
-    return entry.model_dump(exclude={"models", "descriptions", "tiers"})
+    return entry.model_dump(exclude={"models", "descriptions", "tiers", "aliases"})
 
 
 def make_providers(entries: list[ProviderEntry]) -> list[Provider]:

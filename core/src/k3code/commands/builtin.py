@@ -78,7 +78,8 @@ class _ModelCommand(CommandDef):
         live = ctx.sessions.get(session_id) if session_id else None
         if not arg:
             current = (live.stored.model if live is not None else "") or ctx.config.default_model
-            return {"type": "message", "message": f"Current model key: {current}"}
+            shown = tune.model_text(ctx.config, current, live.stored.provider if live is not None else "")
+            return {"type": "message", "message": f"Current model: {shown}"}
         key, _, rest = arg.partition(" ")
         # like config.set model: a known key, set on the session (the next turn routes on stored.model); it used to
         # change only config.default_model, which a session with its own model never read, and took any typo

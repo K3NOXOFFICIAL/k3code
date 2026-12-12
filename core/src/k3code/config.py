@@ -48,6 +48,9 @@ class ProviderEntry(BaseModel):
     descriptions: dict[str, str] = Field(default_factory=dict)
     #: M4a: model list per tier, e.g. {strong: [opus], cheap: haiku}; falls back to models[<tier>], then models.default.
     tiers: dict[str, str | list[str]] = Field(default_factory=dict)
+    #: Display names per real model id ({qwen4-35b-unc-intf4: qwen4-uncensored}); the top-level ``model_aliases`` wins.
+    #: Display only: requests always send the real id.
+    aliases: dict[str, str] = Field(default_factory=dict)
     #: claude-cli only: hidden "thinking" budget per call (MAX_THINKING_TOKENS). 0 turns it off; None keeps Claude
     #: Code's own default. Left on, Haiku 4.5 spent ~20x more output tokens than it needed on mechanical tasks, which
     #: ate most of the saving from routing unattended work to the cheap tier.
@@ -211,6 +214,12 @@ class Settings(BaseModel):
     default_model: str = "default"  # key into provider.models
     #: provider block a session's turns try first (/provider <name> --save); "" or an unknown name = the first block
     default_provider: str = ""
+    #: display names per real model id, shown by /tune, /model and the status line (``tune.set alias``); requests
+    #: always send the real id
+    model_aliases: dict[str, str] = Field(default_factory=dict)
+    #: context window per real model id set by the user (``tune.set context_window``); wins over ``models.<id>`` and
+    #: the family default, so compaction follows it (k3code.context_budget.context_window)
+    context_windows: dict[str, int] = Field(default_factory=dict)
     max_turns: int = 0  # model calls per prompt; 0 = no cap (a reached cap stops the turn as needs_input)
     max_tokens: int = 8192
     temperature: float | None = None
