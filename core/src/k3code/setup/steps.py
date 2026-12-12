@@ -444,16 +444,16 @@ def step_integrations(c: Ctx) -> dict[str, Any]:
             parts = s["command"].split()
             s["command"], s["args"] = parts[0], parts[1:]
         out["mcp"][name] = s
-    if "k3suite" not in out["mcp"] and shutil.which("k3suite"):
-        # a re-run keeps an earlier yes as the default, so the entry is not silently dropped
-        old = (config_mcp_servers() or {}).get("k3suite")
-        if c.p.confirm(
+    if (
+        "k3suite" not in out["mcp"]
+        and shutil.which("k3suite")
+        and c.p.confirm(
             "integrations.k3suite",
-            "Register `k3suite mcp` as an MCP server (read-only shell history, clipboard and shortcuts; no vault)? "
-            "The `mcp` subcommand may still be rolling out: until it exists the entry is harmless.",
-            old is not None,
-        ):
-            out["mcp"]["k3suite"] = {"command": "k3suite", "args": ["mcp"]}
+            "Register `k3suite mcp` as an MCP server (read-only shell history, clipboard and shortcuts; no vault)?",
+            False,
+        )
+    ):
+        out["mcp"]["k3suite"] = {"command": "k3suite", "args": ["mcp"]}
     out["mem0_url"] = c.p.text("integrations.mem0_url", "mem0 URL (blank = none)", "")
     roots = c.p.raw("integrations.skills_roots")
     out["skills_roots"] = (

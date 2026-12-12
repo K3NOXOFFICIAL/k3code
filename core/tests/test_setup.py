@@ -279,15 +279,6 @@ def test_k3suite_is_not_offered_when_the_binary_is_missing(env: Path, monkeypatc
     assert "k3suite" not in _integrations({"integrations": {"k3suite": True}})["mcp"]
 
 
-def test_k3suite_registration_survives_a_rerun(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from k3code import confio
-    from k3code.paths import user_config_path
-
-    _k3suite_installed(monkeypatch, True)
-    confio.write_yaml(user_config_path(), {"mcp": {"servers": {"k3suite": {"command": "k3suite", "args": ["mcp"]}}}})
-    assert _integrations({})["mcp"]["k3suite"] == {"command": "k3suite", "args": ["mcp"]}
-
-
 def test_bearer_is_read_when_connecting(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from k3code.config import McpServerConfig
     from k3code.mcpclient import request_headers
