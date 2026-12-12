@@ -4966,6 +4966,21 @@ async def _complete_slash(server: GatewayServer, params: dict[str, Any]) -> dict
     return {"items": items[:50], "replace_from": 1}
 
 
+async def _complete_suggest(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """Tab suggestions from k3suite: ``{items: [{text, why, kind: "suggest"|"pin"}]}``; any failure is no items."""
+    try:
+        from k3code.commands.k3suite_cmd import clamp_limit, suggest_items
+
+        cwd = params.get("cwd")
+        if not isinstance(cwd, str) or not cwd:
+            cwd = str(_session_dir(server, params))
+        query = params.get("query")
+        query = query if isinstance(query, str) else ""
+        return {"items": await suggest_items(cwd, clamp_limit(params.get("limit")), query)}
+    except Exception:  # noqa: BLE001 - suggestions must never fail the composer
+        return {"items": []}
+
+
 #: directory entries `complete.path` looks at before it stops reading; the rest of a huge directory is not offered
 COMPLETE_PATH_SCAN_CAP = 2000
 
@@ -5317,6 +5332,7 @@ _HANDLERS: dict[str, Any] = {
     "command.dispatch": _command_dispatch,
     "slash.exec": _slash_exec,
     "complete.slash": _complete_slash,
+    "complete.suggest": _complete_suggest,
     "complete.path": _complete_path,
     "model.options": _model_options,
     "tune.get": _tune_get,

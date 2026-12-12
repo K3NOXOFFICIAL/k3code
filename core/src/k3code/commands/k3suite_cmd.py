@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 from typing import Any
 
@@ -23,12 +24,29 @@ def format_lines(kind: str, raw: str) -> list[str]:
     return [scrub_text(line, opaque=kind == "clip") for line in raw.splitlines() if line.strip()]
 
 
-async def _k3suite_list(binary: str, kind: str, limit: int, query: str) -> tuple[int, str, str]:
-    """Run ``k3suite list <kind>`` only: no other subcommand (the vault) is reachable from here."""
-    argv = [binary, "list", kind, "-n", str(limit)] + (["--", query] if query else [])
+#: ``k3suite list`` kinds k3code may read; the vault is not one of them
+LIST_KINDS = ("cmd", "clip", "pin")
+
+
+def _allowed(args: list[str]) -> bool:
+    """The only k3suite argv shapes k3code runs: ``list cmd|clip|pin -n N [-- query]`` and
+    ``suggest -n N [--cwd /abs/dir]``. Everything else (the vault above all) is refused before a child exists."""
+    match args:
+        case ["list", kind, "-n", n, *rest] if kind in LIST_KINDS and n.isdigit():
+            return rest == [] or (len(rest) == 2 and rest[0] == "--")
+        case ["suggest", "-n", n, *rest] if n.isdigit():
+            return rest == [] or (len(rest) == 2 and rest[0] == "--cwd" and rest[1].startswith("/"))
+    return False
+
+
+async def _k3suite_run(binary: str, args: list[str]) -> tuple[int, str, str]:
+    """Run ``k3suite <args>`` if ``_allowed`` lets it; a refused argv is an error result, never a child."""
+    if not _allowed(args):
+        return -1, "", f"k3suite {' '.join(args[:2])} is not allowed"
     extra = {name: os.environ[name] for name in PASS_THROUGH if name in os.environ}
     proc = await asyncio.create_subprocess_exec(
-        *argv,
+        binary,
+        *args,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -41,6 +59,11 @@ async def _k3suite_list(binary: str, kind: str, limit: int, query: str) -> tuple
         await proc.wait()
         return -1, "", f"timed out after {TIMEOUT_SECONDS}s"
     return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace").strip()
+
+
+async def _k3suite_list(binary: str, kind: str, limit: int, query: str) -> tuple[int, str, str]:
+    """Run ``k3suite list <kind>`` only."""
+    return await _k3suite_run(binary, ["list", kind, "-n", str(limit)] + (["--", query] if query else []))
 
 
 class _K3suiteListCommand(CommandDef):
@@ -81,3 +104,77 @@ class ClipCommand(_K3suiteListCommand):
 
     def __init__(self) -> None:
         super().__init__(name="clip", help="Recent clipboard entries from k3suite (masked): /clip [query]")
+
+
+#: ``complete.suggest`` limit when the client sends none, and the most it may ask for
+SUGGEST_DEFAULT = 8
+SUGGEST_MAX = 20
+#: ``k3suite suggest`` puts the reason after the last occurrence of this (the command itself may hold ``#``)
+WHY_SEP = "  # "
+#: a pin line starts with k3suite's local time, like ``list cmd|clip``
+_PIN_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?\s+")
+
+
+def clamp_limit(value: Any) -> int:
+    """The client's ``limit``: an int clamped to 1..SUGGEST_MAX, else SUGGEST_DEFAULT."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return SUGGEST_DEFAULT
+    return max(1, min(SUGGEST_MAX, value))
+
+
+def parse_suggest(raw: str) -> list[tuple[str, str]]:
+    """``(text, why)`` from ``k3suite suggest`` lines ``<score> <text>  # <why>``; a line without a numeric score
+    is skipped."""
+    items: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        head, sep, why = line.rpartition(WHY_SEP)
+        if not sep:
+            head, why = line, ""
+        score, _, text = head.strip().partition(" ")
+        try:
+            float(score)
+        except ValueError:
+            continue
+        if text.strip():
+            items.append((text.strip(), why.strip()))
+    return items
+
+
+def parse_pins(raw: str) -> list[str]:
+    """Pin texts from ``k3suite list pin`` lines ``<local time> <text>``; a line without the time is all text."""
+    return [_PIN_TIME.sub("", line.strip(), count=1) for line in raw.splitlines() if line.strip()]
+
+
+def _clean(text: str) -> bool:
+    """Shown only if scrubbing changes nothing: a suggestion is inserted as typed, so a masked one is useless."""
+    return scrub_text(text) == text
+
+
+def _matches(text: str, query: str) -> bool:
+    return not query or query.lower() in text.lower()
+
+
+async def suggest_items(cwd: str, limit: int, query: str) -> list[dict[str, str]]:
+    """``complete.suggest`` items: pins, then ``k3suite suggest`` rows; with a query, prefix matches come first.
+    Any failure (no k3suite, an old one, a timeout) leaves that source empty."""
+    binary = shutil.which("k3suite")
+    if binary is None:
+        return []
+    fetch = SUGGEST_MAX if query else limit
+    pin_args = ["list", "pin", "-n", str(fetch)] + (["--", query] if query else [])
+    suggest_args = ["suggest", "-n", str(fetch), "--cwd", os.path.abspath(cwd)]
+    (pin_rc, pin_out, _), (sug_rc, sug_out, _) = await asyncio.gather(
+        _k3suite_run(binary, pin_args), _k3suite_run(binary, suggest_args)
+    )
+    rows = [(text, "pinned", "pin") for text in (parse_pins(pin_out) if pin_rc == 0 else [])]
+    rows += [(text, why, "suggest") for text, why in (parse_suggest(sug_out) if sug_rc == 0 else [])]
+    seen: set[str] = set()
+    items: list[dict[str, str]] = []
+    for text, why, kind in rows:
+        if text in seen or not _clean(text) or not _matches(text, query):
+            continue
+        seen.add(text)
+        items.append({"text": text, "why": scrub_text(why), "kind": kind})
+    if query:
+        items.sort(key=lambda item: not item["text"].lower().startswith(query.lower()))
+    return items[:limit]
