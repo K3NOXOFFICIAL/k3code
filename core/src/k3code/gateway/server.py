@@ -3472,6 +3472,38 @@ class GatewayServer:
         self.store.save(live.stored)
         return live
 
+    def fresh_for_client(self, src: LiveSession, client: Client | None) -> LiveSession:
+        """A new foreground session like ``src`` with ``client`` attached to it (``src`` is left to the caller)."""
+        fresh = self._fresh_session_like(src)
+        if client is not None:
+            self.attach(client, fresh)
+        return fresh
+
+    async def release_for_handoff(self, live: LiveSession, client: Client | None) -> LiveSession:
+        """``/jobs bg`` in a process that is not the daemon: persist ``live``, drop it from this process and give
+        ``client`` a fresh session, so the session is writable from the daemon only. Raises ``_InvalidParams`` while a
+        turn, an open question or a loop/automation still ties the session to this process (nothing is changed)."""
+        sid = live.session_id
+        if live.turn_in_flight or live.needs_input or self.has_open_request(sid):
+            raise _InvalidParams("a turn is still running in this session: wait for it or /stop it, then /jobs bg")
+        if self.automation is not None and self.automation.bound_to(sid):
+            raise _InvalidParams("a loop or automation is bound to this session: stop it first, then /jobs bg")
+        self.store.save(live.stored)
+        fresh = self.fresh_for_client(live, client)
+        self.live.pop(sid, None)
+        self.learning.settle_turns(sid)
+        await tool_jobs.reap(sid)  # background bash jobs belong to this process
+        if live.reliability is not None:
+            await live.reliability.stop()
+        return fresh
+
+    def reclaim_after_handoff(self, sid: str, client: Client | None) -> LiveSession:
+        """The daemon did not take the session: make it live here again and put ``client`` back on it."""
+        live = self.live_for(self.store.get(sid))
+        if client is not None:
+            self.attach(client, live)
+        return live
+
     def background_current(self, session: LiveSession, client: Client | None) -> LiveSession:
         """Ctrl+B: the running turn keeps going as a background session; the client gets a fresh foreground one."""
         session.background = True
