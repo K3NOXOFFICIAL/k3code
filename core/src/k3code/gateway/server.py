@@ -2139,6 +2139,7 @@ class GatewayServer:
                 "permission.auto_allowed",
                 {"session_id": session.session_id, "tool": tool, "command": _command_for_tool(tool, args)},
             ),
+            on_denied=lambda tool, args, dec: _record_denial(session, tool, args, dec),
             permissions=session.perms,
             reliability=reliability,
             session=session.session_id,
@@ -3620,6 +3621,14 @@ def _record_ask(
         rules={scope: [scrub_text(r) for r in listed] for scope, listed in rules.items()},
         decision_message=scrub_text(getattr(decision, "message", None) or ""),
     )
+
+
+def _record_denial(session: LiveSession, tool: str, arguments: dict[str, Any], decision: Any) -> None:
+    """A call refused without a prompt, in ``session.asks`` as denied; the reason says why: ``hardline``, a deny
+    ``rule``, or ``unattended`` (an ask nobody is there to answer)."""
+    reason = "hardline" if decision.hardline else "rule" if decision.action == "deny" else "unattended"
+    rid = _record_ask(session, tool, arguments, decision, ", ".join(decision.patterns), {}).rid
+    _resolve_ask(session, rid, "deny", reason)
 
 
 def _resolve_ask(session: LiveSession, rid: str, choice: str, reason: str | None) -> None:

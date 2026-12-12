@@ -71,6 +71,9 @@ ApprovalCallback = Callable[[str, dict[str, Any], Decision], Awaitable[ApprovalR
 PlanCallback = Callable[[str], Awaitable[str | None]]
 #: Told about every side effect the mode auto-allowed: (tool, arguments, decision).
 AutoAllowCallback = Callable[[str, dict[str, Any], Decision], None]
+#: Told about every call refused without a prompt (deny rule, hardline, an ask nobody is there to answer):
+#: (tool, arguments, decision).
+DeniedCallback = Callable[[str, dict[str, Any], Decision], None]
 
 #: Cap for AgentLoop._notes (decision-model notes): one entry per elided result; past the cap the
 #: stalest-by-last-access is evicted (see _notes_at).
@@ -96,6 +99,7 @@ class AgentLoop:
         session: str = "default",
         plan_callback: PlanCallback | None = None,
         on_auto_allow: AutoAllowCallback | None = None,
+        on_denied: DeniedCallback | None = None,
         permissions: PermissionState | None = None,
         background: bool = False,
         unattended: bool = False,
@@ -160,6 +164,7 @@ class AgentLoop:
         self.permissions = permissions or PermissionState(mode=PermissionMode(permission_mode), cwd=self.cwd)
         self.plan_callback = plan_callback
         self.on_auto_allow = on_auto_allow
+        self.on_denied = on_denied
         self.headless = headless
         #: Background/cron/loop sessions run bash sandboxed (like auto/yolo mode).
         self.background = background
@@ -546,8 +551,12 @@ class AgentLoop:
         else:
             decision = self.permissions.decide(tool_call.name, args, headless=self.headless)
         if decision.action == "deny":  # hardline and deny rules: no hook can turn these into an allow
+            if self.on_denied is not None:
+                self.on_denied(tool_call.name, args, decision)
             return {"error": decision.message or f"Permission denied: {tool_call.name}"}
         if decision.always_ask and (self.background or self.unattended):  # nobody is there to confirm it
+            if self.on_denied is not None:
+                self.on_denied(tool_call.name, args, decision)
             return {"error": f"Permission denied (unattended run): {decision.message}"}
         # before the prompt too: approving bash the sandbox refuses runs nothing (the probe runs a subprocess)
         if tool_call.name == "bash" and (refused := await asyncio.to_thread(self._unattended_refusal)) is not None:
