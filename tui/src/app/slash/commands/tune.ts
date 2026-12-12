@@ -1,6 +1,6 @@
 import type { SlashExecResponse } from "../../../gatewayTypes.js";
 import {
-  openPermissionsPicker,
+  openPermissionsHub,
   openSettingsPanel,
   openTunePicker,
 } from "../../overlayStore.js";
@@ -35,7 +35,7 @@ export function openProviderPopup(ctx: SlashRunCtx): void {
  * not the settings panel. Typed `/permissions ...` goes to the gateway.
  */
 export function openPermissionsPopup(ctx: SlashRunCtx): void {
-  if (!openPermissionsPicker()) {
+  if (!openPermissionsHub()) {
     ctx.transcript.sys(
       "answer the open prompt first, then run the command again",
     );
@@ -123,7 +123,7 @@ export const tuneCommands: SlashCommand[] = [
         return runOnGateway("permissions", arg.trim(), ctx);
       }
 
-      if (!openPermissionsPicker()) {
+      if (!openPermissionsHub()) {
         ctx.transcript.sys("finish the pending prompt first");
       }
     },

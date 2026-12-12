@@ -1,5 +1,7 @@
 import { atom, computed } from "nanostores";
 
+import type { HubSection } from "../domain/permissionsHub.js";
+
 import type { OverlayState } from "./interfaces.js";
 import { $uiState } from "./uiStore.js";
 
@@ -16,7 +18,7 @@ const buildOverlayState = (): OverlayState => ({
   modelPicker: false,
   pager: null,
   providerPicker: false,
-  permissionsPicker: false,
+  permissionsHub: false,
   secret: null,
   sessions: false,
   sudo: null,
@@ -36,7 +38,7 @@ export const $isBlocked = computed(
     confirm,
     modelPicker,
     pager,
-    permissionsPicker,
+    permissionsHub,
     providerPicker,
     secret,
     sessions,
@@ -53,7 +55,7 @@ export const $isBlocked = computed(
       confirm ||
       modelPicker ||
       pager ||
-      permissionsPicker ||
+      permissionsHub ||
       providerPicker ||
       secret ||
       sessions ||
@@ -119,7 +121,7 @@ export const hasFloatingPanel = (overlay: OverlayState): boolean =>
   Boolean(
     overlay.modelPicker ||
     overlay.pager ||
-    overlay.permissionsPicker ||
+    overlay.permissionsHub ||
     overlay.providerPicker ||
     overlay.sessions ||
     overlay.settingsPanel ||
@@ -203,13 +205,16 @@ export const openProviderPicker = (): boolean => {
   return true;
 };
 
-/** Open the /permissions popup; false (nothing opened) while a prompt is waiting for an answer. */
-export const openPermissionsPicker = (): boolean => {
+/**
+ * Open the permissions hub, on `section` when given (bare /mcp: "mcp");
+ * false (nothing opened) while a prompt is waiting for an answer.
+ */
+export const openPermissionsHub = (section?: HubSection): boolean => {
   if (tuneLocked($overlayState.get())) {
     return false;
   }
 
-  patchOverlayState({ permissionsPicker: true });
+  patchOverlayState({ permissionsHub: section ?? true });
 
   return true;
 };
@@ -232,7 +237,7 @@ export const resetFlowOverlays = () =>
     ambient: $overlayState.get().ambient,
     widget: $overlayState.get().widget,
     modelPicker: $overlayState.get().modelPicker,
-    permissionsPicker: $overlayState.get().permissionsPicker,
+    permissionsHub: $overlayState.get().permissionsHub,
     providerPicker: $overlayState.get().providerPicker,
     sessions: $overlayState.get().sessions,
     settingsPanel: $overlayState.get().settingsPanel,

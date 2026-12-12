@@ -1532,12 +1532,6 @@ export function useMainApp(gw: GatewayClient) {
   const onSettingsApply = useCallback((command: string) => {
     slashRef.current(command);
   }, []);
-  // /permissions popup: closes it and dispatches the slash string the row
-  // emitted (`/permissions mode X`, `/permissions allow|ask|deny ...`, `/permissions rm ...`).
-  const onPermissionsApply = useCallback((command: string) => {
-    patchOverlayState({ permissionsPicker: false });
-    slashRef.current(command);
-  }, []);
 
   const closeLiveSession = useCallback(
     async (id: string) => {
@@ -1687,7 +1681,6 @@ export function useMainApp(gw: GatewayClient) {
       newPromptSession,
       onAddProvider,
       onModelSelect,
-      onPermissionsApply,
       onProviderSelect,
       onSettingsApply,
       onTuneApply,
@@ -1715,7 +1708,6 @@ export function useMainApp(gw: GatewayClient) {
       newPromptSession,
       onAddProvider,
       onModelSelect,
-      onPermissionsApply,
       onProviderSelect,
       onSettingsApply,
       onTuneApply,

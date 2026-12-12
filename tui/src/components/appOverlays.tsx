@@ -18,7 +18,7 @@ import { ModelPicker } from "./modelPicker.js";
 import { OverlayHint } from "./overlayControls.js";
 import { listRowStyle } from "./overlayPrimitives.js";
 import { ApprovalPrompt, ClarifyPrompt, ConfirmPrompt } from "./prompts.js";
-import { PermissionsPicker } from "./permissionsPicker.js";
+import { PermissionsHub } from "./permissionsHub.js";
 import { ProviderPicker } from "./providerPicker.js";
 import { SettingsPanel } from "./settingsPanel.js";
 import { TunePicker } from "./tunePicker.js";
@@ -178,7 +178,6 @@ export function FloatingOverlays({
   onModelSelect,
   onNewLiveSession,
   onNewPromptSession,
-  onPermissionsApply,
   onProviderSelect,
   onResumeSelect,
   onSettingsApply,
@@ -195,7 +194,6 @@ export function FloatingOverlays({
   | "onModelSelect"
   | "onNewLiveSession"
   | "onNewPromptSession"
-  | "onPermissionsApply"
   | "onProviderSelect"
   | "onResumeSelect"
   | "onSettingsApply"
@@ -331,16 +329,21 @@ export function FloatingOverlays({
     });
   }
 
-  if (overlay.permissionsPicker) {
+  if (overlay.permissionsHub) {
     widgets.push({
-      id: "permissions-picker",
+      id: "permissions-hub",
       render: (width) => (
         <FloatBox color={theme.color.border}>
-          <PermissionsPicker
+          <PermissionsHub
             gw={gw}
+            initialSection={
+              typeof overlay.permissionsHub === "string"
+                ? overlay.permissionsHub
+                : undefined
+            }
             maxWidth={width}
-            onApply={onPermissionsApply}
-            onCancel={() => patchOverlayState({ permissionsPicker: false })}
+            onClose={() => patchOverlayState({ permissionsHub: false })}
+            onSlash={onSettingsApply}
             sessionId={sid}
             t={theme}
           />

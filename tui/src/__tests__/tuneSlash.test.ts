@@ -179,7 +179,7 @@ describe("/tune, /model and /effort", () => {
 
     run(ctx, "/permissions");
 
-    expect(getOverlayState().permissionsPicker).toBe(true);
+    expect(getOverlayState().permissionsHub).toBe(true);
     expect(getOverlayState().settingsPanel).toBe(false);
     expect(getOverlayState().tunePicker).toBe(false);
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled();

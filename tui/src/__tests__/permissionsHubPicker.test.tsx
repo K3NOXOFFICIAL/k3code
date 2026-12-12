@@ -6,7 +6,15 @@ import React from "react";
 import stripAnsi from "strip-ansi";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { patchOverlayState, resetOverlayState } from "../app/overlayStore.js";
+import {
+  $isBlocked,
+  getOverlayState,
+  hasFloatingPanel,
+  openPermissionsHub,
+  patchOverlayState,
+  resetFlowOverlays,
+  resetOverlayState,
+} from "../app/overlayStore.js";
 import { FloatBox } from "../components/appChrome.js";
 import {
   PermissionsHub,
@@ -107,7 +115,8 @@ function mount(
   });
 
   const request = vi.fn(
-    opts.reply ?? ((_method: string, _params: unknown) => Promise.resolve(snapshot())),
+    opts.reply ??
+      ((_method: string, _params: unknown) => Promise.resolve(snapshot())),
   );
   const onClose = vi.fn();
   const onSlash = vi.fn<(command: string) => void>();
@@ -327,5 +336,27 @@ describe("PermissionsHub", () => {
     // the notice right above the legend, the legend last inside the box
     expect(lines.at(-3)).toContain("not supported");
     expect(lines.at(-2)).toMatch(/Esc/);
+  });
+});
+
+describe("openPermissionsHub", () => {
+  it("opens the hub, on a section when given; it blocks, floats and outlives a turn end", () => {
+    expect(openPermissionsHub()).toBe(true);
+    expect(getOverlayState().permissionsHub).toBe(true);
+
+    expect(openPermissionsHub("mcp")).toBe(true);
+    expect(getOverlayState().permissionsHub).toBe("mcp");
+    expect($isBlocked.get()).toBe(true);
+    expect(hasFloatingPanel(getOverlayState())).toBe(true);
+
+    resetFlowOverlays();
+    expect(getOverlayState().permissionsHub).toBe("mcp");
+  });
+
+  it("stays shut while a prompt waits for an answer", () => {
+    patchOverlayState({ sudo: { requestId: "p" } } as never);
+
+    expect(openPermissionsHub("mcp")).toBe(false);
+    expect(getOverlayState().permissionsHub).toBe(false);
   });
 });

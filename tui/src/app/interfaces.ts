@@ -8,6 +8,7 @@ import type {
 } from "react";
 
 import type { PasteEvent } from "../components/textInput.js";
+import type { HubSection } from "../domain/permissionsHub.js";
 import type { GatewayClient } from "../gatewayClient.js";
 import type { SessionCloseResponse, TuneSetParams } from "../gatewayTypes.js";
 import type { QueueItem } from "../hooks/useQueue.js";
@@ -148,8 +149,8 @@ export interface OverlayState {
   settingsPanel: boolean;
   /** /provider popup: provider-block switcher (bare /provider). */
   providerPicker: boolean;
-  /** /permissions popup: mode + effective rules (bare /permissions). */
-  permissionsPicker: boolean;
+  /** Permissions hub (bare /permissions); a section opens it there (bare /mcp: "mcp"). */
+  permissionsHub: boolean | HubSection;
   /** /tune popup; "provider" opens it on the provider section (bare /provider). */
   tunePicker: boolean | "provider";
 }
@@ -464,8 +465,6 @@ export interface AppLayoutActions {
   onProviderSelect: (slug: string, saveDefault: boolean) => void;
   /** The /tune popup's Enter / `s`: closes it and sends the one `tune.set`. */
   onSettingsApply: (command: string) => void;
-  /** The /permissions popup: closes it and dispatches the slash string. */
-  onPermissionsApply: (command: string) => void;
   onTuneApply: (params: TuneSetParams) => void;
   /** `dropSid`: the session being left, closed once attached elsewhere if it is disposable (agent view). */
   resumeById: (id: string, dropSid?: string) => void;
@@ -536,7 +535,6 @@ export interface AppOverlaysProps {
   onModelSelect: (value: string) => void;
   onNewLiveSession: () => void;
   onNewPromptSession: (prompt: string, modelArg?: string) => void;
-  onPermissionsApply: (command: string) => void;
   onProviderSelect: (slug: string, saveDefault: boolean) => void;
   onResumeSelect: (sessionId: string) => void;
   onSecretSubmit: (value: string) => void;
