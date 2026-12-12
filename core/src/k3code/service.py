@@ -219,12 +219,13 @@ def daemon_reachable(sock: Path | None = None) -> bool:
     return True
 
 
-def jobs_prereq_warnings(user: str | None = None) -> list[str]:
+def jobs_prereq_warnings(user: str | None = None, *, probe_daemon: bool = True) -> list[str]:
     """What stops background jobs from running unattended: they live in the daemon, and the daemon needs lingering to
-    outlast the login. Empty when all is well or cannot be told (no ``loginctl``). Warnings only: nothing is run."""
+    outlast the login. Empty when all is well or cannot be told (no ``loginctl``). Warnings only: nothing is run.
+    Without ``probe_daemon`` the socket is not tried and an installed unit counts as the daemon being there."""
     user = user or getpass.getuser()
     warnings: list[str] = []
-    if not daemon_reachable():
+    if not (daemon_reachable() if probe_daemon else is_installed()):
         fix = "systemctl --user start k3code" if is_installed() else "k3code service install"
         warnings.append(f"the k3code daemon is not running (jobs run inside it): {fix}")
     if linger_enabled(user) is False:

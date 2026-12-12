@@ -424,6 +424,19 @@ def check_linger() -> Check:
     )
 
 
+def check_jobs(probe: bool = True) -> Check:
+    """Background jobs run inside the daemon and outlast the login only with lingering: a warning, never a failure."""
+    problems = service.jobs_prereq_warnings(probe_daemon=probe)
+    if not problems:
+        return Check("jobs", OK, "daemon running and lingering not known to be off; background jobs can run")
+    return Check(
+        "jobs",
+        WARN,
+        "; ".join(problems),
+        "k3code service install (daemon); loginctl enable-linger $USER (needs sudo; run it yourself)",
+    )
+
+
 def check_daemon_version(running: str | None) -> Check:
     """A daemon started before an update keeps running the old code until it is restarted."""
     from k3code.paths import data_dir
@@ -925,6 +938,7 @@ async def run_checks(
         check_daemon_version(daemon_check.data.get("version")),
         check_systemd(),
         check_linger(),
+        await asyncio.to_thread(check_jobs, probe),
         check_env_file(),
         check_install_links(),
         check_tui(),

@@ -6,6 +6,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from k3code import service
 
 
@@ -108,3 +110,12 @@ def test_jobs_prereq_warnings_adds_the_linger_command(monkeypatch, tmp_path) -> 
     warnings = _prereq(monkeypatch, tmp_path, reachable=False, installed=False, linger=False)
     assert len(warnings) == 2
     assert "loginctl enable-linger keno" in warnings[1]
+
+
+def test_jobs_prereq_warnings_without_the_probe_trusts_the_installed_unit(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(service, "daemon_reachable", lambda sock=None: pytest.fail("the socket must not be tried"))
+    monkeypatch.setattr(service, "linger_enabled", lambda user, runner=None: True)
+    monkeypatch.setattr(service, "is_installed", lambda: True)
+    assert service.jobs_prereq_warnings("keno", probe_daemon=False) == []
+    monkeypatch.setattr(service, "is_installed", lambda: False)
+    assert "k3code service install" in service.jobs_prereq_warnings("keno", probe_daemon=False)[0]
