@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from k3code import compaction
 from k3code.autonomy.proposals import Proposal, ProposalStore, dedup_key
 from k3code.learning import DEFAULTS, curator, distiller
 from k3code.learning.critic import SKILL_NAME, Candidate, Gate
@@ -23,7 +24,6 @@ from k3code.paths import ensure_private_dir, home, private_file
 from k3code.providers.types import Message
 from k3code.redact import scrub_text
 from k3code.routing.tiers import TaskKind
-from k3code.session_ai import SUMMARY_PREFIX
 
 #: The heading earlier versions wrote into the repo's K3CODE.md/AGENTS.md; facts now go to learned.md (k3code.memory).
 FACTS_HEADING = "## Learned project notes (auto)"
@@ -56,7 +56,9 @@ SUMMARY_CLIP = 3000
 
 
 def user_turns(messages: list[dict[str, Any]]) -> int:
-    return sum(1 for m in messages if m.get("role") == "user")
+    """User messages, not the blocks a compaction wrote (the user's words kept verbatim, the controller's state)."""
+    blocks = (compaction.USER_WORDS_PREFIX, compaction.STATE_PREFIX)
+    return sum(1 for m in messages if m.get("role") == "user" and not str(m.get("content") or "").startswith(blocks))
 
 
 def session_turns(meta: dict[str, Any], messages: list[dict[str, Any]]) -> int:
@@ -82,7 +84,7 @@ def transcript(messages: list[dict[str, Any]], limit: int = 9000) -> str:
     for m in messages:
         c = m.get("content")
         if isinstance(c, str) and m.get("role") in ("user", "assistant"):
-            clip = SUMMARY_CLIP if c.startswith(SUMMARY_PREFIX) else 600
+            clip = SUMMARY_CLIP if compaction.is_handoff(c) else 600
             lines.append(f"{m['role']}: {scrub_text(c, opaque=True)[:clip]}")
     return "\n".join(lines)[-limit:]
 

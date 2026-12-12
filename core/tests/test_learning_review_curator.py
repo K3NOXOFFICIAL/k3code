@@ -1,5 +1,6 @@
 import json
 
+from k3code import skills
 from k3code.autonomy.proposals import ProposalStore
 from k3code.learning import curator, distiller, ranking, review
 from k3code.learning.decisions import DecisionLog
@@ -33,6 +34,7 @@ async def test_short_sessions_skipped(tmp_path):
 
 async def test_review_creates_drafts_facts_then_proposal_and_accept_saves(tmp_path, monkeypatch):
     monkeypatch.setenv("K3CODE_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     (tmp_path / "repo").mkdir()
     (tmp_path / "repo" / "K3CODE.md").write_text("# Mine\nhand written\n")
     store = ProposalStore(tmp_path)

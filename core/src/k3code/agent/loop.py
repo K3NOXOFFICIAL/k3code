@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from k3code import context_budget
+from k3code import compaction, context_budget
 from k3code.paths import home as k3code_home
 from k3code.permissions import EXIT_PLAN_TOOL, Decision, PermissionMode
 from k3code.permissions.engine import home_read_only
@@ -289,7 +289,7 @@ class AgentLoop:
                     result = self.reliability.interrupted_for(tc) or await self._execute_tool(tc)
                     tool_msg = Message(
                         role="tool",
-                        content=format_tool_result(result),
+                        content=self._stored_result(tc, result),
                         tool_call_id=tc.id,
                         name=tc.name,
                     )
@@ -433,7 +433,7 @@ class AgentLoop:
                 for tc, result in zip(batch, results, strict=True):
                     tool_msg = Message(
                         role="tool",
-                        content=format_tool_result(result),
+                        content=self._stored_result(tc, result),
                         tool_call_id=tc.id,
                         name=tc.name,
                     )
@@ -520,6 +520,13 @@ class AgentLoop:
         if invalid_arguments(tc.name, spec.parameters, tc.arguments) is not None:
             return True  # answered with an error before any permission check
         return self.permissions.decide(tc.name, tc.arguments, headless=self.headless).action == "allow"
+
+    def _stored_result(self, tool_call: ToolCall, result: dict[str, Any]) -> Any:
+        """What the transcript keeps of a result: a very large one is written whole under $K3CODE_HOME and replaced by
+        its head+tail and the file's path (``compaction.offload_tool_result``)."""
+        return compaction.offload_tool_result(
+            self.session_id or "", tool_call.id, tool_call.name, format_tool_result(result)
+        )
 
     async def _execute_tool(self, tool_call: ToolCall, *, step: int | None = None) -> dict[str, Any]:
         """Execute a single tool call with permission checking."""

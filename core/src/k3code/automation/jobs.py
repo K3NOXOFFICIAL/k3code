@@ -50,6 +50,60 @@ _FOOTER_INTERVAL = (
     "\n\n[job tick {n}] This prompt is re-sent on a schedule. When the task is fully complete, "
     f"end your reply with the single word {LOOP_COMPLETE}."
 )
+DEFAULT_TICK_LIST = 20  # ticks the reader returns when no limit is given
+
+
+class RequestKeyConflict(ValueError):
+    """A request key was reused with different parameters: the retry is not the request that made the job."""
+
+
+def _validated(
+    *,
+    prompt: str,
+    name: str,
+    interval: str | None,
+    mode: str | None,
+    forever: bool,
+    max_turns: int | None,
+    budget_usd: float | None,
+    max_tokens: int | None,
+    budget_per: str,
+    cwd: str,
+    model: str,
+    permission_mode: str,
+    allow: Sequence[str],
+    deny: Sequence[str],
+    yolo_ok: bool,
+) -> tuple[Schedule | None, dict[str, Any], dict[str, Any]]:
+    """Everything ``create`` checks before it stores anything: the schedule, the budget and the canonical parameters
+    (what a request key pins down). Raises ValueError (or ScheduleError) for a job that could not run."""
+    if not prompt.strip():
+        raise ValueError("a job needs a prompt")
+    sched: Schedule | None = parse_schedule(interval) if interval else None
+    if mode is not None and mode != ("interval" if sched else "continuous"):
+        raise ValueError(f"mode {mode!r} contradicts interval {interval!r}: a job is interval or continuous")
+    if forever and max_turns is not None:
+        raise ValueError("--forever and --max-turns exclude each other")
+    if max_turns is not None and max_turns < 1:
+        raise ValueError("max turns must be at least 1")
+    budget = _budget(budget_usd, max_tokens, budget_per)
+    # the same check run_prompt makes on every tick: a job that could never run is refused here, not stored
+    resolve_unattended(permission_mode or DEFAULT_PERMISSION_MODE, allow, yolo_ok, deny)
+    params = {
+        "prompt": prompt,
+        "name": name,
+        "interval": interval or None,
+        "forever": bool(forever),
+        "max_turns": None if forever else max_turns or DEFAULT_MAX_TURNS,
+        "budget": budget,
+        "cwd": cwd,
+        "model": model,
+        "permission_mode": permission_mode or DEFAULT_PERMISSION_MODE,
+        "allow": list(allow),
+        "deny": list(deny),
+        "yolo_ok": bool(yolo_ok),
+    }
+    return sched, budget, params
 
 
 class JobManager:
@@ -141,9 +195,14 @@ class JobManager:
         deny: Sequence[str] = (),
         yolo_ok: bool = False,
         imported_notes: Sequence[str] | None = None,
+        request_key: str = "",
     ) -> dict[str, Any]:
         """Validate and store a job, and start it. Interval XOR continuous: ``interval`` set means interval mode.
         Without ``forever`` the job gets a turn cap (default 50); with it, none (``max_turns`` is then an error).
+
+        ``request_key`` makes the call safe to repeat: the same key with the same parameters returns the job it made
+        (nothing new is stored or started); the same key with other parameters raises ``RequestKeyConflict``. The key
+        lives as long as the job: ``rm`` frees it.
 
         ``imported_notes`` (even empty) marks an imported job: stored paused with stop_reason ``imported``, never
         started, and ``session_id`` may be empty (``/jobs resume`` creates the session). The notes go to the job's
@@ -151,16 +210,25 @@ class JobManager:
         imported = imported_notes is not None
         if (not session_id and not imported) or not prompt.strip():
             raise ValueError("a job needs a session and a prompt")
-        sched: Schedule | None = parse_schedule(interval) if interval else None
-        if mode is not None and mode != ("interval" if sched else "continuous"):
-            raise ValueError(f"mode {mode!r} contradicts interval {interval!r}: a job is interval or continuous")
-        if forever and max_turns is not None:
-            raise ValueError("--forever and --max-turns exclude each other")
-        if max_turns is not None and max_turns < 1:
-            raise ValueError("max turns must be at least 1")
-        budget = _budget(budget_usd, max_tokens, budget_per)
-        # the same check run_prompt makes on every tick: a job that could never run is refused here, not stored
-        resolve_unattended(permission_mode or DEFAULT_PERMISSION_MODE, allow, yolo_ok, deny)
+        sched, budget, params = _validated(
+            prompt=prompt,
+            name=name,
+            interval=interval,
+            mode=mode,
+            forever=forever,
+            max_turns=max_turns,
+            budget_usd=budget_usd,
+            max_tokens=max_tokens,
+            budget_per=budget_per,
+            cwd=cwd,
+            model=model,
+            permission_mode=permission_mode,
+            allow=allow,
+            deny=deny,
+            yolo_ok=yolo_ok,
+        )
+        if (existing := self._request_replay(request_key, params)) is not None:
+            return existing
         now = self.clock.now()
         job_id = new_id()
         row = self.db.create_agent_job(
@@ -181,6 +249,8 @@ class JobManager:
             deny=list(deny),
             yolo_ok=int(yolo_ok),
             created_at=now,
+            request_key=request_key,
+            request_params=params if request_key else {},
             **(
                 {"state": "paused", "stop_reason": IMPORTED_REASON, "last_result": "\n".join(imported_notes or ())}
                 if imported
@@ -198,6 +268,66 @@ class JobManager:
             self._spawn(job_id)
         self.on_change()
         return self.db.get_agent_job(job_id) or row
+
+    def _request_replay(self, request_key: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        """The job an earlier call with this key made, when ``params`` match it; ``RequestKeyConflict`` when not."""
+        existing = self.db.find_agent_job_by_request(request_key)
+        if existing is None:
+            return None
+        differs = sorted(k for k in params if params[k] != existing["request_params"].get(k))
+        if differs:
+            raise RequestKeyConflict(
+                f"request key {request_key!r} already belongs to job {existing['name']} ({existing['id']}), made "
+                f"with different parameters (differs: {', '.join(differs)}). Use a new key, or /jobs rm it first."
+            )
+        return existing
+
+    def find_request(self, request_key: str, **params: Any) -> dict[str, Any] | None:
+        """``create``'s replay check on its own (same keyword parameters as ``plan``), so a caller can see a repeat
+        before it builds anything for the job. Raises ``RequestKeyConflict`` like ``create``."""
+        return self._request_replay(request_key, _validated(**_defaults(params))[2]) if request_key else None
+
+    def plan(self, *, request_key: str = "", **params: Any) -> dict[str, Any]:
+        """Dry run of ``create``: the same validation, the resulting job as a dict, and nothing stored, started or
+        logged. ``request`` says what the key would do: ``new``, ``exists`` (with ``job``) or none given."""
+        sched, budget, canon = _validated(**_defaults(params))
+        out: dict[str, Any] = {
+            **canon,
+            "mode": "interval" if sched else "continuous",
+            "caps": {} if canon["forever"] else {"max_turns": canon["max_turns"]},
+            "next_run_at": sched.next_after(self.clock.now()) if sched is not None and sched.kind == "cron" else None,
+            "request": "none",
+        }
+        out["name"] = canon["name"] or "(an id is generated)"
+        if request_key:
+            existing = self._request_replay(request_key, canon)
+            out["request"] = "new" if existing is None else "exists"
+            if existing is not None:
+                out["job"] = existing["id"]
+        return out
+
+    def inspect(self, ref: str) -> dict[str, Any]:
+        """Read-only look at a job before it is retried: its state, its newest run (a tick that was held, failed or
+        cut short shows here) and whether a KILL file is waiting to stop it again."""
+        row = self.db.resolve_agent_job_ref(ref)
+        last = next(iter(self.db.runs(row["id"], 1)), None)
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "state": row["state"],
+            "stop_reason": row["stop_reason"],
+            "ticks": row["ticks"],
+            "last_tick_at": row["last_tick_at"],
+            "error_streak": row["error_streak"],
+            "last_run": last,
+            "held": bool(last and last["status"] == "held"),
+            "kill_pending": self.kill_path(row["id"]).exists(),
+        }
+
+    def ticks(self, ref: str, limit: int = DEFAULT_TICK_LIST) -> list[dict[str, Any]]:
+        """The recorded ticks of a job (finished or not), oldest first: the newest ``limit`` of them. Read-only."""
+        row = self.db.resolve_agent_job_ref(ref)
+        return list(reversed(self.db.runs(row["id"], limit)))
 
     def start(self, ref: str) -> dict[str, Any]:
         """Make a paused, stopped, failed or done job active again, ticking now (a done job starts a new run)."""
@@ -223,8 +353,12 @@ class JobManager:
         return self.db.get_agent_job(row["id"]) or row
 
     def resume(self, ref: str) -> dict[str, Any]:
+        """Start a paused job again, after looking at it: a waiting KILL file would stop it on its first tick, so
+        the job is left paused (``inspect`` tells the caller why)."""
         row = self.db.resolve_agent_job_ref(ref)
-        return self.start(ref) if row["state"] == "paused" else row
+        if row["state"] != "paused" or self.kill_path(row["id"]).exists():
+            return row
+        return self.start(ref)
 
     def pause(self, ref: str, reason: str = "paused by user") -> dict[str, Any]:
         row = self.db.resolve_agent_job_ref(ref)
@@ -421,6 +555,27 @@ class JobManager:
         if row["mode"] == "interval" and row["interval"]:
             return parse_schedule(row["interval"]).next_after(now)
         return now
+
+
+def _defaults(params: dict[str, Any]) -> dict[str, Any]:
+    """``create``'s keyword defaults for the parameters ``plan`` and ``find_request`` leave out."""
+    return {
+        "name": "",
+        "interval": None,
+        "mode": None,
+        "forever": False,
+        "max_turns": None,
+        "budget_usd": None,
+        "max_tokens": None,
+        "budget_per": "job",
+        "cwd": "",
+        "model": "",
+        "permission_mode": "",
+        "allow": (),
+        "deny": (),
+        "yolo_ok": False,
+        **params,
+    }
 
 
 def _budget(usd: float | None, tokens: int | None, per: str) -> dict[str, Any]:
