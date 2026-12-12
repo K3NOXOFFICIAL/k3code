@@ -1,6 +1,7 @@
 import type { UsageModelData } from "@k3code/shared/billing";
 import type {
   ConnectionRequestPayload,
+  GamifyEventPayload,
   GatewayEvent,
   GatewayEventName,
   InflightTurn,
@@ -255,6 +256,39 @@ export interface TuneSetParams {
 export interface TuneSetResponse extends TuneGetResponse {
   changed?: string[];
   ok?: boolean;
+}
+
+// ── Gamification ─────────────────────────────────────────────────────
+
+/** The `gamify.event` toast payload (canonical shape in `@k3code/shared`). */
+export type { GamifyEventPayload };
+
+/** `gamify.snapshot` result: level, XP, streak, quick wins and the focus timer (core `gamify.engine.summary`). */
+export interface GamifySnapshotResponse {
+  achievements?: {
+    desc: string;
+    id: string;
+    title: string;
+    unlocked_at: null | number;
+  }[];
+  focus?: null | {
+    elapsed_min: number;
+    minutes: number;
+    next_checkin_in_s: number;
+  };
+  level: "full" | "gentle" | "off";
+  level_num: number;
+  micro?: { id: string; title: string }[];
+  reduce_motion: boolean;
+  streak?: {
+    best: number;
+    days: number;
+    last_day: null | string;
+    paused: boolean;
+  };
+  xp: number;
+  xp_for_next?: number;
+  xp_into_level?: number;
 }
 
 // ── Permissions + MCP hub ────────────────────────────────────────────

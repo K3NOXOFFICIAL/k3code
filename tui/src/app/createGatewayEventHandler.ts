@@ -24,6 +24,7 @@ import type {
   CommandsCatalogResponse,
   ConfigFullResponse,
   DelegationStatusResponse,
+  GamifySnapshotResponse,
   GatewaySkin,
   SessionMostRecentResponse,
 } from "../gatewayTypes.js";
@@ -65,6 +66,7 @@ import {
   completionTokensOf,
   settleOutput,
 } from "./outputTokensStore.js";
+import { applyGamifyEvent, applyGamifySnapshot } from "./gamifyStore.js";
 import { flashGoodVibes } from "./petFlashStore.js";
 import { addProposal } from "../k3/proposalsStore.js";
 import {
@@ -797,6 +799,11 @@ export function createGatewayEventHandler(
     // and the recovery resume below would reopen its card. The gateway re-sends what is still open on attach.
     forgetAllServerRequests();
 
+    // The status-line XP chip. An older core has no `gamify.snapshot`, and a quiet miss just leaves the chip out.
+    quietRpc<GamifySnapshotResponse>("gamify.snapshot", {}).then(
+      applyGamifySnapshot,
+    );
+
     // Kick off the config fetch once the gateway is actually ready. If handler
     // construction does this during React render, a startup transport error can
     // report through sys(), mutate transcript state, and trip React's
@@ -1294,6 +1301,12 @@ export function createGatewayEventHandler(
         if (ev.payload?.name) {
           turnController.pushTrail(`drafting ${ev.payload.name}…`);
         }
+
+        return;
+
+      case "gamify.event":
+        // A calm one-line toast (never stacked) plus the XP chip; unknown kinds are ignored in the store.
+        applyGamifyEvent(ev.payload);
 
         return;
 

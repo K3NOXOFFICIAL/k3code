@@ -105,10 +105,39 @@ export interface K3GatewayEventMap {
   };
 }
 
+/** The `gamify.event` toast payload (core `k3code.gamify.service`). The TUI ignores a `kind` it does not know. */
+export interface GamifyEventPayload {
+  achievement: null | string;
+  animation: "confetti" | "none";
+  at: number;
+  intensity: "full" | "gentle";
+  kind:
+    | "achievement"
+    | "checkin"
+    | "commit"
+    | "focus_done"
+    | "goal_done"
+    | "green"
+    | "level_up"
+    | "micro_goal"
+    | "streak";
+  level_num: number;
+  message: string;
+  reduce_motion: boolean;
+  sound: boolean;
+  total_xp: number;
+  xp: number;
+}
+
+export interface GamifyGatewayEventMap {
+  "gamify.event": GamifyEventPayload;
+}
+
 export interface GatewayEventMap
   extends
     BackendGatewayEventMap,
     ClientLocalGatewayEventMap,
+    GamifyGatewayEventMap,
     K3GatewayEventMap {}
 
 export type GatewayEventName = keyof GatewayEventMap;

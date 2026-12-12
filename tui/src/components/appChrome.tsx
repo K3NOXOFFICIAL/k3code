@@ -617,6 +617,7 @@ export function StatusRule({
   turnStartedAt,
   onSessionCountClick,
   t,
+  xpText = "",
 }: StatusRuleProps) {
   const pct = usage.context_percent ?? undefined;
   const contextMark = usage.context_estimated ? "~" : "";
@@ -748,6 +749,8 @@ export function StatusRule({
       SEP +
         stringWidth(`[${bar}] ${pct != null ? `${contextMark}${pct}%` : ""}`),
     );
+  // Gamification level/XP chip (empty while /vibe is off): droppable like the other tail segments.
+  const showXp = !!xpText && fits(SEP + stringWidth(xpText));
   const showDuration =
     segs.duration &&
     ok("duration") &&
@@ -949,6 +952,12 @@ export function StatusRule({
             <Text color={barColor}>
               {pct != null ? `${contextMark}${pct}%` : ""}
             </Text>
+          </Text>
+        ) : null}
+        {showXp ? (
+          <Text color={t.color.muted} wrap="truncate-end">
+            {" │ "}
+            <Text color={t.color.accent}>{xpText}</Text>
           </Text>
         ) : null}
         {showDuration ? (
@@ -1203,6 +1212,8 @@ export function TranscriptScrollbar({
 
 interface StatusRuleProps {
   battery?: BatteryInfo | null;
+  /** `Lv 3 · 120 XP` from the gamification state; empty hides the chip. */
+  xpText?: string;
   // Focus view (/focus) badge — display-only reduced-output indicator.
   focusView?: boolean;
   bgCount: number;

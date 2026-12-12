@@ -14,6 +14,7 @@ import {
 } from "react";
 
 import { useGateway } from "../app/gatewayContext.js";
+import { $gamifyXp } from "../app/gamifyStore.js";
 import type { AppLayoutProps } from "../app/interfaces.js";
 import {
   $isBlocked,
@@ -31,6 +32,7 @@ import {
 } from "../config/env.js";
 import { PLACEHOLDER } from "../content/placeholders.js";
 import { prevRenderedMsg } from "../domain/blockLayout.js";
+import { xpChipText } from "../domain/gamify.js";
 import {
   composerLineHighlights,
   hasWakeWordHit,
@@ -67,6 +69,7 @@ import {
 import { FloatingOverlays, PromptZone } from "./appOverlays.js";
 import { Banner, Panel, SessionPanel } from "./branding.js";
 import { FpsOverlay } from "./fpsOverlay.js";
+import { GamifyToast } from "./gamifyToast.js";
 import { GoalBar } from "./goalBar.js";
 import { HelpHint } from "./helpHint.js";
 import { MessageLine } from "./messageLine.js";
@@ -459,20 +462,24 @@ const ComposerPane = memo(function ComposerPane({
         </Text>
       )}
 
-      {status.showStickyPrompt ? (
-        <Text color={ui.theme.color.muted} wrap="truncate-end">
-          <Text color={ui.theme.color.label}>↳ </Text>
+      {/* One fixed row: the sticky prompt or the drag spacer, with the gamification toast floating at its right edge. */}
+      <Box flexDirection="column" height={1} position="relative">
+        {status.showStickyPrompt ? (
+          <Text color={ui.theme.color.muted} wrap="truncate-end">
+            <Text color={ui.theme.color.label}>↳ </Text>
 
-          {status.stickyPrompt}
-        </Text>
-      ) : (
-        <Box
-          height={1}
-          onMouseDown={captureInputDrag}
-          onMouseDrag={dragFromSpacer}
-          onMouseUp={endInputDrag}
-        />
-      )}
+            {status.stickyPrompt}
+          </Text>
+        ) : (
+          <Box
+            height={1}
+            onMouseDown={captureInputDrag}
+            onMouseDrag={dragFromSpacer}
+            onMouseUp={endInputDrag}
+          />
+        )}
+        <GamifyToast t={ui.theme} />
+      </Box>
 
       <GoalBar cols={Math.max(1, composer.cols - 2)} />
       <StatusRulePane
@@ -721,6 +728,7 @@ const StatusRulePane = memo(function StatusRulePane({
 }) {
   const ui = useStore($uiState);
   const isBlocked = useStore($isBlocked);
+  const xp = useStore($gamifyXp);
 
   if (
     ui.statusBar === "off" ||
@@ -764,6 +772,7 @@ const StatusRulePane = memo(function StatusRulePane({
         turnStartedAt={status.turnStartedAt}
         usage={ui.usage}
         workingLineVisible={!isBlocked}
+        xpText={xpChipText(xp)}
       />
     </Box>
   );
