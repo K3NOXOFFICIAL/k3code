@@ -188,8 +188,12 @@ export type HubRpc =
   | { method: "permissions.retry"; params: PermissionsRetryParams }
   | { method: "permissions.set"; params: PermissionsSetParams };
 
+/** `slash`: a slash command to dispatch, as the old /permissions picker did for the mode. */
 export type HubAction =
-  { type: "close" } | { type: "none" } | (HubRpc & { type: "rpc" });
+  | { command: string; type: "slash" }
+  | { type: "close" }
+  | { type: "none" }
+  | (HubRpc & { type: "rpc" });
 
 export interface HubStep {
   action: HubAction;
@@ -515,6 +519,14 @@ function rowKey({ ch, key, opts, state }: Ctx, row: HubRow): HubStep {
     : stay(state);
 }
 
+/** The mode after the current one in `modes`, wrapping; null when there is no other. */
+export function nextMode(snap: PermissionsSnapshot): null | string {
+  const { mode, modes } = snap;
+  const next = modes[(modes.indexOf(mode) + 1) % modes.length];
+
+  return next && next !== mode ? next : null;
+}
+
 function listKey(ctx: Ctx): HubStep {
   const { ch, key, opts, state } = ctx;
 
@@ -551,6 +563,17 @@ function listKey(ctx: Ctx): HubStep {
     return rpc(state, { method: "mcp.reload", params: {} }, opts.sessionId);
   }
 
+  if (ch === "m") {
+    const next = nextMode(state.snapshot);
+
+    return next
+      ? {
+          action: { command: `/permissions mode ${next}`, type: "slash" },
+          state,
+        }
+      : stay(state);
+  }
+
   const row = hubRows(state)[state.cursor];
 
   return row ? rowKey(ctx, row) : stay(state);
@@ -562,7 +585,8 @@ function listKey(ctx: Ctx): HubStep {
  * picker first; Enter there grants, R grants and retries), e edits the
  * pattern, r/Delete remove after y/n, n adds `tool pattern`, S or 1/2/3 pick
  * the scope, R retries a Recent row, Space toggles an MCP server, x reloads
- * MCP. Esc leaves search/edit/scope/confirm first, then closes. Locked (a
+ * MCP, m switches to the next permission mode (`/permissions mode <next>`,
+ * as the old picker did). Esc leaves search/edit/scope/confirm first, then closes. Locked (a
  * prompt is open) every key is ignored.
  */
 export function hubKey(
@@ -589,4 +613,21 @@ export function hubKey(
     default:
       return listKey(ctx);
   }
+}
+
+/** JSON-RPC "method not found"; the same code as app/userMessages' RPC_UNKNOWN_METHOD. */
+const METHOD_NOT_FOUND = -32601;
+
+/**
+ * The hub's notice for a failed RPC. An unknown method means this gateway
+ * predates the hub's calls, not a stale TUI, so it is not the /update text.
+ */
+export function hubRpcErrorNotice(err: unknown): string {
+  if (err instanceof Error) {
+    return (err as { code?: number }).code === METHOD_NOT_FOUND
+      ? "not supported by this gateway yet"
+      : err.message || "request failed";
+  }
+
+  return typeof err === "string" && err.trim() ? err : "request failed";
 }

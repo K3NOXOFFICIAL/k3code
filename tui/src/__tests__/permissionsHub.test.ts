@@ -4,6 +4,7 @@ import {
   type HubKey,
   hubKey,
   hubRows,
+  hubRpcErrorNotice,
   type HubState,
   initHubState,
   normalizeSnapshot,
@@ -376,6 +377,86 @@ describe("mcp", () => {
     });
     expect(press(hub("mcp"), "a").action).toEqual({ type: "none" });
     expect(press(hub("project"), " ").action).toEqual({ type: "none" });
+  });
+});
+
+describe("mode", () => {
+  const withModes = (mode: string, modes: string[]) =>
+    initHubState(normalizeSnapshot(wire({ mode, modes })), {
+      section: "project",
+    });
+  const modes = ["default", "auto", "plan"];
+
+  it("m sends the next advertised mode as /permissions mode, wrapping", () => {
+    expect(
+      ["default", "auto", "plan"].map(
+        (m) => press(withModes(m, modes), "m").action,
+      ),
+    ).toEqual(
+      ["auto", "plan", "default"].map((next) => ({
+        command: `/permissions mode ${next}`,
+        type: "slash",
+      })),
+    );
+    expect(press(withModes("unknown", modes), "m").action).toEqual({
+      command: "/permissions mode default",
+      type: "slash",
+    });
+  });
+
+  it("m works in every section and leaves the state as it was", () => {
+    for (const section of ["recent", "mcp", "user"] as const) {
+      const state = initHubState(
+        normalizeSnapshot(wire({ mode: "default", modes })),
+        { section },
+      );
+      const step = press(state, "m");
+      expect(step.action).toEqual({
+        command: "/permissions mode auto",
+        type: "slash",
+      });
+      expect(step.state).toBe(state);
+    }
+  });
+
+  it("m does nothing without another mode to go to", () => {
+    expect(press(withModes("default", []), "m").action).toEqual({
+      type: "none",
+    });
+    expect(press(withModes("default", ["default"]), "m").action).toEqual({
+      type: "none",
+    });
+  });
+
+  it("m is typed text while searching or editing", () => {
+    const search = press(withModes("default", modes), "/", "m");
+    expect(search.action).toEqual({ type: "none" });
+    expect(search.state.query).toBe("m");
+
+    const edit = press(withModes("default", modes), "n", "m");
+    expect(edit.action).toEqual({ type: "none" });
+    expect(edit.state.text).toBe("m");
+  });
+});
+
+describe("hubRpcErrorNotice", () => {
+  const rpcError = (code: number, message: string) =>
+    Object.assign(new Error(message), { code });
+
+  it("says not supported for method-not-found instead of the /update text", () => {
+    expect(hubRpcErrorNotice(rpcError(-32601, "unknown method: mcp.set"))).toBe(
+      "not supported by this gateway yet",
+    );
+  });
+
+  it("passes other errors through as their message", () => {
+    expect(hubRpcErrorNotice(rpcError(-32000, "rule not found"))).toBe(
+      "rule not found",
+    );
+    expect(hubRpcErrorNotice(new Error("boom"))).toBe("boom");
+    expect(hubRpcErrorNotice("timed out")).toBe("timed out");
+    expect(hubRpcErrorNotice(undefined)).toBe("request failed");
+    expect(hubRpcErrorNotice(new Error(""))).toBe("request failed");
   });
 });
 
