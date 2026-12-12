@@ -4320,6 +4320,113 @@ async def _permissions_get(server: GatewayServer, params: dict[str, Any]) -> dic
     return {"mode": perms.mode.value, "modes": list(MODE_CYCLE_NAMES), "rules": rules}
 
 
+def _hub_perms(server: GatewayServer, params: dict[str, Any]) -> tuple[LiveSession | None, Any]:
+    """(live session or None, its permission state): without a session, a fresh state of the project dir."""
+    session = server._session_for(params.get("session_id"))
+    if session is not None:
+        return session, session.perms
+    from k3code.commands._util import session_cwd
+    from k3code.permissions.state import PermissionState
+
+    perms = PermissionState(cwd=session_cwd(server, params.get("session_id")))
+    perms.reload()
+    return None, perms
+
+
+def _mcp_rows(server: GatewayServer, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per MCP server: the running set (config and enabled .mcp.json servers) plus the available ones."""
+    cwd = _session_cwd(server, params) or default_project_dir()
+    enabled, available = mcpjson.split(cwd)
+    config_servers = server.config.mcp.servers
+    states = {st.name: st for st in server.mcp.states()}
+    rows: list[dict[str, Any]] = []
+    for name in [*server.mcp.servers, *(n for n in available if n not in server.mcp.servers)]:
+        from_config = name in config_servers
+        on = config_servers[name].enabled if from_config else name in enabled
+        st = states.get(name)
+        row: dict[str, Any] = {
+            "name": name,
+            "source": "config" if from_config else ".mcp.json",
+            "enabled": on,
+            "status": st.status if st is not None else ("pending" if on else "available"),
+            "tools": len(st.tools) if st is not None else 0,
+        }
+        if st is not None and st.error:
+            row["error"] = st.error
+        rows.append(row)
+    return rows
+
+
+def _permissions_snapshot_for(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    from k3code.commands import permissions_cmd
+
+    session, perms = _hub_perms(server, params)
+    if session is not None:
+        perms.reload()
+    rules = [
+        {
+            "id": rid,
+            "source": src,
+            "scope": None if src == "builtin" else src,
+            "action": r.action,
+            "tool": r.tool,
+            "pattern": r.pattern,
+            "editable": src != "builtin",
+        }
+        for rid, src, r in permissions_cmd.effective_rules(perms)
+    ]
+    return {
+        "mode": perms.mode.value,
+        "modes": list(MODE_CYCLE_NAMES),
+        "rules": rules,
+        "recent": recent_asks(session, 50) if session is not None else [],
+        "mcp": _mcp_rows(server, params),
+    }
+
+
+async def _permissions_snapshot(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``permissions.snapshot {session_id?}``: the permissions hub (mode, rules, recent asks, MCP servers)."""
+    return _permissions_snapshot_for(server, params)
+
+
+async def _permissions_set(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``permissions.set {session_id?, action, tool, pattern, scope, replace_id?}``: add or replace one rule."""
+    from k3code.commands import permissions_cmd
+
+    session, perms = _hub_perms(server, params)
+    scope = str(_require(params, "scope"))
+    if scope == "session" and session is None:
+        raise _InvalidParams("a session-scope rule needs a live session")
+    replace_id = params.get("replace_id")
+    try:
+        rule = permissions_cmd.set_rule(
+            perms,
+            action=str(_require(params, "action")),
+            tool=str(_require(params, "tool")),
+            pattern=str(_require(params, "pattern")),
+            scope=scope,  # type: ignore[arg-type]  # set_rule rejects an unknown scope
+            replace_id=str(replace_id) if replace_id else None,
+        )
+    except ValueError as e:
+        raise _InvalidParams(str(e)) from None
+    return {"ok": True, "rule": rule, "snapshot": _permissions_snapshot_for(server, params)}
+
+
+async def _permissions_remove(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``permissions.remove {session_id?, id}``: remove one rule; ``ok`` false when there is no such rule."""
+    from k3code.commands import permissions_cmd
+
+    session, perms = _hub_perms(server, params)
+    rule_id = str(_require(params, "id"))
+    if rule_id.startswith("s") and session is None:
+        raise _InvalidParams("removing a session rule needs a live session")
+    try:
+        ok = permissions_cmd.remove_rule(perms, rule_id)
+    except ValueError as e:
+        raise _InvalidParams(str(e)) from None
+    return {"ok": ok, "snapshot": _permissions_snapshot_for(server, params)}
+
+
 def _option_for(server: GatewayServer, params: dict[str, Any], slug: str) -> dict[str, Any] | None:
     session = server._session_for(params.get("session_id"))
     active = active_provider(server.config, session.stored.provider if session is not None else "")
@@ -4990,6 +5097,9 @@ _HANDLERS: dict[str, Any] = {
     "model.options": _model_options,
     "tune.get": _tune_get,
     "permissions.get": _permissions_get,
+    "permissions.snapshot": _permissions_snapshot,
+    "permissions.set": _permissions_set,
+    "permissions.remove": _permissions_remove,
     "settings.get": _settings_get,
     "tune.set": _tune_set,
     "model.save_key": _model_save_key,
