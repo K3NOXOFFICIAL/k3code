@@ -53,13 +53,15 @@ def test_user_claude_skills_imported_unless_disabled(tmp_path: Path) -> None:
     assert "from-claude" not in _names(cwd)
 
 
-def test_session_in_home_treats_claude_skills_as_the_users(tmp_path: Path) -> None:
+def test_session_in_home_treats_claude_skills_as_the_users(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     _skill(Path.home() / ".claude" / "skills", "mine")
     assert trust.content_files(Path.home()) == []
     assert _names(Path.home()) == ["mine"]
 
 
 def test_discover_caches_by_skill_file_mtimes(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     root = tmp_path / "roots"
     marker = _skill(root, "alpha", "first")
     calls: list[str] = []
