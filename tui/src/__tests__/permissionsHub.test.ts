@@ -1,0 +1,429 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  type HubKey,
+  hubKey,
+  hubRows,
+  type HubState,
+  initHubState,
+  normalizeSnapshot,
+} from "../domain/permissionsHub.js";
+
+const wire = (over: Record<string, unknown> = {}) => ({
+  mcp: [
+    { enabled: true, name: "github", source: "config", status: "ok" },
+    { enabled: false, name: "fs", source: ".mcp.json", status: "off" },
+  ],
+  mode: "default",
+  modes: ["default", "auto"],
+  recent: [
+    {
+      command: "rm -rf build",
+      pattern: "rm *",
+      rid: "q1",
+      status: "denied",
+      tool: "Bash",
+    },
+    {
+      command: "",
+      pattern: "*.md",
+      rid: "q2",
+      status: "pending",
+      tool: "Write",
+    },
+  ],
+  rules: [
+    {
+      action: "allow",
+      id: "b1",
+      pattern: "*",
+      source: "builtin",
+      tool: "Read",
+    },
+    {
+      action: "allow",
+      id: "s1",
+      pattern: "git *",
+      source: "session",
+      tool: "Bash",
+    },
+    {
+      action: "deny",
+      id: "p1",
+      pattern: "rm *",
+      source: "project",
+      tool: "Bash",
+    },
+    {
+      action: "ask",
+      id: "p2",
+      pattern: "src/*",
+      source: "project",
+      tool: "Edit",
+    },
+    {
+      action: "allow",
+      id: "u1",
+      pattern: "*",
+      scope: "user",
+      source: "user",
+      tool: "Grep",
+    },
+  ],
+  ...over,
+});
+
+const hub = (section?: Parameters<typeof initHubState>[1]["section"]) =>
+  initHubState(normalizeSnapshot(wire()), { section });
+
+/** Feed keys: a string is typed text, an object is a special key. */
+const press = (
+  state: HubState,
+  ...keys: (HubKey | string)[]
+): ReturnType<typeof hubKey> => {
+  let step: ReturnType<typeof hubKey> = { action: { type: "none" }, state };
+
+  for (const k of keys) {
+    step =
+      typeof k === "string"
+        ? hubKey(step.state, k, {}, { sessionId: "sid" })
+        : hubKey(step.state, "", k, { sessionId: "sid" });
+  }
+
+  return step;
+};
+
+describe("normalizeSnapshot", () => {
+  it("returns empty lists for junk and drops malformed entries", () => {
+    expect(normalizeSnapshot(null)).toEqual({
+      mcp: [],
+      mode: "",
+      modes: [],
+      recent: [],
+      rules: [],
+    });
+    const snap = normalizeSnapshot(
+      wire({
+        rules: [
+          { id: "x" },
+          3,
+          {
+            action: "allow",
+            id: "s9",
+            pattern: "",
+            source: "session",
+            tool: "Bash",
+          },
+        ],
+      }),
+    );
+    expect(snap.rules.map((r) => r.id)).toEqual(["s9"]);
+  });
+
+  it("keeps builtin rules in the snapshot but shows them in no section", () => {
+    const state = hub("session");
+    expect(state.snapshot.rules.some((r) => r.source === "builtin")).toBe(true);
+
+    for (const section of [
+      "recent",
+      "session",
+      "project",
+      "user",
+      "mcp",
+    ] as const) {
+      const rows = hubRows(initHubState(state.snapshot, { section }));
+      expect(rows.some((r) => r.kind === "rule" && r.rule.id === "b1")).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe("sections", () => {
+  it("lists the rules of each scope, recent asks and mcp servers", () => {
+    expect(hubRows(hub("project")).map((r) => r.key)).toEqual(["p1", "p2"]);
+    expect(hubRows(hub("user")).map((r) => r.key)).toEqual(["u1"]);
+    expect(hubRows(hub("recent")).map((r) => r.key)).toEqual(["q1", "q2"]);
+    expect(hubRows(hub("mcp")).map((r) => r.key)).toEqual(["github", "fs"]);
+    expect(hub().section).toBe("recent");
+  });
+
+  it("Tab / Right go forward and Shift-Tab / Left go back, wrapping", () => {
+    expect(press(hub("recent"), { tab: true }).state.section).toBe("session");
+    expect(press(hub("recent"), { rightArrow: true }).state.section).toBe(
+      "session",
+    );
+    expect(press(hub("recent"), { shift: true, tab: true }).state.section).toBe(
+      "mcp",
+    );
+    expect(press(hub("recent"), { leftArrow: true }).state.section).toBe("mcp");
+    expect(press(hub("mcp"), { tab: true }).state.section).toBe("recent");
+  });
+
+  it("switching section resets the cursor and the scope to the section", () => {
+    const moved = press(hub("project"), { downArrow: true }).state;
+    expect(moved.cursor).toBe(1);
+    const next = press(moved, { tab: true }).state;
+    expect(next.cursor).toBe(0);
+    expect(next.scope).toBe("user");
+  });
+});
+
+describe("cursor", () => {
+  it("moves with arrows and pages, clamped to the rows", () => {
+    expect(press(hub("project"), { upArrow: true }).state.cursor).toBe(0);
+    expect(
+      press(hub("project"), { downArrow: true }, { downArrow: true }).state
+        .cursor,
+    ).toBe(1);
+    expect(press(hub("project"), { pageDown: true }).state.cursor).toBe(1);
+    expect(
+      press(hub("project"), { pageDown: true }, { pageUp: true }).state.cursor,
+    ).toBe(0);
+  });
+});
+
+describe("search", () => {
+  it("/ starts search, typing filters case-insensitively over tool, pattern and command", () => {
+    const step = press(hub("recent"), "/", "B", "U", "I");
+    expect(step.state.mode).toBe("search");
+    expect(step.state.query).toBe("BUI");
+    expect(hubRows(step.state).map((r) => r.key)).toEqual(["q1"]);
+    expect(
+      hubRows(press(hub("project"), "/", "edit").state).map((r) => r.key),
+    ).toEqual(["p2"]);
+  });
+
+  it("letters typed in search edit the query instead of running commands", () => {
+    const step = press(hub("project"), "/", "a", "d");
+    expect(step.action).toEqual({ type: "none" });
+    expect(step.state.query).toBe("ad");
+  });
+
+  it("Backspace erases, Enter keeps the filter, Esc clears it and stays open", () => {
+    const typed = press(hub("project"), "/", "r", "m", "x", {
+      backspace: true,
+    });
+    expect(typed.state.query).toBe("rm");
+    const kept = press(typed.state, { return: true });
+    expect(kept.state.mode).toBe("list");
+    expect(kept.state.query).toBe("rm");
+    expect(hubRows(kept.state).map((r) => r.key)).toEqual(["p1"]);
+    const left = press(typed.state, { escape: true });
+    expect(left.action).toEqual({ type: "none" });
+    expect(left.state.mode).toBe("list");
+    expect(left.state.query).toBe("");
+  });
+});
+
+describe("rule commands", () => {
+  it("a/s/d set the action on the row with replace_id and the scope", () => {
+    expect(press(hub("project"), { downArrow: true }, "d").action).toEqual({
+      method: "permissions.set",
+      params: {
+        action: "deny",
+        pattern: "src/*",
+        replace_id: "p2",
+        scope: "project",
+        session_id: "sid",
+        tool: "Edit",
+      },
+      type: "rpc",
+    });
+    expect(press(hub("session"), "s").action).toMatchObject({
+      params: { action: "ask", replace_id: "s1", scope: "session" },
+    });
+  });
+
+  it("S cycles the scope and 1/2/3 choose it; the next set moves the rule", () => {
+    const state = hub("session");
+    expect(press(state, "S").state.scope).toBe("project");
+    expect(press(state, "S", "S", "S").state.scope).toBe("session");
+    expect(press(state, "3").state.scope).toBe("user");
+    expect(press(state, "3", "a").action).toMatchObject({
+      method: "permissions.set",
+      params: { action: "allow", replace_id: "s1", scope: "user" },
+    });
+  });
+
+  it("e edits the pattern and Enter saves it", () => {
+    const editing = press(hub("project"), "e");
+    expect(editing.state.mode).toBe("edit");
+    expect(editing.state.text).toBe("rm *");
+    const step = press(editing.state, { backspace: true }, "-rf", {
+      return: true,
+    });
+    expect(step.state.mode).toBe("list");
+    expect(step.action).toEqual({
+      method: "permissions.set",
+      params: {
+        action: "deny",
+        pattern: "rm -rf",
+        replace_id: "p1",
+        scope: "project",
+        session_id: "sid",
+        tool: "Bash",
+      },
+      type: "rpc",
+    });
+  });
+
+  it("r and Delete ask to confirm; y removes, n keeps", () => {
+    const asking = press(hub("project"), "r");
+    expect(asking.state.mode).toBe("confirm");
+    expect(asking.action).toEqual({ type: "none" });
+    expect(press(asking.state, "y").action).toEqual({
+      method: "permissions.remove",
+      params: { id: "p1", session_id: "sid" },
+      type: "rpc",
+    });
+    expect(press(hub("project"), { delete: true }).state.mode).toBe("confirm");
+    const kept = press(asking.state, "n");
+    expect(kept.action).toEqual({ type: "none" });
+    expect(kept.state.mode).toBe("list");
+  });
+
+  it("n adds a rule typed as `tool pattern` in the current scope", () => {
+    const step = press(hub("user"), "n", "Bash npm test", { return: true });
+    expect(step.action).toEqual({
+      method: "permissions.set",
+      params: {
+        action: "allow",
+        pattern: "npm test",
+        scope: "user",
+        session_id: "sid",
+        tool: "Bash",
+      },
+      type: "rpc",
+    });
+    expect(press(hub("user"), "n", { return: true }).action).toEqual({
+      type: "none",
+    });
+  });
+
+  it("read-only rules ignore set/edit/remove", () => {
+    const snap = normalizeSnapshot(
+      wire({
+        rules: [
+          {
+            action: "allow",
+            editable: false,
+            id: "p9",
+            pattern: "*",
+            source: "project",
+            tool: "Bash",
+          },
+        ],
+      }),
+    );
+    const state = initHubState(snap, { section: "project" });
+    expect(press(state, "a").action).toEqual({ type: "none" });
+    expect(press(state, "e").state.mode).toBe("list");
+    expect(press(state, "r").state.mode).toBe("list");
+  });
+});
+
+describe("recent asks", () => {
+  it("a opens the scope picker, Enter sets the rule without replace_id", () => {
+    const picking = press(hub("recent"), "a");
+    expect(picking.state.mode).toBe("scope");
+    expect(picking.action).toEqual({ type: "none" });
+    expect(press(picking.state, "3", { return: true }).action).toEqual({
+      method: "permissions.set",
+      params: {
+        action: "allow",
+        pattern: "rm *",
+        scope: "user",
+        session_id: "sid",
+        tool: "Bash",
+      },
+      type: "rpc",
+    });
+    expect(press(picking.state, { escape: true }).state.mode).toBe("list");
+  });
+
+  it("R retries the row; R in the scope picker grants and retries", () => {
+    expect(press(hub("recent"), "R").action).toEqual({
+      method: "permissions.retry",
+      params: { rid: "q1", session_id: "sid" },
+      type: "rpc",
+    });
+    expect(press(hub("recent"), "a", "1", "R").action).toEqual({
+      method: "permissions.retry",
+      params: {
+        action: "allow",
+        rid: "q1",
+        scope: "session",
+        session_id: "sid",
+      },
+      type: "rpc",
+    });
+    expect(press(hub("project"), "R").action).toEqual({ type: "none" });
+  });
+});
+
+describe("mcp", () => {
+  it("Space toggles the server and x reloads", () => {
+    expect(press(hub("mcp"), { downArrow: true }, " ").action).toEqual({
+      method: "mcp.set",
+      params: { enabled: true, name: "fs", session_id: "sid" },
+      type: "rpc",
+    });
+    expect(press(hub("mcp"), "x").action).toEqual({
+      method: "mcp.reload",
+      params: { session_id: "sid" },
+      type: "rpc",
+    });
+    expect(press(hub("mcp"), "a").action).toEqual({ type: "none" });
+    expect(press(hub("project"), " ").action).toEqual({ type: "none" });
+  });
+});
+
+describe("closing and locking", () => {
+  it("Esc leaves search, edit and confirm first, then closes", () => {
+    for (const opener of ["/", "e", "r"]) {
+      const inner = press(hub("project"), opener);
+      expect(inner.state.mode).not.toBe("list");
+      const out = press(inner.state, { escape: true });
+      expect(out.action).toEqual({ type: "none" });
+      expect(out.state.mode).toBe("list");
+      expect(press(out.state, { escape: true }).action).toEqual({
+        type: "close",
+      });
+    }
+  });
+
+  it("locked ignores every key and keeps the same state", () => {
+    const state = hub("project");
+    for (const [ch, key] of [
+      ["", { escape: true }],
+      ["a", {}],
+      ["/", {}],
+      ["", { tab: true }],
+    ] as const) {
+      const step = hubKey(state, ch, key, { locked: true });
+      expect(step.action).toEqual({ type: "none" });
+      expect(step.state).toBe(state);
+    }
+  });
+
+  it("sends no session_id without a session", () => {
+    const step = hubKey(hub("mcp"), "x", {}, {});
+    expect(step.action).toEqual({
+      method: "mcp.reload",
+      params: {},
+      type: "rpc",
+    });
+  });
+
+  it("row commands on an empty section do nothing", () => {
+    const state = initHubState(normalizeSnapshot(wire({ rules: [] })), {
+      section: "project",
+    });
+    for (const ch of ["a", "e", "r", "R", " "]) {
+      const step = hubKey(state, ch, {}, {});
+      expect(step.action).toEqual({ type: "none" });
+      expect(step.state.mode).toBe("list");
+    }
+  });
+});
