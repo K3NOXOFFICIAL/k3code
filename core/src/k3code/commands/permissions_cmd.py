@@ -7,6 +7,7 @@ from typing import Any
 
 import yaml
 
+from k3code import trust
 from k3code.commands._util import pop_flag, reply, session_cwd
 from k3code.paths import project_config_path, user_config_path
 from k3code.permissions.engine import PermissionMode, builtin_defaults
@@ -63,7 +64,8 @@ def _remove_from_config(path: Path, rule: Rule) -> bool:
             del data["permissions"][rule.tool]
     else:
         return False
-    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with trust.keeping_trust(path):
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return True
 
 
