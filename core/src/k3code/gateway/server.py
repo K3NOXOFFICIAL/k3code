@@ -313,6 +313,8 @@ class LiveSession:
         self.user_stopped = False
         #: Approval prompts of the turn in flight the user answered "deny".
         self.turn_denials = 0
+        #: Advisor consultations of the turn in flight (``autonomy.advisor_max_calls`` caps them).
+        self.advisor_calls = 0
         self.scope_override: str | None = None
         #: Estimated tokens of the system prompt + tool schemas of this session's latest loop (0 = none built yet).
         self.overhead_tokens = 0
@@ -2261,7 +2263,7 @@ class GatewayServer:
         tiers = self._ensure_router(session.stored.model or None, session.stored.provider)
         assert self.router is not None
         session.turn_id = uuid.uuid4().hex[:12]
-        session.user_stopped, session.turn_denials = False, 0
+        session.user_stopped, session.turn_denials, session.advisor_calls = False, 0, 0
         # where this turn's messages start in the stored conversation: an /undo that cuts there removes this turn
         msg_start = len(session.stored.messages)
         session.perms.cwd = Path(session.stored.cwd or Path.cwd())  # session cwd, never the process cwd
@@ -2618,6 +2620,11 @@ class GatewayServer:
             return
 
         async def handler(args: dict[str, Any], **_: Any) -> dict[str, Any]:
+            cap = int(autonomy_cfg(self.config).get("advisor_max_calls", 3) or 0)  # 0 = no cap
+            if cap and session.advisor_calls >= cap:
+                # a result, not an error: errors count towards tool_errors and could escalate the turn
+                return {"content": f"Advisor limit reached ({cap} calls this turn): carry on without it."}
+            session.advisor_calls += 1
             question = str(args.get("question") or "").strip()  # none: review the whole conversation
             messages = _serialize_messages(loop.turn_messages) if loop.turn_messages else session.stored.messages
             try:
