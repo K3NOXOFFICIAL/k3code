@@ -64,6 +64,7 @@ from k3code.errors import AllProvidersUnreachable, ChainExhausted, ContextOverfl
 from k3code.extratools import register_mcp_tools, register_skill_tool
 from k3code.gateway import auth as gw_auth
 from k3code.gateway import tui_display
+from k3code.gateway.asks import AskRecord, AskRing
 from k3code.gateway.protocol import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -315,6 +316,9 @@ class LiveSession:
         self.turn_denials = 0
         #: Advisor consultations of the turn in flight (``autonomy.advisor_max_calls`` caps them).
         self.advisor_calls = 0
+        #: The latest permission asks and how they were answered (the permissions hub's Recent list); lives as long as
+        #: the session, not the turn.
+        self.asks = AskRing()
         self.scope_override: str | None = None
         #: Estimated tokens of the system prompt + tool schemas of this session's latest loop (0 = none built yet).
         self.overhead_tokens = 0
@@ -2871,6 +2875,8 @@ class GatewayServer:
             pattern = ", ".join(r.pattern for r in rules)
             self.usage.record("approval", session=session.session_id, detail=tool_name)
             preview = await _change_preview(tool_name, arguments, where.cwd)
+            listed = {"session": _listed_rules(rules, "session"), "always": _listed_rules(rules, "project")}
+            rid = _record_ask(session, tool_name, arguments, decision, pattern, listed).rid
             try:
                 result = await self._ask_client(
                     "approval",
@@ -2891,14 +2897,12 @@ class GatewayServer:
                         "pattern": pattern,
                         # the rules each choice adds, as /permissions lists them: "always" on `touch a.txt` stores
                         # `allow bash touch * [project]`, and the prompt must say so before it is stored
-                        "rules": {
-                            "session": _listed_rules(rules, "session"),
-                            "always": _listed_rules(rules, "project"),
-                        },
+                        "rules": listed,
                     },
                     session.session_id,
                 )
             except (asyncio.CancelledError, RuntimeError):
+                _resolve_ask(session, rid, "deny", "approval request cancelled")
                 return ApprovalResult("deny", "approval request cancelled")
             choice = str(result.get("choice", "deny")).lower()
             if choice not in ("once", "session", "always"):
@@ -2906,6 +2910,7 @@ class GatewayServer:
             if choice == "deny":
                 session.turn_denials += 1
             reason = str(result.get("reason") or result.get("text") or "").strip()
+            _resolve_ask(session, rid, choice, reason or None)
             if choice in ("session", "always"):
                 session.perms.session_rules.extend(rules)
             if choice == "always" and rules:
@@ -3595,6 +3600,32 @@ def _stored_tool_call(tc: ToolCall) -> dict[str, Any]:
 def _listed_rules(rules: list[Rule], scope: str) -> list[str]:
     """``allow bash touch * [project]``: rules as /permissions lists them, for the approval prompt."""
     return [f"{r.action} {r.tool} {r.pattern} [{scope}]" for r in rules]
+
+
+def _record_ask(
+    session: LiveSession,
+    tool: str,
+    arguments: dict[str, Any],
+    decision: Any,
+    pattern: str,
+    rules: dict[str, list[str]],
+) -> AskRecord:
+    """A pending ask in ``session.asks``; command, pattern and rules are scrubbed too (a `curl -H "Authorization: …"`
+    pattern keeps its token), the ring redacts the arguments."""
+    return session.asks.add(
+        tool,
+        arguments,
+        command=scrub_text(_command_for_tool(tool, arguments)),
+        pattern=scrub_text(pattern),
+        rules={scope: [scrub_text(r) for r in listed] for scope, listed in rules.items()},
+        decision_message=scrub_text(getattr(decision, "message", None) or ""),
+    )
+
+
+def _resolve_ask(session: LiveSession, rid: str, choice: str, reason: str | None) -> None:
+    """Answer ask ``rid``; one already dropped off the ring (concurrent sub-agent asks) is not an error."""
+    with contextlib.suppress(KeyError):
+        session.asks.resolve(rid, status="denied" if choice == "deny" else "allowed", choice=choice, reason=reason)  # type: ignore[arg-type]
 
 
 async def _change_preview(tool_name: str, arguments: dict[str, Any], cwd: Path) -> str | None:
