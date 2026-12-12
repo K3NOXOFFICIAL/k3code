@@ -57,6 +57,11 @@ def clear_cache() -> None:
     _cache.clear()
 
 
+def cached_values() -> list[str]:
+    """The Bitwarden values resolved so far in this process, revealed: for redaction (k3code.debugdump) only."""
+    return [v.reveal() for v in _cache.values()]
+
+
 def _run(argv: list[str], *, env: dict[str, str], timeout: float) -> Any:
     return subprocess.run(
         argv, env=env, capture_output=True, text=True, timeout=timeout, check=False, stdin=subprocess.DEVNULL

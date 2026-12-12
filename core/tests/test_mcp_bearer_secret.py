@@ -210,3 +210,30 @@ def test_project_config_cannot_set_bearer_secret(tmp_path: Path, caplog):
 
     (Path(os.environ["K3CODE_HOME"]) / "config.yaml").write_text(PROJECT_YAML)
     assert load_config().mcp.servers["remote"].bearer_secret == "bw:example-item"
+
+
+async def _dump(tmp_path: Path, cfg: McpServerConfig, leak: str) -> str:
+    import tarfile
+
+    from k3code import debugdump
+    from k3code.config import Settings
+    from test_gateway import make_server
+
+    server = make_server(config=Settings(mcp={"servers": {"remote": cfg}}))
+    server.emit("tool_result", {"output": f"401 for credential {leak}"})
+    path = await debugdump.write_bundle(server, 50, home=tmp_path, probe=False)
+    with tarfile.open(path) as tar:
+        return "\n".join(tar.extractfile(n).read().decode() for n in tar.getnames())
+
+
+async def test_a_resolved_bw_secret_is_redacted_from_the_debug_dump(bw, tmp_path: Path):
+    assert bwsecret.resolve_secret("bw:example-item").reveal() == FAKE_VALUE
+    blob = await _dump(tmp_path, McpServerConfig(url=DEAD_URL, bearer_secret="bw:example-item"), FAKE_VALUE)
+    assert blob and FAKE_VALUE not in blob
+
+
+async def test_an_env_bearer_secret_is_redacted_from_the_debug_dump(tmp_path: Path, monkeypatch):
+    leak = "Fake" + "EnvRef" + "Value42"  # the variable name carries no KEY/TOKEN: only the env: ref marks it
+    monkeypatch.setenv("K3_TEST_HA", leak)
+    blob = await _dump(tmp_path, McpServerConfig(url=DEAD_URL, bearer_secret="env:K3_TEST_HA"), leak)
+    assert blob and leak not in blob
