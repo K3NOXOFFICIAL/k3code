@@ -67,3 +67,44 @@ def test_install_warns_with_the_command_when_lingering_is_off(tmp_path: Path, mo
     assert "warning" in out.lower() and "loginctl enable-linger keno" in out
     monkeypatch.setattr(service, "linger_enabled", lambda user, runner=None: True)
     assert "enable-linger" not in "\n".join(service.install())
+
+
+def test_daemon_reachable_is_false_without_a_socket_and_true_with_a_listener(tmp_path: Path) -> None:
+    import socket
+
+    sock = tmp_path / "g.sock"
+    assert service.daemon_reachable(sock) is False
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(sock))
+    server.listen(1)
+    try:
+        assert service.daemon_reachable(sock) is True
+    finally:
+        server.close()
+
+
+def _prereq(monkeypatch, tmp_path: Path, *, reachable: bool, installed: bool, linger: bool | None) -> list[str]:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(service, "daemon_reachable", lambda sock=None: reachable)
+    monkeypatch.setattr(service, "is_installed", lambda: installed)
+    monkeypatch.setattr(service.getpass, "getuser", lambda: "keno")
+    monkeypatch.setattr(service, "linger_enabled", lambda user, runner=None: linger)
+    return service.jobs_prereq_warnings()
+
+
+def test_jobs_prereq_warnings_is_empty_when_the_daemon_runs_and_lingering_is_on(monkeypatch, tmp_path) -> None:
+    assert _prereq(monkeypatch, tmp_path, reachable=True, installed=True, linger=True) == []
+    assert _prereq(monkeypatch, tmp_path, reachable=True, installed=True, linger=None) == []  # cannot tell: silent
+
+
+def test_jobs_prereq_warnings_names_the_daemon_fix_by_install_state(monkeypatch, tmp_path) -> None:
+    not_installed = _prereq(monkeypatch, tmp_path, reachable=False, installed=False, linger=True)
+    assert len(not_installed) == 1 and "k3code service install" in not_installed[0]
+    installed = _prereq(monkeypatch, tmp_path, reachable=False, installed=True, linger=True)
+    assert len(installed) == 1 and "systemctl --user start k3code" in installed[0]
+
+
+def test_jobs_prereq_warnings_adds_the_linger_command(monkeypatch, tmp_path) -> None:
+    warnings = _prereq(monkeypatch, tmp_path, reachable=False, installed=False, linger=False)
+    assert len(warnings) == 2
+    assert "loginctl enable-linger keno" in warnings[1]

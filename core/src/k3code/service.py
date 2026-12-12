@@ -206,6 +206,32 @@ def linger_warning(user: str) -> str:
     )
 
 
+def daemon_reachable(sock: Path | None = None) -> bool:
+    """True when something listens on the daemon's gateway socket (the systemd unit or a hand-started daemon)."""
+    import socket
+
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(2)
+        try:
+            probe.connect(str(sock or daemon.socket_path()))
+        except OSError:
+            return False
+    return True
+
+
+def jobs_prereq_warnings(user: str | None = None) -> list[str]:
+    """What stops background jobs from running unattended: they live in the daemon, and the daemon needs lingering to
+    outlast the login. Empty when all is well or cannot be told (no ``loginctl``). Warnings only: nothing is run."""
+    user = user or getpass.getuser()
+    warnings: list[str] = []
+    if not daemon_reachable():
+        fix = "systemctl --user start k3code" if is_installed() else "k3code service install"
+        warnings.append(f"the k3code daemon is not running (jobs run inside it): {fix}")
+    if linger_enabled(user) is False:
+        warnings.append(linger_warning(user))
+    return warnings
+
+
 def manager_reachable() -> bool:
     """True when the systemd user manager answers (``systemctl --user show-environment``). ``systemctl`` alone proves
     nothing: WSL without systemd, containers and ``su``/``sudo -u`` shells have it but no user bus (#115)."""
