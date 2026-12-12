@@ -2448,6 +2448,10 @@ class GatewayServer:
                     f"The previous attempt stalled ({reason}). Continue the task from where it left off, "
                     "with a different approach if needed."
                 )
+                # the strong tier is the advisor's own model: nothing to ask there
+                advice = await self._escalation_advice(session, loop) if new_tier is not Tier.STRONG else ""
+                if advice:
+                    prompt += f"\n\nAdvisor review of the stalled attempt:\n{advice}"
                 loop = self._build_loop(
                     session,
                     reliability,
@@ -2657,6 +2661,35 @@ class GatewayServer:
             return {"content": f"Advisor ({label}):\n{text}" if text else "The advisor returned no advice."}
 
         loop.tools.register(advisor.TOOL_SPEC, handler)
+
+    async def _escalation_advice(self, session: LiveSession, loop: AgentLoop) -> str:
+        """The advisor's diagnosis of an attempt that stalled, for the continuation prompt of the next tier ("" when
+        the advisor is off, the per-turn cap is used up, or it fails: the turn goes on without it)."""
+        key = self.session_advisor(session)
+        cap = int(autonomy_cfg(self.config).get("advisor_max_calls", 3) or 0)  # 0 = no cap
+        if not key or (cap and session.advisor_calls >= cap):
+            return ""
+        session.advisor_calls += 1
+        try:
+            ctx = await advisor.condensed_context(
+                self.model_caller,
+                _serialize_messages(loop.turn_messages),
+                threshold=int(autonomy_cfg(self.config)["advisor_compact_chars"]),
+                session_id=session.session_id,
+            )
+            return await advisor.advise(
+                self.model_caller,
+                ctx,
+                "The agent's attempt stalled. Say why, and give concrete next steps with a different approach.",
+                session_id=session.session_id,
+                system=advisor.TOOL_SYSTEM,
+                router=None if key == advisor.STRONG else self._router_for(key),
+                max_tokens=1000,
+                timeout=120,
+            )
+        except Exception:  # noqa: BLE001 - the escalation carries on without advice
+            logger.warning("advisor: escalation advice failed", exc_info=True)
+            return ""
 
     def _checkpoint_turn(self, session: LiveSession, *, force: bool = False) -> None:
         """After a tool result: persist the in-flight turn (throttled, one at a time, off the event loop) so kill -9,
