@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from k3code.automation.retry_policy import classify_failure
 from k3code.automation.runner import RunResult, TickContext
+from k3code.automation.unattended_perms import apply_unattended, resolve_unattended
 from k3code.permissions import hardline
 from k3code.providers.types import ToolSpec
 from k3code.routing.tiers import TaskKind
@@ -88,7 +89,12 @@ class ServerRunner:
         mode: str = "auto",
         tick: TickContext | None = None,
         kind: str = "background_turn",
+        permission_mode: str | None = None,
+        allow_rules: list[str] | None = None,
+        yolo_ok: bool = False,
     ) -> RunResult:
+        # a per-job permission request is validated before any session is created or changed (ValueError)
+        perm_mode, perm_rules = resolve_unattended(permission_mode, allow_rules, yolo_ok)
         srv = self.server
         if getattr(srv, "halted", False):  # /daemon pause: catch-all for every unattended start
             return RunResult(status="interrupted", error="daemon halted (/daemon pause)")
@@ -122,6 +128,7 @@ class ServerRunner:
             # turn_in_flight, not streaming: a user turn that is still compacting or starting MCP does not stream yet
             while live.turn_in_flight:  # the user (or another run) is mid-turn in this session: wait for it
                 await asyncio.sleep(BUSY_POLL_S)
+            apply_unattended(live, perm_mode, perm_rules)
             prev_background = live.background
             live.background = True
             live.extra_tools = [_schedule_next_installer(tick)] if tick is not None else []
