@@ -2624,7 +2624,7 @@ class GatewayServer:
             return
 
         async def handler(args: dict[str, Any], **_: Any) -> dict[str, Any]:
-            cap = int(autonomy_cfg(self.config).get("advisor_max_calls", 3) or 0)  # 0 = no cap
+            cap = int(autonomy_cfg(self.config).get("advisor_max_calls", 5) or 0)  # 0 = no cap
             if cap and session.advisor_calls >= cap:
                 # a result, not an error: errors count towards tool_errors and could escalate the turn
                 return {"content": f"Advisor limit reached ({cap} calls this turn): carry on without it."}
@@ -2666,7 +2666,7 @@ class GatewayServer:
         """The advisor's diagnosis of an attempt that stalled, for the continuation prompt of the next tier ("" when
         the advisor is off, the per-turn cap is used up, or it fails: the turn goes on without it)."""
         key = self.session_advisor(session)
-        cap = int(autonomy_cfg(self.config).get("advisor_max_calls", 3) or 0)  # 0 = no cap
+        cap = int(autonomy_cfg(self.config).get("advisor_max_calls", 5) or 0)  # 0 = no cap
         if not key or (cap and session.advisor_calls >= cap):
             return ""
         session.advisor_calls += 1

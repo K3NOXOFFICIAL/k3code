@@ -24,7 +24,7 @@ DEFAULTS: dict[str, Any] = {
     #: ``/advisor <key>`` sets it per session; ``/advisor <key> --default`` writes this key
     "advisor": "auto",
     #: advisor consultations per turn, tool calls and automatic ones together (0 = no cap)
-    "advisor_max_calls": 3,
+    "advisor_max_calls": 5,
     #: proposer pass after a finished task (none on the plan)
     "proposals": True,
     #: an interactive task the scope gate calls "trivial" starts on the cheap tier and escalates when it stalls
