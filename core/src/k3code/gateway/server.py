@@ -3434,6 +3434,21 @@ class GatewayServer:
         self._watch_background(live, origin.session_id)
         return live
 
+    def create_job_session(
+        self, origin: LiveSession, *, prompt: str, cwd: str | None = None, model: str = ""
+    ) -> LiveSession:
+        """``/jobs create``: the session a background job ticks in. No turn starts; the job manager sends the prompts.
+
+        It inherits ``origin``'s settings like ``/bg`` does, with ``cwd`` and ``model`` when given, and is marked
+        ``origin=job`` so the agents view can tell it from an ordinary background session."""
+        live = self._fresh_session_like(origin, background=True, cwd=cwd)
+        live.stored.meta["origin"] = "job"
+        if model:
+            live.stored.model = model
+        live.stored.title = " ".join(prompt.split())[:60]
+        self.store.save(live.stored)
+        return live
+
     def background_current(self, session: LiveSession, client: Client | None) -> LiveSession:
         """Ctrl+B: the running turn keeps going as a background session; the client gets a fresh foreground one."""
         session.background = True

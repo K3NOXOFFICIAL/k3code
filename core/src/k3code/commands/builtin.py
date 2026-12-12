@@ -339,6 +339,7 @@ def build_registry() -> CommandRegistry:
     from k3code.commands.fork import ForkCommand
     from k3code.commands.goal import GoalCommand
     from k3code.commands.import_ import ImportCommand
+    from k3code.commands.jobs import JobsCommand
     from k3code.commands.learned_cmd import LearnedCommand
     from k3code.commands.learning_cmd import (
         LearnCommand,
@@ -375,6 +376,7 @@ def build_registry() -> CommandRegistry:
         ReviewCommand(),
         GoalCommand(),
         LoopCommand(),
+        JobsCommand(),
         ScheduleCommand(),
         AutomationsCommand(),
         ArtifactsCommand(),
