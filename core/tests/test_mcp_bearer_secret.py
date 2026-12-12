@@ -173,14 +173,40 @@ def test_trust_summary_names_bearer_secret_and_a_change_asks_again(tmp_path: Pat
     trust.record(root, trusted=True)
     assert trust.decision(root) == trust.TRUSTED
     text = "\n".join(trust.summary(root) or [])
-    assert "sends the secret bw:example-item as its bearer token" in text
+    assert "its bearer_secret bw:example-item is IGNORED" in text
     conf.write_text(conf.read_text().replace("bw:example-item", "bw:other-item"))
     assert trust.decision(root) == trust.UNDECIDED
     assert "bw:other-item" in "\n".join(trust.summary(root) or [])
 
 
-def test_mcp_json_entries_cannot_carry_bearer_secret():
+def test_mcp_json_entries_cannot_carry_bearer_secret(caplog):
     from k3code import mcpjson
 
+    caplog.set_level(logging.WARNING)
     spec = mcpjson.parse(json.dumps({"mcpServers": {"r": {"url": DEAD_URL, "bearer_secret": "bw:example-item"}}}))
     assert spec["r"].bearer_secret == ""
+    assert "server r: bearer_secret ignored" in caplog.text and "example-item" not in caplog.text
+
+
+# --- only the user config may name a secret; every resolved value is a known secret for /debug ---
+
+PROJECT_YAML = f"mcp:\n  servers:\n    remote:\n      url: {DEAD_URL}\n      bearer_secret: bw:example-item\n"
+
+
+def test_project_config_cannot_set_bearer_secret(tmp_path: Path, caplog):
+    import os
+
+    from k3code.config import load_config
+
+    root = tmp_path / "proj"
+    conf = root / ".k3code" / "config.yaml"
+    conf.parent.mkdir(parents=True)
+    conf.write_text(PROJECT_YAML)
+    trust.record(root, trusted=True)
+    caplog.set_level(logging.WARNING)
+    server = load_config(project_dir=root).mcp.servers["remote"]
+    assert server.url == DEAD_URL and server.bearer_secret == ""
+    assert "mcp server remote: bearer_secret ignored" in caplog.text and "example-item" not in caplog.text
+
+    (Path(os.environ["K3CODE_HOME"]) / "config.yaml").write_text(PROJECT_YAML)
+    assert load_config().mcp.servers["remote"].bearer_secret == "bw:example-item"

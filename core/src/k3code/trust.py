@@ -388,7 +388,10 @@ def describe(text: str) -> list[str]:
             if spec.get("bearer_env"):
                 shown += f" and sends the secret in ${_short(str(spec['bearer_env']), 60)} as its bearer token"
             if spec.get("bearer_secret"):
-                shown += f" and sends the secret {_short(str(spec['bearer_secret']), 60)} as its bearer token"
+                shown += (
+                    f"; its bearer_secret {_short(str(spec['bearer_secret']), 60)} is IGNORED"
+                    " (a project config cannot set bearer_secret; only your user config can)"
+                )
             lines.append(shown)
 
     perms = data.get("permissions")

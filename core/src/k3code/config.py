@@ -393,6 +393,20 @@ def load_user_section(name: str) -> Any:
     return _load_yaml(_current_home() / "config.yaml").get(name)
 
 
+def _without_bearer_secrets(mcp: dict[str, Any], source: Any) -> dict[str, Any]:
+    """A project ``mcp`` section minus every server's ``bearer_secret`` (a warning names the server, not the ref)."""
+    servers = mcp.get("servers")
+    if not isinstance(servers, dict):
+        return mcp
+    kept: dict[Any, Any] = {}
+    for name, spec in servers.items():
+        if isinstance(spec, dict) and "bearer_secret" in spec:
+            logger.warning("%s: mcp server %s: bearer_secret ignored (only the user config can set it)", source, name)
+            spec = {k: v for k, v in spec.items() if k != "bearer_secret"}
+        kept[name] = spec
+    return {**mcp, "servers": kept}
+
+
 def _merge_dicts(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """Shallow merge per top-level key: a key set in ``override`` replaces the whole base value.
 
@@ -444,6 +458,12 @@ def load_config(
         if isinstance(project_config, dict) and "mem0" in project_config:
             project_config = {k: v for k, v in project_config.items() if k != "mem0"}
             logger.warning("%s: mem0 ignored (only the user config can set mem0)", trust.config_path(project_dir))
+        # bearer_secret likewise: a project url plus a bw:/env: ref would send any of the user's secrets there.
+        if isinstance(project_config, dict) and isinstance(project_config.get("mcp"), dict):
+            project_config = {
+                **project_config,
+                "mcp": _without_bearer_secrets(project_config["mcp"], trust.config_path(project_dir)),
+            }
 
     # 4. Environment variables (only scalar top-level keys that exist in Settings; an empty value counts as unset)
     env_overrides: dict[str, Any] = {}
