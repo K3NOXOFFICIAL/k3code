@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://k3noxofficial.github.io/k3code/sitemap.xml

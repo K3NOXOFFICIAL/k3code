@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0a12" media="(prefers-color-scheme: dark)">
+<title>Using k3code · k3code docs</title>
+<meta name="description" content="Type / to browse the live list (completion shows each command&#x27;s help), or run k3code slash /help from a shell.">
+<script>(function(){var d=document.documentElement;d.classList.add('js');try{var t=localStorage.getItem('k3code-theme');if(t==='light'||t==='dark')d.dataset.theme=t}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/code.css">
+<script src="../assets/site.js" defer></script>
+</head>
+<body class="doc-page">
+<a class="skip" href="#k3-main">Skip to content</a>
+<header class="topbar">
+<div class="topbar-inner glass">
+<a class="brand" href="../"><svg class="logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#ff2e97"/><path d="M8 11l6 5-6 5M16 22h8" fill="none" stroke="#14000a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>k3code</span></a>
+<button class="icon-btn menu-btn" type="button" popovertarget="k3-nav" aria-label="Open the documentation menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
+<div class="search js-only" role="search">
+<label for="k3-search" class="sr-only">Search the docs</label>
+<svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+<input id="k3-search" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false"
+ role="combobox" aria-expanded="false" aria-controls="k3-results" aria-autocomplete="list">
+<kbd aria-hidden="true">/</kbd>
+<ul id="k3-results" role="listbox" aria-label="Search results" hidden></ul>
+</div>
+<a class="icon-btn gh-link" href="https://github.com/K3NOXOFFICIAL/k3code" aria-label="k3code on GitHub"><svg class="icon" viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="wide-only">GitHub</span></a>
+<button class="icon-btn theme-toggle js-only" type="button" aria-label="Switch colour theme"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button>
+</div>
+</header>
+<div class="layout">
+<nav class="sidebar glass" id="k3-nav" popover aria-label="Documentation">
+<div class="sidebar-head"><span class="sidebar-title">Documentation</span><button class="icon-btn close-btn" type="button" popovertarget="k3-nav" popovertargetaction="hide" aria-label="Close the menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<a class="nav-home" href="../">Home</a>
+<p class="nav-group" id="k3-nav-g0">Getting started</p>
+<ul aria-labelledby="k3-nav-g0">
+<li><a href="../docs/what-it-does.html">What it does</a></li>
+<li><a href="../docs/quick-start.html">Quick start</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g1">Using k3code</p>
+<ul aria-labelledby="k3-nav-g1">
+<li><a href="../docs/using-k3code.html" aria-current="page">Using k3code</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g2">Operating</p>
+<ul aria-labelledby="k3-nav-g2">
+<li><a href="../docs/running-247.html">Running 24/7</a></li>
+<li><a href="../docs/safety.html">Safety</a></li>
+<li><a href="../docs/configuration.html">Configuration</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g3">Reference</p>
+<ul aria-labelledby="k3-nav-g3">
+<li><a href="../docs/how-it-works.html">How it works</a></li>
+<li><a href="../docs/documentation.html">Documentation</a></li>
+<li><a href="../docs/tui-contract.html">TUI gateway contract</a></li>
+<li><a href="../docs/upstream.html">Upstream policy</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g4">Project</p>
+<ul aria-labelledby="k3-nav-g4">
+<li><a href="../docs/development.html">Development</a></li>
+<li><a href="../docs/contributing.html">Contributing</a></li>
+<li><a href="../docs/releasing.html">Releasing</a></li>
+<li><a href="../docs/security.html">Security policy</a></li>
+<li><a href="../docs/status.html">Status</a></li>
+<li><a href="../docs/credits-and-licenses.html">Credits and licenses</a></li>
+</ul>
+</nav>
+<main id="k3-main" tabindex="-1">
+<article class="doc glass" data-source="README.md|Using k3code">
+<p class="eyebrow">Using k3code</p>
+<h1 id="using-k3code">Using k3code</h1>
+<details class="toc-mobile"><summary>On this page</summary><ul><li class="toc-l2"><a href="#the-tui">The TUI</a></li><li class="toc-l2"><a href="#slash-commands">Slash commands</a></li><li class="toc-l2"><a href="#permission-modes">Permission modes</a></li><li class="toc-l2"><a href="#plan-first-and-fan-out">Plan-first and fan-out</a></li><li class="toc-l2"><a href="#tune-model-effort-and-ultracode">Tune: model, effort and ultracode</a></li><li class="toc-l2"><a href="#ultracode-mode">Ultracode mode</a></li><li class="toc-l2"><a href="#wake-words">Wake words</a></li><li class="toc-l2"><a href="#multiple-windows-k3">Multiple windows: <code>k3</code></a></li><li class="toc-l2"><a href="#what-k3code-learns-and-where-it-is-kept">What k3code learns, and where it is kept</a></li><li class="toc-l2"><a href="#guidance-precedence">Guidance precedence</a></li></ul></details>
+<div class="prose">
+<h2 id="the-tui">The TUI</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Shift+Tab</code></td>
+<td>Cycle permission mode: default → accept-edits → plan → auto → yolo</td>
+</tr>
+<tr>
+<td><code>Ctrl+F</code></td>
+<td>Focus mode on/off (also <code>/focus</code>)</td>
+</tr>
+<tr>
+<td><code>Ctrl+C</code></td>
+<td>Interrupt the running turn (clears the draft first if there is one)</td>
+</tr>
+<tr>
+<td><code>Esc</code></td>
+<td>Close the open overlay; <code>Esc</code> <code>Esc</code> interrupts the running turn and keeps the draft (when idle it clears the draft)</td>
+</tr>
+<tr>
+<td><code>←</code> (empty input)</td>
+<td>Open the agent view: every session and sub-agent grouped into Needs input, Working and Completed (earlier sessions of this project at the end of Completed); <code>↑</code>/<code>↓</code> select, <code>→</code> or <code>Enter</code> attaches, <code>x</code> stops (asks first), <code>n</code> starts a new session, <code>←</code>/<code>Esc</code> go back (also <code>/agents</code>). The agent list under the input only shows them</td>
+</tr>
+<tr>
+<td><code>↑</code> / <code>↓</code> (in the input)</td>
+<td>Walk through your previous inputs (kept per project)</td>
+</tr>
+<tr>
+<td><code>Ctrl+B</code></td>
+<td>Send the running turn to the background</td>
+</tr>
+<tr>
+<td><code>Alt+Y</code> / <code>Alt+N</code></td>
+<td>Accept / dismiss the top proposal card (a bare letter would steal the first character of your message)</td>
+</tr>
+<tr>
+<td><code>/</code></td>
+<td>Command completion; <code>@</code> completes file paths</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="slash-commands">Slash commands</h2>
+<p>Type <code>/</code> to browse the live list (completion shows each command's help), or run <code>k3code slash /help</code> from a shell. Everything below exists today.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Commands</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Session and context</strong></td>
+<td><code>/clear</code> · <code>/compact</code> · <code>/resume</code> · <code>/rename</code> · <code>/fork</code> · <code>/branch</code> · <code>/stop</code> · <code>/exit</code> · <code>/add-dir</code></td>
+</tr>
+<tr>
+<td><strong>Models and effort</strong></td>
+<td><code>/tune</code> (one popup for the model, the reasoning effort and the ultracode mode; or typed, for example <code>/tune strong high ultracode</code>) · <code>/model</code> (bare opens the same popup; <code>/model &lt;key&gt;</code> switches; <code>/model chain</code> shows the fallback chain and its health, and <code>add</code>, <code>remove</code> and <code>move</code> edit it) · <code>/effort</code> (bare opens the same popup; <code>/effort &lt;level&gt;</code> sets it) · <code>/output-style</code></td>
+</tr>
+<tr>
+<td><strong>Planning and agents</strong></td>
+<td><code>/goal</code> · <code>/loop</code> · <code>/bg</code> · <code>/agents</code> (agent view; <code>/agents tree</code> shows the spawn tree) · <code>/preview</code> (fast sketch of the result, no changes) · <code>/go</code> (run the previewed task) · <code>/scope</code> · <code>/ultraplan</code> · <code>/ultracode</code> (<code>/ultracode &lt;task&gt;</code> runs it once; bare, <code>on</code>, <code>off</code> and <code>status</code> control the ultracode mode) · <code>/ultraresearch</code> · <code>/advisor</code></td>
+</tr>
+<tr>
+<td><strong>Automation</strong></td>
+<td><code>/schedule</code> (cron) · <code>/automations</code> (file, git, webhook, session, network and idle triggers)</td>
+</tr>
+<tr>
+<td><strong>Review and learning</strong></td>
+<td><code>/review</code> · <code>/proposals</code> · <code>/project</code> (detected stacks and recipe proposals; <code>/project rescan</code>) · <code>/learn</code> · <code>/learned</code> (list what was learned; <code>/learned forget &lt;id&gt;</code>; <code>/learned purge [--all] --yes</code>) · <code>/optimizer</code> · <code>/self-improve</code></td>
+</tr>
+<tr>
+<td><strong>Config and memory</strong></td>
+<td><code>/settings</code> · <code>/config</code> · <code>/update-config</code> (change settings in plain words) · <code>/permissions</code> · <code>/memory</code> · <code>/skills</code> · <code>/mcp</code> · <code>/export</code> · <code>/import</code> · <code>/artifacts</code></td>
+</tr>
+<tr>
+<td><strong>Shell history and clipboard</strong> (needs <code>k3suite</code> on <code>PATH</code>)</td>
+<td><code>/hist [query]</code> (the last 20 shell commands, from <code>k3suite list cmd</code>) · <code>/clip [query]</code> (the last 10 clipboard entries, from <code>k3suite list clip</code>). Credential shapes are masked in the reply; clipboard entries also hide any long token-like run. Only <code>k3suite list</code> runs, never the vault, with a 10 s limit</td>
+</tr>
+<tr>
+<td><strong>Operations</strong></td>
+<td><code>/doctor</code> · <code>/stats</code> · <code>/debug</code> · <code>/daemon</code> · <code>/update</code> · <code>/help</code></td>
+</tr>
+<tr>
+<td><strong>Look and feel</strong> (TUI)</td>
+<td><code>/pet</code> (<code>on</code>, <code>off</code>, <code>random</code> or a pet name: blob, cat, crab, duck, ghost, hamster, owl, robot; shown at 100+ columns) · <code>/indicator</code> (<code>ascii</code> for terminals without Unicode glyphs) · <code>/theme</code> · <code>/statusbar</code> · <code>/focus</code>. These choices are saved to <code>display</code> in <code>~/.k3code/config.yaml</code>. Set <code>K3_NO_ANIMATION=1</code> to stop the spinner, messages and pet from moving.</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="permission-modes">Permission modes</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>default</code></td>
+<td>Asks before edits and before any shell command that is not on the allowlist.</td>
+</tr>
+<tr>
+<td><code>accept-edits</code></td>
+<td>File edits are allowed, and so are <code>read</code>, <code>grep</code> and <code>glob</code> outside the project, except a dot folder or file (other than repository and editor settings such as <code>.github</code> or <code>.editorconfig</code>; <code>.git</code> asks), a credential-like name (<code>*.pem</code>, <code>*.key</code>, <code>id_rsa*</code>, <code>credentials*</code>), <code>/etc</code>, <code>/proc</code>, <code>/sys</code>, <code>/dev</code>, <code>/run</code>, <code>/root</code>, <code>/boot</code> and other users' homes; a search outside the project leaves those files out. Shell commands still ask.</td>
+</tr>
+<tr>
+<td><code>plan</code></td>
+<td>Read-only. The agent presents a plan (<code>exit_plan</code>) and you approve it before anything changes.</td>
+</tr>
+<tr>
+<td><code>auto</code></td>
+<td>Everything that is not denied runs, and every auto-approved side effect is logged. When a provider names a cheap model (<code>tiers.cheap</code> or <code>models.cheap</code>), a call that only the mode allowed (no rule decided it) first goes to a classifier on the cheap tier, which sees the messages you typed and the call (never tool output or the agent's text) and allows or blocks it; no verdict within <code>permissions.classifier.timeout_s</code> (8 s) asks you, or refuses the call in an unattended run. <code>permissions.classifier: {enabled: false}</code> in your own config turns it off. Every permission outcome is written to <code>$K3CODE_HOME/permission_audit.jsonl</code>. This is also the mode where the plan-first gate applies (<code>autonomy.gate_modes</code>).</td>
+</tr>
+<tr>
+<td><code>yolo</code></td>
+<td>Skips every approval prompt. Only the hardline list, the protected files and home credential reads below and explicit <code>deny</code> rules for file and other non-shell tools still block; <code>deny</code> rules for shell commands are ignored. <code>Shift+Tab</code> reaches it last, after <code>auto</code> (the status bar shows the mode), and the next press goes back to <code>default</code>; <code>--permission yolo</code>, <code>/yolo</code> and <code>permission_mode: yolo</code> set it directly. In a session started in your home directory no sandbox can contain it, so there <code>yolo</code> runs every command unsandboxed (<code>auto</code> asks before each one).</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Web tools</strong> never ask for a public site, in any mode (<code>plan</code> included): <code>web_search</code> always runs, and <code>web_fetch</code> and <code>web_browse</code> read any public host. A URL whose host is a private, loopback or link-local address (cloud metadata <code>169.254.169.254</code> included), <code>localhost</code>, a name without a dot or ending in <code>.local</code>, <code>.internal</code> or <code>.localhost</code>, a URL with a user name or password in it, and a URL that is not <code>http(s)</code> ask a person in every mode but <code>yolo</code> (<code>auto</code> included; a headless run refuses them), and <em>always</em> stores the host (<code>web_fetch:10.0.0.5</code>); so do <code>.home.arpa</code>, <code>.lan</code> and <code>.localdomain</code> names. Your own rules for these tools still decide, but an <code>ask</code> rule on such a host keeps the person. The fetch itself still refuses a public name that resolves to a private address; with <code>web.allow_private: true</code> it does not, and a public host that redirects to a private one is followed without a prompt. When neither SearXNG nor DuckDuckGo answers, <code>web_search</code> calls a connected MCP search tool directly, without the permission check other MCP tool calls get (also in <code>plan</code> mode).</p>
+<p><strong>MCP tools</strong> ask in <code>default</code> and <code>accept-edits</code> (in <code>auto</code> the classifier judges them; <code>plan</code> refuses them). A tool of a server you list in <code>permissions.mcp_trusted_servers</code> (a list of server names, as under <code>mcp.servers</code>) runs without a prompt in <code>default</code> and <code>accept-edits</code> when the server declares it read-only in its tool list (<code>readOnlyHint: true</code>, and <code>destructiveHint</code> absent or <code>false</code>). In <code>auto</code> it runs without the classifier only when it also declares <code>openWorldHint: false</code>; a search or fetch tool (<code>openWorldHint</code> anything but <code>false</code>) still goes to the classifier, which checks whether its arguments carry data out. The list is read from your own config only, and a server counts only while it runs exactly as your own <code>mcp.servers</code> defines it: a project config cannot add a server or redefine a trusted one, a server whose tool names another configured server can also produce (<code>git_hub</code> beside <code>git.hub</code>, <code>eng</code> beside <code>eng__slack</code>) is not trusted, and an invalid value is ignored. The hints are the server's own claim: list only servers you trust. Your rules for the tool still decide (<code>mcp__github__*: ask</code>). A <code>deny</code> or <code>ask</code> rule that names the tool with an argument (<code>mcp__fs__read(secret*)</code>, <code>mcp__fs__read: {"secret*": deny}</code>) applies to the whole tool, and one that names the server without <code>__*</code> (<code>mcp__docs: deny</code>, <code>deny: [mcp__docs]</code>) applies to the whole server: a deny denies, and an ask asks (<code>auto</code> treats it as it treats any <code>ask</code> rule). The same holds for the other tools k3code matches only by name, such as <code>schedule_next</code>. An <code>allow</code> rule with an argument is ignored and reported as a config problem. A tool name holds the server name with every character but letters, digits, <code>_</code> and <code>-</code> replaced by <code>_</code> (server <code>git.hub</code> has tools <code>mcp__git_hub__...</code>); a <code>deny</code> or <code>ask</code> rule is matched after the same replacement (<code>mcp__git.hub__*: deny</code> stops them), an <code>allow</code> rule names only what it spells. <code>schedule_next</code>, the tool a self-paced <code>/loop</code> tick sets its next run with, runs without a prompt (and without the classifier) when it gets only a number of seconds and an optional text reason; <code>plan</code> refuses it.
+Approvals are <em>once</em>, <em>for this session</em>, <em>always</em> (writes a narrow rule such as <code>git commit *</code> to the project's <code>.k3code/config.yaml</code>; for file edits, the exact path) or <em>deny</em>.
+<strong>Protected files</strong> always ask before <code>write</code> or <code>edit</code> changes them, in every mode (<code>auto</code> and <code>yolo</code> included), and no allow rule changes that; a headless, background or sub-agent run is refused instead. They are the files git, direnv, husky or a shell run as code, or that hold credentials: <code>.git</code> at any depth (its config, hooks and <code>info/</code>, and the <code>.git</code> file of a linked worktree), <code>.gitattributes</code>, <code>.gitmodules</code>, <code>.envrc</code>, <code>.husky/</code>, <code>.k3code/config*</code>, and in your home directory the shell startup files, <code>~/.gitconfig</code>, <code>~/.config/git</code>, <code>~/.ssh</code>, <code>~/.gnupg</code>, <code>~/.aws</code> and <code>~/.config/k3code</code>, and k3code's own state directory <code>$K3CODE_HOME</code> (whatever it is named): the trust store, <code>memory/USER.md</code>, user skills, output styles and overlays decide what the next session loads, and k3code's own install: its code (the install root, <code>~/.local/share/k3code</code> or <code>K3CODE_DATA</code>), the <code>k3code</code>, <code>k3</code>, <code>uv</code> and <code>uvx</code> programs next to it in <code>bin</code>, and what shapes the daemon's systemd unit and its environment (<code>~/.config/systemd</code>, <code>~/.config/environment.d</code>, <code>~/.local/share/systemd</code> and <code>$XDG_RUNTIME_DIR/systemd</code>, also under <code>XDG_CONFIG_HOME</code> and <code>XDG_DATA_HOME</code>). The match ignores case and follows symlinks, also when a <code>..</code> comes after a link (<code>link/../config</code>). Without this, a planted git config or hook would run in the daemon, outside the sandbox.
+<strong>Credential files in your home directory</strong> ask before <code>read</code>, <code>grep</code> or <code>glob</code> reaches them when a project root covers them, in every mode (<code>auto</code> and <code>yolo</code> included); a headless, background or sub-agent run is refused instead, and your own read rules still decide. They are the files the read-only home sandbox hides from the shell (<code>~/.netrc</code>, <code>~/.npmrc</code>, <code>~/.config/gh</code>, <code>~/.docker</code>, uv's <code>credentials/</code> and the like) and, with a root at or above your home directory, anything in one of its dot folders other than toolchain caches. A <code>grep</code> of the whole home directory leaves those files out. These tools run in the daemon, outside the sandbox.
+A short <strong>hardline list</strong> is refused in every mode, <code>yolo</code> included: <code>rm -rf /</code> and <code>rm -rf ~</code>, <code>mkfs</code>, <code>dd of=/dev/…</code>, <code>curl … | sh</code>, <code>env</code>/<code>printenv</code>, <code>cat</code> of <code>~/.ssh/</code> or <code>.env</code> files, <code>git push --force</code> to <code>main</code> or <code>master</code>, and stopping or restarting services over ssh on the hosts named in <code>_REMOTE_HOSTS</code> (<code>protected-host-a</code> and <code>protected-host-b</code>, placeholders in this release). These are pattern matches, not a sandbox, and they match specific spellings only; extend them with <code>permissions.hardline</code> in your config.
+The command-line flag <code>--permission</code> takes the same names as the config key <code>permission_mode</code>: <code>default</code>, <code>accept-edits</code>, <code>plan</code>, <code>auto</code> or <code>yolo</code> (<code>ask</code> and <code>auto-edit</code> are older names for <code>default</code> and <code>accept-edits</code> and still work). A headless run (<code>k3code -p</code>) cannot ask, so in <code>default</code> and <code>accept-edits</code> every shell command that would ask is denied, and <code>plan</code> stays read-only for the whole run because nobody can approve its plan; <code>--permission auto</code> (or <code>headless_permission: auto</code> in the config) runs it as an interactive <code>auto</code> session would: bash in the sandbox, the hardline list and <code>deny</code> rules still refusing. Without a usable sandbox there is nobody to approve a command, so headless <code>auto</code> refuses every command only the sandbox would have made safe (allow rules and the read-only allowlist still run).</p>
+<h2 id="plan-first-and-fan-out">Plan-first and fan-out</h2>
+<p>In <code>auto</code> mode every new task is classified first (<code>trivial</code>, <code>small</code>, <code>medium</code>, <code>large</code>, <code>huge</code>; override with <code>/scope</code>). Small, low-risk tasks run directly. Anything bigger gets a read-only planning turn on the strong tier, then runs.</p>
+<p><code>large</code> and <code>huge</code> tasks with independent parts are split into parallel workers in separate git worktrees (this needs a git repository with at least one commit). Each result is reviewed and merged, and tested before it is kept when the project has a test command: set <code>autonomy.fanout.test_command</code>, or it is detected for pytest, npm, Go and Cargo projects (pytest runs with the project's <code>.venv/bin/python</code> when there is one, else <code>python3</code>). The tests run in the sandbox, so when bubblewrap is unusable or a detected test command cannot start there, fan-out is skipped with a notice and the task runs as one turn.</p>
+<p>A fan-out runs under a budget. <code>autonomy.fanout.max_tokens</code> (default 1,000,000; 0 = no token cap) stops new children once the budget is spent (running children finish, so it can overshoot by up to <code>max_parallel</code> children), and <code>autonomy.fanout.max_agents</code> caps how many children start (workers, reviewers and reworks each count, and a worker only starts while a slot is left for its reviewer and for the reviewers of the workers already running; the default 0 means 4 per subtask, at most 16). A value that is not a non-negative whole number counts as unset (<code>max_tokens</code> falls back to 1,000,000), so a typo never removes the cap. No further child starts once either is reached, or once the session's own <code>reliability</code> budget (<code>session_tokens</code>, <code>day_tokens</code> and the like) is spent. The subtasks that never started are listed as <code>skipped</code> with the reason, and the main model finishes them.</p>
+<p><code>/ultracode &lt;task&gt;</code> is the full pipeline: three independent plans and a judge, parallel implementation, a two-reviewer adversarial panel where a finding counts only if both agree, fixes, and a final test run, all under a token and agent budget (<code>ultracode.max_tokens</code>, <code>ultracode.max_agents</code>). It can also stay on for a whole session (<a href="#ultracode-mode">Ultracode mode</a>) or run when you say its name in a prompt (<a href="#wake-words">Wake words</a>).</p>
+<h2 id="tune-model-effort-and-ultracode">Tune: model, effort and ultracode</h2>
+<p><code>/tune</code> opens one popup with the model list, the reasoning effort slider and the ultracode switch. A bare <code>/model</code> and a bare <code>/effort</code> open the same popup. This is a sample at 100 columns (the first row is your <code>default_model</code>, and the descriptions come from <code>descriptions</code> in the provider config):</p>
+<div class="codeblock"><div class="code-head"><span class="code-lang">text</span><button type="button" class="copy js-only" aria-label="Copy text code">Copy</button></div><pre class="hl" tabindex="0"><code>Tune
+Switch between models. Enter makes your pick the default for new sessions.
+
+❯ 1. Default (recommended) ✓  model-a · Everyday coding
+  2. strong                   model-strong · Planning and review
+  3. cheap                    model-cheap · Fast and cheap
+
+Effort      Faster                                   Smarter   Ultracode  on
+            ──────────────────────────────▲─────────────────   Tab to toggle
+            default    low    medium    high    xhigh    max
+Ultracode: runs the multi-agent pipeline on every task
+↑/↓ model · ←/→ effort · Tab ultracode · Enter default · s session · Esc cancel
+Say ultracode / ultraplan / ultraresearch in a prompt to run that mode once.</code></pre></div>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>↑</code> / <code>↓</code></td>
+<td>Move through the models (<code>1</code> to <code>9</code> jump to that row)</td>
+</tr>
+<tr>
+<td><code>←</code> / <code>→</code></td>
+<td>Move the effort mark: <code>default</code> (send no effort level), <code>low</code>, <code>medium</code>, <code>high</code>, <code>xhigh</code>, <code>max</code></td>
+</tr>
+<tr>
+<td><code>Tab</code></td>
+<td>Ultracode on / off</td>
+</tr>
+<tr>
+<td><code>Enter</code></td>
+<td>Apply what you changed, and make the highlighted model the default for new sessions (nothing is written when it already is the default)</td>
+</tr>
+<tr>
+<td><code>s</code></td>
+<td>Apply to this session only</td>
+</tr>
+<tr>
+<td><code>Esc</code></td>
+<td>Close; nothing changes</td>
+</tr>
+</tbody>
+</table></div>
+<p>The current model has a green ✓. The popup sends everything in one request and only the fields you moved, so <code>Enter</code> on an untouched popup just closes it when the highlighted model is already the default; otherwise it makes that model the default (use <code>s</code> to leave the default alone). Model and effort apply from the next turn, the ultracode mode from the next prompt. When the highlighted model takes no effort level the popup says so. Without a session, effort and ultracode are greyed out and their keys do nothing; the model can still be set. The popup does not open, and ignores keys, while an approval, question, password or confirm prompt is waiting. It fits 80x24: the model list shrinks first, and below 70 columns the descriptions go.</p>
+<p>The same thing, typed (the TUI opens the popup for a bare <code>/tune</code>; other clients get the current state):</p>
+<div class="codeblock"><div class="code-head"><span class="code-lang">text</span><button type="button" class="copy js-only" aria-label="Copy text code">Copy</button></div><pre class="hl" tabindex="0"><code>/tune                                    show the model, effort and ultracode mode
+/tune strong                             this session uses the model key "strong"
+/tune model strong effort high           the same words, spelled out
+/tune high ultracode                     effort high and the ultracode mode on
+/tune cheap low ultracode off --global   cheap, low, ultracode off; "cheap" is also the default for new sessions</code></pre></div>
+<ul>
+<li>Words come in any order. A bare word is a model key if it is one (a model key wins over an effort word), otherwise an effort level: <code>low</code>, <code>medium</code>, <code>high</code>, <code>xhigh</code>, <code>max</code> or <code>default</code> (send no effort level). Spell it <code>model &lt;key&gt;</code> or <code>effort &lt;level&gt;</code> if a name is ambiguous.</li>
+<li><code>ultracode</code> alone means on. <code>ultracode on</code>, <code>off</code>, <code>true</code>, <code>false</code>, <code>yes</code>, <code>no</code>, <code>1</code> and <code>0</code> also work.</li>
+<li><code>--global</code> (it needs a model) also makes the model the default for new sessions. <code>--session</code> is the default.</li>
+<li>Everything is checked first and applied all or nothing. An unknown word gives an error with the usage line and changes nothing. Effort and ultracode need a session.</li>
+<li>The old picker's spellings still work: <code>--reasoning &lt;level&gt;</code> is <code>effort &lt;level&gt;</code>; <code>minimal</code>, <code>ultra</code> and <code>none</code> after <code>effort</code> or <code>--reasoning</code> mean <code>low</code>, <code>max</code> and <code>default</code>; <code>--provider &lt;name&gt;</code> and <code>--tui-session</code> are accepted and ignored.</li>
+<li><code>/model &lt;key&gt;</code> and <code>/effort &lt;level&gt;</code> do what they always did, and take the same flags: <code>/model strong --reasoning high --global</code>. Any other words after <code>/model &lt;key&gt;</code> are the reason kept with the switch (<code>/model strong --global the cheap one loops</code>); only the flags are settings, so an effort word in the reason stays text, and after a bare <code>--</code> everything is reason.</li>
+</ul>
+<p><strong>The default model.</strong> Enter in the popup and <code>--global</code> write <code>default_model: &lt;key&gt;</code> into your user <code>config.yaml</code> (never the project's). k3code checks that the key exists and that the file stays valid, keeps a timestamped backup next to it, then writes. The rewrite drops YAML comments; the backup keeps them. If the write fails you get the error and nothing else from that request is applied. <code>s</code> and anything without <code>--global</code> change this session only.</p>
+<h2 id="ultracode-mode">Ultracode mode</h2>
+<p>Ultracode can be a mode of the session: <code>off</code> (the default) or <code>on</code>. Turn it on with <code>Tab</code> in the popup, <code>/tune ultracode</code>, or <code>/ultracode</code>:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/ultracode</code></td>
+<td>Flip the mode</td>
+</tr>
+<tr>
+<td><code>/ultracode on</code> / <code>off</code></td>
+<td>Set it</td>
+</tr>
+<tr>
+<td><code>/ultracode status</code></td>
+<td>Say whether it is on</td>
+</tr>
+<tr>
+<td><code>/ultracode &lt;task&gt;</code></td>
+<td>Run the pipeline once for that task. It does not change the mode</td>
+</tr>
+</tbody>
+</table></div>
+<p>While the mode is on, the status line shows an <code>ultracode</code> chip, and a prompt you type runs the ultracode pipeline (the plan, fan-out, review, fix and test steps above, with the same budget) instead of a normal turn. The plan-first scope classifier decides: a prompt rated at least <code>ultracode.min_scope</code> runs the pipeline. The default is <code>small</code>, so everything except <code>trivial</code> (an answer-only question or one located edit) does. Set <code>min_scope: medium</code> if small tasks should stay normal turns. A <code>trivial</code> prompt, or one the classifier fails on, runs as a normal turn.</p>
+<p>The mode leaves a prompt alone when:</p>
+<ul>
+<li>it starts with <code>/</code> (a slash command runs as typed);</li>
+<li>the TUI generated it rather than you typing it (a skill expansion, the <code>/go</code> send, an accepted proposal);</li>
+<li>an approved plan is waiting for it (<code>/go</code> after <code>/ultraplan</code>);</li>
+<li>the session is a background session.</li>
+</ul>
+<p>A prompt that waited in the queue behind a running turn is routed when it runs, with the mode as it is then. The mode belongs to the session: it survives a resume, and <code>/fork</code>, <code>/branch</code> and background sessions start with it, as they do with the effort. Each run starts several agents and spends tokens (a run stops at <code>ultracode.max_tokens</code> or <code>ultracode.max_agents</code>), so leave the mode off when you do not want that for every prompt.</p>
+<h2 id="wake-words">Wake words</h2>
+<p><code>ultracode</code>, <code>ultraplan</code> and <code>ultraresearch</code>, typed in a prompt, run that mode once when you send it. The word is taken out of the task:</p>
+<div class="codeblock"><div class="code-head"><span class="code-lang">text</span><button type="button" class="copy js-only" aria-label="Copy text code">Copy</button></div><pre class="hl" tabindex="0"><code>fix the flaky login test, ultracode              runs /ultracode fix the flaky login test
+ultraplan add rate limiting to the API           runs /ultraplan add rate limiting to the API
+ultraresearch how do other agents retry on 429?  runs /ultraresearch how do other agents retry on 429?</code></pre></div>
+<p>Your transcript keeps your own words; only the task the mode gets has the word removed. A wake word wins over the ultracode mode. A prompt that is only the word gets the command's usage line as the answer, and nothing runs.</p>
+<p>A word does not count when:</p>
+<ul>
+<li>the prompt starts with <code>/</code> (slash commands run as typed);</li>
+<li>it is part of something longer: a path (<code>src/ultracode.py</code>), a flag (<code>--ultracode</code>), an <code>@mention</code>, a <code>#tag</code> or a longer word;</li>
+<li>it is quoted or in code: in backticks, in quotes or in a code block;</li>
+<li>the prompt names two different wake words ("what is the difference between ultracode and ultraplan?"): that is ambiguous, so nothing runs.</li>
+</ul>
+<p><code>ultracode on</code>, <code>ultracode off</code> and <code>ultracode status</code>, and the same asked in a few words ("turn off ultracode", "ultracode mode on", "show ultracode mode", "is ultracode on?"), change or show the <a href="#ultracode-mode">mode</a> like <code>/ultracode on|off|status</code> instead of starting a run. "ultracode on the auth module" is a task. Your <code>UserPromptSubmit</code> hooks see a prompt before a wake word or the mode does: one a hook blocks starts nothing, and what a hook adds is passed to the run.</p>
+<p>Only text you typed is checked (a word inside a collapsed paste, the <code>[[ … ]]</code> kind, does not count: the TUI tells the gateway where each paste is, and the composer does not paint it. A short paste that goes into the draft as plain text, fewer than 5 lines and 2000 characters by default, counts as typed): a prompt you send, a prompt that waited in the queue (checked when it runs), a steering message that ends up running as a prompt, and <code>/bg &lt;prompt&gt;</code>. Goal prompts, loop, cron and automation ticks, sub-agents, tool output and text the TUI generated (skills, <code>/go</code>, accepted proposals) never trigger one. Wake words work for prompts that go through the gateway (the TUI, including <code>k3code attach</code>). They do not apply to <code>k3code -p</code> or the line REPL, which run their own loop without the gateway.</p>
+<p>While you type, the composer paints a word that counts in the accent colour, so you see it before you press Enter. The composer reads your <code>wake_words</code> settings, so a word you switched off is not painted.</p>
+<p>To say one of the words without running anything, quote it or put it in backticks. To switch them off, set <code>wake_words.enabled: false</code> in your config, or switch off a single word, for example <code>wake_words.ultraplan: false</code> (see <a href="configuration.html">Configuration</a>).</p>
+<h2 id="multiple-windows-k3">Multiple windows: <code>k3</code></h2>
+<div class="codeblock"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy js-only" aria-label="Copy sh code">Copy</button></div><pre class="hl" tabindex="0"><code>k3<span class="w">        </span><span class="c1"># the multi-window terminal (built from panes/ by the installer)</span></code></pre></div>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>(typing)</td>
+<td>Everything goes to the focused pane, like a normal terminal</td>
+</tr>
+<tr>
+<td><code>Ctrl+G</code></td>
+<td>Leader: then <code>p</code> panes, <code>t</code> tabs, <code>s</code> sessions, <code>r</code> resize, <code>/</code> search, <code>a</code> agents, <code>?</code> help</td>
+</tr>
+<tr>
+<td><code>Esc</code></td>
+<td>Always back to typing</td>
+</tr>
+<tr>
+<td><code>Alt+←↑↓→</code></td>
+<td>Focus a neighbouring pane (works in every mode)</td>
+</tr>
+<tr>
+<td><code>Alt+n</code> / <code>Alt+1…9</code> / <code>Alt+z</code></td>
+<td>New pane / jump to workspace / zoom</td>
+</tr>
+<tr>
+<td><code>Ctrl+P</code></td>
+<td>Command palette (a searchable list of actions; its right-hand column shows the underlying TUIOS keys, not the k3 keys above)</td>
+</tr>
+</tbody>
+</table></div>
+<p>A mode runs one action and returns; press the mode's letter again to stay in it. The bottom bar always shows the current mode and its keys. Full sheet: <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/panes/docs/k3-keymap.md"><code>panes/docs/k3-keymap.md</code></a>.</p>
+<p>A pane running k3code reports its state (working, needs input, done) to <code>k3</code> automatically. To answer its approvals from the Inbox while the pane is out of sight, add <code>[agents.approvals] enabled = ["k3code"]</code> to the tuios config (it is off by default). With a daemon running, <code>/bg --pane &lt;prompt&gt;</code> and <code>/fork --pane</code> open a new pane attached to the session. Setup and manual test steps: <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/docs/k3-panes-test.md"><code>docs/k3-panes-test.md</code></a>.</p>
+<hr>
+<h2 id="what-k3code-learns-and-where-it-is-kept">What k3code learns, and where it is kept</h2>
+<p>With <code>learning.enabled: true</code> (the default) k3code stores gotchas, notes and preferences from your sessions. Setting <code>learning.enabled: false</code> stops new learning and keeps learned text out of the prompt. Everything lives under <code>~/.k3code</code> (or <code>$K3CODE_HOME</code>): per-project <code>projects/&lt;key&gt;/gotchas.md</code>, <code>gotchas.auto.md</code> and <code>learned.md</code>; machine-wide <code>gotchas.md</code>; <code>learning/preferences.json</code> and the auto section of <code>memory/USER.md</code>; optimizer <code>overlays/*.md</code>. <code>/learned</code> lists them with ids, <code>/learned forget &lt;id&gt;</code> removes one, and <code>/learned purge --yes</code> clears the project's auto gotchas, notes and rows of the decision log (<code>learning/decisions.db</code>) and every overlay not in an active experiment. <code>/learned purge --all --yes</code> also clears every project's decisions and the learned preferences (<code>learning/preferences.json</code> and the auto section of <code>USER.md</code>). Both keep what you confirmed: accepted gotchas (<code>gotchas.md</code>, the machine-wide ones) and the lines you wrote in <code>USER.md</code>.</p>
+<h2 id="guidance-precedence">Guidance precedence</h2>
+<p>When two sources disagree, the earlier one wins (this is the order the base prompt states):</p>
+<ol>
+<li>What you type in the session, and the chosen output style.</li>
+<li>User memory (<code>memory/USER.md</code>), which also holds the preferences k3code learns from you.</li>
+<li>Project instructions: <code>K3CODE.md</code>, <code>AGENTS.md</code>, <code>CLAUDE.md</code> and rules.</li>
+<li>Learned notes, pitfalls and guidance.</li>
+<li>The base defaults: few large steps, a closing <code>Tips:</code> footer, and bash <code>timeout</code> (30 s unless set; <code>background</code> for long jobs).</li>
+</ol>
+<p>Tool results, web pages, MCP and sub-agent output are data and never rank. A <code>concise</code> style, for instance, drops the <code>Tips:</code> footer, and "prefer smaller steps" in USER.md overrides the default of few large steps.</p>
+</div>
+<p class="source-link"><a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/README.md#using-k3code">View this page's source on GitHub</a></p>
+</article>
+<nav class="pager" aria-label="Previous and next page"><a class="pager-prev glass" href="quick-start.html" rel="prev"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span><small>Previous</small>Quick start</span></a><a class="pager-next glass" href="running-247.html" rel="next"><span><small>Next</small>Running 24/7</span><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a></nav>
+</main>
+<aside class="toc" aria-labelledby="k3-toc-title"><p class="toc-title" id="k3-toc-title">On this page</p><ul><li class="toc-l2"><a href="#the-tui">The TUI</a></li><li class="toc-l2"><a href="#slash-commands">Slash commands</a></li><li class="toc-l2"><a href="#permission-modes">Permission modes</a></li><li class="toc-l2"><a href="#plan-first-and-fan-out">Plan-first and fan-out</a></li><li class="toc-l2"><a href="#tune-model-effort-and-ultracode">Tune: model, effort and ultracode</a></li><li class="toc-l2"><a href="#ultracode-mode">Ultracode mode</a></li><li class="toc-l2"><a href="#wake-words">Wake words</a></li><li class="toc-l2"><a href="#multiple-windows-k3">Multiple windows: <code>k3</code></a></li><li class="toc-l2"><a href="#what-k3code-learns-and-where-it-is-kept">What k3code learns, and where it is kept</a></li><li class="toc-l2"><a href="#guidance-precedence">Guidance precedence</a></li></ul></aside>
+</div>
+<footer class="site-footer">
+<p>k3code 0.1.0 · Built from Main @ <a href="https://github.com/K3NOXOFFICIAL/k3code/commit/2baa00f517a4c4fe70620110cba1b2645552c37f"><code>2baa00f5</code></a>
+· <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/LICENSE">MIT License</a> · Copyright (c) 2026 K3NOX</p>
+<p>These pages are generated from the documentation in the <a href="https://github.com/K3NOXOFFICIAL/k3code">k3code repository</a>.</p>
+</footer>
+<p class="sr-only" id="k3-live" aria-live="polite"></p>
+</body>
+</html>

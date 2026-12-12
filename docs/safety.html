@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0a12" media="(prefers-color-scheme: dark)">
+<title>Safety · k3code docs</title>
+<meta name="description" content="k3code edits files and runs shell commands on your machine, as your user.">
+<script>(function(){var d=document.documentElement;d.classList.add('js');try{var t=localStorage.getItem('k3code-theme');if(t==='light'||t==='dark')d.dataset.theme=t}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/code.css">
+<script src="../assets/site.js" defer></script>
+</head>
+<body class="doc-page">
+<a class="skip" href="#k3-main">Skip to content</a>
+<header class="topbar">
+<div class="topbar-inner glass">
+<a class="brand" href="../"><svg class="logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#ff2e97"/><path d="M8 11l6 5-6 5M16 22h8" fill="none" stroke="#14000a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>k3code</span></a>
+<button class="icon-btn menu-btn" type="button" popovertarget="k3-nav" aria-label="Open the documentation menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
+<div class="search js-only" role="search">
+<label for="k3-search" class="sr-only">Search the docs</label>
+<svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+<input id="k3-search" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false"
+ role="combobox" aria-expanded="false" aria-controls="k3-results" aria-autocomplete="list">
+<kbd aria-hidden="true">/</kbd>
+<ul id="k3-results" role="listbox" aria-label="Search results" hidden></ul>
+</div>
+<a class="icon-btn gh-link" href="https://github.com/K3NOXOFFICIAL/k3code" aria-label="k3code on GitHub"><svg class="icon" viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="wide-only">GitHub</span></a>
+<button class="icon-btn theme-toggle js-only" type="button" aria-label="Switch colour theme"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button>
+</div>
+</header>
+<div class="layout">
+<nav class="sidebar glass" id="k3-nav" popover aria-label="Documentation">
+<div class="sidebar-head"><span class="sidebar-title">Documentation</span><button class="icon-btn close-btn" type="button" popovertarget="k3-nav" popovertargetaction="hide" aria-label="Close the menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<a class="nav-home" href="../">Home</a>
+<p class="nav-group" id="k3-nav-g0">Getting started</p>
+<ul aria-labelledby="k3-nav-g0">
+<li><a href="../docs/what-it-does.html">What it does</a></li>
+<li><a href="../docs/quick-start.html">Quick start</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g1">Using k3code</p>
+<ul aria-labelledby="k3-nav-g1">
+<li><a href="../docs/using-k3code.html">Using k3code</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g2">Operating</p>
+<ul aria-labelledby="k3-nav-g2">
+<li><a href="../docs/running-247.html">Running 24/7</a></li>
+<li><a href="../docs/safety.html" aria-current="page">Safety</a></li>
+<li><a href="../docs/configuration.html">Configuration</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g3">Reference</p>
+<ul aria-labelledby="k3-nav-g3">
+<li><a href="../docs/how-it-works.html">How it works</a></li>
+<li><a href="../docs/documentation.html">Documentation</a></li>
+<li><a href="../docs/tui-contract.html">TUI gateway contract</a></li>
+<li><a href="../docs/upstream.html">Upstream policy</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g4">Project</p>
+<ul aria-labelledby="k3-nav-g4">
+<li><a href="../docs/development.html">Development</a></li>
+<li><a href="../docs/contributing.html">Contributing</a></li>
+<li><a href="../docs/releasing.html">Releasing</a></li>
+<li><a href="../docs/security.html">Security policy</a></li>
+<li><a href="../docs/status.html">Status</a></li>
+<li><a href="../docs/credits-and-licenses.html">Credits and licenses</a></li>
+</ul>
+</nav>
+<main id="k3-main" tabindex="-1">
+<article class="doc glass" data-source="README.md|Safety">
+<p class="eyebrow">Operating</p>
+<h1 id="safety">Safety</h1>
+
+<div class="prose">
+<p>k3code edits files and runs shell commands on your machine, as your user. Some modes do that without asking. Read this section before you choose a mode and before you add a provider key.</p>
+<ul>
+<li><strong>Permission modes</strong> are described under <a href="using-k3code.html#permission-modes">Permission modes</a>. In short: <code>default</code> asks before edits and before shell commands that are not allowlisted; <code>plan</code> is read-only; <code>auto</code> runs everything that is not denied and logs each auto-approved side effect; <code>yolo</code> skips approval prompts. The config key <code>permission_mode</code> and the <code>--permission</code> flag take the same names: <code>default</code>, <code>accept-edits</code>, <code>plan</code>, <code>auto</code> and <code>yolo</code>, plus the older names <code>ask</code> (the same as <code>default</code>) and <code>auto-edit</code> (the same as <code>accept-edits</code>).</li>
+<li><strong><code>yolo</code> does not ask.</strong> Use it for scratch projects and for scripted runs you can throw away. Anything the agent reads (a file, a web page, a tool result) can try to steer it, and in <code>yolo</code> nothing stops it from acting on that. Start in <code>default</code> on anything you care about.</li>
+<li><strong>Hardline list.</strong> Refused in every mode, <code>yolo</code> included: <code>rm -rf /</code> and <code>rm -rf ~</code>, <code>mkfs</code>, <code>dd</code> to a device, <code>curl … | sh</code>, <code>env</code> and <code>printenv</code>, <code>cat</code> of <code>~/.ssh/</code> or <code>.env</code> files, <code>git push --force</code> to <code>main</code> or <code>master</code>, and stopping or restarting services over ssh on the hosts listed in <code>_REMOTE_HOSTS</code> (<code>core/src/k3code/permissions/hardline.py</code>). These are pattern matches, not a sandbox, and they only match the spellings they list. The host names in <code>_REMOTE_HOSTS</code> are placeholders in this release. Add your own patterns under <code>permissions.hardline</code> in your config.</li>
+<li><strong>Sandbox, and where it fails open.</strong> In <code>auto</code> and <code>yolo</code> modes, and in every background, cron and loop session, bash runs inside <a href="https://github.com/containers/bubblewrap">bubblewrap</a>. The system is read-only, the project (and any directory added with <code>/add-dir</code>) is writable, <code>$HOME</code> is hidden except a cache of its own shown as <code>~/.cache</code> (writable; it lives in <code>~/.k3code/sandbox-cache</code>, so the sandbox never sees your real <code>~/.cache</code>), <code>~/.local/share/uv/python</code> and <code>~/.local/share/uv/tools</code> (read-only; not uv's <code>credentials/</code>) and any entries you list under <code>sandbox.home_readonly</code> in your own <code>~/.k3code/config.yaml</code> (read-only; never read from a project's config; <code>~/.ssh</code>, <code>~/.config/k3code</code> and anything above them are refused), <code>/tmp</code> is private, and the command does not inherit your API keys. The project's <code>.git</code> is read-only, so <code>git add</code>, <code>commit</code> and <code>branch</code> fail there. <code>sandbox.git_writable: true</code> in your own config makes <code>.git</code> writable except its hooks, config, <code>info/</code> and submodule git dirs (k3code creates empty ones where they are missing); a sandboxed command can still create a <code>.git/commondir</code> file (or a new <code>worktrees/&lt;x&gt;</code> admin dir, or a code key in <code>config.worktree</code>) that would point your next git command at another config and hooks, so after each such command k3code removes exactly what it planted and the harness's own git runs with hooks and fsmonitor off regardless — it is off by default all the same. The setting covers foreground bash calls only: a <code>background: true</code> job (its call returns as soon as it starts, before that cleanup could see what it writes) and the commands k3code itself runs unattended (<code>/goal</code> checks, fan-out and ultra test runs, automation shell actions) always see <code>.git</code> read-only. The network stays on. <strong>If <code>bwrap</code> is missing or user namespaces are disabled (always on macOS), there is no sandbox.</strong> An interactive <code>auto</code> session then asks before each command it would have run in the sandbox; allow rules and the read-only allowlist still run without asking, as in <code>accept-edits</code>. <code>yolo</code> keeps running every command, on your machine. A session whose root is <code>$HOME</code> or a directory above it (a directory added with <code>/add-dir</code> counts) is treated the same way, because the sandbox refuses to make that root writable: <code>auto</code> asks before each command except plain read-only ones, and <code>yolo</code> runs them, with the same warning (<code>k3code doctor</code> cannot report this one: it depends on the session's roots). Either way, from the first command on, the session shows a warning until you leave <code>auto</code>/<code>yolo</code>, <code>k3code -p</code> prints it on stderr, and <code>k3code doctor</code> reports it. Unattended work is refused instead. Install bubblewrap before you run unattended.</li>
+<li><strong>Spend caps.</strong> Off by default. <code>reliability.session_tokens</code>, <code>reliability.session_usd</code>, <code>reliability.day_tokens</code> and <code>reliability.day_usd</code> stop a turn, or the day's work, when a limit is reached. Dollar figures are estimates, not an invoice.</li>
+<li><strong>Approvals write rules.</strong> Choosing <em>always</em> writes a narrow rule (for example <code>git commit *</code>) into the project's <code>.k3code/config.yaml</code>. Review those rules before you commit that file.</li>
+<li><strong>A permission rule k3code cannot read is a deny.</strong> In a <code>permissions:</code> section, an entry whose action is not exactly <code>allow</code>, <code>ask</code> or <code>deny</code> (<code>Deny</code>, a trailing space, a bare <code>no</code>) is enforced as a deny for its pattern; a pattern that is not text, or a tool value that is neither an action nor a mapping, as a deny for that whole tool. The file's other rules still apply. A file whose <code>permissions:</code> cannot be read at all (not valid YAML, not a mapping) denies every call no other rule allows. A <code>permissions.hardline</code> that is not a list of valid regexes hardline-denies every shell command, in every mode, until it is fixed. Each problem is logged once, and <code>k3code doctor</code> lists them.</li>
+<li><strong>Secrets.</strong> Keys live in <code>~/.config/k3code/env</code> (mode 0600) or in your environment. The config names an environment variable, never the value. <code>k3code export</code> redacts secrets, including any configured key value that appears in a session.</li>
+<li><strong>Imports ask per risky item.</strong> <code>k3code import</code>, <code>/import</code> and the setup wizard's import show a diff for each MCP server, permission rule, provider endpoint (<code>base_url</code>, <code>api_key_env</code>) and hook in the bundle and apply it only on an explicit yes. <code>--yes</code> does not cover them; <code>--trust-bundle</code> does. Without a terminal to ask in they are skipped with a warning.</li>
+<li><strong>Learned notes stay out of the repository.</strong> Facts from the session review go to <code>~/.k3code/projects/&lt;project&gt;/learned.md</code>, one capped line each (also when you edit the file), and reach the prompt fenced and labelled as auto-generated. The reviewer sees the existing notes and can reword, delete or confirm them; a note no review has confirmed for 90 days expires (a line you write yourself has no <code>seen</code> stamp and never does). k3code never writes them into <code>K3CODE.md</code> or <code>AGENTS.md</code>. An "auto-do high-risk plans" proposal needs 10 approvals and no denials in one project, and applies to that project only.</li>
+<li><strong>Not a security boundary.</strong> Treat k3code like a script you run yourself. It is not built to contain a hostile model, repository or MCP server.</li>
+</ul>
+<p>To report a vulnerability, use the private route in <a href="security.html">SECURITY.md</a>.</p>
+</div>
+<p class="source-link"><a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/README.md#safety">View this page's source on GitHub</a></p>
+</article>
+<nav class="pager" aria-label="Previous and next page"><a class="pager-prev glass" href="running-247.html" rel="prev"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span><small>Previous</small>Running 24/7</span></a><a class="pager-next glass" href="configuration.html" rel="next"><span><small>Next</small>Configuration</span><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a></nav>
+</main>
+
+</div>
+<footer class="site-footer">
+<p>k3code 0.1.0 · Built from Main @ <a href="https://github.com/K3NOXOFFICIAL/k3code/commit/2baa00f517a4c4fe70620110cba1b2645552c37f"><code>2baa00f5</code></a>
+· <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/LICENSE">MIT License</a> · Copyright (c) 2026 K3NOX</p>
+<p>These pages are generated from the documentation in the <a href="https://github.com/K3NOXOFFICIAL/k3code">k3code repository</a>.</p>
+</footer>
+<p class="sr-only" id="k3-live" aria-live="polite"></p>
+</body>
+</html>

@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0a12" media="(prefers-color-scheme: dark)">
+<title>What it does · k3code docs</title>
+<meta name="description" content="Coding agent: Read, edit, patch, bash, grep, glob, web fetch/search and todo tools;">
+<script>(function(){var d=document.documentElement;d.classList.add('js');try{var t=localStorage.getItem('k3code-theme');if(t==='light'||t==='dark')d.dataset.theme=t}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/code.css">
+<script src="../assets/site.js" defer></script>
+</head>
+<body class="doc-page">
+<a class="skip" href="#k3-main">Skip to content</a>
+<header class="topbar">
+<div class="topbar-inner glass">
+<a class="brand" href="../"><svg class="logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#ff2e97"/><path d="M8 11l6 5-6 5M16 22h8" fill="none" stroke="#14000a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>k3code</span></a>
+<button class="icon-btn menu-btn" type="button" popovertarget="k3-nav" aria-label="Open the documentation menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
+<div class="search js-only" role="search">
+<label for="k3-search" class="sr-only">Search the docs</label>
+<svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+<input id="k3-search" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false"
+ role="combobox" aria-expanded="false" aria-controls="k3-results" aria-autocomplete="list">
+<kbd aria-hidden="true">/</kbd>
+<ul id="k3-results" role="listbox" aria-label="Search results" hidden></ul>
+</div>
+<a class="icon-btn gh-link" href="https://github.com/K3NOXOFFICIAL/k3code" aria-label="k3code on GitHub"><svg class="icon" viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="wide-only">GitHub</span></a>
+<button class="icon-btn theme-toggle js-only" type="button" aria-label="Switch colour theme"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button>
+</div>
+</header>
+<div class="layout">
+<nav class="sidebar glass" id="k3-nav" popover aria-label="Documentation">
+<div class="sidebar-head"><span class="sidebar-title">Documentation</span><button class="icon-btn close-btn" type="button" popovertarget="k3-nav" popovertargetaction="hide" aria-label="Close the menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<a class="nav-home" href="../">Home</a>
+<p class="nav-group" id="k3-nav-g0">Getting started</p>
+<ul aria-labelledby="k3-nav-g0">
+<li><a href="../docs/what-it-does.html" aria-current="page">What it does</a></li>
+<li><a href="../docs/quick-start.html">Quick start</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g1">Using k3code</p>
+<ul aria-labelledby="k3-nav-g1">
+<li><a href="../docs/using-k3code.html">Using k3code</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g2">Operating</p>
+<ul aria-labelledby="k3-nav-g2">
+<li><a href="../docs/running-247.html">Running 24/7</a></li>
+<li><a href="../docs/safety.html">Safety</a></li>
+<li><a href="../docs/configuration.html">Configuration</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g3">Reference</p>
+<ul aria-labelledby="k3-nav-g3">
+<li><a href="../docs/how-it-works.html">How it works</a></li>
+<li><a href="../docs/documentation.html">Documentation</a></li>
+<li><a href="../docs/tui-contract.html">TUI gateway contract</a></li>
+<li><a href="../docs/upstream.html">Upstream policy</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g4">Project</p>
+<ul aria-labelledby="k3-nav-g4">
+<li><a href="../docs/development.html">Development</a></li>
+<li><a href="../docs/contributing.html">Contributing</a></li>
+<li><a href="../docs/releasing.html">Releasing</a></li>
+<li><a href="../docs/security.html">Security policy</a></li>
+<li><a href="../docs/status.html">Status</a></li>
+<li><a href="../docs/credits-and-licenses.html">Credits and licenses</a></li>
+</ul>
+</nav>
+<main id="k3-main" tabindex="-1">
+<article class="doc glass" data-source="README.md|What it does">
+<p class="eyebrow">Getting started</p>
+<h1 id="what-it-does">What it does</h1>
+
+<div class="prose">
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Area</th>
+<th>What you get</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Coding agent</strong></td>
+<td>Read, edit, patch, bash, grep, glob, web fetch/search and todo tools; plan mode; MCP servers; skills; project and user memory (<code>K3CODE.md</code>, mem0); output styles.</td>
+</tr>
+<tr>
+<td><strong>Autonomy</strong></td>
+<td>In auto mode it classifies the task (trivial → huge), plans first, and fans out parallel sub-agents in git worktrees with a reviewer gate. <code>/goal</code> and <code>/loop</code> keep going until a condition holds. <code>/ultracode</code> runs a plan, fan-out, review and test pipeline once, or stays on as a session mode; saying <code>ultracode</code> in a prompt runs it once. Cron jobs and event-triggered automations run unattended.</td>
+</tr>
+<tr>
+<td><strong>Reliability</strong></td>
+<td>If the network or a provider drops, it retries; when you are offline it pauses and resumes by itself. A crash-safe journal never re-runs a command that may already have executed. Concurrency limits, optional budgets and a loop guard keep unattended runs bounded.</td>
+</tr>
+<tr>
+<td><strong>Provider routing</strong></td>
+<td>An ordered chain of providers and models (primary, secondary, tertiary, as many as you like). Errors are classified, failing entries cool down, and a long rate limit fails over instead of sleeping. Background work is routed to cheaper tiers automatically.</td>
+</tr>
+<tr>
+<td><strong>Multi-session UI</strong></td>
+<td>An agent list under the input box with live states (working, needs input, completed, failed), navigable with the arrow keys. Background sessions and sub-agents appear there too. ↑ walks your input history.</td>
+</tr>
+<tr>
+<td><strong>Focus mode</strong></td>
+<td>One key hides tool calls, thinking and chatter, and shows only questions, approvals, errors and final answers.</td>
+</tr>
+<tr>
+<td><strong>Multiple windows</strong></td>
+<td><code>k3</code>: a terminal window manager (a fork of <a href="https://github.com/Gaurav-Gosain/tuios">TUIOS</a>) with a zellij-style keymap: typing passes through by default, one leader key opens a mode, Esc always returns, and the hint bar is always visible. A pane running k3code reports its agent state to it.</td>
+</tr>
+<tr>
+<td><strong>Learning</strong></td>
+<td>It logs your decisions, proposes permission rules ("you always allow <code>npm test</code> here: add a rule?"), distills preferences, prepares new projects, and can propose (and A/B test) changes to its own configuration.</td>
+</tr>
+<tr>
+<td><strong>Setup</strong></td>
+<td>An installer, a guided and resumable first-run setup, <code>k3code doctor</code> health checks, and updates with automatic rollback.</td>
+</tr>
+</tbody>
+</table></div>
+</div>
+<p class="source-link"><a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/README.md#what-it-does">View this page's source on GitHub</a></p>
+</article>
+<nav class="pager" aria-label="Previous and next page"><a class="pager-next glass" href="quick-start.html" rel="next"><span><small>Next</small>Quick start</span><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a></nav>
+</main>
+
+</div>
+<footer class="site-footer">
+<p>k3code 0.1.0 · Built from Main @ <a href="https://github.com/K3NOXOFFICIAL/k3code/commit/2baa00f517a4c4fe70620110cba1b2645552c37f"><code>2baa00f5</code></a>
+· <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/LICENSE">MIT License</a> · Copyright (c) 2026 K3NOX</p>
+<p>These pages are generated from the documentation in the <a href="https://github.com/K3NOXOFFICIAL/k3code">k3code repository</a>.</p>
+</footer>
+<p class="sr-only" id="k3-live" aria-live="polite"></p>
+</body>
+</html>

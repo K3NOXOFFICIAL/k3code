@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0a12" media="(prefers-color-scheme: dark)">
+<title>Quick start · k3code docs</title>
+<meta name="description" content="If you install from a private fork or mirror, authenticate once first with gh auth login and gh auth setup-git (on Windows, do this inside WSL, where the install runs).">
+<script>(function(){var d=document.documentElement;d.classList.add('js');try{var t=localStorage.getItem('k3code-theme');if(t==='light'||t==='dark')d.dataset.theme=t}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/code.css">
+<script src="../assets/site.js" defer></script>
+</head>
+<body class="doc-page">
+<a class="skip" href="#k3-main">Skip to content</a>
+<header class="topbar">
+<div class="topbar-inner glass">
+<a class="brand" href="../"><svg class="logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#ff2e97"/><path d="M8 11l6 5-6 5M16 22h8" fill="none" stroke="#14000a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>k3code</span></a>
+<button class="icon-btn menu-btn" type="button" popovertarget="k3-nav" aria-label="Open the documentation menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
+<div class="search js-only" role="search">
+<label for="k3-search" class="sr-only">Search the docs</label>
+<svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+<input id="k3-search" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false"
+ role="combobox" aria-expanded="false" aria-controls="k3-results" aria-autocomplete="list">
+<kbd aria-hidden="true">/</kbd>
+<ul id="k3-results" role="listbox" aria-label="Search results" hidden></ul>
+</div>
+<a class="icon-btn gh-link" href="https://github.com/K3NOXOFFICIAL/k3code" aria-label="k3code on GitHub"><svg class="icon" viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="wide-only">GitHub</span></a>
+<button class="icon-btn theme-toggle js-only" type="button" aria-label="Switch colour theme"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button>
+</div>
+</header>
+<div class="layout">
+<nav class="sidebar glass" id="k3-nav" popover aria-label="Documentation">
+<div class="sidebar-head"><span class="sidebar-title">Documentation</span><button class="icon-btn close-btn" type="button" popovertarget="k3-nav" popovertargetaction="hide" aria-label="Close the menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<a class="nav-home" href="../">Home</a>
+<p class="nav-group" id="k3-nav-g0">Getting started</p>
+<ul aria-labelledby="k3-nav-g0">
+<li><a href="../docs/what-it-does.html">What it does</a></li>
+<li><a href="../docs/quick-start.html" aria-current="page">Quick start</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g1">Using k3code</p>
+<ul aria-labelledby="k3-nav-g1">
+<li><a href="../docs/using-k3code.html">Using k3code</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g2">Operating</p>
+<ul aria-labelledby="k3-nav-g2">
+<li><a href="../docs/running-247.html">Running 24/7</a></li>
+<li><a href="../docs/safety.html">Safety</a></li>
+<li><a href="../docs/configuration.html">Configuration</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g3">Reference</p>
+<ul aria-labelledby="k3-nav-g3">
+<li><a href="../docs/how-it-works.html">How it works</a></li>
+<li><a href="../docs/documentation.html">Documentation</a></li>
+<li><a href="../docs/tui-contract.html">TUI gateway contract</a></li>
+<li><a href="../docs/upstream.html">Upstream policy</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g4">Project</p>
+<ul aria-labelledby="k3-nav-g4">
+<li><a href="../docs/development.html">Development</a></li>
+<li><a href="../docs/contributing.html">Contributing</a></li>
+<li><a href="../docs/releasing.html">Releasing</a></li>
+<li><a href="../docs/security.html">Security policy</a></li>
+<li><a href="../docs/status.html">Status</a></li>
+<li><a href="../docs/credits-and-licenses.html">Credits and licenses</a></li>
+</ul>
+</nav>
+<main id="k3-main" tabindex="-1">
+<article class="doc glass" data-source="README.md|Quick start">
+<p class="eyebrow">Getting started</p>
+<h1 id="quick-start">Quick start</h1>
+<details class="toc-mobile"><summary>On this page</summary><ul><li class="toc-l2"><a href="#requirements">Requirements</a></li><li class="toc-l2"><a href="#install">Install</a></li><li class="toc-l2"><a href="#first-run">First run</a></li><li class="toc-l2"><a href="#maintain">Maintain</a></li><li class="toc-l2"><a href="#three-ways-to-run-it">Three ways to run it</a></li></ul></details>
+<div class="prose">
+<h2 id="requirements">Requirements</h2>
+<ul>
+<li><strong>Linux</strong> on x86_64 is the tested platform: a clean install was tested in a Fedora 44 container. aarch64 (arm64) is accepted but untested.</li>
+<li><strong>macOS</strong> (Intel and Apple silicon) uses the same installer. It is untested; the 24/7 service and the bubblewrap sandbox are Linux-only.</li>
+<li><strong>Windows</strong> runs k3code inside <a href="https://learn.microsoft.com/windows/wsl/install">WSL 2</a>. <code>install\install.ps1</code> sets up WSL with Ubuntu if needed, runs the Linux installer there and adds <code>k3code</code> and <code>k3</code> commands to Windows. Native Windows, Git Bash and Cygwin are not supported. On a real Windows machine only the scripts have run: Windows PowerShell 5.1 has parsed <code>install.ps1</code> and <code>uninstall.ps1</code> and run <code>install.ps1 -Help</code>, and the failures PowerShell 5.1 and the older WSL of Windows 10 caused are fixed (see the CHANGELOG). An install, update and uninstall through a real WSL 2 distribution have not been run; those are tested against a stand-in for <code>wsl.exe</code> on Linux (see <a href="status.html">Status</a>).</li>
+<li>You need <code>git</code>, <code>curl</code> or <code>wget</code>, a POSIX shell and network access during install. Everything else is fetched into your home directory without root, when it is not already installed:<ul>
+<li><a href="https://docs.astral.sh/uv/"><code>uv</code></a>, which provides Python ≥ 3.12;</li>
+<li>a private Node 22, from nodejs.org and checked against its published checksums, to build and run the TUI;</li>
+<li>the Go toolchain <code>panes/go.mod</code> asks for, from go.dev (the installer checks the download against the sha256 go.dev lists), to build the <code>k3</code> binary. The build then fetches the <code>k3</code> module dependencies through the Go module proxy; that module cache is deleted after the build.</li>
+</ul>
+</li>
+<li><code>bubblewrap</code> (<code>bwrap</code>), which sandboxes unattended runs on Linux, comes from your package manager. The installer installs it only when that needs no password (root or passwordless sudo); otherwise it prints the command to run (presetup repeats it after the install). <code>--no-install-deps</code> turns off that install and every toolchain download (uv, Python, Node, Go, Chromium); the packages (PyPI for the core, npm for the TUI, Go modules for the <code>k3</code> binary) are still fetched, so the install needs network access.<ul>
+<li>On Ubuntu 23.10+ (including 24.04 LTS) AppArmor blocks user namespaces for programs without a profile, so an installed <code>bwrap</code> still cannot sandbox. The installer and <code>k3code doctor</code> detect this (<code>kernel.apparmor_restrict_unprivileged_userns=1</code>) and print the fix: an AppArmor profile for <code>bwrap</code>, or <code>sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0</code>.</li>
+</ul>
+</li>
+<li>Optional: <code>systemd --user</code> for the 24/7 service.</li>
+</ul>
+<h2 id="install">Install</h2>
+<p>If you install from a private fork or mirror, authenticate once first with <code>gh auth login</code> and <code>gh auth setup-git</code> (on Windows, do this inside WSL, where the install runs). A Windows clone made with Windows git also installs without that: when WSL cannot reach the repository and nothing is installed yet, the installer builds the checkout it runs from (as <code>--from-source</code> does).</p>
+<p><strong>Linux and macOS</strong></p>
+<div class="codeblock"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy js-only" aria-label="Copy sh code">Copy</button></div><pre class="hl" tabindex="0"><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/K3NOXOFFICIAL/k3code.git<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>k3code
+sh<span class="w"> </span>install/install.sh<span class="w">          </span><span class="c1"># the latest v* tag, or Main until a tag exists</span></code></pre></div>
+<p>On macOS, <code>xcode-select --install</code> provides <code>git</code>; the installer fetches the rest.</p>
+<p><strong>Windows</strong> (PowerShell, from a clone on Windows)</p>
+<div class="codeblock"><div class="code-head"><span class="code-lang">powershell</span><button type="button" class="copy js-only" aria-label="Copy powershell code">Copy</button></div><pre class="hl" tabindex="0"><code><span class="n">git</span> <span class="n">clone</span> <span class="n">https</span><span class="p">://</span><span class="n">github</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">K3NOXOFFICIAL</span><span class="p">/</span><span class="n">k3code</span><span class="p">.</span><span class="n">git</span><span class="p">;</span> <span class="nb">cd </span><span class="n">k3code</span>
+<span class="n">powershell</span> <span class="n">-ExecutionPolicy</span> <span class="n">Bypass</span> <span class="o">-File</span> <span class="n">install</span><span class="p">\</span><span class="n">install</span><span class="p">.</span><span class="n">ps1</span></code></pre></div>
+<p>If WSL has no Linux distribution yet, <code>install.ps1</code> first runs <code>wsl --install -d Ubuntu</code>. Windows asks for administrator approval, and Ubuntu opens once in the same window so you can choose a Linux user name. If Windows asks for a restart, restart and run the installer again. After that, <code>install.ps1</code> runs <code>install/install.sh</code> in your default WSL distribution (<code>-Distro NAME</code> picks another), so the install lives in WSL under <code>~/.local/share/k3code/</code>. It then builds <code>k3code.exe</code> and <code>k3.exe</code> into <code>%LOCALAPPDATA%\k3code\bin</code> and adds that folder to your user <code>PATH</code> (<code>-NoModifyPath</code> skips that). The two are a small launcher (<code>install/k3launch.cs</code>) that hands your arguments to <code>wsl.exe</code> exactly as typed; the installer compiles it with the .NET Framework compiler that every Windows 10 and 11 has. Without that compiler it writes <code>k3code.cmd</code> and <code>k3.cmd</code> instead, and warns you, because cmd.exe re-reads their arguments: <code>&amp;</code>, <code>|</code>, <code>&lt;</code>, <code>&gt;</code> or <code>^</code> inside quotes would cut a prompt short and run the rest as a cmd command. Open a new terminal and <code>k3code</code> starts in WSL, in the folder you ran it from. Every other argument goes to <code>install.sh</code> unchanged, so <code>--from-source</code>, <code>--ref</code>, <code>--yes</code>, <code>--minimal</code> and <code>--check</code> work as below. Presetup runs inside WSL too, since that is where the Linux install happens. Building from a checkout on the Windows drive is slow; cloning inside WSL and running <code>sh install/install.sh</code> there works too, but then you get no Windows commands. Uninstall with <code>install\uninstall.ps1</code> (<code>-Purge</code> also deletes your k3code data in WSL).</p>
+<p><strong>All platforms</strong></p>
+<p>To install from the checkout you already have, use <code>sh install/install.sh --from-source</code> (on Windows: <code>install\install.ps1 --from-source</code>).</p>
+<p>The installer creates a versioned install under <code>~/.local/share/k3code/</code> and links <code>k3code</code> into <code>~/.local/bin/</code> (put that on your <code>PATH</code>), and links <code>k3</code> too. It never runs onboarding; it ends by telling you to run <code>k3code onboard</code>. Re-running it upgrades in place and keeps the previous version for rollback.</p>
+<p>Useful flags: <code>--ref REF</code> (a tag, branch or commit), <code>--prefix DIR</code>, <code>--no-install-deps</code> (download no toolchains and fail or skip with hints instead; PyPI, npm and Go module packages are still fetched), <code>--check</code> (reports the platform and missing dependencies, changes nothing), <code>--from-bundle FILE</code> (imports a <code>k3code export</code>), <code>--minimal</code> (skips presetup, below), <code>--force</code> (replace a <code>k3code</code> or <code>k3</code> in <code>~/.local/bin</code> that is not this installer's link), <code>--allow-root</code> (the installer refuses root and sudo otherwise, for example for a container). Uninstall with <code>sh install/uninstall.sh</code>; it removes the versions, the links, the Chromium location and the private Node and Go (with the Go build cache and telemetry, which the installer keeps there) under <code>~/.local/share/k3code</code>, and keeps your data (<code>~/.k3code</code>, <code>~/.config/k3code</code> and <code>~/.config/tuios</code>, where <code>k3</code> writes its config on its first start) unless you pass <code>--purge</code>, which asks you to type <code>yes</code> (<code>--purge --yes</code> without asking). A k3code daemon or TUI still running from the install is listed and stopped once you type <code>yes</code> (or pass <code>--yes</code>); without a terminal and without <code>--yes</code> the uninstall stops before removing anything. The caches that uv (<code>~/.cache/uv</code>) and npm (<code>~/.npm</code>) fill are shared with your other projects, so they stay; the uninstall names the ones that exist and the command that clears each.</p>
+<p><strong>Presetup</strong> runs after the install and is on by default; it never fails the install. It checks the sandbox (<code>bwrap</code>): when it is missing, it prints the install command for your distribution and runs nothing (it asks for a <code>sudo</code> run only on an interactive terminal, never with <code>--yes</code>). It installs Chromium for the browser tool (the headless shell, about 115 MiB download and about 266 MB on disk; <code>K3CODE_SKIP_CHROMIUM=1</code> skips only this) and starts it once; when the system libraries it needs are missing (a bare Ubuntu lacks <code>libnss3</code>, <code>libnspr4</code> and <code>libasound2</code>), it names them as a warning and <code>k3code doctor</code> gives the install command. Then it prints a health subset (<code>k3code doctor --install</code>, warnings only). <code>--minimal</code> skips all of it.</p>
+<h2 id="first-run">First run</h2>
+<div class="codeblock"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy js-only" aria-label="Copy sh code">Copy</button></div><pre class="hl" tabindex="0"><code>k3code<span class="w"> </span>onboard<span class="w">    </span><span class="c1"># first-time setup: fast (endpoint and key) or full (every step)</span>
+k3code<span class="w"> </span>doctor<span class="w">     </span><span class="c1"># health checks with fix hints</span>
+k3code<span class="w">            </span><span class="c1"># start the TUI</span></code></pre></div>
+<p>A plain interactive start with no provider configured asks once, "fast or full setup?", and does not ask again (the answer is kept in <code>$K3CODE_HOME/onboarding.json</code>). Fast asks only for an API endpoint and key (or the <code>claude-cli</code> provider), asks whether to keep a key it already finds for that provider, and checks the key against the endpoint's model list before storing it: a key the endpoint rejects is not stored (interactively it asks again, up to three keys; with <code>--answers</code> it exits 1, and <code>--no-probe</code> skips the check); each custom endpoint gets its own key variable (<code>K3CODE_&lt;NAME&gt;_API_KEY</code>). Run over an existing config, it puts that provider first and keeps your other providers behind it as fallbacks. Full runs the whole setup wizard. Nothing is forced: <code>k3code onboard</code> works at any time (in the TUI, <code>/setup</code> starts it; <code>/setup --step NAME</code> re-runs one wizard step), and a headless <code>-p</code> or piped run without a provider prints one hint and exits with code 78 instead of prompting.</p>
+<p>The full wizard has 13 steps: <code>welcome</code>, <code>about</code>, <code>system</code>, <code>usage</code>, <code>providers</code>, <code>tiers</code>, <code>permissions</code>, <code>integrations</code>, <code>theme</code>, <code>service</code>, <code>tour</code>, <code>project</code>, <code>summary</code>. It asks about you, your system, what you mainly use k3code for, your provider chain, model tiers, permissions, optional integrations (MCP, mem0, skills), the theme, whether to install the 24/7 service, and whether to apply the setup recipes it detects for the project in the current directory. When asked for a provider key, the input is hidden and the key is saved in <code>~/.config/k3code/env</code> (mode 0600); the config only names the variable. Run one step again with <code>k3code setup --step NAME</code>.</p>
+<h2 id="maintain">Maintain</h2>
+<div class="codeblock"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy js-only" aria-label="Copy sh code">Copy</button></div><pre class="hl" tabindex="0"><code>k3code<span class="w"> </span>doctor<span class="w">                                    </span><span class="c1"># health checks with fix hints</span>
+k3code<span class="w"> </span>setup<span class="w"> </span>--step<span class="w"> </span>providers<span class="w">                    </span><span class="c1"># re-run one step (any step name above)</span>
+k3code<span class="w"> </span>setup<span class="w"> </span>--restart<span class="w">                           </span><span class="c1"># ignore saved progress and start over</span>
+k3code<span class="w"> </span>setup<span class="w"> </span>--non-interactive<span class="w"> </span>--answers<span class="w"> </span>FILE<span class="w">    </span><span class="c1"># unattended setup (add --no-probe to skip live provider tests; see install/answers.sample.yaml)</span>
+k3code<span class="w"> </span><span class="nb">export</span><span class="w"> </span>my.k3bundle<span class="w">                        </span><span class="c1"># settings (secrets and configured key values redacted) and sessions</span>
+k3code<span class="w"> </span>import<span class="w"> </span>my.k3bundle<span class="w">                        </span><span class="c1"># merge them on another machine (existing config is backed up)</span>
+k3code<span class="w"> </span>update<span class="w"> </span>--check<span class="w">                            </span><span class="c1"># show the current and latest version</span>
+k3code<span class="w"> </span>update<span class="w">                                    </span><span class="c1"># smoke-tested update; rolls back automatically if it fails</span>
+k3code<span class="w"> </span>update<span class="w"> </span>--rollback<span class="w">                         </span><span class="c1"># switch back to the previous version</span></code></pre></div>
+<p>There is no release yet. An install built from a checkout (<code>install.sh --from-source</code>) therefore updates from that checkout: <code>k3code update</code> (also <code>/update</code> in the TUI) pulls it with <code>git pull --ff-only</code> and rebuilds whenever there is no release to fetch, including a private repository without a GitHub token. On Windows the clone is pulled with Windows git, which has your GitHub credentials. If git still cannot sign in, pull the clone yourself and run <code>k3code update --from-source --no-pull</code>. <code>/update now</code> in the TUI runs the update in the background: through <code>systemd-run</code> when the daemon is a systemd unit, otherwise (macOS, WSL without systemd) as a detached process that logs to <code>~/.local/share/k3code/update.log</code>. An install made with <code>install.sh --from-git</code> (the default) keeps no checkout: <code>k3code update</code> looks up the newest commit of the branch or tag it was installed from (<code>git ls-remote</code>) and, when there is one, rebuilds from it with that commit's own installer. An install pinned to a commit SHA stays where it is. It remembers the remote it was installed from (<code>install.sh --from-git &lt;url&gt;</code>), so a fork or mirror keeps updating from itself; <code>update.url</code> in <code>config.yaml</code> overrides that (and sets it for an install made before the remote was recorded).</p>
+<h2 id="three-ways-to-run-it">Three ways to run it</h2>
+<div class="codeblock"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy js-only" aria-label="Copy sh code">Copy</button></div><pre class="hl" tabindex="0"><code>k3code<span class="w">                                   </span><span class="c1"># interactive TUI</span>
+k3code<span class="w"> </span>-p<span class="w"> </span><span class="s2">"fix the failing test"</span><span class="w"> </span>--json<span class="w">  </span><span class="c1"># headless: one prompt, JSON result</span>
+git<span class="w"> </span>diff<span class="w"> </span><span class="p">|</span><span class="w"> </span>k3code<span class="w"> </span>-p<span class="w"> </span><span class="s2">"review this"</span><span class="w">       </span><span class="c1"># headless: piped text follows the prompt; `-p -` reads it all from stdin</span>
+k3code<span class="w"> </span>daemon<span class="w">                            </span><span class="c1"># a long-running host: sessions, schedules and automations keep running</span></code></pre></div>
+<p>A <code>-p</code> prompt whose first word is a slash command runs that command instead of asking the model: <code>k3code -p "/project"</code> prints the stored project scan (in a fresh project it says "Not scanned yet"; <code>k3code -p "/project rescan"</code> scans and stores; <code>k3code doctor</code> shows a read-only scan), and <code>/skills</code>, <code>/stats</code> and <code>/help</code> print their usual output. A command that needs a live session (<code>/clear</code>, <code>/compact</code> …) exits with an error that says so.</p>
+<p>With a daemon running, <code>k3code attach &lt;session-id&gt;</code> opens the TUI on one of its sessions (find ids with <code>/resume</code>; add <code>--readonly</code> to only watch). Detach any time; the session keeps working.</p>
+</div>
+<p class="source-link"><a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/README.md#quick-start">View this page's source on GitHub</a></p>
+</article>
+<nav class="pager" aria-label="Previous and next page"><a class="pager-prev glass" href="what-it-does.html" rel="prev"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span><small>Previous</small>What it does</span></a><a class="pager-next glass" href="using-k3code.html" rel="next"><span><small>Next</small>Using k3code</span><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a></nav>
+</main>
+<aside class="toc" aria-labelledby="k3-toc-title"><p class="toc-title" id="k3-toc-title">On this page</p><ul><li class="toc-l2"><a href="#requirements">Requirements</a></li><li class="toc-l2"><a href="#install">Install</a></li><li class="toc-l2"><a href="#first-run">First run</a></li><li class="toc-l2"><a href="#maintain">Maintain</a></li><li class="toc-l2"><a href="#three-ways-to-run-it">Three ways to run it</a></li></ul></aside>
+</div>
+<footer class="site-footer">
+<p>k3code 0.1.0 · Built from Main @ <a href="https://github.com/K3NOXOFFICIAL/k3code/commit/2baa00f517a4c4fe70620110cba1b2645552c37f"><code>2baa00f5</code></a>
+· <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/LICENSE">MIT License</a> · Copyright (c) 2026 K3NOX</p>
+<p>These pages are generated from the documentation in the <a href="https://github.com/K3NOXOFFICIAL/k3code">k3code repository</a>.</p>
+</footer>
+<p class="sr-only" id="k3-live" aria-live="polite"></p>
+</body>
+</html>

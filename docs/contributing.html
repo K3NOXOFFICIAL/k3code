@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0a12" media="(prefers-color-scheme: dark)">
+<title>Contributing · k3code docs</title>
+<meta name="description" content="Thank you for looking at k3code. It is an alpha project run by a small team, so please open an issue before you start on anything large.">
+<script>(function(){var d=document.documentElement;d.classList.add('js');try{var t=localStorage.getItem('k3code-theme');if(t==='light'||t==='dark')d.dataset.theme=t}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/code.css">
+<script src="../assets/site.js" defer></script>
+</head>
+<body class="doc-page">
+<a class="skip" href="#k3-main">Skip to content</a>
+<header class="topbar">
+<div class="topbar-inner glass">
+<a class="brand" href="../"><svg class="logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#ff2e97"/><path d="M8 11l6 5-6 5M16 22h8" fill="none" stroke="#14000a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>k3code</span></a>
+<button class="icon-btn menu-btn" type="button" popovertarget="k3-nav" aria-label="Open the documentation menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
+<div class="search js-only" role="search">
+<label for="k3-search" class="sr-only">Search the docs</label>
+<svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+<input id="k3-search" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false"
+ role="combobox" aria-expanded="false" aria-controls="k3-results" aria-autocomplete="list">
+<kbd aria-hidden="true">/</kbd>
+<ul id="k3-results" role="listbox" aria-label="Search results" hidden></ul>
+</div>
+<a class="icon-btn gh-link" href="https://github.com/K3NOXOFFICIAL/k3code" aria-label="k3code on GitHub"><svg class="icon" viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="wide-only">GitHub</span></a>
+<button class="icon-btn theme-toggle js-only" type="button" aria-label="Switch colour theme"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button>
+</div>
+</header>
+<div class="layout">
+<nav class="sidebar glass" id="k3-nav" popover aria-label="Documentation">
+<div class="sidebar-head"><span class="sidebar-title">Documentation</span><button class="icon-btn close-btn" type="button" popovertarget="k3-nav" popovertargetaction="hide" aria-label="Close the menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<a class="nav-home" href="../">Home</a>
+<p class="nav-group" id="k3-nav-g0">Getting started</p>
+<ul aria-labelledby="k3-nav-g0">
+<li><a href="../docs/what-it-does.html">What it does</a></li>
+<li><a href="../docs/quick-start.html">Quick start</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g1">Using k3code</p>
+<ul aria-labelledby="k3-nav-g1">
+<li><a href="../docs/using-k3code.html">Using k3code</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g2">Operating</p>
+<ul aria-labelledby="k3-nav-g2">
+<li><a href="../docs/running-247.html">Running 24/7</a></li>
+<li><a href="../docs/safety.html">Safety</a></li>
+<li><a href="../docs/configuration.html">Configuration</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g3">Reference</p>
+<ul aria-labelledby="k3-nav-g3">
+<li><a href="../docs/how-it-works.html">How it works</a></li>
+<li><a href="../docs/documentation.html">Documentation</a></li>
+<li><a href="../docs/tui-contract.html">TUI gateway contract</a></li>
+<li><a href="../docs/upstream.html">Upstream policy</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g4">Project</p>
+<ul aria-labelledby="k3-nav-g4">
+<li><a href="../docs/development.html">Development</a></li>
+<li><a href="../docs/contributing.html" aria-current="page">Contributing</a></li>
+<li><a href="../docs/releasing.html">Releasing</a></li>
+<li><a href="../docs/security.html">Security policy</a></li>
+<li><a href="../docs/status.html">Status</a></li>
+<li><a href="../docs/credits-and-licenses.html">Credits and licenses</a></li>
+</ul>
+</nav>
+<main id="k3-main" tabindex="-1">
+<article class="doc glass" data-source="CONTRIBUTING.md">
+<p class="eyebrow">Project</p>
+<h1 id="contributing-to-k3code">Contributing to k3code</h1>
+<details class="toc-mobile"><summary>On this page</summary><ul><li class="toc-l2"><a href="#setup">Setup</a></li><li class="toc-l2"><a href="#local-ci">Local CI</a></li><li class="toc-l2"><a href="#before-you-open-a-pull-request">Before you open a pull request</a></li><li class="toc-l2"><a href="#the-tui-is-a-frozen-fork">The TUI is a frozen fork</a></li><li class="toc-l2"><a href="#licensing">Licensing</a></li><li class="toc-l2"><a href="#commit-messages">Commit messages</a></li><li class="toc-l2"><a href="#design-documents">Design documents</a></li><li class="toc-l2"><a href="#reporting-bugs-and-security-issues">Reporting bugs and security issues</a></li></ul></details>
+<div class="prose">
+<p>Thank you for looking at k3code. It is an alpha project run by a small team, so please open an issue before you start on anything large. This file explains how to build, test and submit a change.</p>
+<h2 id="setup">Setup</h2>
+<p>k3code has three parts. You only need the toolchain for the part you change.</p>
+<div class="codeblock"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy js-only" aria-label="Copy sh code">Copy</button></div><pre class="hl" tabindex="0"><code><span class="c1"># core: Python 3.12+ with uv</span>
+<span class="nb">cd</span><span class="w"> </span>core<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>uv<span class="w"> </span>sync
+uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>-q
+uv<span class="w"> </span>run<span class="w"> </span>ruff<span class="w"> </span>check<span class="w"> </span>src<span class="w"> </span>tests
+uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>scripts/eval_score.py<span class="w">   </span><span class="c1"># offline evals: pass rate and steps per scripted task</span>
+
+<span class="c1"># TUI: Node 22+</span>
+<span class="nb">cd</span><span class="w"> </span>tui<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>npm<span class="w"> </span>ci
+npm<span class="w"> </span>run<span class="w"> </span>build:ink<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>npm<span class="w"> </span>run<span class="w"> </span>build
+npx<span class="w"> </span>vitest<span class="w"> </span>run<span class="w">                    </span><span class="c1"># tui/.ci-test-excludes is empty, so CI runs every test</span>
+
+<span class="c1"># panes (the k3 multi-window terminal): Go, only the packages we depend on</span>
+<span class="nb">cd</span><span class="w"> </span>panes<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>go<span class="w"> </span>build<span class="w"> </span>./cmd/k3
+go<span class="w"> </span><span class="nb">test</span><span class="w"> </span>./internal/k3keys/...<span class="w"> </span>./internal/harness/...<span class="w"> </span>./internal/input/<span class="w"> </span>./internal/app/<span class="w"> </span>./cmd/k3/</code></pre></div>
+<p>Do not run <code>go test ./...</code> in <code>panes/</code>. Its upstream remote-sync tests recurse without bound.</p>
+<p>License bookkeeping is checked with <code>python3 scripts/vendor_check.py</code>.</p>
+<h2 id="local-ci">Local CI</h2>
+<p>There are no GitHub Actions. The checks run on your machine with <code>scripts/ci/check.sh</code>, which runs every area CI used to run: <code>core</code> (<code>uv run ruff check . ../scripts</code>, <code>uv run ruff format --check . ../scripts</code>, <code>uv run pytest -q</code> in <code>core/</code>, run in parallel with pytest-xdist plus a serial lane for tests marked <code>serial</code>, so <code>core/scripts</code> and the top-level <code>scripts/</code> are linted too), <code>tui</code>, <code>panes</code>, <code>vendor</code>, <code>secrets</code> (gitleaks) and <code>shell</code> (shellcheck). It prints a summary table and keeps the logs in <code>.k3dev/ci/</code>.</p>
+<div class="codeblock"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy js-only" aria-label="Copy sh code">Copy</button></div><pre class="hl" tabindex="0"><code>scripts/ci/check.sh<span class="w">              </span><span class="c1"># the full check: run it before you push to Main or open a PR for review</span>
+scripts/ci/check.sh<span class="w"> </span>--changed<span class="w">    </span><span class="c1"># only the areas your branch touches: use it while iterating</span>
+scripts/ci/check.sh<span class="w"> </span>--quick<span class="w">      </span><span class="c1"># lint and format only</span>
+scripts/dev/install-hooks.sh<span class="w">     </span><span class="c1"># once per clone: pre-commit (staged files) and pre-push (--quick; full for Main and tags)</span></code></pre></div>
+<p>Verification: run <code>scripts/ci/check.sh</code> (full) before pushing to Main; <code>--changed</code> while iterating.</p>
+<p>A change to <code>install/</code>, <code>core/src/k3code/update.py</code> or <code>core/src/k3code/service.py</code> also needs <code>scripts/ci/platforms.sh</code> (podman or docker; <code>pwsh</code> for the Windows target): it installs, updates, rolls back and uninstalls on clean Ubuntu (24.04 and 22.04), Debian, Fedora and Alpine containers and through <code>install.ps1</code> against a WSL stand-in. A change to <code>install/k3launch.cs</code> or the launcher part of <code>install.ps1</code> also needs <code>scripts/ci/windows-launcher.ps1</code>, run on Windows (<code>powershell -ExecutionPolicy Bypass -File scripts\ci\windows-launcher.ps1</code>): it builds <code>k3code.exe</code> against a <code>wsl.exe</code> stand-in and checks that every argument arrives unchanged and nothing in one runs as a command.</p>
+<p>A missing tool (uv, Node, Go, gitleaks, shellcheck) fails its area with a line on how to install it. Maintainers merge pull requests with <code>scripts/ci/merge-pr.sh &lt;number&gt;</code>: it merges <code>Main</code> into the PR in a temporary worktree, runs the check, and only then pushes, sets the <code>local-ci</code> status that branch protection requires and merges. The check is scoped for a small pull request (only the areas its files touch, each one complete) and full for a big or risky one: more than 40 files or 1500 changed lines, a title that starts with <code>feat</code> or says "feature", more than one merge commit over <code>Main</code>, or a change to <code>VENDOR.toml</code>, <code>install/</code>, <code>scripts/ci/</code> or a lockfile. To force the full check, add the label <code>full-ci</code> to the pull request or run <code>merge-pr.sh --full &lt;number&gt;</code>. Releases are made with <code>scripts/release/release.sh</code>. Both are described in <a href="releasing.html"><code>docs/RELEASING.md</code></a>.</p>
+<h2 id="before-you-open-a-pull-request">Before you open a pull request</h2>
+<ul>
+<li><code>scripts/ci/check.sh</code> must pass; paste its summary table into the pull request.</li>
+<li>A behaviour change needs a test. A bug fix needs a test that fails without the fix.</li>
+<li>Security-sensitive code (permissions, the hardline list, the sandbox, the daemon socket, redaction, bundle import and export, the updater) needs a test and a line in <code>CHANGELOG.md</code>.</li>
+<li>Do not commit secrets, not even in tests. Use obviously fake values, and build them at run time when they would match a secret pattern. The secret scan fails on new matches.</li>
+</ul>
+<h2 id="the-tui-is-a-frozen-fork">The TUI is a frozen fork</h2>
+<p><code>tui/</code> (and <code>tui/shared/</code>) is a heavily modified fork of the Hermes Agent terminal UI. It is not synced with upstream. Do not copy upstream files over it or merge upstream into it.</p>
+<p>To take an upstream fix, apply the change by hand to the matching file under <code>tui/</code>, following the steps in <a href="upstream.html"><code>docs/UPSTREAM.md</code></a>. Name the upstream commit in your commit message. Leave the base commit recorded in <code>VENDOR.toml</code> unchanged.</p>
+<p><code>panes/</code> is a TUIOS fork with its own merge procedure, also in <code>docs/UPSTREAM.md</code>.</p>
+<h2 id="licensing">Licensing</h2>
+<p>k3code is MIT licensed. Accept only permissive licenses (MIT or Apache-2.0) for code and dependencies you add. If you copy or adapt a file from another project, add it to <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/VENDOR.toml"><code>VENDOR.toml</code></a>, keep its notice, and add the notice to <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/NOTICE"><code>NOTICE</code></a> and <a href="https://github.com/K3NOXOFFICIAL/k3code/tree/Main/LICENSES"><code>LICENSES/</code></a>. Never add proprietary or leaked code, or closed binaries.</p>
+<h2 id="commit-messages">Commit messages</h2>
+<p>Start the subject with the area the change touches, then a colon and a short summary, for example <code>core: keep the hardline list in config</code>. Use the imperative or the past tense, and keep the subject under about 72 characters. Put the reason for the change in the body. Older commits do not all follow this form, so match the area prefix and keep the style consistent within your branch.</p>
+<p>Keep commits focused. A commit that mixes a refactor with a behaviour change is hard to review.</p>
+<h2 id="design-documents">Design documents</h2>
+<ul>
+<li><a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/docs/PLAN.md"><code>docs/PLAN.md</code></a>: the design plan and the milestones (M0 to M6).</li>
+<li><a href="tui-contract.html"><code>docs/tui-contract.md</code></a>: the protocol between the core and the TUI.</li>
+<li><a href="upstream.html"><code>docs/UPSTREAM.md</code></a>: how vendored code is tracked and how upstream changes are taken in.</li>
+<li><a href="https://github.com/K3NOXOFFICIAL/k3code/tree/Main/docs/reports"><code>docs/reports/</code></a>: one report per milestone or merge, and the exit-status table.</li>
+<li><a href="https://github.com/K3NOXOFFICIAL/k3code/tree/Main/panes/docs"><code>panes/docs/</code></a>: documentation for the <code>k3</code> multi-window terminal.</li>
+</ul>
+<p>If your change alters a design decision, update the relevant document in the same pull request.</p>
+<h2 id="reporting-bugs-and-security-issues">Reporting bugs and security issues</h2>
+<p>Bugs go in the issue tracker. Security problems must not: follow <a href="security.html"><code>SECURITY.md</code></a>.</p>
+</div>
+<p class="source-link"><a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/CONTRIBUTING.md">View this page's source on GitHub</a></p>
+</article>
+<nav class="pager" aria-label="Previous and next page"><a class="pager-prev glass" href="development.html" rel="prev"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span><small>Previous</small>Development</span></a><a class="pager-next glass" href="releasing.html" rel="next"><span><small>Next</small>Releasing</span><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a></nav>
+</main>
+<aside class="toc" aria-labelledby="k3-toc-title"><p class="toc-title" id="k3-toc-title">On this page</p><ul><li class="toc-l2"><a href="#setup">Setup</a></li><li class="toc-l2"><a href="#local-ci">Local CI</a></li><li class="toc-l2"><a href="#before-you-open-a-pull-request">Before you open a pull request</a></li><li class="toc-l2"><a href="#the-tui-is-a-frozen-fork">The TUI is a frozen fork</a></li><li class="toc-l2"><a href="#licensing">Licensing</a></li><li class="toc-l2"><a href="#commit-messages">Commit messages</a></li><li class="toc-l2"><a href="#design-documents">Design documents</a></li><li class="toc-l2"><a href="#reporting-bugs-and-security-issues">Reporting bugs and security issues</a></li></ul></aside>
+</div>
+<footer class="site-footer">
+<p>k3code 0.1.0 · Built from Main @ <a href="https://github.com/K3NOXOFFICIAL/k3code/commit/2baa00f517a4c4fe70620110cba1b2645552c37f"><code>2baa00f5</code></a>
+· <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/LICENSE">MIT License</a> · Copyright (c) 2026 K3NOX</p>
+<p>These pages are generated from the documentation in the <a href="https://github.com/K3NOXOFFICIAL/k3code">k3code repository</a>.</p>
+</footer>
+<p class="sr-only" id="k3-live" aria-live="polite"></p>
+</body>
+</html>

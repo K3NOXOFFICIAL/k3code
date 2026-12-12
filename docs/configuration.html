@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0a12" media="(prefers-color-scheme: dark)">
+<title>Configuration · k3code docs</title>
+<meta name="description" content="State lives in ~/.k3code/ (override with K3CODE_HOME):">
+<script>(function(){var d=document.documentElement;d.classList.add('js');try{var t=localStorage.getItem('k3code-theme');if(t==='light'||t==='dark')d.dataset.theme=t}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/code.css">
+<script src="../assets/site.js" defer></script>
+</head>
+<body class="doc-page">
+<a class="skip" href="#k3-main">Skip to content</a>
+<header class="topbar">
+<div class="topbar-inner glass">
+<a class="brand" href="../"><svg class="logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#ff2e97"/><path d="M8 11l6 5-6 5M16 22h8" fill="none" stroke="#14000a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>k3code</span></a>
+<button class="icon-btn menu-btn" type="button" popovertarget="k3-nav" aria-label="Open the documentation menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
+<div class="search js-only" role="search">
+<label for="k3-search" class="sr-only">Search the docs</label>
+<svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+<input id="k3-search" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false"
+ role="combobox" aria-expanded="false" aria-controls="k3-results" aria-autocomplete="list">
+<kbd aria-hidden="true">/</kbd>
+<ul id="k3-results" role="listbox" aria-label="Search results" hidden></ul>
+</div>
+<a class="icon-btn gh-link" href="https://github.com/K3NOXOFFICIAL/k3code" aria-label="k3code on GitHub"><svg class="icon" viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="wide-only">GitHub</span></a>
+<button class="icon-btn theme-toggle js-only" type="button" aria-label="Switch colour theme"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button>
+</div>
+</header>
+<div class="layout">
+<nav class="sidebar glass" id="k3-nav" popover aria-label="Documentation">
+<div class="sidebar-head"><span class="sidebar-title">Documentation</span><button class="icon-btn close-btn" type="button" popovertarget="k3-nav" popovertargetaction="hide" aria-label="Close the menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<a class="nav-home" href="../">Home</a>
+<p class="nav-group" id="k3-nav-g0">Getting started</p>
+<ul aria-labelledby="k3-nav-g0">
+<li><a href="../docs/what-it-does.html">What it does</a></li>
+<li><a href="../docs/quick-start.html">Quick start</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g1">Using k3code</p>
+<ul aria-labelledby="k3-nav-g1">
+<li><a href="../docs/using-k3code.html">Using k3code</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g2">Operating</p>
+<ul aria-labelledby="k3-nav-g2">
+<li><a href="../docs/running-247.html">Running 24/7</a></li>
+<li><a href="../docs/safety.html">Safety</a></li>
+<li><a href="../docs/configuration.html" aria-current="page">Configuration</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g3">Reference</p>
+<ul aria-labelledby="k3-nav-g3">
+<li><a href="../docs/how-it-works.html">How it works</a></li>
+<li><a href="../docs/documentation.html">Documentation</a></li>
+<li><a href="../docs/tui-contract.html">TUI gateway contract</a></li>
+<li><a href="../docs/upstream.html">Upstream policy</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g4">Project</p>
+<ul aria-labelledby="k3-nav-g4">
+<li><a href="../docs/development.html">Development</a></li>
+<li><a href="../docs/contributing.html">Contributing</a></li>
+<li><a href="../docs/releasing.html">Releasing</a></li>
+<li><a href="../docs/security.html">Security policy</a></li>
+<li><a href="../docs/status.html">Status</a></li>
+<li><a href="../docs/credits-and-licenses.html">Credits and licenses</a></li>
+</ul>
+</nav>
+<main id="k3-main" tabindex="-1">
+<article class="doc glass" data-source="README.md|Configuration">
+<p class="eyebrow">Operating</p>
+<h1 id="configuration">Configuration</h1>
+<details class="toc-mobile"><summary>On this page</summary><ul><li class="toc-l2"><a href="#hooks">Hooks</a></li></ul></details>
+<div class="prose">
+<p>State lives in <code>~/.k3code/</code> (override with <code>K3CODE_HOME</code>): <code>config.yaml</code>, session and usage databases, the journal, memory, learned preferences, logs. Secrets live only in <code>~/.config/k3code/env</code> (mode 0600) or your environment. A project can add <code>.k3code/config.yaml</code>, read from the directory k3code was started in (or <code>--config-dir</code>). It applies only after you trust that exact file: an interactive start shows what it changes and asks once, and asks again when the file changes. Headless and piped runs ignore an untrusted file. <code>k3code trust [PATH]</code> grants trust and <code>k3code trust --revoke</code> takes it back. The same answer covers the project's <code>.k3code/agents</code>, <code>.k3code/skills</code>, <code>.k3code/output-styles</code>, <code>.claude/skills</code> and <code>.agents/skills</code>: they load only in a trusted project, and a change to any of them asks again. A project agent can add an agent but never replace a built-in or user agent of the same name. A project config cannot set <code>providers</code> (it would choose where your keys are sent); they are ignored with a warning in the trust summary and <code>k3code doctor</code>. The project's memory always loads, fenced as project instructions from the repository: <code>K3CODE.md</code>, <code>AGENTS.md</code> and <code>CLAUDE.md</code> (all that exist, identical ones once) in every directory from the repository root down to the working directory, nearest last, after <code>.k3code/rules/*.md</code>. A line <code>@path</code> imports a file (relative to the importing file, at most 5 deep, never from outside the repository; the user's <code>USER.md</code> may import from your home directory; an import over 1 MB or not text is replaced by a note, and no file is read past what the caps below keep). Each file is capped at 20,000 characters and all of them together at 40,000. When they do not all fit, your <code>USER.md</code> is kept first, then the files nearest the working directory, then those further up: the repository root's text is cut or left out, not the rules of the directory you work in.</p>
+<p>Precedence per top-level key: command-line flag &gt; environment (<code>K3CODE_&lt;KEY&gt;</code>, scalar keys only, for example <code>K3CODE_PERMISSION_MODE</code>) &gt; project config &gt; user config &gt; defaults. Nested sections are replaced as a whole, not merged. <code>providers</code> comes from the user config only. Change settings with <code>/config</code>, <code>/update-config</code> or <code>k3code setup --step &lt;name&gt;</code>; edits are backed up and <code>/config rollback</code> restores the last one.</p>
+<div class="codeblock"><div class="code-head"><span class="code-lang">yaml</span><button type="button" class="copy js-only" aria-label="Copy yaml code">Copy</button></div><pre class="hl" tabindex="0"><code><span class="nt">default_model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">default</span><span class="w">              </span><span class="c1"># the model key new sessions start on (/tune --global and Enter in the popup write it)</span>
+<span class="nt">providers</span><span class="p">:</span><span class="w">                          </span><span class="c1"># the fallback chain, in order (add as many as you like)</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gateway</span>
+<span class="w">    </span><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai</span><span class="w">                    </span><span class="c1"># openai-compatible, or: anthropic</span>
+<span class="w">    </span><span class="nt">base_url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https://your-gateway.example/v1</span>
+<span class="w">    </span><span class="nt">api_key_env</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">GATEWAY_API_KEY</span><span class="w">    </span><span class="c1"># the NAME of an environment variable (or a key in ~/.config/k3code/env);</span>
+<span class="w">                                    </span><span class="c1">#   "" for a server that takes no key (Ollama): no key header is sent</span>
+<span class="w">    </span><span class="nt">models</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">default</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">model-a</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">model-b</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># tried in order before moving to the next provider</span>
+<span class="w">      </span><span class="nt">strong</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">model-strong</span><span class="w">          </span><span class="c1"># planning, review, advisor</span>
+<span class="w">      </span><span class="nt">cheap</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">model-cheap</span><span class="w">            </span><span class="c1"># background, loops, cron, titles, compaction</span>
+<span class="w">    </span><span class="nt">descriptions</span><span class="p">:</span><span class="w">                   </span><span class="c1"># optional: one line per model key, shown in the /tune popup</span>
+<span class="w">      </span><span class="nt">default</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Everyday coding</span>
+<span class="w">      </span><span class="nt">strong</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Planning and review</span>
+<span class="w">      </span><span class="nt">cheap</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Fast and cheap</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">direct</span>
+<span class="w">    </span><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">anthropic</span>
+<span class="w">    </span><span class="nt">base_url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https://api.anthropic.com</span>
+<span class="w">    </span><span class="nt">api_key_env</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ANTHROPIC_API_KEY</span>
+<span class="w">    </span><span class="nt">models</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">default</span><span class="p">:</span><span class="w"> </span><span class="nv">claude-sonnet-5-5</span><span class="p p-Indicator">}</span>
+
+<span class="nt">permission_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">default</span><span class="w">            </span><span class="c1"># default | accept-edits | plan | auto | yolo</span>
+<span class="nt">autonomy</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">plan_first</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">advisor_on_plan</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">             </span><span class="c1"># strong-tier critique of an approved plan, for a large/huge or high-risk one only</span>
+<span class="w">  </span><span class="nt">advisor_on_goal</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">             </span><span class="c1"># strong-tier review before a /goal is declared done</span>
+<span class="w">  </span><span class="nt">proposals</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">                   </span><span class="c1"># one proposer pass after a finished task (none on the plan)</span>
+<span class="w">  </span><span class="nt">advisor_compact_chars</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">24000</span><span class="w">      </span><span class="c1"># transcript size past which the advisor, goal review and planner get the old</span>
+<span class="w">                                    </span><span class="c1">#   part summarized on the cheap tier instead of verbatim</span>
+<span class="w">  </span><span class="nt">escalate_main</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">               </span><span class="c1"># a turn that stalls on the main tier continues on the strong tier (default)</span>
+<span class="w">  </span><span class="nt">auto_continue</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">auto</span><span class="w">               </span><span class="c1"># auto (default): in auto/yolo mode a prompt runs as an implicit goal until the</span>
+<span class="w">                                    </span><span class="c1">#   judge says done; true/false force it on/off in every mode</span>
+<span class="w">  </span><span class="nt">auto_continue_max_turns</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8</span><span class="w">        </span><span class="c1"># judged turns per implicit goal (0 = no cap)</span>
+<span class="w">  </span><span class="nt">fanout</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">max_parallel</span><span class="p">:</span><span class="w"> </span><span class="nv">3</span><span class="p p-Indicator">,</span><span class="nt"> max_tokens</span><span class="p">:</span><span class="w"> </span><span class="nv">1000000</span><span class="p p-Indicator">,</span><span class="nt"> max_agents</span><span class="p">:</span><span class="w"> </span><span class="nv">0</span><span class="p p-Indicator">}</span><span class="w">  </span><span class="c1"># max_agents 0 = 4 per subtask, at most 16</span>
+<span class="nt">ultracode</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">min_scope</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">small</span><span class="w">                  </span><span class="c1"># with the ultracode mode on: a prompt rated at least this runs the pipeline</span>
+<span class="w">                                    </span><span class="c1">#   (trivial | small | medium | large | huge); also max_tokens and max_agents</span>
+<span class="nt">wake_words</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">                     </span><span class="c1"># false switches every wake word off</span>
+<span class="w">  </span><span class="c1"># ultraplan: false                # or just one: ultracode | ultraplan | ultraresearch (all default to true)</span>
+<span class="nt">mcp</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">servers</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">search</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">url</span><span class="p">:</span><span class="w"> </span><span class="s">"https://example.org/mcp"</span><span class="p p-Indicator">}</span></code></pre></div>
+<p><code>descriptions</code> is optional on each provider; for a model key that several providers define, the first non-empty description is shown. <code>prompt_cache_ttl</code> (per provider: <code>auto</code>, <code>5m</code> or <code>1h</code>) sets the prompt-cache lifetime of the tools and system prompt on an <code>anthropic</code> entry: <code>auto</code> uses 1 hour when <code>base_url</code> is <code>api.anthropic.com</code> and 5 minutes elsewhere, the conversation tail always keeps 5 minutes, and a request without tools (titles, summaries) sets no cache breakpoint; <code>k3code doctor</code> shows the policy per provider. <code>ultracode.min_scope</code> must be one of the five scope names, and an unknown key under <code>ultracode</code> or <code>wake_words</code> is ignored with a warning. See <a href="using-k3code.html#ultracode-mode">Ultracode mode</a> and <a href="using-k3code.html#wake-words">Wake words</a>.</p>
+<p><code>reasoning_effort</code> (openai kind) sends that value as <code>reasoning_effort</code> on every request to the entry, for a local server that reads one (a model on Maya/Inkling takes <code>none</code>, <code>low</code>, <code>medium</code>, <code>high</code>, <code>max</code> or a number such as <code>0.9</code>; <code>none</code> skips the thinking block and answers in about half the time). <code>/effort</code> still wins for the turns it sets. Omit it to send nothing.</p>
+<p><code>tool_profile: slim</code> (openai kind) sends every tool with a one-sentence description and no per-parameter prose (tool and parameter names, types and required fields stay), and <code>context: {prompt_profile: slim}</code> in the config selects a short base prompt. Together they are meant for a local model such as Maya/Inkling: on a 90-task agent run they cut the prompt tokens by 60% and, with <code>reasoning_effort: none</code>, the wall time by 41% with the same pass rate.</p>
+<p>Two more options for a local model that ends a turn too early (both off by default). <code>repair_text_calls: true</code> (openai kind, on the provider entry) turns a tool call the model wrote as text, either <code>{"name":"bash","args":{...}}</code> or <code>&lt;tool_call&gt;bash&lt;arg_key&gt;command&lt;/arg_key&gt;&lt;arg_value&gt;ls&lt;/arg_value&gt;&lt;/tool_call&gt;</code>, into a real tool call; only a tool the request advertised counts. <code>nudge_stalled_turns: N</code> (top level of the config) answers a turn that ends empty, as a text call or announcing an action ("Let me check ...") with a "continue" message, at most N times per prompt. On Maya/Inkling in real k3code backlog tasks, about half of the runs ended in one of these ways.</p>
+<p>Which effort to use: on 48 real maintenance edits (lint findings in one file, each change checked by ruff and the module's tests) a local Inkling model with <code>reasoning_effort: none</code> passed 31 of 32 in a median of about 20 s (the 32nd, re-run after a fault in the checking sandbox was fixed, also passed), and with default thinking 11 of 16 in about 4 to 5 times the wall time; the misses were empty final messages and 600 s time-outs after long thinking. On a hard localisation task over 24 files, thinking helped (27 of 30 against 23 of 30). So: <code>none</code> for edits, <code>/effort high</code> for a hard search. These are small samples on one model.</p>
+<p>A starting config for a local Inkling-class model, with all of the above (adapt <code>base_url</code> and the key):</p>
+<div class="codeblock"><div class="code-head"><span class="code-lang">yaml</span><button type="button" class="copy js-only" aria-label="Copy yaml code">Copy</button></div><pre class="hl" tabindex="0"><code><span class="nt">providers</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">local</span>
+<span class="w">    </span><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai</span>
+<span class="w">    </span><span class="nt">base_url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">http://127.0.0.1:18000/v1</span>
+<span class="w">    </span><span class="nt">api_key_env</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">LOCAL_KEY</span>
+<span class="w">    </span><span class="nt">reasoning_effort</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">none</span><span class="w">        </span><span class="c1"># /effort high for a hard search</span>
+<span class="w">    </span><span class="nt">tool_profile</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">slim</span>
+<span class="w">    </span><span class="nt">repair_text_calls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">    </span><span class="nt">models</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">default</span><span class="p">:</span><span class="w"> </span><span class="nv">inkling</span><span class="p p-Indicator">,</span><span class="nt"> strong</span><span class="p">:</span><span class="w"> </span><span class="nv">inkling</span><span class="p p-Indicator">,</span><span class="nt"> cheap</span><span class="p">:</span><span class="w"> </span><span class="nv">inkling</span><span class="p p-Indicator">}</span>
+<span class="nt">context</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">prompt_profile</span><span class="p">:</span><span class="w"> </span><span class="nv">slim</span><span class="p p-Indicator">}</span>
+<span class="nt">nudge_stalled_turns</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">3</span>
+<span class="nt">hooks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">PreToolUse</span><span class="p">:</span><span class="w">                     </span><span class="c1"># send the model to read/grep/glob/edit instead of shell file access</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">matcher</span><span class="p">:</span><span class="w"> </span><span class="s">"bash"</span>
+<span class="w">      </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="s">"python3</span><span class="nv"> </span><span class="s">/path/to/k3code/docs/examples/hooks/prefer-dedicated-tools.py"</span>
+<span class="w">      </span><span class="nt">timeout</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10</span></code></pre></div>
+<p>The hook is <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/docs/examples/hooks/prefer-dedicated-tools.py">docs/examples/hooks/prefer-dedicated-tools.py</a>. In a test on real maintenance edits, this model made almost every call through <code>bash</code> and never called <code>edit</code>; with the hook (the refusal names the tool to use instead) it used <code>read</code>, <code>grep</code>, <code>glob</code> and <code>edit</code> for about a third to half of its calls and kept passing. A plain <code>deny</code> rule for <code>cat</code>/<code>sed</code> made it stop instead, so keep the message.</p>
+<h2 id="hooks">Hooks</h2>
+<p>Hooks run your own commands on agent events, with Claude Code's contract, so existing hook scripts work:</p>
+<div class="codeblock"><div class="code-head"><span class="code-lang">yaml</span><button type="button" class="copy js-only" aria-label="Copy yaml code">Copy</button></div><pre class="hl" tabindex="0"><code><span class="nt">hooks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">PreToolUse</span><span class="p">:</span><span class="w">                       </span><span class="c1"># also PostToolUse, UserPromptSubmit, SessionStart, Stop</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">matcher</span><span class="p">:</span><span class="w"> </span><span class="s">"bash|edit"</span><span class="p p-Indicator">,</span><span class="nt"> command</span><span class="p">:</span><span class="w"> </span><span class="s">"~/bin/check-tool.sh"</span><span class="p p-Indicator">,</span><span class="nt"> timeout</span><span class="p">:</span><span class="w"> </span><span class="nv">30</span><span class="p p-Indicator">}</span><span class="w">   </span><span class="c1"># matcher: tool-name regex</span></code></pre></div>
+<p>The command gets the event as JSON on stdin (<code>session_id</code>, <code>cwd</code>, <code>hook_event_name</code>, <code>tool_name</code>, <code>tool_input</code>, <code>tool_response</code> for PostToolUse, <code>prompt</code> for UserPromptSubmit). Exit 0 lets the action go on, and its stdout may be JSON <code>{"decision": "block"|"approve", "reason", "additionalContext"}</code>. Exit 2 blocks the action, and stderr is the reason the model sees. Any other exit status, or a run longer than <code>timeout</code> (default 60 s), is logged and blocks nothing. PreToolUse runs before the permission prompt: it can block a call or answer the prompt with <code>approve</code>, but it can never turn a deny (a hardline rule, a deny rule) into an allow. A Stop hook cannot extend a turn. Hooks run as you, outside the sandbox, with the same scrubbed environment as other child processes plus <code>CLAUDE_PROJECT_DIR</code>. Hooks in your user config always run; hooks in a project's <code>.k3code/config.yaml</code> run only once you trust the project, and the trust prompt lists each one.</p>
+<p>Other Claude Code files k3code reads: <code>CLAUDE.md</code> (see above), skills in <code>~/.claude/skills</code> (set <code>skills: {import_claude: false}</code> in your user config to skip them) and, in a trusted project, <code>.claude/skills</code> and <code>.agents/skills</code>. A trusted project's <code>.mcp.json</code> servers show in <code>/mcp</code> as available; none starts until you run <code>/mcp enable &lt;name&gt;</code> (<code>/mcp disable &lt;name&gt;</code> stops it). That choice is stored under <code>~/.k3code/projects/</code>, not in the repository, and a changed server definition has to be enabled again. <code>env</code> and <code>headers</code> values are used as written (no <code>${VAR}</code> expansion), and <code>sse</code> servers are skipped.</p>
+<p>Tip: keep at least one chain entry that does not go through a self-hosted gateway, so a gateway outage still has a fallback. (<code>k3code doctor</code> only warns when every entry looks like an OmniRoute gateway: its name contains <code>omniroute</code>, or it uses port 20128. It cannot recognise other gateways.)</p>
+</div>
+<p class="source-link"><a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/README.md#configuration">View this page's source on GitHub</a></p>
+</article>
+<nav class="pager" aria-label="Previous and next page"><a class="pager-prev glass" href="safety.html" rel="prev"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span><small>Previous</small>Safety</span></a><a class="pager-next glass" href="how-it-works.html" rel="next"><span><small>Next</small>How it works</span><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a></nav>
+</main>
+<aside class="toc" aria-labelledby="k3-toc-title"><p class="toc-title" id="k3-toc-title">On this page</p><ul><li class="toc-l2"><a href="#hooks">Hooks</a></li></ul></aside>
+</div>
+<footer class="site-footer">
+<p>k3code 0.1.0 · Built from Main @ <a href="https://github.com/K3NOXOFFICIAL/k3code/commit/2baa00f517a4c4fe70620110cba1b2645552c37f"><code>2baa00f5</code></a>
+· <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/LICENSE">MIT License</a> · Copyright (c) 2026 K3NOX</p>
+<p>These pages are generated from the documentation in the <a href="https://github.com/K3NOXOFFICIAL/k3code">k3code repository</a>.</p>
+</footer>
+<p class="sr-only" id="k3-live" aria-live="polite"></p>
+</body>
+</html>

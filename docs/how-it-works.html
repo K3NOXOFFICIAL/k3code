@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0a12" media="(prefers-color-scheme: dark)">
+<title>How it works · k3code docs</title>
+<meta name="description" content="The core and the TUI talk the Hermes TUI gateway protocol (newline-delimited JSON-RPC 2.0), extended with a few k3code events such as proposal.show, plan.show and scope.verdict.">
+<script>(function(){var d=document.documentElement;d.classList.add('js');try{var t=localStorage.getItem('k3code-theme');if(t==='light'||t==='dark')d.dataset.theme=t}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/code.css">
+<script src="../assets/site.js" defer></script>
+</head>
+<body class="doc-page">
+<a class="skip" href="#k3-main">Skip to content</a>
+<header class="topbar">
+<div class="topbar-inner glass">
+<a class="brand" href="../"><svg class="logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#ff2e97"/><path d="M8 11l6 5-6 5M16 22h8" fill="none" stroke="#14000a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>k3code</span></a>
+<button class="icon-btn menu-btn" type="button" popovertarget="k3-nav" aria-label="Open the documentation menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
+<div class="search js-only" role="search">
+<label for="k3-search" class="sr-only">Search the docs</label>
+<svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+<input id="k3-search" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false"
+ role="combobox" aria-expanded="false" aria-controls="k3-results" aria-autocomplete="list">
+<kbd aria-hidden="true">/</kbd>
+<ul id="k3-results" role="listbox" aria-label="Search results" hidden></ul>
+</div>
+<a class="icon-btn gh-link" href="https://github.com/K3NOXOFFICIAL/k3code" aria-label="k3code on GitHub"><svg class="icon" viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span class="wide-only">GitHub</span></a>
+<button class="icon-btn theme-toggle js-only" type="button" aria-label="Switch colour theme"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button>
+</div>
+</header>
+<div class="layout">
+<nav class="sidebar glass" id="k3-nav" popover aria-label="Documentation">
+<div class="sidebar-head"><span class="sidebar-title">Documentation</span><button class="icon-btn close-btn" type="button" popovertarget="k3-nav" popovertargetaction="hide" aria-label="Close the menu"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<a class="nav-home" href="../">Home</a>
+<p class="nav-group" id="k3-nav-g0">Getting started</p>
+<ul aria-labelledby="k3-nav-g0">
+<li><a href="../docs/what-it-does.html">What it does</a></li>
+<li><a href="../docs/quick-start.html">Quick start</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g1">Using k3code</p>
+<ul aria-labelledby="k3-nav-g1">
+<li><a href="../docs/using-k3code.html">Using k3code</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g2">Operating</p>
+<ul aria-labelledby="k3-nav-g2">
+<li><a href="../docs/running-247.html">Running 24/7</a></li>
+<li><a href="../docs/safety.html">Safety</a></li>
+<li><a href="../docs/configuration.html">Configuration</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g3">Reference</p>
+<ul aria-labelledby="k3-nav-g3">
+<li><a href="../docs/how-it-works.html" aria-current="page">How it works</a></li>
+<li><a href="../docs/documentation.html">Documentation</a></li>
+<li><a href="../docs/tui-contract.html">TUI gateway contract</a></li>
+<li><a href="../docs/upstream.html">Upstream policy</a></li>
+</ul>
+<p class="nav-group" id="k3-nav-g4">Project</p>
+<ul aria-labelledby="k3-nav-g4">
+<li><a href="../docs/development.html">Development</a></li>
+<li><a href="../docs/contributing.html">Contributing</a></li>
+<li><a href="../docs/releasing.html">Releasing</a></li>
+<li><a href="../docs/security.html">Security policy</a></li>
+<li><a href="../docs/status.html">Status</a></li>
+<li><a href="../docs/credits-and-licenses.html">Credits and licenses</a></li>
+</ul>
+</nav>
+<main id="k3-main" tabindex="-1">
+<article class="doc glass" data-source="README.md|How it works">
+<p class="eyebrow">Reference</p>
+<h1 id="how-it-works">How it works</h1>
+
+<div class="prose">
+<div class="codeblock"><div class="code-head"><span class="code-lang">text</span><button type="button" class="copy js-only" aria-label="Copy text code">Copy</button></div><pre class="hl" tabindex="0"><code>┌────────────┐   JSON-RPC (stdio / unix socket)   ┌──────────────────────────────────────────┐
+│  k3code    │ ◄────────────────────────────────► │  core  (Python, package k3code)          │
+│  TUI (Ink) │                                    │  gateway · agent loop · tools            │
+└────────────┘                                    │  router (provider chain, tiers)          │
+┌────────────┐   agent states, Inbox approvals    │  reliability (netwatch, retry, journal)  │
+│  k3 panes  │ ◄────────────────────────────────► │  autonomy · sub-agents · automation      │
+│  (Go)      │                                    │  learning · permissions · setup          │
+└────────────┘                                    └───────────────┬──────────────────────────┘
+                                                                  │ HTTPS
+                                         provider 1 → provider 2 → provider 3 …   (+ MCP servers)</code></pre></div>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Directory</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/K3NOXOFFICIAL/k3code/tree/Main/core"><code>core/</code></a></td>
+<td>The Python core (<code>k3code</code>): gateway, agent loop, tools, router, reliability, autonomy, automation, learning, setup. A <code>uv</code> project.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/K3NOXOFFICIAL/k3code/tree/Main/tui"><code>tui/</code></a></td>
+<td>The terminal UI (TypeScript, Ink): a modified fork of the Hermes Agent TUI.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/K3NOXOFFICIAL/k3code/tree/Main/panes"><code>panes/</code></a></td>
+<td><code>k3</code>, the multi-window terminal: a TUIOS fork (Go) plus the <code>internal/k3keys</code> keymap.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/K3NOXOFFICIAL/k3code/tree/Main/install"><code>install/</code></a></td>
+<td><code>install.sh</code>, <code>uninstall.sh</code> (Linux, macOS, WSL), <code>install.ps1</code>, <code>uninstall.ps1</code> (Windows, via WSL), the systemd unit, a sample answers file.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/K3NOXOFFICIAL/k3code/tree/Main/scripts"><code>scripts/</code></a></td>
+<td><code>dev/</code> (build-worker driver and task specs), <code>chaos/</code> (failure-injection tests), <code>exit/</code> (exit-criteria runner), vendor and upstream-sync tools.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/K3NOXOFFICIAL/k3code/tree/Main/docs"><code>docs/</code></a></td>
+<td><a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/docs/PLAN.md"><code>PLAN.md</code></a> (roadmap), <a href="tui-contract.html"><code>tui-contract.md</code></a> (core ↔ TUI protocol), <code>reports/</code> (one report per milestone and merge).</td>
+</tr>
+<tr>
+<td><a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/VENDOR.toml"><code>VENDOR.toml</code></a></td>
+<td>Ledger of every file or tree taken from another project: origin, commit, license, whether modified.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The core and the TUI talk the Hermes TUI gateway protocol (newline-delimited JSON-RPC 2.0), extended with a few k3code events such as <code>proposal.show</code>, <code>plan.show</code> and <code>scope.verdict</code>. The router, permissions engine, reliability layer, autonomy and learning modules are mostly k3code's own code. The error classifier, cooldown store and retry helpers are adapted from Hermes Agent, the permission rules, wildcard matcher and command-arity table are Python ports of opencode, and several other designs are re-implemented from upstream projects (see <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/VENDOR.toml"><code>VENDOR.toml</code></a> and <a href="credits-and-licenses.html">Credits</a>).</p>
+</div>
+<p class="source-link"><a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/README.md#how-it-works">View this page's source on GitHub</a></p>
+</article>
+<nav class="pager" aria-label="Previous and next page"><a class="pager-prev glass" href="configuration.html" rel="prev"><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span><small>Previous</small>Configuration</span></a><a class="pager-next glass" href="documentation.html" rel="next"><span><small>Next</small>Documentation</span><svg class="icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a></nav>
+</main>
+
+</div>
+<footer class="site-footer">
+<p>k3code 0.1.0 · Built from Main @ <a href="https://github.com/K3NOXOFFICIAL/k3code/commit/2baa00f517a4c4fe70620110cba1b2645552c37f"><code>2baa00f5</code></a>
+· <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/LICENSE">MIT License</a> · Copyright (c) 2026 K3NOX</p>
+<p>These pages are generated from the documentation in the <a href="https://github.com/K3NOXOFFICIAL/k3code">k3code repository</a>.</p>
+</footer>
+<p class="sr-only" id="k3-live" aria-live="polite"></p>
+</body>
+</html>
