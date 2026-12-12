@@ -1,0 +1,135 @@
+# The tools k3code knows how to offer: MCP servers, skills and plugins, read by k3code/toolset.py.
+# tier 1 = seeded by default, tier 2 = offered by the setup wizard (needs a URL or a key), tier 3 = library.
+# secret_ref / bearer_env hold the NAME of an env var or Bitwarden item, never a value.
+# `ask` names the setting the wizard collects for a tier 2 entry whose URL is user-specific.
+# `unverified = true` entries are never seeded.
+
+# --- tier 1: verified, no auth ---
+
+[[tool]]
+id = "context7"
+kind = "mcp"
+tier = 1
+description = "Current library and API documentation"
+auth = "none"
+url = "https://mcp.context7.com/mcp"
+
+[[tool]]
+id = "playwright"
+kind = "mcp"
+tier = 1
+description = "Browser automation through Playwright"
+auth = "none"
+command = "npx"
+args = ["@playwright/mcp@0.0.87"]
+
+[[tool]]
+id = "codebase-memory-mcp"
+kind = "mcp"
+tier = 1
+description = "Code graph index of the repository"
+auth = "none"
+command = "npx"
+args = ["-y", "codebase-memory-mcp@0.13.0"]
+
+[[tool]]
+id = "fetch"
+kind = "mcp"
+tier = 1
+description = "Fetch a web page as markdown"
+auth = "none"
+command = "uvx"
+args = ["mcp-server-fetch"]
+
+[[tool]]
+id = "serena"
+kind = "mcp"
+tier = 1
+description = "Symbol-level code navigation and editing"
+auth = "none"
+command = "uvx"
+args = ["--from", "git+https://github.com/oraios/serena", "serena", "start-mcp-server"]
+
+# --- tier 2: the wizard asks for a URL or a key ---
+
+[[tool]]
+id = "mem0"
+kind = "mcp"
+tier = 2
+description = "Shared long-term memory (mem0)"
+auth = "key"
+secret_ref = "MEM0_API_KEY"
+ask = "mem0.url"
+
+[[tool]]
+id = "searxng"
+kind = "mcp"
+tier = 2
+description = "Self-hosted SearXNG web search"
+auth = "none"
+ask = "research.searxng_url"
+
+[[tool]]
+id = "metamcp"
+kind = "mcp"
+tier = 2
+description = "MetaMCP aggregator: many MCP servers behind one endpoint"
+auth = "key"
+secret_ref = "METAMCP_MCP_TOKEN"
+bearer_env = "METAMCP_MCP_TOKEN"
+ask = "mcp.servers.metamcp.url"
+
+[[tool]]
+id = "github"
+kind = "mcp"
+tier = 2
+description = "GitHub MCP server (issues, pull requests, code)"
+auth = "key"
+secret_ref = "GITHUB_PERSONAL_ACCESS_TOKEN"
+url = "https://api.githubcopilot.com/mcp/"
+bearer_env = "GITHUB_PERSONAL_ACCESS_TOKEN"
+
+# --- unverified: listed, never seeded ---
+
+[[tool]]
+id = "context-mode"
+kind = "plugin"
+tier = 2
+description = "Keeps large tool output out of the context"
+auth = "none"
+unverified = true
+
+[[tool]]
+id = "obscura"
+kind = "plugin"
+tier = 2
+description = "Stealth browser"
+auth = "none"
+unverified = true
+
+[[tool]]
+id = "antislop"
+kind = "skill"
+tier = 2
+description = "Removes filler from generated prose"
+auth = "none"
+unverified = true
+
+[[tool]]
+id = "wrap-up"
+kind = "skill"
+tier = 2
+description = "End-of-session summary and state save"
+auth = "none"
+unverified = true
+
+# --- tier 3: library ---
+
+[[tool]]
+id = "skills-library"
+kind = "skill"
+tier = 3
+description = "Large on-disk skill and agent library, searched with find_skill.py"
+auth = "none"
+path = "~/.local/share/k3nox/skills-library"
+entry = "find_skill.py"
