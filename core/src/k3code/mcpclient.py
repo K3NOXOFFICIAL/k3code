@@ -130,14 +130,15 @@ class _Runner:
         try:
             async with contextlib.AsyncExitStack() as stack:
                 if self.cfg.url:
-                    import httpx
-                    from mcp.client.streamable_http import streamable_http_client  # type: ignore[attr-defined]
+                    from mcp.client import streamable_http as transport
 
                     headers = await asyncio.to_thread(_secret_headers, self.cfg)
-                    http = httpx.AsyncClient(headers=headers or None, timeout=CALL_TIMEOUT)
+                    # the transport's own client factory: mcp 2.x speaks httpx2 (its SSE parsing needs an httpx2 client)
+                    http = transport.create_mcp_http_client(headers=headers or None, timeout=CALL_TIMEOUT)
                     await stack.enter_async_context(http)
-                    read, write, _ = await stack.enter_async_context(
-                        streamable_http_client(self.cfg.url, http_client=http)
+                    # mcp 2.x yields (read, write); 1.x also yielded a get_session_id callback
+                    read, write, *_ = await stack.enter_async_context(
+                        transport.streamable_http_client(self.cfg.url, http_client=http)  # type: ignore[attr-defined]
                     )
                 else:
                     from mcp import StdioServerParameters
