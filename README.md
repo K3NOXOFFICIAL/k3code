@@ -494,6 +494,7 @@ There are no GitHub Actions: checks, merges and releases run locally ([`docs/REL
 | [`docs/PLAN.md`](docs/PLAN.md) | The design plan and roadmap (M0 to M6) |
 | [`docs/tui-contract.md`](docs/tui-contract.md) | The protocol between the core and the TUI |
 | [`docs/UPSTREAM.md`](docs/UPSTREAM.md) | How the vendored TUI relates to its upstream |
+| [`docs/jobs.md`](docs/jobs.md) | Background jobs: what they need (the daemon, lingering) and the start limit |
 | [`docs/k3-panes-test.md`](docs/k3-panes-test.md) | Manual test steps for the `k3` multi-window terminal |
 | `docs/reports/` | One report per milestone and merge, including the exit-status table |
 | [`VENDOR.toml`](VENDOR.toml) | Every file and tree taken from another project, with its license |
