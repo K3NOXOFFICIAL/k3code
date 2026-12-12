@@ -18,6 +18,9 @@ USAGE = (
     "/jobs create [--name N] [--interval 5m|cron] [--forever] [--max-turns N] [--budget-usd X] [--max-tokens N]\n"
     "             [--budget-per job|day] [--cwd P] [--model M] [--mode auto|accept-edits|yolo] [--yolo-ok]\n"
     "             [--allow RULE]... [--deny RULE]... <prompt>\n"
+    "/jobs bg [create flags] [<job>]: move this session to the daemon as a job (keeps running after k3code exits);\n"
+    "             with a <job> (paused/stopped) it starts that job again in the daemon\n"
+    "/jobs attach <job>: open the job's session (k3code attach <session id>); detaching leaves the job running\n"
     "/jobs stop|pause|resume|rm <job> | logs [-n N] <job>\n"
     "no --interval: the next request goes out as soon as the previous one finishes. <job>: id, name or unique prefix."
 )
@@ -25,7 +28,7 @@ USAGE = (
 MODES = ("auto", "accept-edits", "yolo")
 DEFAULT_MODE = "auto"
 DEFAULT_LOG_LINES = 20
-RESERVED = "not available yet (next build job)"
+ADOPT_PROMPT = "Continue the task you were working on."
 _VALUE_FLAGS = (
     "--name",
     "--interval",
@@ -109,7 +112,22 @@ def parse_create(tokens: list[str]) -> CreateSpec:
     prompt = " ".join(words).strip()
     if not prompt:
         raise JobsUsageError("a job needs a prompt: /jobs create [flags] <prompt>")
+    return _spec(values, switches, prompt)
 
+
+def parse_bg(tokens: list[str]) -> tuple[CreateSpec, str]:
+    """The words after ``/jobs bg``: the create flags (same rules) and at most one job ref. The spec carries the
+    default prompt; ``ref`` is empty when the current session is adopted. Raises JobsUsageError."""
+    values, switches, words = _scan_flags(tokens)
+    if len(words) > 1:
+        raise JobsUsageError("/jobs bg takes one job (id, name or unique prefix) or none")
+    ref = words[0] if words else ""
+    if ref and (values or switches):
+        raise JobsUsageError("flags only apply when /jobs bg moves this session: drop them to resume a job")
+    return _spec(values, switches, ADOPT_PROMPT), ref
+
+
+def _spec(values: dict[str, list[str]], switches: set[str], prompt: str) -> CreateSpec:
     def last(flag: str) -> str | None:
         return values[flag][-1] if flag in values else None
 
@@ -256,9 +274,11 @@ class JobsCommand(CommandDef):
         args = split_args(arg)
         sub = args[0] if args else "list"
         rest = args[1:]
-        if sub in ("attach", "bg"):
-            return reply(f"/jobs {sub}: {RESERVED}")
-        if sub not in ("list", "status", "create", "stop", "pause", "resume", "rm", "logs"):
+        if sub == "bg":
+            return await self._bg(ctx, session_id, rest)
+        if sub == "adopt":  # internal: the TUI's process hands a released session to the daemon
+            return await self._adopt(ctx, rest)
+        if sub not in ("list", "status", "create", "stop", "pause", "resume", "rm", "logs", "attach"):
             return reply(f"Unknown /jobs subcommand {sub!r}.\n{USAGE}")
         if sub == "create":
             try:
@@ -281,10 +301,12 @@ class JobsCommand(CommandDef):
             return reply(f"No job matches {rest[0]!r}. List them with /jobs.")
         except ValueError as e:
             return reply(str(e))
-        return self._act(jobs, sub, row)
+        return self._act(jobs, sub, row, ctx)
 
-    def _act(self, jobs: Any, sub: str, row: dict[str, Any]) -> dict[str, Any]:
+    def _act(self, jobs: Any, sub: str, row: dict[str, Any], ctx: Any = None) -> dict[str, Any]:
         job_id, name = row["id"], row["name"]
+        if sub == "attach":
+            return self._attach(ctx, row)
         if sub == "status":
             return reply(_detail(row, jobs.clock.now(), str(jobs.log_path(job_id))), job=job_id)
         if sub == "rm":
@@ -325,6 +347,107 @@ class JobsCommand(CommandDef):
             return reply(f"Job {row['name']} has no log yet ({path}).")
         return reply("\n".join(tail) if tail else f"The log of {row['name']} is empty.", job=row["id"])
 
+    # ── bg / attach ──────────────────────────────────────────────────
+
+    async def _bg(self, ctx: Any, session_id: str | None, tokens: list[str]) -> dict[str, Any]:
+        try:
+            spec, ref = parse_bg(tokens)
+        except JobsUsageError as e:
+            return reply(f"/jobs bg: {e}\n{USAGE}")
+        in_daemon = getattr(ctx, "socket_path", None) is not None
+        origin = ctx.sessions.get(session_id) if session_id else None
+        if origin is None and not ref:
+            return reply("No active session.")
+        if not in_daemon:  # the daemon owns the ticking: without one a job would die with this process
+            if not _daemon_up():
+                return reply(_no_daemon("bg"))
+            if ref:
+                return reply(await _forward(f"jobs bg {shlex.quote(ref)}", origin))
+        if ref:
+            return self._resume_in_daemon(await ctx.ensure_automation(), ref)
+        from k3code.gateway.server import _ctx_client, _InvalidParams
+
+        client = _ctx_client.get()
+        if in_daemon:  # this session already lives in the daemon: it becomes the job, the client gets a fresh one
+            line = await self._adopt_session(ctx, origin.session_id, spec)
+            if not line.startswith("Job "):
+                return reply(line)
+            fresh = ctx.fresh_for_client(origin, client)
+            return reply(
+                f"{line}\nYou are now in a fresh session ({fresh.session_id[:8]}).", new_session_id=fresh.session_id
+            )
+        try:
+            fresh = await ctx.release_for_handoff(origin, client)  # released here BEFORE the daemon may tick it
+        except _InvalidParams as e:
+            return reply(f"/jobs bg: {e}")
+        command = f"jobs adopt {origin.session_id} {shlex.join(tokens)}"
+        out = await _forward(command, origin)
+        if not out.startswith("Job "):  # the daemon did not take it: give the session back
+            ctx.reclaim_after_handoff(origin.session_id, client)
+            return reply(f"/jobs bg: the daemon did not take the session, it stays here. {out}")
+        return reply(
+            f"{out}\nYou are now in a fresh session ({fresh.session_id[:8]}).", new_session_id=fresh.session_id
+        )
+
+    async def _adopt(self, ctx: Any, rest: list[str]) -> dict[str, Any]:
+        """``/jobs adopt <session_id> [flags]``: the daemon loads a stored session and ticks it as a job."""
+        if getattr(ctx, "socket_path", None) is None:
+            return reply("error: /jobs adopt runs in the daemon only")
+        if not rest:
+            return reply("error: /jobs adopt needs a session id")
+        try:
+            spec, _ = parse_bg(rest[1:])
+        except JobsUsageError as e:
+            return reply(f"error: {e}")
+        return reply(await self._adopt_session(ctx, rest[0], spec))
+
+    async def _adopt_session(self, ctx: Any, session_id: str, spec: CreateSpec) -> str:
+        stored = ctx.store.get(session_id)
+        if stored is None:
+            return f"error: unknown session {session_id}"
+        live = ctx.live_for(stored)  # the machinery the daemon uses to continue goals and loops
+        if live.turn_in_flight:
+            return "error: a turn is running in that session; wait for it or /stop it"
+        eng = await ctx.ensure_automation()
+        stored.meta["origin"] = "job"
+        stored.title = stored.title or " ".join(spec.prompt.split())[:60]
+        ctx.store.save(stored)
+        try:
+            row = _new_job(eng, session_id, spec, spec.cwd or stored.cwd or "", spec.model or stored.model or "")
+        except (ValueError, ScheduleError) as e:
+            stored.meta.pop("origin", None)
+            ctx.store.save(stored)
+            return f"error: {e}"
+        lines = [
+            f"Job {row['name']} ({row['id']}) runs in the daemon: {_kind(row)}, permissions {spec.mode}, "
+            f"session {session_id[:8]}.",
+            f"It keeps going after k3code exits. Come back with /jobs attach {row['name']}; stop it with /jobs stop.",
+        ]
+        if spec.forever:
+            lines.append(_guards(spec))
+        return "\n".join(lines + _prereq_warnings())
+
+    def _resume_in_daemon(self, eng: Any, ref: str) -> dict[str, Any]:
+        try:
+            row = eng.agent_jobs.start(ref)
+        except KeyError:
+            return reply(f"No job matches {ref!r}. List them with /jobs.")
+        except ValueError as e:
+            return reply(str(e))
+        return reply(f"Job {row['name']} ({row['id']}) is {row['state']} in the daemon.", job=row["id"])
+
+    def _attach(self, ctx: Any, row: dict[str, Any]) -> dict[str, Any]:
+        sid, name = row["session_id"], row["name"]
+        text = (
+            f"Job {name} ({row['state']}) runs in session {sid}.\n"
+            f"Attach: k3code attach {sid}  (detaching leaves it running)"
+        )
+        if (
+            getattr(ctx, "socket_path", None) is None
+        ):  # this process is not the daemon: opening it here would be a 2nd writer
+            return reply(text, job=row["id"], session_id=sid)
+        return reply(text, job=row["id"], session_id=sid, attach_session_id=sid)
+
     # ── create ───────────────────────────────────────────────────────
 
     async def _create(self, ctx: Any, session_id: str | None, spec: CreateSpec, tokens: list[str]) -> dict[str, Any]:
@@ -346,23 +469,7 @@ class JobsCommand(CommandDef):
         eng = await ctx.ensure_automation()
         live = ctx.create_job_session(origin, prompt=spec.prompt, cwd=cwd, model=model)
         try:
-            row = eng.agent_jobs.create(
-                session_id=live.session_id,
-                prompt=spec.prompt,
-                name=spec.name,
-                interval=spec.interval,
-                forever=spec.forever,
-                max_turns=spec.max_turns,
-                budget_usd=spec.budget_usd,
-                max_tokens=spec.max_tokens,
-                budget_per=spec.budget_per,
-                cwd=live.stored.cwd or cwd,
-                model=live.stored.model or model,
-                permission_mode=spec.mode,
-                allow=spec.allow,
-                deny=spec.deny,
-                yolo_ok=spec.yolo_ok,
-            )
+            row = _new_job(eng, live.session_id, spec, live.stored.cwd or cwd, live.stored.model or model)
         except (ValueError, ScheduleError) as e:  # a rejected job leaves no session behind
             ctx.store.delete(live.session_id)
             ctx.live.pop(live.session_id, None)
@@ -376,6 +483,51 @@ class JobsCommand(CommandDef):
             lines.append(_guards(spec))
         lines += warnings + _prereq_warnings()
         return reply("\n".join(lines), job=row["id"], session_id=live.session_id)
+
+
+def _new_job(eng: Any, session_id: str, spec: CreateSpec, cwd: str, model: str) -> dict[str, Any]:
+    return eng.agent_jobs.create(
+        session_id=session_id,
+        prompt=spec.prompt,
+        name=spec.name,
+        interval=spec.interval,
+        forever=spec.forever,
+        max_turns=spec.max_turns,
+        budget_usd=spec.budget_usd,
+        max_tokens=spec.max_tokens,
+        budget_per=spec.budget_per,
+        cwd=cwd,
+        model=model,
+        permission_mode=spec.mode,
+        allow=spec.allow,
+        deny=spec.deny,
+        yolo_ok=spec.yolo_ok,
+    )
+
+
+def _daemon_up() -> bool:
+    try:
+        from k3code.service import daemon_reachable
+    except ImportError:
+        return False
+    return daemon_reachable()
+
+
+def _no_daemon(sub: str) -> str:
+    lines = [
+        f"/jobs {sub}: no k3code daemon is running, so a job would stop when this process exits. "
+        "Nothing was changed; start the daemon and run it again."
+    ]
+    return "\n".join(lines + _prereq_warnings())
+
+
+async def _forward(command: str, origin: Any) -> str:
+    from k3code.daemon import slash_via_daemon
+
+    try:
+        return await slash_via_daemon(command, cwd=(origin.stored.cwd if origin else "") or ".")
+    except Exception as e:  # noqa: BLE001 - socket gone, auth failed ...
+        return f"error: {e}"
 
 
 async def _via_daemon(tokens: list[str], cwd: str, model: str) -> str | None:

@@ -167,10 +167,8 @@ async def test_list_status_logs_and_ambiguous_refs(tmp_path, monkeypatch):
     await m.close()
 
 
-async def test_attach_and_bg_are_reserved(tmp_path, monkeypatch):
+async def test_unknown_subcommands_are_named(tmp_path, monkeypatch):
     server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
-    assert "not available yet (next build job)" in await jobs(server, "attach x")
-    assert "not available yet (next build job)" in await jobs(server, "bg")
     assert "Unknown /jobs subcommand" in await jobs(server, "frobnicate")
     await m.close()
 
