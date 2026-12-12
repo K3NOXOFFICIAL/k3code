@@ -13,6 +13,7 @@ DEFAULTS: dict[str, Any] = {
     "review_min_turns": 6,  # session length (user turns) that triggers a background review
     "stale_days": 30,
     "skill_cards_per_week": 3,  # new skill-save cards a project gets per week from session reviews
+    "critic_gate": False,  # a skill card must also pass a cheap-tier critic (learning.critic): one call per card
     "auto_gotchas": True,  # a recurring tool failure whose retry worked is learned as a gotcha without a card
     "optimizer": {"enabled": False, "ab_sessions": 20, "min_sessions": 5},
 }

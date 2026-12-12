@@ -15,6 +15,7 @@ from typing import Any
 
 from k3code.autonomy.proposals import Proposal, ProposalStore, dedup_key
 from k3code.learning import DEFAULTS, curator, distiller
+from k3code.learning.critic import SKILL_NAME, Candidate, Gate
 from k3code.learning.ranking import jaccard, tokens
 from k3code.memory import MAX_FACT_CHARS as MAX_FACT_CHARS  # the cap lives in memory, which re-applies it on read
 from k3code.memory import MAX_LEARNED_NOTES, Note, clean_fact, read_notes, write_learned
@@ -40,7 +41,7 @@ SYSTEM = (
 )
 
 MAX_OPS = 5  # per kind and review: a transcript that talks the reviewer into wiping the notes cannot
-_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
+_NAME = SKILL_NAME
 
 #: A project gets at most ``max_skill_cards`` new skill cards per this long, answered or not.
 CARD_WINDOW = 7 * 86400.0
@@ -213,6 +214,7 @@ async def review_session(
     ranker: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
     max_skill_cards: int = DEFAULTS["skill_cards_per_week"],
     now: float | None = None,
+    gate: Gate | None = None,
 ) -> dict[str, Any]:
     """Returns {"skipped": bool, "facts": [...], "drafts": [paths], "proposals": [...]}.
 
@@ -221,7 +223,8 @@ async def review_session(
 
     A skill becomes a card only when its body is not like a live skill or a skill an earlier card was made for (a
     reworded name is not a new skill), the ``ranker`` keeps it, and the project is under ``max_skill_cards`` per
-    ``CARD_WINDOW``. A card whose name was seen never rewrites that draft.
+    ``CARD_WINDOW``. A card whose name was seen never rewrites that draft. With a ``gate`` a candidate must also pass
+    it (schema, lint, critic, replay: ``learning.critic``) before its draft is written; a rejected one costs no replay.
     """
     if (user_turns(messages) if turns is None else turns) <= min_turns:
         return {"skipped": True, "facts": [], "drafts": [], "proposals": []}
@@ -297,6 +300,12 @@ async def review_session(
         )
     if ranker is not None:
         cands = ranker(cands)
+    if gate is not None:
+        cands = [
+            c
+            for c in cands
+            if (await gate.check(Candidate("skill", c["name"], desc=c["desc"], body=c["body"]))).accepted
+        ]
     drafts: list[str] = []
     props: list[Proposal] = []
     for c in cands:
