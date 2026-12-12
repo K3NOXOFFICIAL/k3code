@@ -188,3 +188,71 @@ async def test_mcp_reload_restarts_the_enabled_servers(tmp_path, monkeypatch):
         assert _mcp_row(res["servers"], "cfgsrv")["enabled"] is False
     finally:
         await server.close()
+
+
+async def _denied_bash(tmp_path, monkeypatch, cmd: str):
+    """A server whose live session denied ``cmd``; (server, provider, rid of the denied ask)."""
+    from test_permissions_gateway import bash, call, make_server, run_turn
+
+    server, provider = make_server(tmp_path, [bash(cmd), "ok"], monkeypatch)
+    await call(server, "session.create", {"cwd": str(tmp_path)})
+    await run_turn(server, "go", [{"choice": "deny", "reason": "no"}])
+    (rec,) = server.session.asks.recent(1)
+    assert rec["status"] == "denied"
+    return server, provider, rec["rid"]
+
+
+async def test_retry_of_a_side_effecting_call_needs_confirm_and_shows_a_redacted_preview(tmp_path, monkeypatch):
+    import json
+
+    from test_asks_gateway import FAKE_TOKEN
+    from test_permissions_gateway import call
+
+    cmd = f'curl -H "Authorization: Bearer {FAKE_TOKEN}" https://example.invalid'
+    server, provider, rid = await _denied_bash(tmp_path, monkeypatch, cmd)
+    task, calls = server.session.turn_task, provider.n
+    res = await call(server, "permissions.retry", {"rid": rid, "scope": "project"})
+    assert res["needs_confirm"] is True and "queued" not in res
+    assert res["preview"]["tool"] == "bash" and set(res["preview"]) == {"tool", "command", "pattern", "arguments"}
+    assert FAKE_TOKEN not in json.dumps(res)
+    assert server.session.turn_task is task and provider.n == calls and server.session.pending_prompts == []
+    assert not (tmp_path / ".k3code" / "config.yaml").exists()
+
+
+async def test_confirmed_retry_stores_the_rule_and_queues_an_automated_turn(tmp_path, monkeypatch):
+    from test_permissions_gateway import call
+
+    server, provider, rid = await _denied_bash(tmp_path, monkeypatch, "git commit -m x")
+    res = await call(server, "permissions.retry", {"rid": rid, "scope": "project", "confirm": True})
+    assert res["queued"] is True and res["scope"] == "project" and res["rule"]["pattern"] == "git commit *"
+    assert "git commit *" in (tmp_path / ".k3code" / "config.yaml").read_text()
+    await server.session.turn_task
+    last_user = [m for m in provider.seen[-1] if m.role == "user"][-1]
+    assert "Permission is now granted for bash git commit *" in str(last_user.content)
+
+
+async def test_retry_of_a_read_only_call_queues_without_confirm_and_unknown_rid_is_invalid(tmp_path, monkeypatch):
+    from test_permissions_gateway import call, make_server
+
+    server, provider = make_server(tmp_path, ["ok"], monkeypatch)
+    await call(server, "session.create", {"cwd": str(tmp_path)})
+    rid = server.session.asks.add("read", {"path": "/etc/x"}, pattern="/etc/*").rid
+    res = await call(server, "permissions.retry", {"rid": rid})
+    assert res == {"queued": True}
+    await server.session.turn_task
+    assert "read /etc/*" in str([m for m in provider.seen[-1] if m.role == "user"][-1].content)
+    assert "unknown ask" in (await _error(server, "permissions.retry", {"rid": "ask-999"}))["message"]
+
+
+async def test_retry_while_a_turn_runs_is_queued_behind_it(tmp_path, monkeypatch):
+    from test_permissions_gateway import call, make_server
+
+    server, _ = make_server(tmp_path, [], monkeypatch)
+    await call(server, "session.create", {"cwd": str(tmp_path)})
+    live = server.session
+    rid = live.asks.add("bash", {"command": "make"}, pattern="make *").rid
+    live.streaming = True  # a turn owns the session
+    res = await call(server, "permissions.retry", {"rid": rid, "confirm": True})
+    assert res == {"queued": True}
+    assert live.pending_prompts == ["Permission is now granted for bash make *; retry the previous request."]
+    assert live.turn_task is None

@@ -4427,6 +4427,64 @@ async def _permissions_remove(server: GatewayServer, params: dict[str, Any]) -> 
     return {"ok": ok, "snapshot": _permissions_snapshot_for(server, params)}
 
 
+def _read_only_tool(name: str) -> bool:
+    """A built-in tool whose spec changes nothing (as the loop's parallel batches judge it); MCP, web, task and skill
+    tools are not in the built-in registry and count as side-effecting."""
+    from k3code.permissions import EXIT_PLAN_TOOL
+
+    found = None if name in ("bash", EXIT_PLAN_TOOL) else build_tool_registry().get(name)
+    return found is not None and not found[0].side_effect
+
+
+def _queue_automated_turn(server: GatewayServer, session: LiveSession, text: str) -> str | None:
+    """Run ``text`` as an automated prompt of ``session`` (queued behind a running turn); None, or why it cannot."""
+    if server.halted:
+        return "daemon is halted (/daemon pause); resume with /daemon resume"
+    if session.turn_in_flight:
+        session.pending_prompts.append(text)
+        return None
+    if session.background and server.background_paused:
+        return "background work is paused (restart-storm safe mode); resume with /daemon resume"
+    session.turn_task = asyncio.get_running_loop().create_task(server._run_turn(session, text))
+    return None
+
+
+async def _permissions_retry(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``permissions.retry {session_id?, rid, scope?, action?, confirm?}``: a denied call is finished, so it is not
+    replayed; optionally store a rule for it, then ask the model to retry in an automated turn. A side-effecting tool
+    needs ``confirm`` true first; without it the reply is a preview and nothing changes."""
+    from k3code.commands import permissions_cmd
+
+    session = server._session_for(params.get("session_id"))
+    rid = str(_require(params, "rid"))
+    rec = session.asks.get(rid) if session is not None else None
+    if session is None or rec is None:
+        raise _InvalidParams(f"unknown ask: {rid}")
+    if not _read_only_tool(rec.tool) and params.get("confirm") is not True:
+        preview = {"tool": rec.tool, "command": rec.command, "pattern": rec.pattern, "arguments": rec.arguments}
+        return {"needs_confirm": True, "preview": preview}
+    out: dict[str, Any] = {}
+    if scope := params.get("scope"):
+        if not rec.pattern:
+            raise _InvalidParams(f"ask {rid} has no pattern to store a rule for")
+        try:
+            out["rule"] = permissions_cmd.set_rule(
+                session.perms,
+                action=str(params.get("action") or "allow"),
+                tool=rec.tool,
+                pattern=rec.pattern,
+                scope=str(scope),  # type: ignore[arg-type]  # set_rule rejects an unknown scope
+            )
+        except ValueError as e:
+            raise _InvalidParams(str(e)) from None
+        out["scope"] = scope
+    target = " ".join(x for x in (rec.tool, rec.pattern) if x)
+    reason = _queue_automated_turn(
+        server, session, f"Permission is now granted for {target}; retry the previous request."
+    )
+    return {"queued": True, **out} if reason is None else {"queued": False, "reason": reason, **out}
+
+
 async def _mcp_list(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
     """``mcp.list {session_id?}``: the permissions hub's MCP rows (config and ``.mcp.json`` servers)."""
     return {"servers": _mcp_rows(server, params)}
@@ -5129,6 +5187,7 @@ _HANDLERS: dict[str, Any] = {
     "permissions.snapshot": _permissions_snapshot,
     "permissions.set": _permissions_set,
     "permissions.remove": _permissions_remove,
+    "permissions.retry": _permissions_retry,
     "mcp.list": _mcp_list,
     "mcp.set": _mcp_set,
     "mcp.reload": _mcp_reload,
