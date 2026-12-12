@@ -26,7 +26,7 @@ import { WHEEL_SCROLL_STEP } from "../config/limits.js";
 import { RESIZE_COALESCE_MS } from "../config/timing.js";
 import { hasLeadGap, prevRenderedMsg } from "../domain/blockLayout.js";
 import { SECTION_NAMES, sectionMode } from "../domain/details.js";
-import { ADD_PROVIDER_SLUG } from "../domain/providers.js";
+import { ADD_PROVIDER_SLUG, ADD_PROVIDER_USAGE } from "../domain/providers.js";
 import {
   composeTabTitle,
   fmtProjectCwdBranch,
@@ -1509,6 +1509,12 @@ export function useMainApp(gw: GatewayClient) {
     slashRef.current(`/provider ${slug}${saveDefault ? " --save" : ""}`);
   }, [sys]);
 
+  // /tune popup: the "+ add provider" item closes it and prints the chain-add usage.
+  const onAddProvider = useCallback(() => {
+    patchOverlayState({ tunePicker: false });
+    sys(`Add a provider block with: ${ADD_PROVIDER_USAGE}`);
+  }, [sys]);
+
   // /tune popup: Enter / `s`. One tune.set carries the model, effort and ultracode changes; the gateway answers with
   // what changed and pushes a session.info, which updates the status line.
   const onTuneApply = useCallback(
@@ -1679,6 +1685,7 @@ export function useMainApp(gw: GatewayClient) {
       newLiveSession: (msg?: string, title?: string, dropSid?: string) =>
         session.newLiveSession(msg, title, dropSid),
       newPromptSession,
+      onAddProvider,
       onModelSelect,
       onPermissionsApply,
       onProviderSelect,
@@ -1706,6 +1713,7 @@ export function useMainApp(gw: GatewayClient) {
       clearSelection,
       closeLiveSession,
       newPromptSession,
+      onAddProvider,
       onModelSelect,
       onPermissionsApply,
       onProviderSelect,
