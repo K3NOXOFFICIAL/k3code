@@ -178,13 +178,16 @@ export const openSettingsPanel = (): boolean => {
   return true;
 };
 
-/** Open the /tune popup; false (nothing opened) while a prompt is waiting for an answer. */
-export const openTunePicker = (): boolean => {
+/**
+ * Open the /tune popup, on the provider section with `focus` "provider";
+ * false (nothing opened) while a prompt is waiting for an answer.
+ */
+export const openTunePicker = (focus?: "provider"): boolean => {
   if (tuneLocked($overlayState.get())) {
     return false;
   }
 
-  patchOverlayState({ tunePicker: true });
+  patchOverlayState({ tunePicker: focus ?? true });
 
   return true;
 };

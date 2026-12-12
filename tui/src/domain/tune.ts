@@ -3,8 +3,10 @@ import { WAKE_WORDS } from "@k3code/shared/wake-words";
 
 import { windowOffset } from "../components/overlayControls.js";
 import { clampOverlayWidth } from "../components/overlayPrimitives.js";
+import { pickerNeedsKey, type ProviderPickerEntry } from "./providers.js";
 import type {
   TuneGetResponse,
+  TuneProviderRow,
   TuneSetParams,
   TuneSetResponse,
 } from "../gatewayTypes.js";
@@ -56,13 +58,38 @@ const ULTRA_GAP = 3;
 
 // ── Snapshot ─────────────────────────────────────────────────────────
 
+/** A model's context window in tokens; `custom` when the user overrode the catalog value. */
+export interface TuneContextWindow {
+  custom: boolean;
+  value: number;
+}
+
 export interface TuneModel {
+  /** The user's display name for `id`; "" when none. */
+  alias: string;
+  /** null when the gateway reports none. */
+  contextWindow: null | TuneContextWindow;
   description: string;
   /** Whether the model takes an effort level; null when unknown. */
   effort: boolean | null;
+  /** The real model id requested over the API; "" when the gateway names none. */
+  id: string;
   key: string;
+  /** What the popup shows: the alias, else the real id, else (old gateway) the key. */
+  label: string;
+  /** The provider blocks that list the key; empty = unknown (shown under every block). */
+  providers: string[];
   /** The real model ids the key maps to, in chain order. */
   resolved: string[];
+}
+
+export interface TuneProvider {
+  /** false = needs setup; null = unknown. */
+  authenticated: boolean | null;
+  keyEnv: string;
+  models: number;
+  name: string;
+  warning: string;
 }
 
 /** `tune.get` after validation: every field present, nothing the popup would have to guess. */
@@ -75,6 +102,9 @@ export interface TuneSnapshot {
   hasSession: boolean;
   model: string;
   models: TuneModel[];
+  /** The active provider block; "" when the gateway lists none. */
+  provider: string;
+  providers: TuneProvider[];
   ultraOn: boolean;
   wakeWords: string[];
   wakeWordsEnabled: boolean;
@@ -84,6 +114,14 @@ const asString = (v: unknown) => (typeof v === "string" ? v : "");
 
 const asStrings = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [];
+
+const asContextWindow = (v: unknown): null | TuneContextWindow => {
+  const w = v && typeof v === "object" ? (v as Partial<TuneContextWindow>) : null;
+
+  return w && typeof w.value === "number" && Number.isSafeInteger(w.value) && w.value > 0
+    ? { custom: w.custom === true, value: w.value }
+    : null;
+};
 
 /** `tune.get` / `tune.set` result -> snapshot, or null when it is not the shape (no model at all). */
 export function normalizeTuneSnapshot(raw: unknown): null | TuneSnapshot {
@@ -104,19 +142,46 @@ export function normalizeTuneSnapshot(raw: unknown): null | TuneSnapshot {
 
   for (const m of Array.isArray(r.models) ? r.models : []) {
     const key = m && typeof m === "object" ? asString(m.key) : "";
+    const resolved = key ? asStrings(m.resolved) : [];
+    const id = key ? asString(m.id) || resolved[0] || "" : "";
 
-    if (!key || seen.has(key)) {
+    // a key may map to a different id per provider block: one row per (key, id)
+    if (!key || seen.has(`${key}\u0000${id}`)) {
       continue;
     }
 
-    seen.add(key);
+    seen.add(`${key}\u0000${id}`);
+
+    const alias = asString(m.alias).trim();
+
     models.push({
+      alias,
+      contextWindow: asContextWindow(m.context_window),
       description: asString(m.description).trim(),
       effort: typeof m.effort === "boolean" ? m.effort : null,
+      id,
       key,
-      resolved: asStrings(m.resolved),
+      label: asString(m.label).trim() || alias || id || key,
+      providers: asStrings(m.providers),
+      resolved,
     });
   }
+
+  const providers: TuneProvider[] = (
+    Array.isArray(r.providers) ? r.providers : []
+  )
+    .filter(
+      (p): p is TuneProviderRow =>
+        !!p && typeof p === "object" && !!asString(p.name),
+    )
+    .map((p) => ({
+      authenticated:
+        typeof p.authenticated === "boolean" ? p.authenticated : null,
+      keyEnv: asString(p.key_env),
+      models: typeof p.models === "number" ? p.models : 0,
+      name: p.name,
+      warning: asString(p.warning),
+    }));
 
   const efforts = [...new Set(asStrings(r.efforts))].filter(
     (e) => e && e !== DEFAULT_STOP,
@@ -131,6 +196,12 @@ export function normalizeTuneSnapshot(raw: unknown): null | TuneSnapshot {
     hasSession: r.has_session === true,
     model,
     models,
+    provider:
+      asString(r.provider) ||
+      (Array.isArray(r.providers)
+        ? asString(r.providers.find((p) => p?.current)?.name)
+        : ""),
+    providers,
     ultraOn: r.ultra_mode === ULTRA_ON,
     wakeWords: Array.isArray(r.wake_words)
       ? asStrings(r.wake_words)
@@ -142,55 +213,115 @@ export function normalizeTuneSnapshot(raw: unknown): null | TuneSnapshot {
 // ── State ────────────────────────────────────────────────────────────
 
 export interface TuneRow {
+  /** null when the gateway reports none: `w` then has nothing to edit. */
+  contextWindow: null | TuneContextWindow;
   current: boolean;
   description: string;
   effort: boolean | null;
+  /** The real model id (what an alias renames); "" when unknown. */
+  id: string;
   isDefault: boolean;
   key: string;
   label: string;
-  /** What the key resolves to ("a -> b" along the fallback chain); "" when it is the key itself. */
+  /** The model's display name (alias, else real id); the default row's label hides it, so its tag shows it. */
+  name: string;
+  /** The fallback chain ("a → b") when the key has more than one model; "" otherwise. */
   resolved: string;
+  /** Faint text beside the label: the config key when it differs from the label (the default row: the model's name). */
+  tag: string;
 }
 
-const resolvedText = (key: string, resolved: string[]) =>
-  resolved.length === 1 && resolved[0] === key ? "" : resolved.join(" → ");
+/** Can the popup switch to this provider block? Needs-setup blocks are not a pick. */
+const pickable = (p: TuneProvider | undefined) =>
+  !!p && p.authenticated !== false;
 
 /**
  * Row 1 is the configured default key ("Default (recommended)"), the other
- * keys follow in catalog order; the default key is NOT repeated. A current
+ * keys follow in catalog order; the default key is NOT repeated. Rows wear the
+ * model's real id (or the user's alias), never the bare config key. A current
  * model the catalog no longer lists still gets a row, so the popup never hides
- * what the session is on.
+ * what the session is on. With `provider` set to another block than the
+ * session's, only that block's models are listed.
  */
-export function buildTuneRows(snap: TuneSnapshot): TuneRow[] {
-  const byKey = new Map(snap.models.map((m) => [m.key, m]));
+export function buildTuneRows(snap: TuneSnapshot, provider = snap.provider): TuneRow[] {
+  const own = provider === snap.provider;
+  const models = snap.models.filter(
+    (m) => !provider || !m.providers.length || m.providers.includes(provider),
+  );
+  const byKey = new Map(models.map((m) => [m.key, m]));
 
-  const row = (key: string, label: string): TuneRow => {
+  const row = (key: string, isDefaultRow: boolean): TuneRow => {
     const m = byKey.get(key);
+    const name = m?.label ?? key;
 
     return {
-      current: key === snap.model,
+      contextWindow: m?.contextWindow ?? null,
+      current: own && key === snap.model,
       description: m?.description ?? "",
       effort: m?.effort ?? null,
+      id: m?.id ?? "",
       isDefault: key === snap.defaultModel,
       key,
-      label,
-      resolved: resolvedText(key, m?.resolved ?? []),
+      label: isDefaultRow ? DEFAULT_ROW_LABEL : name,
+      name,
+      resolved: (m?.resolved.length ?? 0) > 1 ? m!.resolved.join(" → ") : "",
+      tag: isDefaultRow ? name : key === name ? "" : key,
     };
   };
 
-  const rows = [row(snap.defaultModel, DEFAULT_ROW_LABEL)];
+  const rows =
+    own || byKey.has(snap.defaultModel) ? [row(snap.defaultModel, true)] : [];
 
-  for (const m of snap.models) {
-    if (m.key !== snap.defaultModel) {
-      rows.push(row(m.key, m.key));
+  for (const m of models) {
+    if (m.key !== snap.defaultModel && !rows.some((r) => r.key === m.key)) {
+      rows.push(row(m.key, false));
     }
   }
 
-  if (!rows.some((r) => r.current)) {
-    rows.push(row(snap.model, snap.model));
+  if (own && !rows.some((r) => r.current)) {
+    rows.push(row(snap.model, false));
   }
 
   return rows;
+}
+
+export type TuneFocus = "effort" | "model" | "provider" | "ultra";
+
+/** An inline text prompt over the note line: a model's display name or context window, or a provider's API key. */
+export interface TunePrompt {
+  kind: "alias" | "context" | "key";
+  /** The model id (alias, context) or provider name (key) the text is for. */
+  target: string;
+  text: string;
+}
+
+const TOKEN_UNITS = { k: 1_000, m: 1_000_000 } as const;
+
+/** Tokens as the context prompt shows them: `1m`, `128k`, else the raw digits, so `parseTokens` gets the same number back. */
+export function formatTokens(n: number): string {
+  if (n > 0 && n % TOKEN_UNITS.m === 0) {
+    return `${n / TOKEN_UNITS.m}m`;
+  }
+
+  return n > 0 && n % TOKEN_UNITS.k === 0 ? `${n / TOKEN_UNITS.k}k` : String(n);
+}
+
+/** `128k`, `1.5m`, `200000` -> tokens; "" -> 0 (reset); null when not a whole token count. */
+export function parseTokens(text: string): null | number {
+  if (!text.trim()) {
+    return 0;
+  }
+
+  const m = /^(\d+(?:\.\d+)?)\s*([km])?$/i.exec(text.trim());
+
+  if (!m) {
+    return null;
+  }
+
+  const exact = Number(m[1]) * (m[2] ? TOKEN_UNITS[m[2].toLowerCase() as "k" | "m"] : 1);
+  const tokens = Math.round(exact);
+
+  return Math.abs(exact - tokens) < 1e-6 && Number.isSafeInteger(tokens) ? tokens : null;
 }
 
 export interface TuneState {
@@ -199,10 +330,26 @@ export interface TuneState {
    * `defaultModel` is the other half of the model: what scope `default` would
    * replace, so Enter can tell "already the default" from "make it the default".
    */
-  base: { defaultModel: string; model: string; stop: number; ultra: boolean };
+  base: {
+    defaultModel: string;
+    model: string;
+    provider: string;
+    stop: number;
+    ultra: boolean;
+  };
   cursor: number;
+  focus: TuneFocus;
   hasSession: boolean;
+  /** An error to show in the note line until the next key. */
+  notice: string;
+  /** Index into `providers`; `providers.length` is the "+ add provider" item. */
+  pcursor: number;
+  prompt: null | TunePrompt;
+  /** The picked provider block: the last pickable one the provider cursor sat on. */
+  provider: string;
+  providers: TuneProvider[];
   rows: TuneRow[];
+  snap: TuneSnapshot;
   /** Index into `stops` of the effort mark. */
   stop: number;
   /** `default` first, then the ladder. */
@@ -211,15 +358,23 @@ export interface TuneState {
   wakeWords: string[];
 }
 
-export function initTuneState(snap: TuneSnapshot): TuneState {
+export function initTuneState(
+  snap: TuneSnapshot,
+  opts: { focus?: TuneFocus } = {},
+): TuneState {
   const rows = buildTuneRows(snap);
   const stops = [DEFAULT_STOP, ...snap.efforts];
   const stop = Math.max(0, snap.effort ? stops.indexOf(snap.effort) : 0);
+  const focus =
+    opts.focus === "provider" && !snap.providers.length
+      ? "model"
+      : (opts.focus ?? "model");
 
   return {
     base: {
       defaultModel: snap.defaultModel,
       model: snap.model,
+      provider: snap.provider,
       stop,
       ultra: snap.ultraOn,
     },
@@ -227,8 +382,18 @@ export function initTuneState(snap: TuneSnapshot): TuneState {
       0,
       rows.findIndex((r) => r.current),
     ),
+    focus,
     hasSession: snap.hasSession,
+    notice: "",
+    pcursor: Math.max(
+      0,
+      snap.providers.findIndex((p) => p.name === snap.provider),
+    ),
+    prompt: null,
+    provider: snap.provider,
+    providers: snap.providers,
     rows,
+    snap,
     stop,
     stops,
     ultra: snap.ultraOn,
@@ -236,18 +401,44 @@ export function initTuneState(snap: TuneSnapshot): TuneState {
   };
 }
 
+/** A fresh snapshot (after an alias or a saved key) with the popup's place kept. */
+export function refreshTuneState(prev: TuneState, snap: TuneSnapshot): TuneState {
+  const next = initTuneState(snap, { focus: prev.focus });
+  const key = prev.rows[prev.cursor]?.key;
+  const cursor = next.rows.findIndex((r) => r.key === key);
+
+  return {
+    ...next,
+    cursor: cursor >= 0 ? cursor : next.cursor,
+    pcursor: Math.min(prev.pcursor, next.providers.length),
+  };
+}
+
+/** The provider-picker entry the shared helpers (`pickerNeedsKey`) read. */
+export const providerEntry = (p: TuneProvider): ProviderPickerEntry => ({
+  auth_type: p.keyEnv ? "api_key" : null,
+  authenticated: p.authenticated,
+  key_env: p.keyEnv || null,
+  name: p.name,
+  slug: p.name,
+  warning: p.warning || null,
+});
+
 // ── Keys ─────────────────────────────────────────────────────────────
 
 export type TuneKey = Partial<
   Pick<
     Key,
+    | "backspace"
     | "ctrl"
+    | "delete"
     | "downArrow"
     | "escape"
     | "leftArrow"
     | "meta"
     | "return"
     | "rightArrow"
+    | "shift"
     | "tab"
     | "upArrow"
   >
@@ -256,12 +447,27 @@ export type TuneKey = Partial<
 export type TuneAction =
   | { type: "none" }
   | { type: "cancel" }
-  | { params: TuneSetParams; type: "apply" };
+  | { params: TuneSetParams; type: "apply" }
+  /** Rename a model: the popup stays open and reloads from the reply. */
+  | { params: TuneSetParams; type: "alias" }
+  /** Override a model's context window: the popup stays open and reloads from the reply. */
+  | { params: TuneSetParams; type: "context" }
+  /** Save a pasted API key for a needs-setup provider (`model.save_key`). */
+  | { apiKey: string; provider: string; type: "saveKey" }
+  /** The "+ add provider" item: the caller prints ADD_PROVIDER_USAGE. */
+  | { type: "addProvider" };
 
 export interface TuneStep {
   action: TuneAction;
   state: TuneState;
 }
+
+/** The sections Tab cycles through: Provider (when listed), Model, then Effort and Ultracode (with a session). */
+export const tuneSections = (state: TuneState): TuneFocus[] => [
+  ...(state.providers.length ? (["provider"] as const) : []),
+  "model",
+  ...(state.hasSession ? (["effort", "ultra"] as const) : []),
+];
 
 /**
  * The one `tune.set` the popup sends: scope plus ONLY the fields that moved off
@@ -273,7 +479,7 @@ export interface TuneStep {
  * is what "Enter makes your pick the default" promises: Enter on the session's
  * own model, when that model is not the default, must still make it the
  * default instead of closing without a word. Scope `session` never touches the
- * default.
+ * default. The provider is sent only when the pick moved off the session's.
  */
 export function tuneParams(
   state: TuneState,
@@ -283,6 +489,10 @@ export function tuneParams(
   const { base } = state;
   const pick = state.rows[state.cursor]?.key ?? base.model;
   const params: TuneSetParams = { scope };
+
+  if (state.provider !== base.provider) {
+    params.provider = state.provider;
+  }
 
   if (
     pick !== base.model ||
@@ -299,7 +509,7 @@ export function tuneParams(
     params.ultra_mode = state.ultra ? ULTRA_ON : ULTRA_OFF;
   }
 
-  if (!params.model && !params.effort && !params.ultra_mode) {
+  if (!params.provider && !params.model && !params.effort && !params.ultra_mode) {
     return null;
   }
 
@@ -310,12 +520,153 @@ export function tuneParams(
   return params;
 }
 
+/** Move the provider cursor; landing on a pickable block picks it and lists that block's models. */
+function moveProvider(state: TuneState, pcursor: number): TuneState {
+  const next = Math.max(0, Math.min(state.providers.length, pcursor));
+  const p = state.providers[next];
+
+  if (!pickable(p) || p!.name === state.provider) {
+    return next === state.pcursor ? state : { ...state, pcursor: next };
+  }
+
+  const rows = buildTuneRows(state.snap, p!.name);
+  const key = state.rows[state.cursor]?.key;
+  const keep = rows.findIndex((r) => r.key === key);
+  const current = rows.findIndex((r) => r.current);
+
+  return {
+    ...state,
+    cursor: Math.max(0, keep >= 0 ? keep : current),
+    pcursor: next,
+    provider: p!.name,
+    rows,
+  };
+}
+
+/** Keys while the inline prompt is open: it owns every key until Enter or Esc. */
+function promptKey(
+  state: TuneState,
+  prompt: TunePrompt,
+  ch: string,
+  key: TuneKey,
+  sessionId: null | string | undefined,
+): TuneStep {
+  const none = (next: TuneState): TuneStep => ({
+    action: { type: "none" },
+    state: next,
+  });
+  const close = { ...state, prompt: null };
+
+  if (key.escape) {
+    return none(close);
+  }
+
+  if (key.return) {
+    const text = prompt.text.trim();
+
+    if (prompt.kind === "key") {
+      return text
+        ? {
+            action: { apiKey: text, provider: prompt.target, type: "saveKey" },
+            state: close,
+          }
+        : none(state);
+    }
+
+    const row = state.rows[state.cursor];
+
+    if (prompt.kind === "context") {
+      const tokens = parseTokens(text);
+
+      // a notice under an open prompt never shows: bad input closes it
+      if (tokens === null) {
+        return none({ ...close, notice: `Not a token count: ${text} (try 128k, 1m or 200000)` });
+      }
+
+      if (tokens === (row?.contextWindow?.value ?? 0)) {
+        return none(close);
+      }
+
+      return {
+        action: {
+          params: {
+            context_window: { model_id: prompt.target, tokens },
+            scope: "session",
+            ...(sessionId ? { session_id: sessionId } : {}),
+          },
+          type: "context",
+        },
+        state: close,
+      };
+    }
+
+    // Enter on the unchanged name renames nothing
+    if (text === (row?.name ?? "")) {
+      return none(close);
+    }
+
+    return {
+      action: {
+        params: {
+          alias: { model_id: prompt.target, name: text },
+          scope: "session",
+          ...(sessionId ? { session_id: sessionId } : {}),
+        },
+        type: "alias",
+      },
+      state: close,
+    };
+  }
+
+  const edit = (text: string) => none({ ...state, prompt: { ...prompt, text } });
+
+  if (key.backspace || key.delete) {
+    return edit(prompt.text.slice(0, -1));
+  }
+
+  if (key.ctrl && ch === "u") {
+    return edit("");
+  }
+
+  if (ch && !key.ctrl && !key.meta && !key.tab) {
+    return edit(prompt.text + ch);
+  }
+
+  return none(state);
+}
+
+/** Enter with the provider section focused on a block that is not a pick: set it up instead of applying. */
+function providerEnter(state: TuneState): null | TuneStep {
+  if (state.pcursor === state.providers.length) {
+    return { action: { type: "addProvider" }, state };
+  }
+
+  const p = state.providers[state.pcursor];
+
+  if (!p || pickable(p)) {
+    return null;
+  }
+
+  return pickerNeedsKey(providerEntry(p))
+    ? {
+        action: { type: "none" },
+        state: { ...state, prompt: { kind: "key", target: p.name, text: "" } },
+      }
+    : { action: { type: "none" }, state };
+}
+
 /**
- * One keypress: ↑/↓ move the model cursor (digits 1-9 jump to that row), ←/→
- * the effort mark, Tab toggles ultracode, Enter applies with scope `default`,
- * `s` with scope `session`, Esc closes. Locked (an approval / question /
- * password / confirm prompt is open) every key is ignored, and without a
- * session effort, ultracode and `s` are too.
+ * One keypress. Tab / Shift+Tab move the focus through the sections
+ * (Provider, Model, Effort, Ultracode); the arrows act in the focused one:
+ * Provider ←/→/↑/↓ pick a block, Model ↑/↓ (digits 1-9 jump to a row),
+ * Effort ←/→ the mark, Ultracode ←/→ toggle. Outside Provider, ↑/↓ always move
+ * the model cursor, and outside Effort and Ultracode ←/→ always move the effort
+ * mark, so the old one-screen keys keep working. Space toggles ultracode, `r`
+ * renames the highlighted model (inline prompt), `w` edits its context window
+ * (inline prompt; only when the gateway reports one), Enter applies with scope
+ * `default`, `s` with scope `session`, Esc closes. Locked (an approval /
+ * question / password / confirm prompt is open) every key is ignored, and
+ * without a session effort, ultracode and `s` are too.
  */
 export function tuneKey(
   state: TuneState,
@@ -323,67 +674,117 @@ export function tuneKey(
   key: TuneKey,
   opts: { locked?: boolean; sessionId?: null | string } = {},
 ): TuneStep {
-  const same: TuneStep = { action: { type: "none" }, state };
-
   if (opts.locked) {
-    return same;
+    return { action: { type: "none" }, state };
   }
+
+  if (state.prompt) {
+    return promptKey(state, state.prompt, ch, key, opts.sessionId);
+  }
+
+  // a notice lasts until the next key
+  const from = state.notice ? { ...state, notice: "" } : state;
+  const same: TuneStep = { action: { type: "none" }, state: from };
 
   const to = (patch: Partial<TuneState>): TuneStep =>
     Object.keys(patch).every(
-      (k) => patch[k as keyof TuneState] === state[k as keyof TuneState],
+      (k) => patch[k as keyof TuneState] === from[k as keyof TuneState],
     )
       ? same
-      : { action: { type: "none" }, state: { ...state, ...patch } };
+      : { action: { type: "none" }, state: { ...from, ...patch } };
 
   const apply = (scope: TuneSetParams["scope"]): TuneStep => {
-    const params = tuneParams(state, scope, opts.sessionId);
+    const params = tuneParams(from, scope, opts.sessionId);
 
     return {
       action: params ? { params, type: "apply" } : { type: "cancel" },
-      state,
+      state: from,
     };
   };
 
+  const toggleUltra = () => (from.hasSession ? to({ ultra: !from.ultra }) : same);
+  const effortBy = (d: number) =>
+    from.hasSession
+      ? to({ stop: Math.max(0, Math.min(from.stops.length - 1, from.stop + d)) })
+      : same;
+
   if (key.escape) {
-    return { action: { type: "cancel" }, state };
+    return { action: { type: "cancel" }, state: from };
   }
 
   if (key.return) {
-    return apply("default");
-  }
-
-  if (key.upArrow) {
-    return to({ cursor: Math.max(0, state.cursor - 1) });
-  }
-
-  if (key.downArrow) {
-    return to({ cursor: Math.min(state.rows.length - 1, state.cursor + 1) });
-  }
-
-  if (key.leftArrow) {
-    return state.hasSession ? to({ stop: Math.max(0, state.stop - 1) }) : same;
-  }
-
-  if (key.rightArrow) {
-    return state.hasSession
-      ? to({ stop: Math.min(state.stops.length - 1, state.stop + 1) })
-      : same;
+    return (from.focus === "provider" && providerEnter(from)) || apply("default");
   }
 
   if (key.tab) {
-    return state.hasSession ? to({ ultra: !state.ultra }) : same;
+    const sections = tuneSections(from);
+    const at = Math.max(0, sections.indexOf(from.focus));
+    const n = sections.length;
+
+    return to({ focus: sections[(at + (key.shift ? n - 1 : 1)) % n]! });
+  }
+
+  if (key.upArrow || key.downArrow) {
+    const d = key.upArrow ? -1 : 1;
+
+    if (from.focus === "provider") {
+      const next = moveProvider(from, from.pcursor + d);
+
+      return next === from ? same : { action: { type: "none" }, state: next };
+    }
+
+    return to({
+      cursor: Math.max(0, Math.min(from.rows.length - 1, from.cursor + d)),
+    });
+  }
+
+  if (key.leftArrow || key.rightArrow) {
+    const d = key.leftArrow ? -1 : 1;
+
+    if (from.focus === "provider") {
+      const next = moveProvider(from, from.pcursor + d);
+
+      return next === from ? same : { action: { type: "none" }, state: next };
+    }
+
+    return from.focus === "ultra" ? toggleUltra() : effortBy(d);
   }
 
   if (key.ctrl || key.meta) {
     return same;
   }
 
-  if (ch === "s" || ch === "S") {
-    return state.hasSession ? apply("session") : same;
+  if (ch === " ") {
+    return toggleUltra();
   }
 
-  if (/^[1-9]$/.test(ch) && Number(ch) <= state.rows.length) {
+  if (ch === "s" || ch === "S") {
+    return from.hasSession ? apply("session") : same;
+  }
+
+  if (ch === "r" || ch === "R") {
+    const row = from.rows[from.cursor];
+
+    return row?.id && from.focus !== "provider"
+      ? to({ prompt: { kind: "alias", target: row.id, text: row.name } })
+      : same;
+  }
+
+  if (ch === "w" || ch === "W") {
+    const row = from.rows[from.cursor];
+
+    return row?.id && row.contextWindow && from.focus !== "provider"
+      ? to({
+          prompt: {
+            kind: "context",
+            target: row.id,
+            text: formatTokens(row.contextWindow.value),
+          },
+        })
+      : same;
+  }
+
+  if (/^[1-9]$/.test(ch) && Number(ch) <= from.rows.length) {
     return to({ cursor: Number(ch) - 1 });
   }
 
@@ -459,6 +860,8 @@ export const tuneWidth = (cols: number, maxWidth?: number) =>
 export function tuneLayout(o: {
   cols: number;
   maxWidth?: number;
+  /** The snapshot lists provider blocks: one more line for the provider selector. */
+  providers?: boolean;
   rows: number;
   stops: string[];
   total: number;
@@ -467,8 +870,8 @@ export function tuneLayout(o: {
   const width = tuneWidth(o.cols, o.maxWidth);
   const effort = effortGeometry(o.stops, width);
   const room = o.rows - TUNE_OVERLAY_CHROME;
-  // title | effort block | note | keys: always shown
-  const core = 1 + (effort.stacked ? 4 : 3) + 1 + 1;
+  // title | provider line | effort block | note | keys: always shown
+  const core = 1 + (o.providers ? 1 : 0) + (effort.stacked ? 4 : 3) + 1 + 1;
   // the shortest roomy list: three rows, and the "+N more" line under them
   const minList =
     Math.min(o.total, TUNE_MIN_LIST) + (o.total > TUNE_MIN_LIST ? 1 : 0);
@@ -540,6 +943,7 @@ export interface TuneLine {
     | "model"
     | "more"
     | "note"
+    | "provider"
     | "subtitle"
     | "title"
     | "wake";
@@ -598,7 +1002,15 @@ function modelLines(state: TuneState, layout: TuneLayout): TuneLine[] {
           ? "↓ "
           : "  ";
 
-    const detail = [row.resolved, layout.descriptions ? row.description : ""]
+    const ctx = row.contextWindow;
+    const detail = [
+      ctx
+        ? `${formatTokens(ctx.value)} window${ctx.custom ? " (custom)" : ""}`
+        : "",
+      row.tag,
+      row.resolved,
+      layout.descriptions ? row.description : "",
+    ]
       .filter(Boolean)
       .join(" · ");
 
@@ -657,7 +1069,7 @@ function effortLines(state: TuneState, layout: TuneLayout): TuneLine[] {
 
   const captions = line(
     "effort",
-    seg("Effort".padEnd(gutter), "label", true),
+    seg("Effort".padEnd(gutter), state.focus === "effort" ? "accent" : "label", true),
     seg(
       `Faster${" ".repeat(Math.max(1, sliderWidth - "Faster".length - "Smarter".length))}Smarter`,
       dim,
@@ -681,11 +1093,11 @@ function effortLines(state: TuneState, layout: TuneLayout): TuneLine[] {
   );
 
   const ultra: TuneSeg[] = [
-    seg("Ultracode  ", on ? "plain" : dim),
+    seg("Ultracode  ", state.focus === "ultra" ? "accent" : on ? "plain" : dim, state.focus === "ultra"),
     state.ultra ? seg("on", lit, true) : seg("off", dim),
   ];
 
-  const toggle = seg("Tab to toggle", dim);
+  const toggle = seg("Space toggles", dim);
   const beside = " ".repeat(ULTRA_GAP);
 
   if (stacked) {
@@ -705,17 +1117,26 @@ function effortLines(state: TuneState, layout: TuneLayout): TuneLine[] {
 }
 
 const KEYS_SESSION = [
-  "↑/↓ model · ←/→ effort · Tab ultracode · Enter set as default · s this session only · Esc cancel",
-  "↑/↓ model · ←/→ effort · Tab ultracode · Enter default · s session · Esc cancel",
-  "↑↓ model · ←→ effort · Tab ultracode · Enter default · s session · Esc",
-  "↑↓ ←→ Tab · Enter default · s session · Esc",
-  "↑↓ ←→ Tab · Enter · s · Esc",
+  "Tab section · ↑/↓ model · ←/→ effort · Space ultracode · r rename · w window · Enter set as default · s this session only · Esc cancel",
+  "Tab · Space ultracode · r rename · w window · Enter default · s session · Esc cancel",
+  "Tab section · Space ultracode · r rename · Enter default · s session · Esc cancel",
+  "Tab · ↑↓ ←→ · Space ultracode · r rename · Enter default · s session · Esc",
+  "Tab ↑↓ ←→ Space · r rename · Enter default · s session · Esc",
+  "Tab ↑↓ ←→ Space r · Enter · s · Esc",
 ];
 
 const KEYS_NO_SESSION = [
-  "↑/↓ model · Enter set as default · Esc cancel",
-  "↑↓ model · Enter default · Esc",
+  "Tab section · ↑/↓ model · r rename · w window · Enter set as default · Esc cancel",
+  "Tab section · ↑/↓ model · r rename · Enter set as default · Esc cancel",
+  "Tab · ↑↓ model · r rename · Enter default · Esc",
+  "↑↓ · r · Enter default · Esc",
 ];
+
+const KEYS_PROMPT = {
+  alias: ["Enter save · empty resets to the model id · Esc cancel", "Enter save · empty resets · Esc"],
+  context: ["Enter save · 128k, 1m or digits · empty or 0 resets · Esc cancel", "Enter save · empty resets · Esc"],
+  key: ["Enter save the key · Esc back", "Enter save · Esc"],
+};
 
 const KEYS_LOCKED = [
   "Paused: answer the open prompt first.",
@@ -729,6 +1150,42 @@ const KEYS_LOCKED = [
  * does not vanish under the cursor.
  */
 export function tuneNote(state: TuneState, width = Infinity): string {
+  if (state.prompt) {
+    const { kind, target, text } = state.prompt;
+
+    if (kind === "key") {
+      const env = state.providers.find((p) => p.name === target)?.keyEnv;
+
+      return `API key for ${target}${env ? ` (${env})` : ""}: ${"•".repeat(Math.min(text.length, 40))}▎`;
+    }
+
+    return kind === "context"
+      ? `Context window for ${target}: ${text}▎`
+      : `Name for ${target}: ${text}▎`;
+  }
+
+  if (state.notice) {
+    return state.notice;
+  }
+
+  if (state.focus === "provider") {
+    const p = state.providers[state.pcursor];
+
+    if (!p) {
+      return "Enter: how to add a provider block";
+    }
+
+    if (p.warning) {
+      return p.warning;
+    }
+
+    if (p.authenticated === false) {
+      return pickerNeedsKey(providerEntry(p))
+        ? `${p.name} needs setup: Enter to paste ${p.keyEnv}`
+        : `${p.name} needs setup`;
+    }
+  }
+
   if (!state.hasSession) {
     return NO_SESSION_NOTE;
   }
@@ -762,6 +1219,46 @@ function wakeLine(words: string[], width: number): string {
   );
 }
 
+/**
+ * The provider selector, one line: every block by name (`○` = needs setup),
+ * then "+ add". The picked block is lit; with the section focused the item
+ * under the provider cursor is bracketed. Too wide: items drop off the left
+ * until the cursor item fits.
+ */
+function providerLine(state: TuneState, layout: TuneLayout): TuneLine {
+  const focused = state.focus === "provider";
+  const gutter = layout.effort.gutter;
+  const items = [
+    ...state.providers.map((p) => `${p.authenticated === false ? "○ " : ""}${p.name}`),
+    "+ add",
+  ];
+  const shown = items.map((text, i) =>
+    focused && i === state.pcursor ? `[${text}]` : ` ${text} `,
+  );
+  let start = 0;
+  const room = layout.width - gutter;
+
+  while (
+    start < state.pcursor &&
+    shown.slice(start).join(" ").length + (start ? 2 : 0) > room
+  ) {
+    start++;
+  }
+
+  return line(
+    "provider",
+    seg("Provider".padEnd(gutter), focused ? "accent" : "label", true),
+    ...(start ? [seg("… ", "muted")] : []),
+    ...shown.slice(start).flatMap((text, j) => {
+      const i = start + j;
+      const picked = state.providers[i]?.name === state.provider;
+      const tone: TuneTone = picked ? (focused ? "accent" : "ok") : "muted";
+
+      return [...(j ? [seg(" ", "muted")] : []), seg(text, tone, picked)];
+    }),
+  );
+}
+
 /** The whole popup, top to bottom, as lines of tone-tagged text. */
 export function tuneScreen(
   state: TuneState,
@@ -770,9 +1267,11 @@ export function tuneScreen(
 ): TuneLine[] {
   const keys = opts.locked
     ? KEYS_LOCKED
-    : state.hasSession
-      ? KEYS_SESSION
-      : KEYS_NO_SESSION;
+    : state.prompt
+      ? KEYS_PROMPT[state.prompt.kind]
+      : state.hasSession
+        ? KEYS_SESSION
+        : KEYS_NO_SESSION;
 
   const roomy = !layout.compact;
 
@@ -784,6 +1283,7 @@ export function tuneScreen(
           blank(),
         ]
       : []),
+    ...(state.providers.length ? [providerLine(state, layout)] : []),
     ...modelLines(state, layout),
     ...(roomy ? [blank()] : []),
     ...effortLines(state, layout),
@@ -811,9 +1311,16 @@ export function tuneSummary(
 
   const parts: string[] = [];
 
+  if (params.provider) {
+    parts.push(`provider ${params.provider}`);
+  }
+
   if (params.model) {
+    const row = res?.models?.find((m) => m.key === params.model);
+    const name = row?.label || row?.alias || row?.id || params.model;
+
     parts.push(
-      `model ${params.model}${params.scope === "default" ? " (default for new sessions)" : ""}`,
+      `model ${name}${params.scope === "default" ? " (default for new sessions)" : ""}`,
     );
   }
 

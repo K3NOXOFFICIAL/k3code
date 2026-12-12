@@ -174,6 +174,7 @@ export function FloatingOverlays({
   nativeMode = false,
   onActiveSessionSelect,
   onActiveSessionClose,
+  onAddProvider,
   onModelSelect,
   onNewLiveSession,
   onNewPromptSession,
@@ -190,6 +191,7 @@ export function FloatingOverlays({
   | "completions"
   | "onActiveSessionSelect"
   | "onActiveSessionClose"
+  | "onAddProvider"
   | "onModelSelect"
   | "onNewLiveSession"
   | "onNewPromptSession"
@@ -314,7 +316,11 @@ export function FloatingOverlays({
         <FloatBox color={theme.color.border}>
           <TunePicker
             gw={gw}
+            initialFocus={
+              overlay.tunePicker === "provider" ? "provider" : undefined
+            }
             maxWidth={width}
+            onAddProvider={onAddProvider}
             onApply={onTuneApply}
             onCancel={() => patchOverlayState({ tunePicker: false })}
             sessionId={sid}

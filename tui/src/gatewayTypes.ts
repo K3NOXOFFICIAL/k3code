@@ -182,15 +182,36 @@ export interface SystemBatteryResponse {
 
 /** One model KEY of `tune.get` (keys repeat across providers in the fallback chain). */
 export interface TuneModelRow {
+  /** The model's context window in tokens; `custom` when the user overrode it. */
+  context_window?: { custom: boolean; value: number };
   current?: boolean;
   default?: boolean;
   description?: string;
   /** Whether the model takes an effort level; null/absent when unknown. */
   effort?: boolean | null;
+  /** The real model id the key requests over the API. */
+  id?: string;
+  /** The user's display name for `id`; "" when none is set. */
+  alias?: string;
+  /** What to show: `alias` when set, else `id`. */
+  label?: string;
+  /** What `tune.set` takes as `model`. */
   key: string;
   providers?: string[];
   /** The real model ids the key maps to, in chain order. */
   resolved?: string[];
+}
+
+/** One provider block of `tune.get`. */
+export interface TuneProviderRow {
+  authenticated?: boolean;
+  current?: boolean;
+  /** The env var a pasted API key is saved under; absent when the block takes no key. */
+  key_env?: string;
+  /** How many models the block lists. */
+  models?: number;
+  name: string;
+  warning?: string;
 }
 
 /** `tune.get` — everything the tune popup shows. */
@@ -204,6 +225,9 @@ export interface TuneGetResponse {
   /** The session's model key (the configured default without a session). */
   model?: string;
   models?: TuneModelRow[];
+  /** The active provider block's name. */
+  provider?: string;
+  providers?: TuneProviderRow[];
   ultra_mode?: string;
   ultra_modes?: string[];
   wake_words?: string[];
@@ -215,8 +239,13 @@ export interface TuneGetResponse {
  * makes the model the persisted default for new sessions.
  */
 export interface TuneSetParams {
+  /** Rename a model for display (`name` "" removes the alias); requests keep the real id. */
+  alias?: { model_id: string; name: string };
+  /** Override a model's context window (`tokens` 0 resets it to the catalog value). */
+  context_window?: { model_id: string; tokens: number };
   effort?: string;
   model?: string;
+  provider?: string;
   scope: "default" | "session";
   session_id?: string;
   ultra_mode?: string;

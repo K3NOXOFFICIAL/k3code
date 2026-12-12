@@ -4,7 +4,10 @@ import { renderSync } from "@k3code/ink";
 import React from "react";
 import { describe, expect, it } from "vitest";
 
-import { ApprovalPrompt } from "../components/prompts.js";
+import {
+  ApprovalPrompt,
+  approvalScopeAction,
+} from "../components/prompts.js";
 import { DARK_THEME } from "../theme.js";
 
 // The approval prompt takes every key while it is open (the composer is
@@ -53,7 +56,10 @@ const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 const DOWN = "\x1b[B";
 const ENTER = "\r";
 
-async function drive(reads: string[]): Promise<string[]> {
+async function drive(
+  reads: string[],
+  scopes?: ("project" | "user")[],
+): Promise<string[]> {
   const stdout = new FakeTty();
   const stdin = new FakeTty();
   const stderr = new FakeTty();
@@ -61,8 +67,9 @@ async function drive(reads: string[]): Promise<string[]> {
 
   const instance = renderSync(
     React.createElement(ApprovalPrompt, {
-      onChoice: (c: string) => choices.push(c),
-      req: { command: "cp a b", description: "copy" },
+      onChoice: (c: string, scope?: string) =>
+        choices.push(scope ? `${c}:${scope}` : c),
+      req: { command: "cp a b", description: "copy", scopes },
       t: DARK_THEME,
     }),
     {
@@ -129,5 +136,33 @@ describe("ApprovalPrompt ignores typed text", () => {
     expect(await drive([ENTER])).toEqual(["once"]);
     expect(await drive(["3"])).toEqual(["always"]);
     expect(await drive([DOWN, ENTER])).toEqual(["session"]);
+  });
+});
+
+describe("ApprovalPrompt: Always allow asks project or user", () => {
+  const BOTH: ("project" | "user")[] = ["project", "user"];
+
+  it("3 then Enter in one read stores the rule for the project", async () => {
+    expect(await drive(["3", ENTER], BOTH)).toEqual(["always:project"]);
+    // Kitty keyboard protocol: `3` and Enter are two keys of one read.
+    expect(await drive([`\x1b[51u${ENTER}`], BOTH)).toEqual([
+      "always:project",
+    ]);
+  });
+
+  it("a digit in the second step picks the scope directly", async () => {
+    expect(await drive(["3", "2"], BOTH)).toEqual(["always:user"]);
+    expect(await drive(["3", DOWN, ENTER], BOTH)).toEqual(["always:user"]);
+  });
+
+  it("without scopes from the gateway, 3 answers always as before", async () => {
+    expect(await drive(["3"])).toEqual(["always"]);
+  });
+
+  it("Esc in the second step goes back instead of denying", () => {
+    expect(approvalScopeAction("", { escape: true }, 0, BOTH)).toEqual({
+      kind: "back",
+    });
+    expect(approvalScopeAction("x", {}, 1, BOTH)).toEqual({ kind: "noop" });
   });
 });

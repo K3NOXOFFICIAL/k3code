@@ -150,7 +150,8 @@ export interface OverlayState {
   providerPicker: boolean;
   /** /permissions popup: mode + effective rules (bare /permissions). */
   permissionsPicker: boolean;
-  tunePicker: boolean;
+  /** /tune popup; "provider" opens it on the provider section (bare /provider). */
+  tunePicker: boolean | "provider";
 }
 
 export interface PagerState {
@@ -435,7 +436,7 @@ export interface SlashHandlerContext {
 }
 
 export interface AppLayoutActions {
-  answerApproval: (choice: string) => void;
+  answerApproval: (choice: string, scope?: "project" | "user") => void;
   answerClarify: (answer: string) => void;
   answerClarifyQuestion: (qid: string, answer: string) => void;
   answerSecret: (value: string) => void;
@@ -457,6 +458,8 @@ export interface AppLayoutActions {
     opts?: { dropSid?: string; keepAgentView?: boolean },
   ) => void;
   onModelSelect: (value: string) => void;
+  /** The /tune popup's "+ add provider": closes it and prints the chain-add usage. */
+  onAddProvider: () => void;
   /** The /provider popup's Enter: closes it and switches the session's provider. */
   onProviderSelect: (slug: string, saveDefault: boolean) => void;
   /** The /tune popup's Enter / `s`: closes it and sends the one `tune.set`. */
@@ -522,13 +525,14 @@ export interface AppOverlaysProps {
   cols: number;
   compIdx: number;
   completions: CompletionItem[];
-  onApprovalChoice: (choice: string) => void;
+  onApprovalChoice: (choice: string, scope?: "project" | "user") => void;
   onClarifyAnswer: (value: string) => void;
   onClarifyQuestionAnswer: (qid: string, value: string) => void;
   onActiveSessionSelect: (sessionId: string) => void;
   onActiveSessionClose: (
     sessionId: string,
   ) => Promise<null | SessionCloseResponse>;
+  onAddProvider: () => void;
   onModelSelect: (value: string) => void;
   onNewLiveSession: () => void;
   onNewPromptSession: (prompt: string, modelArg?: string) => void;

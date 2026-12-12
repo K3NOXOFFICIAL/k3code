@@ -36,6 +36,14 @@ const approvalRules = (v: unknown): ApprovalReq["rules"] => {
   return out;
 };
 
+// Known scopes only, project first; absent (no scope step) unless both remain.
+const approvalScopes = (v: unknown): ApprovalReq["scopes"] => {
+  const list = strList(v) ?? [];
+  const scopes = (["project", "user"] as const).filter((s) => list.includes(s));
+
+  return scopes.length === 2 ? scopes : undefined;
+};
+
 /**
  * The Ink TUI's answer to the backend's server→client requests
  * (`tui_gateway/server_requests.py`). Each method opens its overlay card;
@@ -127,6 +135,7 @@ export function createServerRequestHandler(
             preview: str(p.preview) || undefined,
             requestId: request.id,
             rules: approvalRules(p.rules),
+            scopes: approvalScopes(p.scopes),
             smartDenied: p.smart_denied === true,
           },
         });

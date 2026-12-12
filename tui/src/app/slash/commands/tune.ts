@@ -1,7 +1,6 @@
 import type { SlashExecResponse } from "../../../gatewayTypes.js";
 import {
   openPermissionsPicker,
-  openProviderPicker,
   openSettingsPanel,
   openTunePicker,
 } from "../../overlayStore.js";
@@ -20,11 +19,11 @@ export function openTunePopup(ctx: SlashRunCtx): void {
 }
 
 /**
- * Bare `/provider` opens its own popup (the provider-block switcher, #421),
- * not the /tune popup. Typed `/provider <name> [--save]` goes to the gateway.
+ * Bare `/provider` opens the /tune popup focused on its provider section.
+ * Typed `/provider <name> [--save]` goes to the gateway.
  */
 export function openProviderPopup(ctx: SlashRunCtx): void {
-  if (!openProviderPicker()) {
+  if (!openTunePicker("provider")) {
     ctx.transcript.sys(
       "answer the open prompt first, then run the command again",
     );

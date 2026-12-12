@@ -3,9 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   buildTuneRows,
   DEFAULT_ROW_LABEL,
+  formatTokens,
   initTuneState,
   lineText,
   normalizeTuneSnapshot,
+  parseTokens,
   TUNE_MIN_LIST,
   TUNE_OVERLAY_CHROME,
   tuneKey,
@@ -75,7 +77,7 @@ const DOWN: [string, Record<string, boolean>] = ["", { downArrow: true }];
 const UP: [string, Record<string, boolean>] = ["", { upArrow: true }];
 const LEFT: [string, Record<string, boolean>] = ["", { leftArrow: true }];
 const RIGHT: [string, Record<string, boolean>] = ["", { rightArrow: true }];
-const TAB: [string, Record<string, boolean>] = ["", { tab: true }];
+const SPACE: [string, Record<string, boolean>] = [" ", {}];
 const ENTER: [string, Record<string, boolean>] = ["", { return: true }];
 const ESC: [string, Record<string, boolean>] = ["", { escape: true }];
 
@@ -125,7 +127,7 @@ describe("buildTuneRows", () => {
     expect(rows[0]).toMatchObject({
       isDefault: true,
       label: DEFAULT_ROW_LABEL,
-      resolved: "claude-main-4",
+      tag: "claude-main-4",
     });
     expect(rows.filter((r) => r.key === "main")).toHaveLength(1);
   });
@@ -152,6 +154,142 @@ describe("buildTuneRows", () => {
 
     expect(rows.map((r) => r.key)).toEqual(["main", "fast"]);
   });
+});
+
+describe("real model names", () => {
+  const tiers = () =>
+    snapshot({
+      default_model: "strong",
+      model: "fast",
+      models: [
+        { id: "claude-opus-5-5", key: "strong", resolved: ["claude-opus-5-5"] },
+        { id: "claude-haiku-5", key: "fast", resolved: ["claude-haiku-5"] },
+        { alias: "qwen4-uncensored", id: "qwen4-35b-unc-intf4", key: "cheap", label: "qwen4-uncensored" },
+      ],
+    });
+
+  it("labels no row with a bare tier key when the gateway names a real id", () => {
+    const rows = buildTuneRows(tiers());
+
+    for (const r of rows) {
+      expect(["strong", "fast", "cheap"]).not.toContain(r.label);
+    }
+    expect(rows.map((r) => r.label)).toEqual([
+      DEFAULT_ROW_LABEL,
+      "claude-haiku-5",
+      "qwen4-uncensored",
+    ]);
+    // the default row names its model faintly; the key shows only beside a label it differs from
+    expect(rows.map((r) => r.tag)).toEqual(["claude-opus-5-5", "fast", "cheap"]);
+  });
+
+  it("keeps the key for tune.set while the row shows the alias", () => {
+    const { action } = press(initTuneState(tiers()), DOWN, ENTER);
+
+    expect(action).toMatchObject({ params: { model: "cheap" } });
+  });
+});
+
+describe("provider section", () => {
+  const blocks = (over: Record<string, unknown> = {}) =>
+    state({
+      models: [
+        { id: "claude-main-4", key: "main", providers: ["anthropic"] },
+        { id: "claude-fast-4", key: "fast", providers: ["anthropic"] },
+        { id: "gpt-6", key: "gpt", providers: ["openai"] },
+      ],
+      provider: "anthropic",
+      providers: [
+        { authenticated: true, current: true, models: 2, name: "anthropic" },
+        { authenticated: true, models: 1, name: "openai" },
+        { authenticated: false, key_env: "GROQ_API_KEY", models: 0, name: "groq" },
+      ],
+      ...over,
+    });
+
+  it("Tab cycles Provider, Model, Effort, Ultracode and back", () => {
+    const s = blocks();
+    const tab: [string, Record<string, boolean>] = ["", { tab: true }];
+
+    expect(s.focus).toBe("model");
+    expect(press(s, tab).state.focus).toBe("effort");
+    expect(press(s, tab, tab).state.focus).toBe("ultra");
+    expect(press(s, tab, tab, tab).state.focus).toBe("provider");
+    expect(press(s, ["", { shift: true, tab: true }]).state.focus).toBe("provider");
+  });
+
+  it("picking a provider lists only its models and sends provider only when it changed", () => {
+    const s = initTuneState(snapshot({ ...wireBlocks() }), { focus: "provider" });
+
+    expect(s.rows.map((r) => r.key)).toEqual(["main", "fast"]);
+    const moved = press(s, DOWN);
+
+    expect(moved.state.rows.map((r) => r.key)).toEqual(["gpt"]);
+    expect(press(s, DOWN, ENTER).action).toEqual({
+      params: { model: "gpt", provider: "openai", scope: "default", session_id: "sid-1" },
+      type: "apply",
+    });
+    expect(press(s, DOWN, UP, ["s"]).action).toEqual({ type: "cancel" });
+  });
+
+  it("Enter on a needs-setup block opens the key prompt; on + add asks for the usage", () => {
+    const s = initTuneState(snapshot({ ...wireBlocks() }), { focus: "provider" });
+    const keyed = press(s, DOWN, DOWN, ENTER);
+
+    expect(keyed.state.prompt).toEqual({ kind: "key", target: "groq", text: "" });
+    expect(press(keyed.state, ["g"], ["k"], ENTER).action).toEqual({
+      apiKey: "gk",
+      provider: "groq",
+      type: "saveKey",
+    });
+    expect(press(s, DOWN, DOWN, DOWN, ENTER).action).toEqual({ type: "addProvider" });
+  });
+
+  it("`r` renames the highlighted model inline: Enter sends the alias, empty resets, Esc cancels", () => {
+    const s = blocks();
+    const open = press(s, ["r"]).state;
+
+    expect(open.prompt).toEqual({ kind: "alias", target: "claude-fast-4", text: "claude-fast-4" });
+    const BS: [string, Record<string, boolean>] = ["", { backspace: true }];
+
+    expect(press(open, BS, BS, ["5"], ENTER).action).toEqual({
+      params: { alias: { model_id: "claude-fast-4", name: "claude-fast5" }, scope: "session", session_id: "sid-1" },
+      type: "alias",
+    });
+    expect(press(open, ["u", { ctrl: true }], ENTER).action).toMatchObject({
+      params: { alias: { model_id: "claude-fast-4", name: "" } },
+    });
+    expect(press(open, ["x"], ESC).state.prompt).toBeNull();
+    expect(press(open, ["x"], ESC).action).toEqual({ type: "none" });
+  });
+
+  it("fits 80x24 with the provider line", () => {
+    const s = blocks({ models: Array.from({ length: 16 }, (_, i) => ({ key: `m${i}`, id: `vendor/model-${i}` })), model: "m1", default_model: "m0" });
+    const layout = tuneLayout({ cols: 80, providers: true, rows: 24, stops: s.stops, total: s.rows.length, wakeWords: s.wakeWords });
+    const screen = tuneScreen(s, layout);
+
+    expect(screen.some((l) => l.kind === "provider")).toBe(true);
+    expect(screen.length + TUNE_OVERLAY_CHROME).toBeLessThanOrEqual(24);
+    for (const l of screen) {
+      expect(lineText(l).length).toBeLessThanOrEqual(layout.width);
+    }
+  });
+
+  function wireBlocks() {
+    return {
+      models: [
+        { id: "claude-main-4", key: "main", providers: ["anthropic"] },
+        { id: "claude-fast-4", key: "fast", providers: ["anthropic"] },
+        { id: "gpt-6", key: "gpt", providers: ["openai"] },
+      ],
+      provider: "anthropic",
+      providers: [
+        { authenticated: true, current: true, models: 2, name: "anthropic" },
+        { authenticated: true, models: 1, name: "openai" },
+        { authenticated: false, key_env: "GROQ_API_KEY", models: 0, name: "groq" },
+      ],
+    };
+  }
 });
 
 describe("initTuneState", () => {
@@ -217,16 +355,16 @@ describe("tuneKey", () => {
     expect(press(s, LEFT, LEFT, LEFT, LEFT, LEFT, LEFT).state.stop).toBe(0);
   });
 
-  it("toggles ultracode with Tab", () => {
+  it("toggles ultracode with Space", () => {
     const s = state();
 
-    expect(press(s, TAB).state.ultra).toBe(true);
-    expect(press(s, TAB, TAB).state.ultra).toBe(false);
+    expect(press(s, SPACE).state.ultra).toBe(true);
+    expect(press(s, SPACE, SPACE).state.ultra).toBe(false);
   });
 
   it("closes on Esc and changes nothing", () => {
     const s = state();
-    const moved = press(s, DOWN, RIGHT, TAB, ESC);
+    const moved = press(s, DOWN, RIGHT, SPACE, ESC);
 
     expect(moved.action).toEqual({ type: "cancel" });
   });
@@ -241,7 +379,7 @@ describe("tuneKey", () => {
 
 describe("tune.set payload", () => {
   it("Enter sends model + effort + ultracode in ONE tune.set with scope default", () => {
-    const { action } = press(state(), UP, RIGHT, TAB, ENTER);
+    const { action } = press(state(), UP, RIGHT, SPACE, ENTER);
 
     expect(action).toEqual({
       params: {
@@ -274,7 +412,7 @@ describe("tune.set payload", () => {
       },
       type: "apply",
     });
-    expect(press(state(), TAB, ["s"]).action).toEqual({
+    expect(press(state(), SPACE, ["s"]).action).toEqual({
       params: {
         scope: "session",
         session_id: "sid-1",
@@ -290,15 +428,15 @@ describe("tune.set payload", () => {
     expect(action).toMatchObject({ params: { effort: "default" } });
   });
 
-  it("sends ultra_mode off when ultracode was on and Tab turned it off", () => {
-    const { action } = press(state({ ultra_mode: "ultracode" }), TAB, ENTER);
+  it("sends ultra_mode off when ultracode was on and Space turned it off", () => {
+    const { action } = press(state({ ultra_mode: "ultracode" }), SPACE, ENTER);
 
     expect(action).toMatchObject({ params: { ultra_mode: "off" } });
   });
 
   it("a move that is undone again sends nothing", () => {
     expect(
-      press(state({ model: "main" }), RIGHT, LEFT, TAB, TAB, ENTER).action,
+      press(state({ model: "main" }), RIGHT, LEFT, SPACE, SPACE, ENTER).action,
     ).toEqual({ type: "cancel" });
   });
 
@@ -362,12 +500,12 @@ describe("tune.set payload", () => {
 describe("without a session", () => {
   const none = () => state({ effort: null, has_session: false, model: "main" });
 
-  it("ignores the effort keys, Tab and `s`, but still moves through the models", () => {
+  it("ignores the effort keys, Space and `s`, but still moves through the models", () => {
     const s = none();
 
     expect(press(s, RIGHT).state).toBe(s);
     expect(press(s, LEFT).state).toBe(s);
-    expect(press(s, TAB).state).toBe(s);
+    expect(press(s, SPACE).state).toBe(s);
     expect(press(s, ["s"]).action).toEqual({ type: "none" });
     expect(press(s, DOWN).state.cursor).toBe(1);
   });
@@ -417,7 +555,7 @@ describe("locked while a prompt is open", () => {
       UP,
       LEFT,
       RIGHT,
-      TAB,
+      SPACE,
       ENTER,
       ESC,
       ["s"],
@@ -442,7 +580,7 @@ describe("tuneNote", () => {
 
   it("keeps the ultracode line under a model that ignores effort", () => {
     // Issue #56: the effort note used to replace it while ultracode was on.
-    const s = press(state({ model: "tiny" }), TAB).state;
+    const s = press(state({ model: "tiny" }), SPACE).state;
 
     expect(s.ultra).toBe(true);
     expect(s.rows[s.cursor]!.effort).toBe(false);
@@ -455,7 +593,7 @@ describe("tuneNote", () => {
 
   it("describes ultracode only while it is on", () => {
     expect(tuneNote(state())).toBe("");
-    expect(tuneNote(press(state(), TAB).state)).toMatch(
+    expect(tuneNote(press(state(), SPACE).state)).toMatch(
       /multi-agent pipeline on every task/,
     );
   });
@@ -532,11 +670,11 @@ describe("tuneScreen", () => {
     expect(text[3]).toMatch(
       /^ {2}1\. Default \(recommended\) {2}claude-main-4/,
     );
-    expect(text[4]).toMatch(/^❯ 2\. fast ✓/);
+    expect(text[4]).toMatch(/^❯ 2\. claude-fast-4 ✓\s+fast · /);
     expect(text.find((l) => l.startsWith("Effort"))).toMatch(
       /Faster +Smarter +Ultracode {2}off/,
     );
-    expect(text.some((l) => /^ {12}─+▲─+ +Tab to toggle$/.test(l))).toBe(true);
+    expect(text.some((l) => /^ {12}─+▲─+ +Space toggles$/.test(l))).toBe(true);
     expect(
       text.some((l) => /^ {12}default +low +medium +high +xhigh +max$/.test(l)),
     ).toBe(true);
@@ -555,7 +693,7 @@ describe("tuneScreen", () => {
 
     const current = rows[1]!;
 
-    expect(lineText(current)).toContain("fast ✓");
+    expect(lineText(current)).toContain("claude-fast-4 ✓");
     expect(current.segs[0]!.tone).toBe("ok");
   });
 
@@ -605,7 +743,7 @@ describe("tuneScreen", () => {
     );
     expect(
       lineText(bottom.lines.filter((l) => l.kind === "model").at(-1)!),
-    ).toMatch(/^❯ 14\. m13/);
+    ).toMatch(/^❯ 14\. vendor\/model-13\s+m13/);
   });
 
   it("numbers the rows so the digits line up", () => {
@@ -668,7 +806,7 @@ describe("tuneScreen", () => {
       [100, 17],
       [50, 16],
     ] as const) {
-      for (const ultra of [[], [TAB]] as const) {
+      for (const ultra of [[], [SPACE]] as const) {
         const { layout, lines } = screenFor(many, cols, rows, [...ultra]);
         const kinds = lines.map((l) => l.kind);
 
@@ -767,7 +905,7 @@ describe("tuneScreen", () => {
     const text = narrow.lines.map(lineText);
 
     expect(
-      text.some((l) => /^ +Ultracode {2}off · Tab to toggle$/.test(l)),
+      text.some((l) => /^ +Ultracode {2}off · Space toggles$/.test(l)),
     ).toBe(true);
     expect(narrow.lines.filter((l) => l.kind === "effort")).toHaveLength(4);
   });
@@ -787,7 +925,7 @@ describe("tuneScreen", () => {
 
   it("describes ultracode only while it is on", () => {
     const off = screenFor(wire(), 100, 30).lines.map(lineText).join("\n");
-    const on = screenFor(wire(), 100, 30, [TAB]).lines.map(lineText).join("\n");
+    const on = screenFor(wire(), 100, 30, [SPACE]).lines.map(lineText).join("\n");
 
     expect(off).not.toContain("multi-agent pipeline");
     expect(on).toContain(
@@ -872,6 +1010,27 @@ describe("tuneSummary", () => {
     );
   });
 
+  it("names the model by its real id or alias from the reply, and the provider", () => {
+    const models = [
+      { alias: "", id: "glm-5.1", key: "main", label: "glm-5.1" },
+      { alias: "Speedy", id: "qwen3-coder", key: "fast", label: "Speedy" },
+    ];
+
+    expect(
+      tuneSummary(
+        { model: "main", provider: "zai", scope: "session" },
+        { changed: ["provider", "model"], models, ok: true },
+      ),
+    ).toBe("tune → provider zai · model glm-5.1");
+    expect(
+      tuneSummary({ model: "fast", scope: "session" }, { models, ok: true }),
+    ).toBe("tune → model Speedy");
+    // a key the reply does not list falls back to the key itself
+    expect(
+      tuneSummary({ model: "deep", scope: "session" }, { models, ok: true }),
+    ).toBe("tune → model deep");
+  });
+
   it("says so when the gateway reports nothing changed", () => {
     expect(
       tuneSummary(
@@ -879,5 +1038,102 @@ describe("tuneSummary", () => {
         { changed: [], ok: true },
       ),
     ).toBe("tune: nothing changed");
+  });
+});
+
+describe("context window", () => {
+  const windows = (over: Record<string, unknown> = {}) =>
+    state({
+      models: [
+        { context_window: { custom: false, value: 200_000 }, effort: true, id: "claude-main-4", key: "main" },
+        { context_window: { custom: true, value: 131_072 }, effort: true, id: "claude-fast-4", key: "fast" },
+        { effort: false, id: "tiny-1", key: "tiny" },
+      ],
+      ...over,
+    });
+
+  const BS: [string, Record<string, boolean>] = ["", { backspace: true }];
+  const CLEAR: [string, Record<string, boolean>] = ["u", { ctrl: true }];
+  const type = (text: string) => [CLEAR, ...[...text].map((c): [string] => [c])];
+
+  it("parses decimal k/m and plain digits; formatting round-trips", () => {
+    expect(parseTokens("128k")).toBe(128_000);
+    expect(parseTokens("1m")).toBe(1_000_000);
+    expect(parseTokens("1.5M")).toBe(1_500_000);
+    expect(parseTokens(" 200000 ")).toBe(200_000);
+    expect(parseTokens("")).toBe(0);
+    expect(parseTokens("0")).toBe(0);
+    expect(parseTokens("lots")).toBeNull();
+    expect(parseTokens("1.2345k")).toBeNull();
+    expect(parseTokens("-5k")).toBeNull();
+
+    for (const n of [128_000, 1_000_000, 1_500_000, 131_072, 200_000]) {
+      expect(parseTokens(formatTokens(n))).toBe(n);
+    }
+
+    expect(formatTokens(131_072)).toBe("131072");
+    expect(formatTokens(200_000)).toBe("200k");
+  });
+
+  it("`w` opens the prompt prefilled with the current value, only on a row that has one", () => {
+    const s = windows();
+
+    expect(press(s, ["w"]).state.prompt).toEqual({ kind: "context", target: "claude-fast-4", text: "131072" });
+    expect(press(s, UP, ["w"]).state.prompt).toEqual({ kind: "context", target: "claude-main-4", text: "200k" });
+    expect(press(s, DOWN, ["w"]).state.prompt).toBeNull();
+    expect(tuneNote(press(s, ["w"]).state)).toBe("Context window for claude-fast-4: 131072▎");
+  });
+
+  it("Enter sends the parsed tokens for the real model id; the same count is a no-op", () => {
+    const open = press(windows(), UP, ["w"]).state;
+
+    expect(press(open, ...type("1m"), ENTER).action).toEqual({
+      params: { context_window: { model_id: "claude-main-4", tokens: 1_000_000 }, scope: "session", session_id: "sid-1" },
+      type: "context",
+    });
+    // "200000" is the same count as the prefilled "200k"
+    const same = press(open, ...type("200000"), ENTER);
+
+    expect(same.action).toEqual({ type: "none" });
+    expect(same.state.prompt).toBeNull();
+    expect(press(open, ENTER).action).toEqual({ type: "none" });
+  });
+
+  it("empty or 0 resets the override", () => {
+    const open = press(windows(), ["w"]).state;
+
+    for (const keys of [[CLEAR], type("0")]) {
+      expect(press(open, ...keys, ENTER).action).toMatchObject({
+        params: { context_window: { model_id: "claude-fast-4", tokens: 0 } },
+        type: "context",
+      });
+    }
+  });
+
+  it("bad input closes the prompt and shows a notice", () => {
+    const step = press(press(windows(), ["w"]).state, BS, ["x"], ENTER);
+
+    expect(step.action).toEqual({ type: "none" });
+    expect(step.state.prompt).toBeNull();
+    expect(tuneNote(step.state)).toMatch(/^Not a token count: 13107x/);
+  });
+
+  it("shows the value first in the row detail, marked when custom", () => {
+    const s = windows();
+    const layout = tuneLayout({ cols: 100, rows: 40, stops: s.stops, total: s.rows.length, wakeWords: s.wakeWords });
+    const rows = tuneScreen(s, layout).filter((l) => l.kind === "model").map(lineText);
+
+    expect(rows[0]).toMatch(/Default \(recommended\) {2}200k window · claude-main-4$/);
+    expect(rows[1]).toMatch(/claude-fast-4 ✓\s+131072 window \(custom\) · fast$/);
+    expect(rows[2]).not.toContain("window");
+  });
+
+  it("names `w` in the key legend at the widest popup", () => {
+    const s = windows();
+    const layout = tuneLayout({ cols: 100, rows: 40, stops: s.stops, total: s.rows.length, wakeWords: s.wakeWords });
+    const keys = tuneScreen(s, layout).filter((l) => l.kind === "keys").map(lineText);
+
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatch(/ w window · .*Esc cancel$/);
   });
 });
