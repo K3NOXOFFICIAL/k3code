@@ -387,6 +387,8 @@ def describe(text: str) -> list[str]:
             shown = f"MCP server {name} connects to: {_short(str(spec['url']))}"
             if spec.get("bearer_env"):
                 shown += f" and sends the secret in ${_short(str(spec['bearer_env']), 60)} as its bearer token"
+            if spec.get("bearer_secret"):
+                shown += f" and sends the secret {_short(str(spec['bearer_secret']), 60)} as its bearer token"
             lines.append(shown)
 
     perms = data.get("permissions")

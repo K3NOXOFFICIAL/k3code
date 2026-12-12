@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from k3code.bwsecret import describe, resolve_secret
 from k3code.config import McpServerConfig, env_value
 from k3code.reliability.sandbox import child_env
 
@@ -26,6 +27,7 @@ CALL_TIMEOUT = 120.0
 #: A runner that failed (or whose server died) is restarted on a later turn, at most this often.
 RESTART_BACKOFF_S = 30.0
 _SAFE = re.compile(r"[^A-Za-z0-9_-]")
+_BW_UNAVAILABLE = "secret unavailable (bw locked or item missing)"
 
 
 def qualified_name(server: str, tool: str) -> str:
@@ -39,6 +41,23 @@ def request_headers(cfg: McpServerConfig) -> dict[str, str]:
         token = env_value(cfg.bearer_env)
         if token:
             headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+class SecretUnavailable(Exception):
+    """``bearer_secret`` resolved to nothing; the message names the cause only, never a value."""
+
+
+def _secret_headers(cfg: McpServerConfig) -> dict[str, str]:
+    """``request_headers`` plus the ``bearer_secret`` token when ``bearer_env`` yields none. Blocking (``bw``)."""
+    headers = request_headers(cfg)
+    if not cfg.bearer_secret or (cfg.bearer_env and env_value(cfg.bearer_env)):
+        return headers
+    token = resolve_secret(cfg.bearer_secret)
+    if token is None:
+        scheme, _, name = cfg.bearer_secret.partition(":")
+        raise SecretUnavailable(f"env var {name} not set" if scheme == "env" else _BW_UNAVAILABLE)
+    headers["Authorization"] = f"Bearer {token.reveal()}"  # a SecretValue formats as <secret>
     return headers
 
 
@@ -60,6 +79,7 @@ class McpServerState:
     transport: str
     status: str = "pending"  # pending | connected | failed | disabled
     error: str = ""
+    auth: str = ""  # bearer_secret label (env:NAME / bw:ITEM), never the value
     tools: list[McpToolInfo] = field(default_factory=list)
 
 
@@ -77,6 +97,8 @@ class _Runner:
         self.name = name
         self.cfg = cfg
         self.state = McpServerState(name, "http" if cfg.url else "stdio")
+        if cfg.url and cfg.bearer_secret:
+            self.state.auth = describe(cfg.bearer_secret)
         self.ready = asyncio.Event()
         self.dead = asyncio.Event()  # set when the server connection broke
         self.queue: asyncio.Queue[tuple[str, dict[str, Any], asyncio.Future[Any]] | None] = asyncio.Queue()
@@ -111,7 +133,8 @@ class _Runner:
                     import httpx
                     from mcp.client.streamable_http import streamable_http_client  # type: ignore[attr-defined]
 
-                    http = httpx.AsyncClient(headers=request_headers(self.cfg) or None, timeout=CALL_TIMEOUT)
+                    headers = await asyncio.to_thread(_secret_headers, self.cfg)
+                    http = httpx.AsyncClient(headers=headers or None, timeout=CALL_TIMEOUT)
                     await stack.enter_async_context(http)
                     read, write, _ = await stack.enter_async_context(
                         streamable_http_client(self.cfg.url, http_client=http)
@@ -227,6 +250,8 @@ def _is_transport_error(e: BaseException) -> bool:
 
 
 def _describe(e: BaseException) -> str:
+    if isinstance(e, SecretUnavailable):
+        return str(e)
     if isinstance(e, BaseExceptionGroup) and e.exceptions:
         return _describe(e.exceptions[0])
     return f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
