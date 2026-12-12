@@ -353,6 +353,7 @@ def build_registry() -> CommandRegistry:
     from k3code.commands.memory_cmd import MemoryCommand
     from k3code.commands.output_style import OutputStyleCommand
     from k3code.commands.project_cmd import ProjectCommand
+    from k3code.commands.refine import RefineCommand
     from k3code.commands.research_cmd import UltraResearchCommand
     from k3code.commands.review import ReviewCommand
     from k3code.commands.schedule import ScheduleCommand
@@ -391,6 +392,7 @@ def build_registry() -> CommandRegistry:
         SelfImproveCommand(),
         LearnCommand(),
         LearnedCommand(),
+        RefineCommand(),
     ):
         reg.register(extra)
     for cmd in (
