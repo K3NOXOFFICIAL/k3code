@@ -217,6 +217,9 @@ class Settings(BaseModel):
     #: display names per real model id, shown by /tune, /model and the status line (``tune.set alias``); requests
     #: always send the real id
     model_aliases: dict[str, str] = Field(default_factory=dict)
+    #: context window per real model id set by the user (``tune.set context_window``); wins over ``models.<id>`` and
+    #: the family default, so compaction follows it (k3code.context_budget.context_window)
+    context_windows: dict[str, int] = Field(default_factory=dict)
     max_turns: int = 0  # model calls per prompt; 0 = no cap (a reached cap stops the turn as needs_input)
     max_tokens: int = 8192
     temperature: float | None = None

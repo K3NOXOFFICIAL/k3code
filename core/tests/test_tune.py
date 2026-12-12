@@ -350,6 +350,7 @@ async def test_tune_get_lists_one_row_per_model_key(server, tmp_path):
         "id": "gpt-5.1",  # the real id a turn on the key sends first
         "alias": "",
         "label": "gpt-5.1",
+        "context_window": {"value": 128_000, "custom": False},  # no family, no override: the fallback window
         "providers": ["a", "b", "c"],  # c has no 'default' either and falls back to its first model
         "resolved": ["gpt-5.1", "claude-sonnet-5-5", "sonnet"],
         "description": "Everyday coding",  # a's is empty: the first non-empty one wins

@@ -13,6 +13,7 @@ from typing import Any
 
 from k3code import chain_config
 from k3code.commands import CommandDef
+from k3code.context_budget import context_window, window_override
 from k3code.providers.effort import LEVELS as EFFORT_LEVELS
 from k3code.providers.effort import takes_effort
 from k3code.routing.tiers import Tier, active_provider, tier_model_specs
@@ -47,6 +48,7 @@ class TuneRequest:
     scope: str = "session"
     reason: str = ""  # free text after ``/model <key>``, kept with the model_switch record
     alias: tuple[str, str] | None = None  #: (real model id, display name); "" as the name removes the alias
+    context_window: tuple[str, int] | None = None  #: (real model id, tokens); 0 removes the override
 
     @property
     def empty(self) -> bool:
@@ -56,6 +58,7 @@ class TuneRequest:
             and self.ultra_mode is None
             and self.provider is None
             and self.alias is None
+            and self.context_window is None
         )
 
 
@@ -122,6 +125,13 @@ def _check_alias(config: Any, model_id: str, name: str) -> None:
     taken = {m: alias_for(config, m) for m in ids if m != model_id}
     if name in taken or name in taken.values():
         raise TuneError(f"Alias {name} collides with another model id or alias")
+
+
+def _check_context_window(config: Any, model_id: str, tokens: int) -> None:
+    if model_id not in model_ids(config):
+        raise TuneError(f"Unknown model id: {model_id}")
+    if tokens < 0:
+        raise TuneError(f"context_window tokens must be 0 (reset) or more, not {tokens}")
 
 
 def normalize_effort(value: str, *, legacy: bool = False) -> str:
@@ -199,6 +209,12 @@ def request_from_params(params: dict[str, Any]) -> TuneRequest:
         ):
             raise TuneError("alias needs {model_id: str, name: str}")
         alias = (alias["model_id"], alias["name"].strip())
+    window = params.get("context_window")
+    if window is not None:
+        tokens = window.get("tokens") if isinstance(window, dict) else None
+        if not isinstance(window, dict) or not isinstance(window.get("model_id"), str) or type(tokens) is not int:
+            raise TuneError("context_window needs {model_id: str, tokens: int}")
+        window = (window["model_id"], tokens)
     for field in ("model", "effort", "ultra_mode", "provider", "scope"):
         value = params.get(field)
         if value is not None and not isinstance(value, str):
@@ -214,6 +230,7 @@ def request_from_params(params: dict[str, Any]) -> TuneRequest:
         provider=values["provider"],
         scope=scope,
         alias=alias,
+        context_window=window,
     )
 
 
@@ -281,6 +298,8 @@ def apply_tune(ctx: Any, live: Any, req: TuneRequest) -> TuneOutcome:
     provider = provider_name(config, req.provider) if req.provider is not None else None
     if req.alias is not None:
         _check_alias(config, *req.alias)
+    if req.context_window is not None:
+        _check_context_window(config, *req.context_window)
 
     saved = ""
     wrote = False
@@ -316,6 +335,21 @@ def apply_tune(ctx: Any, live: Any, req: TuneRequest) -> TuneOutcome:
         if wrote_a:
             changed.append("alias")
         lines.append(f"{model_id} shown as: {name}" if name else f"Alias of {model_id} removed")
+    if req.context_window is not None:  # saved before the session changes, like the alias
+        model_id, tokens = req.context_window
+        try:
+            wrote_w, _ = chain_config.set_context_window(model_id, tokens)
+        except chain_config.ChainEditError as e:
+            raise TuneError(f"Could not save the context window: {e}") from e
+        windows = {k: v for k, v in (config.context_windows or {}).items() if k != model_id}
+        config.context_windows = {**windows, model_id: tokens} if tokens else windows
+        if wrote_w:
+            changed.append("context_window")
+        lines.append(
+            f"{model_id} context window: {tokens} tokens"
+            if tokens
+            else f"Context window of {model_id} reset to {context_window(config, model_id)} tokens"
+        )
     session_changed = False
     if req.model is not None:
         key = req.model
@@ -415,6 +449,10 @@ def _model_rows(config: Any, current: str, provider: str = "") -> list[dict[str,
                 "id": model_id,
                 "alias": alias,
                 "label": alias or model_id,
+                "context_window": {
+                    "value": context_window(config, model_id),
+                    "custom": window_override(config, model_id) is not None,
+                },
                 "providers": list(dict.fromkeys(p.name for p, _ in pairs)),
                 "resolved": list(dict.fromkeys(model for _, model in pairs)),
                 "description": next((p.descriptions[key] for p in config.providers if p.descriptions.get(key)), ""),
