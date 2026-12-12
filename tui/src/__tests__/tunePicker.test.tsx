@@ -17,6 +17,7 @@ import {
 } from "../app/overlayStore.js";
 import { FloatBox } from "../components/appChrome.js";
 import { TunePicker } from "../components/tunePicker.js";
+import { TUNE_OVERLAY_CHROME } from "../domain/tune.js";
 import type { GatewayClient } from "../gatewayClient.js";
 import type { TuneSetParams } from "../gatewayTypes.js";
 import { DEFAULT_THEME } from "../theme.js";
@@ -59,7 +60,7 @@ const DOWN = "\u001b[B";
 const UP = "\u001b[A";
 const RIGHT = "\u001b[C";
 const ENTER = "\r";
-const TAB = "\t";
+const SPACE = " ";
 
 const snapshot = (over: Record<string, unknown> = {}) => ({
   default_model: "main",
@@ -78,9 +79,25 @@ const snapshot = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+// Three provider blocks: two pickable, one that needs a key first.
+const BLOCKS = {
+  models: [
+    { id: "claude-main-4", key: "main", providers: ["anthropic"] },
+    { id: "claude-fast-4", key: "fast", providers: ["anthropic"] },
+    { id: "gpt-6", key: "gpt", providers: ["openai"] },
+  ],
+  provider: "anthropic",
+  providers: [
+    { authenticated: true, current: true, models: 2, name: "anthropic" },
+    { authenticated: true, models: 1, name: "openai" },
+    { authenticated: false, key_env: "GROQ_API_KEY", models: 0, name: "groq" },
+  ],
+};
+
 function mount(
   opts: {
-    reply?: () => Promise<unknown>;
+    initialFocus?: "provider";
+    reply?: (method: string, params: unknown) => Promise<unknown>;
     sessionId?: null | string;
     snap?: Record<string, unknown>;
   } = {},
@@ -96,9 +113,12 @@ function mount(
   });
 
   const request = vi.fn(
-    opts.reply ?? (() => Promise.resolve(snapshot(opts.snap))),
+    opts.reply ??
+      ((_method: string, _params: unknown) =>
+        Promise.resolve(snapshot(opts.snap))),
   );
 
+  const onAddProvider = vi.fn();
   const onApply = vi.fn<(params: TuneSetParams) => void>();
   const onCancel = vi.fn();
 
@@ -106,6 +126,8 @@ function mount(
     <FloatBox color={DEFAULT_THEME.color.border}>
       <TunePicker
         gw={{ request } as unknown as GatewayClient}
+        initialFocus={opts.initialFocus}
+        onAddProvider={onAddProvider}
         onApply={onApply}
         onCancel={onCancel}
         sessionId={opts.sessionId === undefined ? "sid-1" : opts.sessionId}
@@ -123,6 +145,7 @@ function mount(
   return {
     frame: () => stripAnsi(output),
     instance,
+    onAddProvider,
     onApply,
     onCancel,
     request,
@@ -163,7 +186,7 @@ describe("TunePicker", () => {
     await settle();
     t.stdin.send(RIGHT);
     await settle();
-    t.stdin.send(TAB);
+    t.stdin.send(SPACE);
     await settle();
     t.stdin.send(ENTER);
     await waitFor(() => expect(t.onApply).toHaveBeenCalledTimes(1));
@@ -258,7 +281,7 @@ describe("TunePicker", () => {
     await settle();
     t.stdin.send(RIGHT);
     await settle();
-    t.stdin.send(TAB);
+    t.stdin.send(SPACE);
     await settle();
     t.stdin.send(DOWN);
     await settle();
@@ -358,12 +381,210 @@ describe("TunePicker", () => {
     expect(frame).toContain("▲");
     expect(frame).toMatch(/default\s+low\s+medium\s+high\s+xhigh\s+max/);
     // 80 columns: the key line is the shortened one, Esc still named
-    expect(frame).toMatch(/Tab ultracode · Enter default · s session · Esc\s/);
+    expect(frame).toMatch(/Space ultracode · r rename · Enter default · s session · Esc\s/);
     // sixteen models crowd the wake footer off the 24 rows entirely (six
     // words fit nowhere at 80 columns once the list takes its floor).
     expect(frame).not.toContain("Wake words");
     // box + margin + the status rule under it must leave the 24 rows enough room
     expect(lines.length + 3).toBeLessThanOrEqual(24);
+  });
+
+  it("counts the provider line: sixteen models with provider blocks still fit 80x24", async () => {
+    const t = mount({
+      snap: {
+        model: "m1",
+        models: Array.from({ length: 16 }, (_, i) => ({
+          key: i === 0 ? "main" : `m${i}`,
+          resolved: [`vendor/model-${i}`],
+        })),
+        provider: "anthropic",
+        providers: BLOCKS.providers,
+      },
+    });
+
+    await settle(150);
+    t.stop();
+
+    const all = t.frame();
+    const frame = all.slice(all.lastIndexOf("╔"), all.lastIndexOf("╝") + 1);
+    const lines = frame.split("\n").filter((l) => l.trim());
+
+    expect(frame).toContain("anthropic");
+    // the box's inside (lines minus its two borders) gets the rows the overlay chrome leaves
+    expect(lines.length - 2).toBeLessThanOrEqual(24 - TUNE_OVERLAY_CHROME);
+  });
+
+  it("initialFocus provider: the arrows pick a block, Enter sends it", async () => {
+    const t = mount({ initialFocus: "provider", snap: BLOCKS });
+
+    await settle();
+    t.stdin.send(DOWN);
+    await settle();
+    t.stdin.send(ENTER);
+    await waitFor(() => expect(t.onApply).toHaveBeenCalledTimes(1));
+
+    expect(t.onApply).toHaveBeenCalledWith({
+      model: "gpt",
+      provider: "openai",
+      scope: "default",
+      session_id: "sid-1",
+    });
+    t.stop();
+  });
+
+  it("`r` renames through tune.set (session scope) and reloads tune.get; the popup stays open", async () => {
+    let gets = 0;
+    const t = mount({
+      reply: (method) => {
+        if (method === "tune.set") {
+          return Promise.resolve({ ok: true });
+        }
+
+        gets += 1;
+
+        return Promise.resolve(
+          snapshot(
+            gets === 1
+              ? BLOCKS
+              : {
+                  ...BLOCKS,
+                  models: [
+                    { ...BLOCKS.models[0], label: "Main Renamed" },
+                    ...BLOCKS.models.slice(1),
+                  ],
+                },
+          ),
+        );
+      },
+    });
+
+    await settle();
+    t.stdin.send("r");
+    await settle();
+    t.stdin.send("\u0015");
+    await settle();
+    t.stdin.send("mine");
+    await settle();
+    t.stdin.send(ENTER);
+    await waitFor(() => expect(gets).toBe(2));
+    await settle(80);
+
+    expect(t.request).toHaveBeenCalledWith("tune.set", {
+      alias: { model_id: "claude-main-4", name: "mine" },
+      scope: "session",
+      session_id: "sid-1",
+    });
+    expect(t.onApply).not.toHaveBeenCalled();
+    expect(t.onCancel).not.toHaveBeenCalled();
+    t.stop();
+
+    const all = t.frame();
+
+    expect(all.slice(all.lastIndexOf("╔"))).toContain("Main Renamed");
+  });
+
+  it("a failed rename shows the error in the popup", async () => {
+    const t = mount({
+      reply: (method) =>
+        method === "tune.set"
+          ? Promise.reject(new Error("alias rejected"))
+          : Promise.resolve(snapshot(BLOCKS)),
+    });
+
+    await settle();
+    t.stdin.send("r");
+    await settle();
+    t.stdin.send("x");
+    await settle();
+    t.stdin.send(ENTER);
+    await settle(150);
+    t.stop();
+
+    const all = t.frame();
+
+    expect(all.slice(all.lastIndexOf("╔"))).toContain("alias rejected");
+    expect(t.onApply).not.toHaveBeenCalled();
+  });
+
+  it("Enter on a needs-setup block asks for the key, saves it with model.save_key and reloads", async () => {
+    let gets = 0;
+    const t = mount({
+      initialFocus: "provider",
+      reply: (method) => {
+        if (method === "model.save_key") {
+          return Promise.resolve({ provider: { slug: "groq" } });
+        }
+
+        gets += 1;
+
+        return Promise.resolve(snapshot(BLOCKS));
+      },
+    });
+
+    await settle();
+    t.stdin.send(DOWN);
+    await settle();
+    t.stdin.send(DOWN);
+    await settle();
+    t.stdin.send(ENTER);
+    await settle();
+    t.stdin.send("gk");
+    await settle();
+    t.stdin.send(ENTER);
+    await waitFor(() => expect(gets).toBe(2));
+
+    expect(t.request).toHaveBeenCalledWith("model.save_key", {
+      api_key: "gk",
+      session_id: "sid-1",
+      slug: "groq",
+    });
+    expect(t.onApply).not.toHaveBeenCalled();
+    expect(t.onCancel).not.toHaveBeenCalled();
+    t.stop();
+  });
+
+  it("a model.save_key reply without a provider is an error, not a reload", async () => {
+    const t = mount({
+      initialFocus: "provider",
+      reply: (method) =>
+        method === "model.save_key"
+          ? Promise.resolve({})
+          : Promise.resolve(snapshot(BLOCKS)),
+    });
+
+    await settle();
+    t.stdin.send(DOWN);
+    await settle();
+    t.stdin.send(DOWN);
+    await settle();
+    t.stdin.send(ENTER);
+    await settle();
+    t.stdin.send("gk");
+    await settle();
+    t.stdin.send(ENTER);
+    await settle(150);
+    t.stop();
+
+    const all = t.frame();
+
+    expect(all.slice(all.lastIndexOf("╔"))).toContain("failed to save key");
+    expect(
+      t.request.mock.calls.filter(([m]) => m === "tune.get"),
+    ).toHaveLength(1);
+  });
+
+  it("Enter on + add provider hands off to onAddProvider", async () => {
+    const t = mount({ initialFocus: "provider", snap: BLOCKS });
+
+    await settle();
+    t.stdin.send(`${DOWN}${DOWN}${DOWN}`);
+    await settle();
+    t.stdin.send(ENTER);
+    await waitFor(() => expect(t.onAddProvider).toHaveBeenCalledTimes(1));
+
+    expect(t.onApply).not.toHaveBeenCalled();
+    expect(t.onCancel).not.toHaveBeenCalled();
+    t.stop();
   });
 });
 
@@ -376,6 +597,16 @@ describe("tunePicker overlay state", () => {
 
     resetFlowOverlays();
     expect(getOverlayState().tunePicker).toBe(true);
+  });
+
+  it("opens on the provider section when asked to (bare /provider)", () => {
+    expect(openTunePicker("provider")).toBe(true);
+    expect(getOverlayState().tunePicker).toBe("provider");
+    expect($isBlocked.get()).toBe(true);
+    expect(hasFloatingPanel(getOverlayState())).toBe(true);
+
+    resetFlowOverlays();
+    expect(getOverlayState().tunePicker).toBe("provider");
   });
 
   it.each([

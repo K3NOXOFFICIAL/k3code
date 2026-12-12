@@ -150,7 +150,8 @@ export interface OverlayState {
   providerPicker: boolean;
   /** /permissions popup: mode + effective rules (bare /permissions). */
   permissionsPicker: boolean;
-  tunePicker: boolean;
+  /** /tune popup; "provider" opens it on the provider section (bare /provider). */
+  tunePicker: boolean | "provider";
 }
 
 export interface PagerState {
@@ -457,6 +458,8 @@ export interface AppLayoutActions {
     opts?: { dropSid?: string; keepAgentView?: boolean },
   ) => void;
   onModelSelect: (value: string) => void;
+  /** The /tune popup's "+ add provider": closes it and prints the chain-add usage. */
+  onAddProvider: () => void;
   /** The /provider popup's Enter: closes it and switches the session's provider. */
   onProviderSelect: (slug: string, saveDefault: boolean) => void;
   /** The /tune popup's Enter / `s`: closes it and sends the one `tune.set`. */
@@ -529,6 +532,7 @@ export interface AppOverlaysProps {
   onActiveSessionClose: (
     sessionId: string,
   ) => Promise<null | SessionCloseResponse>;
+  onAddProvider: () => void;
   onModelSelect: (value: string) => void;
   onNewLiveSession: () => void;
   onNewPromptSession: (prompt: string, modelArg?: string) => void;
