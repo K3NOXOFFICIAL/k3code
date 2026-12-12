@@ -193,6 +193,70 @@ describe("/tune, /model and /effort", () => {
     });
   });
 
+  it("bare /mcp opens the permissions hub on its MCP section, asking nothing", () => {
+    const ctx = buildCtx();
+
+    run(ctx, "/mcp");
+
+    expect(getOverlayState().permissionsHub).toBe("mcp");
+    expect(ctx.gateway.gw.request).not.toHaveBeenCalled();
+  });
+
+  it("typed /mcp list and /mcp enable x keep their gateway slash.exec route", async () => {
+    patchUiState({ sid: "sid-abc" });
+    const ctx = buildCtx(() =>
+      Promise.resolve({ output: "srv1 on\nsrv2 off\nsrv3 on" }),
+    );
+
+    run(ctx, "/mcp list");
+    run(ctx, "/mcp enable x");
+
+    expect(ctx.gateway.gw.request).toHaveBeenCalledWith("slash.exec", {
+      command: "mcp list",
+      session_id: "sid-abc",
+    });
+    expect(ctx.gateway.gw.request).toHaveBeenCalledWith("slash.exec", {
+      command: "mcp enable x",
+      session_id: "sid-abc",
+    });
+    expect(getOverlayState().permissionsHub).toBe(false);
+    await vi.waitFor(() =>
+      expect(ctx.transcript.page).toHaveBeenCalledWith(
+        "srv1 on\nsrv2 off\nsrv3 on",
+        "Mcp",
+      ),
+    );
+  });
+
+  it("typed /mcp falls back to command.dispatch when slash.exec does not own it", async () => {
+    patchUiState({ sid: "sid-abc" });
+    const ctx = buildCtx((method) =>
+      method === "slash.exec"
+        ? Promise.reject(
+            Object.assign(
+              new Error("skill command: use command.dispatch for /mcp"),
+              {
+                code: 4018,
+              },
+            ),
+          )
+        : Promise.resolve({ output: "enabled x", type: "exec" }),
+    );
+
+    run(ctx, "/mcp enable x");
+
+    await vi.waitFor(() =>
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith("command.dispatch", {
+        arg: "enable x",
+        name: "mcp",
+        session_id: "sid-abc",
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(ctx.transcript.sys).toHaveBeenCalledWith("enabled x"),
+    );
+  });
+
   it("shows the gateway's error instead of swallowing it", async () => {
     const ctx = buildCtx(() => Promise.reject(new Error("unknown effort")));
 
@@ -253,12 +317,16 @@ describe("/tune, /model and /effort", () => {
   });
 
   describe("/ultracode, /ultraplan, /ultraresearch, /preview and /review stay gateway pass-throughs", () => {
-    it.each(["ultracode", "ultraplan", "ultraresearch", "fanout", "ultrasketch", "ultrareview"])(
-      "/%s has no local handler",
-      (name) => {
-        expect(findSlashCommand(name)).toBeUndefined();
-      },
-    );
+    it.each([
+      "ultracode",
+      "ultraplan",
+      "ultraresearch",
+      "fanout",
+      "ultrasketch",
+      "ultrareview",
+    ])("/%s has no local handler", (name) => {
+      expect(findSlashCommand(name)).toBeUndefined();
+    });
 
     it("tune, effort and model do have one", () => {
       for (const name of ["tune", "effort", "model"]) {
