@@ -4822,6 +4822,11 @@ async def _session_save(server: GatewayServer, params: dict[str, Any]) -> dict[s
     return {"file": str(path)}
 
 
+def recent_asks(session: LiveSession, limit: int | None = None) -> list[dict[str, Any]]:
+    """The session's latest permission asks, newest first (the permissions hub's Recent list)."""
+    return session.asks.recent(limit)
+
+
 def _session_cwd(server: GatewayServer, params: dict[str, Any]) -> str | None:
     session = server._session_for(params.get("session_id"))
     return str(session.perms.cwd) if session is not None else None
