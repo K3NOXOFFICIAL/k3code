@@ -119,3 +119,51 @@ def test_answers_file_accepts_the_tools_keys(tmp_path: Path) -> None:
     f.write_text(yaml.safe_dump({"tools": {"bogus": True}}))
     with pytest.raises(AnswersError):
         AnswerPrompter.from_file(f)
+
+
+_UNREACHABLE = """
+[[tool]]
+id = "gone"
+kind = "mcp"
+tier = 1
+description = "a stdio server whose binary does not exist"
+command = "/nonexistent/k3code-mcp-binary"
+
+[[tool]]
+id = "closed"
+kind = "mcp"
+tier = 1
+description = "an HTTP server on a closed port"
+url = "http://127.0.0.1:9/mcp"
+"""
+
+
+def test_fast_onboarding_seeds_and_unreachable_seeds_do_not_block_startup(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from k3code import toolset
+    from k3code.config import load_config
+    from k3code.mcpclient import McpManager
+
+    path = env / "toolset.toml"
+    path.write_text(_UNREACHABLE)
+    monkeypatch.setattr(toolset, "TOOLSET_PATH", path)
+    monkeypatch.chdir(env)
+    answers = env / "answers.yaml"
+    answers.write_text(yaml.safe_dump({"onboard": {"mode": "fast", "provider": "claude-cli"}}))
+    r = CliRunner().invoke(cli, ["onboard", "--answers", str(answers), "--no-probe"])
+    assert r.exit_code == 0, r.output
+    servers = load_config(project_dir=env).mcp.servers
+    assert set(servers) == {"gone", "closed"}
+
+    async def start() -> dict[str, str]:
+        mgr = McpManager(servers)
+        try:
+            await asyncio.wait_for(mgr.ensure_started(), 15)
+            return {s.name: s.status for s in mgr.states()}
+        finally:
+            await mgr.close()
+
+    assert asyncio.run(start()) == {"gone": "failed", "closed": "failed"}
