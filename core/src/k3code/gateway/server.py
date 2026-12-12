@@ -42,7 +42,7 @@ from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
-from k3code import confio, mcpjson, userhooks, wakewords
+from k3code import compaction, confio, mcpjson, userhooks, wakewords
 from k3code import skills as skills_mod
 from k3code._version import build_version
 from k3code.agent.loop import AgentLoop, ApprovalResult
@@ -117,7 +117,7 @@ from k3code.routing.tiers import (
     tier_for,
     tier_model_specs,
 )
-from k3code.session_ai import SUMMARY_PREFIX, compact_messages, make_title
+from k3code.session_ai import compact_messages, make_title
 from k3code.subagents import SubagentManager
 from k3code.subagents import worktree as wt_mod
 from k3code.subagents.tools import register_task_tools
@@ -2759,6 +2759,9 @@ class GatewayServer:
         messages = session.stored.messages
         if not force and self._request_tokens(session) < compact_threshold(self.config, self._active_model(session)):
             return 0
+        last = session.stored.meta.get("compaction") or {}
+        if not force and len(messages) < int(last.get("messages_after", 0)) + compaction.MIN_NEW_MESSAGES:
+            return 0  # the last compaction left this much: folding again before the conversation grew only repeats it
         try:
             new, folded = await compact_messages(
                 self.model_caller,
@@ -2766,12 +2769,15 @@ class GatewayServer:
                 keep=int(cfg["keep_messages"]),
                 session_id=session.session_id,
                 max_input_chars=int(cfg["compact_input_chars"]),
+                state=self._handoff_state(session),
+                archive_dir=compaction.archive_dir(session.session_id),
             )
         except Exception:  # noqa: BLE001 - e.g. every provider rate-limited: the turn proceeds with the long history
             logger.warning("automatic compaction failed", exc_info=True)
             return 0
         if folded:
             session.stored.messages = new
+            session.stored.meta["compaction"] = {"messages_after": len(new), "count": int(last.get("count", 0)) + 1}
             # the pending turns' message ranges point into the list that was just rewritten: an /undo could no longer
             # be matched to its turn, so their outcomes stop waiting for one
             self.learning.settle_turns(session.session_id)
@@ -2788,6 +2794,29 @@ class GatewayServer:
                 },
             )
         return folded
+
+    def _handoff_state(self, session: LiveSession) -> str:
+        """The state block a compaction carries: built from the goal, the background jobs and the budget, no model."""
+        state = self.goal_manager(session).state
+        goal = (
+            {
+                "goal": state.goal,
+                "status": state.status,
+                "turns": state.turns_text(),
+                "last_verdict": state.last_verdict,
+                "last_reason": state.last_reason,
+                "gates": [g.command for g in state.gates],
+            }
+            if state and state.status != "cleared"
+            else None
+        )
+        model = self._active_model(session)
+        budget = {
+            "tokens": self._request_tokens(session),
+            "threshold": compact_threshold(self.config, model),
+            "window": context_window(self.config, model),
+        }
+        return compaction.build_state_block(goal=goal, jobs=tool_jobs.list_jobs(session.session_id), budget=budget)
 
     def _request_tokens(self, session: LiveSession) -> int:
         """Estimated size of the session's next request: the stored conversation (its stored system entry is not sent:
@@ -5023,7 +5052,7 @@ async def _session_undo(server: GatewayServer, params: dict[str, Any]) -> dict[s
     users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
     last_user = users[-1] if users else None
     for i in reversed(users):
-        if str(messages[i].get("content") or "").startswith(SUMMARY_PREFIX):
+        if compaction.is_handoff(messages[i].get("content")):
             break  # the run's own prompt was compacted into this summary: drop only the last turn, as before
         if not _is_continuation(messages[i]):
             last_user = i
