@@ -15,7 +15,7 @@ _FAKE_SK = "sk" + "-" + "a1b2" * 6
 _FAKE_GHP = "ghp" + "_" + "c3d4" * 8
 
 VERIFIED = {"context7", "playwright", "codebase-memory-mcp", "fetch", "serena"}
-UNVERIFIED = {"context-mode", "obscura", "antislop", "wrap-up"}
+RESEARCHED = {"context-mode", "obscura", "antislop", "wrap-up"}
 
 
 def _write(tmp_path: Path, body: str) -> Path:
@@ -29,8 +29,8 @@ def test_shipped_toolset_parses_into_frozen_entries() -> None:
     assert entries and all(isinstance(e, ToolEntry) for e in entries)
     with pytest.raises(AttributeError):
         entries[0].id = "x"  # type: ignore[misc]
-    assert {e.id for e in entries} >= VERIFIED | UNVERIFIED | {"mem0", "searxng", "metamcp", "github"}
-    assert all(e.unverified for e in entries if e.id in UNVERIFIED)
+    assert {e.id for e in entries} >= VERIFIED | RESEARCHED | {"mem0", "searxng", "metamcp", "github"}
+    assert all(e.note for e in entries if e.id in RESEARCHED)
 
 
 def test_tier_filters() -> None:
@@ -46,7 +46,7 @@ def test_tier_filters() -> None:
 def test_seed_is_exactly_the_verified_servers() -> None:
     seed = default_seed()
     assert set(seed) == VERIFIED
-    assert not set(seed) & UNVERIFIED
+    assert not set(seed) & RESEARCHED
     assert seed["context7"] == {"url": "https://mcp.context7.com/mcp"}
     assert seed["playwright"] == {"command": "npx", "args": ["@playwright/mcp@0.0.87"]}
 
@@ -66,6 +66,45 @@ def test_unverified_entry_never_seeded_even_at_tier_1(tmp_path: Path) -> None:
     )
     assert load_toolset(p)[0].unverified
     assert default_seed(p) == {}
+
+
+def test_excluded_entry_never_seeded_or_offered(tmp_path: Path) -> None:
+    body = "".join(
+        f'[[tool]]\nid = "{tid}"\nkind = "mcp"\ntier = {tier}\ndescription = "d"\nauth = "none"\n'
+        f'command = "npx"\nargs = ["x"]\nexcluded = true\nnote = "why"\n'
+        for tid, tier in (("ex1", 1), ("ex2", 2))
+    )
+    p = _write(tmp_path, body)
+    assert [(e.excluded, e.note) for e in load_toolset(p)] == [(True, "why"), (True, "why")]
+    assert default_seed(p) == {}
+    assert wizard_entries(p) == []
+
+
+def test_context_mode_is_excluded_with_its_reasons() -> None:
+    cm = next(e for e in load_toolset() if e.id == "context-mode")
+    assert cm.excluded and "Elastic-2.0" in cm.note and "Node" in cm.note
+    assert "context-mode" not in default_seed()
+    assert "context-mode" not in {e.id for e in wizard_entries()}
+
+
+def test_obscura_is_one_wizard_only_mcp_entry() -> None:
+    obscura = [e for e in load_toolset() if "obscura" in e.id]
+    assert [e.id for e in obscura] == ["obscura"]
+    e = obscura[0]
+    assert (e.kind, e.tier, e.command, e.args) == ("mcp", 2, "obscura", ("mcp",))
+    assert "--stealth" in e.note and "Apache-2.0" in e.note
+    assert "obscura" in {w.id for w in wizard_entries()}
+    assert "obscura" not in default_seed()
+
+
+def test_skills_carry_their_repo_and_stay_out_of_the_mcp_seed() -> None:
+    by_id = {e.id: e for e in load_toolset()}
+    antislop, wrap_up = by_id["antislop"], by_id["wrap-up"]
+    assert (antislop.kind, antislop.tier) == ("skill", 1)
+    assert antislop.url == "https://github.com/miqdadbadjuber/anti-slop" and "unverified" in antislop.note
+    assert (wrap_up.kind, wrap_up.tier) == ("skill", 2) and "handoff" in wrap_up.note
+    assert wrap_up.url == "https://github.com/codewithmukesh/dotnet-claude-kit"
+    assert not {"antislop", "wrap-up"} & set(default_seed())
 
 
 def test_every_secret_ref_is_a_name() -> None:

@@ -17,7 +17,7 @@ AUTHS = ("none", "key", "oauth")
 _KNOWN_KEYS = frozenset(
     {
         "id", "kind", "tier", "description", "auth", "secret_ref", "command", "args",
-        "url", "bearer_env", "ask", "unverified", "path", "entry",
+        "url", "bearer_env", "ask", "unverified", "path", "entry", "excluded", "note",
     }
 )  # fmt: skip
 #: an env var name (MEM0_API_KEY) or a short Bitwarden item name (github-k3nox)
@@ -46,6 +46,9 @@ class ToolEntry:
     unverified: bool = False
     path: str = ""
     entry: str = ""
+    #: kept in the file for the record (with the reason in ``note``), never seeded or offered
+    excluded: bool = False
+    note: str = ""
 
 
 def _strings(raw: dict[str, Any]) -> list[str]:
@@ -102,10 +105,10 @@ def default_seed(path: Path | None = None) -> dict[str, dict[str, Any]]:
     return {
         e.id: _server_config(e)
         for e in load_toolset(path)
-        if e.kind == "mcp" and e.tier == 1 and e.auth == "none" and not e.unverified
+        if e.kind == "mcp" and e.tier == 1 and e.auth == "none" and not e.unverified and not e.excluded
     }
 
 
 def wizard_entries(path: Path | None = None) -> list[ToolEntry]:
     """The tier 2 entries the setup wizard offers."""
-    return [e for e in load_toolset(path) if e.tier == 2]
+    return [e for e in load_toolset(path) if e.tier == 2 and not e.excluded]
