@@ -361,13 +361,16 @@ class Settings(BaseModel):
 
 
 #: ``retention`` defaults: usage.db rows (days), closed sessions' journal files (days), the journal directory's size
-#: cap (MB; the oldest closed files go first), debug bundles kept (count), learning decisions (days).
+#: cap (MB; the oldest closed files go first), debug bundles kept (count), learning decisions (days), compaction
+#: archives under ``compaction/`` (days; MB total, the oldest closed sessions' go first).
 RETENTION_DEFAULTS: dict[str, int] = {
     "usage_days": 180,
     "journal_days": 30,
     "journal_mb": 512,
     "debug_bundles": 10,
     "decisions_days": 365,
+    "compaction_days": 30,
+    "compaction_mb": 512,
 }
 
 

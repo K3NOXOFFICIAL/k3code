@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from k3code import chain_config
+from k3code import chain_config, compaction
 from k3code.commands import CommandDef, CommandRegistry, tune
 from k3code.commands.autonomy import AdvisorCommand, GoCommand, PreviewCommand, ProposalsCommand, ScopeCommand
 from k3code.commands.daemon import DaemonCommand
@@ -227,7 +227,12 @@ class _CompactCommand(CommandDef):
             return {"type": "message", "message": "A turn is running in this session; /compact when it ends."}
         before = len(live.messages)
         try:
-            messages, folded = await compact_messages(ctx.model_caller, list(live.messages), session_id=live.session_id)
+            messages, folded = await compact_messages(
+                ctx.model_caller,
+                list(live.messages),
+                session_id=live.session_id,
+                archive_dir=compaction.archive_dir(live.session_id),
+            )
         except Exception as e:  # noqa: BLE001 - e.g. every provider rate-limited
             return {"type": "message", "message": f"Compact failed: {e}"}
         if not folded:

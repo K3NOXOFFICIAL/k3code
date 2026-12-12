@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS agent_jobs (
     last_tick_at REAL, next_run_at REAL, ticks INTEGER NOT NULL DEFAULT 0, stop_reason TEXT NOT NULL DEFAULT '',
     last_result TEXT NOT NULL DEFAULT '',
     guard_hash TEXT NOT NULL DEFAULT '', guard_count INTEGER NOT NULL DEFAULT 0,
-    error_streak INTEGER NOT NULL DEFAULT 0);
+    error_streak INTEGER NOT NULL DEFAULT 0,
+    request_key TEXT NOT NULL DEFAULT '', request_params TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS job_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, owner_kind TEXT NOT NULL DEFAULT 'job',
     scheduled_for REAL, started_at REAL NOT NULL, finished_at REAL, status TEXT NOT NULL DEFAULT 'running',
@@ -58,7 +59,20 @@ CREATE TABLE IF NOT EXISTS suggestions (
     created_at REAL NOT NULL, resolved_at REAL);
 """
 
-JSON_COLS = {"schedule", "retry", "trigger", "action", "policy", "spec", "caps", "budget", "spent", "allow", "deny"}
+JSON_COLS = {
+    "schedule",
+    "retry",
+    "trigger",
+    "action",
+    "policy",
+    "spec",
+    "caps",
+    "budget",
+    "spent",
+    "allow",
+    "deny",
+    "request_params",
+}
 TABLES = {"loops", "jobs", "job_runs", "automations", "suggestions", "agent_jobs"}
 # Writable columns of agent_jobs (everything but the id); update_agent_job refuses any other name.
 _AGENT_JOB_COLS = frozenset(
@@ -77,6 +91,7 @@ _AGENT_JOB_COLS = frozenset(
             "ticks",
         ),
         *("stop_reason", "last_result", "guard_hash", "guard_count", "error_streak"),
+        *("request_key", "request_params"),
     }
 )
 
@@ -102,6 +117,14 @@ class AutomationDB:
             self._db.execute("ALTER TABLE agent_jobs ADD COLUMN deny TEXT NOT NULL DEFAULT '[]'")
         if "yolo_ok" not in cols:
             self._db.execute("ALTER TABLE agent_jobs ADD COLUMN yolo_ok INTEGER NOT NULL DEFAULT 0")
+        if "request_key" not in cols:
+            self._db.execute("ALTER TABLE agent_jobs ADD COLUMN request_key TEXT NOT NULL DEFAULT ''")
+            self._db.execute("ALTER TABLE agent_jobs ADD COLUMN request_params TEXT NOT NULL DEFAULT '{}'")
+        # One live job per request key; jobs made without a key (empty) never collide.
+        self._db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS agent_jobs_request_key ON agent_jobs(request_key) "
+            "WHERE request_key != ''"
+        )
 
     # ── generic helpers ──────────────────────────────────────────────
 
@@ -244,6 +267,11 @@ class AutomationDB:
         except sqlite3.IntegrityError as exc:
             raise ValueError(self._agent_job_conflict(fields, exc)) from exc
 
+    def find_agent_job_by_request(self, request_key: str) -> dict[str, Any] | None:
+        """The job created with ``request_key`` (``None`` for an empty key or none yet)."""
+        found = self.rows("agent_jobs", "request_key=?", (request_key,)) if request_key else []
+        return found[0] if found else None
+
     def delete_agent_job(self, job_id: str) -> bool:
         return self.delete("agent_jobs", job_id)
 
@@ -271,6 +299,8 @@ class AutomationDB:
     def _agent_job_conflict(fields: dict[str, Any], exc: sqlite3.IntegrityError) -> str:
         if "agent_jobs.name" in str(exc):
             return f"job name {fields.get('name')!r} is already in use"
+        if "agent_jobs.request_key" in str(exc):
+            return f"request key {fields.get('request_key')!r} is already in use"
         return f"agent job rejected: {exc}"
 
     def interrupt_stale_runs(self, now: float) -> int:
