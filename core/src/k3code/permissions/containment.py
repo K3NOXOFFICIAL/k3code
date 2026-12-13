@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,8 +77,9 @@ JOB_HARDLINE = (
     r"""(?:^|[\s;&|`(/='"\\])(?:systemctl|systemd-run|crontab|loginctl|pkill|killall)(?=[\s;&|)'"`]|$)""",
     # remote access and the GitHub CLI
     r"""(?:^|[\s;&|`(/='"\\])(?:ssh|scp|sftp|rsync|gh)(?=[\s;&|)'"`]|$)""",
-    # never push (git -C x push, git push, git send-pack)
-    r"\bgit\b.*\b(?:push|send-pack)\b",
+    # never push (git -C x push, git push, git send-pack): a git then a push on one line. From each line's first git
+    # on, so that the time stays linear in the command (`\bgit\b.*\bpush\b` started at every git: quadratic)
+    r"(?m)^(?:(?!\bgit\b).)*\bgit\b.*\b(?:push|send-pack)\b",
     # the daemon's key file
     r"\.config/k3code/env",
     # shell builtins that list the environment (bare set, export -p, declare -x ...)
@@ -92,6 +94,18 @@ _HOME_ENTRIES = (
     r"(?:\.k3code|\.ssh|\.gnupg|\.config/(?:systemd|k3code)|\.bashrc|\.bash_profile|\.profile"
     r"|\.local/(?:bin|share/k3code))"
 )
+
+
+#: The clones of the guarded jobs this process holds a policy for (as written and resolved): see :func:`is_job_clone`.
+_CLONES: set[str] = set()
+
+
+def is_job_clone(path: str | Path) -> bool:
+    """``path`` is a guarded job's clone or lies in one. Its own agents, skills and output styles are never loaded
+    (:func:`k3code.trust.content_allowed`): they are text from the repository that reaches the model's prompt, and a
+    skill file that is a link would read any file of the daemon's user, which the job's own tools may not."""
+    forms = {os.path.normpath(os.path.expanduser(str(path))), os.path.realpath(os.path.expanduser(str(path)))}
+    return any(f == c or f.startswith(c + "/") for f in forms for c in _CLONES)
 
 
 def default_work_root() -> Path:
@@ -114,10 +128,10 @@ def work_root(configured: str = "") -> Path:
     return root
 
 
-def _translate(pattern: str) -> re.Pattern[str]:
-    """Glob -> regex, as the engine's cyclelib translates it: ``**/`` is zero or more directories, a trailing ``/**``
-    one or more characters, any other ``**`` any characters; ``*`` and ``?`` stay inside one segment; ``[...]`` is
-    literal."""
+def _tokens(pattern: str) -> list[tuple[str, str]]:
+    """The glob as the engine's cyclelib reads it: ``**/`` is zero or more directories ("dirs"), a trailing ``/**``
+    one or more characters ("one" then "any"), any other ``**`` any characters ("any"); ``*`` ("star") and ``?``
+    ("char") stay inside one segment; ``[...]`` is literal."""
     i, n, out = 0, len(pattern), []
     while i < n:
         c = pattern[i]
@@ -127,19 +141,56 @@ def _translate(pattern: str) -> re.Pattern[str]:
                 while j < n and pattern[j] == "*":
                     j += 1
                 if j < n and pattern[j] == "/":
-                    out.append("(?:.*/)?")
+                    out.append(("dirs", ""))
                     i = j + 1
                     continue
-                out.append(".+" if (j == n and i > 0 and pattern[i - 1] == "/") else ".*")
+                if j == n and i > 0 and pattern[i - 1] == "/":
+                    out.append(("one", ""))
+                out.append(("any", ""))
                 i = j
                 continue
-            out.append("[^/]*")
+            out.append(("star", ""))
         elif c == "?":
-            out.append("[^/]")
+            out.append(("char", ""))
         else:
-            out.append(re.escape(c))
+            out.append(("lit", c))
         i += 1
-    return re.compile("".join(out), re.DOTALL)
+    return out
+
+
+def _match_glob(tokens: list[tuple[str, str]], path: str) -> bool:
+    """``path`` matches the glob, in time linear in both: the states of the pattern are the bits of one integer, moved
+    along the path a character at a time. (A regex of the same glob backtracks without bound on ``*a*a*a*b``, and this
+    runs on a path the model chose, in the daemon's one event loop.) State i is "before slot i"; ``dirs`` has two
+    slots: its head (at the start of a directory name, or past the last one) and the inside of a name."""
+    slots: list[tuple[str, str]] = []
+    for kind, c in tokens:
+        slots += [("dirs", c), ("inside", c)] if kind == "dirs" else [(kind, c)]
+    lits: dict[str, int] = {}
+    kinds = {"star": 0, "any": 0, "char": 0, "one": 0, "dirs": 0, "inside": 0}
+    for i, (kind, c) in enumerate(slots):
+        if kind == "lit":
+            lits[c] = lits.get(c, 0) | 1 << i
+        else:
+            kinds[kind] |= 1 << i
+    star, any_, char, one, head, inside = (kinds[k] for k in ("star", "any", "char", "one", "dirs", "inside"))
+
+    def close(states: int) -> int:
+        """Add what is reached without a character: past a star or ``any``, and past the directories of a ``dirs``."""
+        while (more := (((states & (star | any_)) << 1) | ((states & head) << 2)) & ~states) != 0:
+            states |= more
+        return states
+
+    states = close(1)
+    for ch in path:
+        nxt = (states & any_) | ((states & one) << 1) | ((states & lits.get(ch, 0)) << 1)
+        if ch == "/":
+            nxt |= (states & head) | ((states & inside) >> 1)
+        else:
+            nxt |= (states & (star | inside)) | ((states & (char | head)) << 1)
+        if not (states := close(nxt)):
+            return False
+    return bool(states >> len(slots) & 1)
 
 
 def glob_match(pattern: str, path: str) -> bool:
@@ -150,7 +201,7 @@ def glob_match(pattern: str, path: str) -> bool:
         return False
     if path.startswith("/") or ".." in path.split("/"):
         return False
-    return _translate(pattern).fullmatch(path) is not None
+    return _match_glob(_tokens(pattern), path)
 
 
 def _is_git(segment: str) -> bool:
@@ -158,12 +209,44 @@ def _is_git(segment: str) -> bool:
     return unicodedata.normalize("NFKC", segment).casefold() == ".git"
 
 
+#: Host surfaces a read-only bind does not close: ``connect()`` on a unix socket in one reaches the session bus, the
+#: systemd user manager or a container engine's API (docker.sock is root); ``/proc``, ``/sys`` and ``/dev`` show the
+#: host. Neither they nor a directory above them may be a read-only mount (the job's own ``/tmp`` is a fresh tmpfs:
+#: only the host's ``/tmp`` itself and a directory above it are refused, not a directory below it).
+_HOST_SURFACES = ("/proc", "/sys", "/dev", "/run", "/var/run", "/var/lib/docker", "/var/lib/containers", "/root")
+_MAX_SOCKET_SCAN = 1000
+
+
+def _holds_socket(directory: str) -> bool:
+    """A unix socket among the first entries of ``directory``: a read-only bind of it would still let a job connect."""
+    try:
+        with os.scandir(directory) as entries:
+            for _, entry in zip(range(_MAX_SOCKET_SCAN), entries, strict=False):
+                if stat.S_ISSOCK(entry.stat(follow_symlinks=False).st_mode):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def mount_refusal(mount: str, home: str | Path) -> str | None:
     """Why ``mount`` may not be shown read-only to a guarded job's bash, or None. Refused, as written and resolved:
     the home directory, the k3code home or any directory above one; anything below a hidden entry of the home directory
     (``~/.config/gh``, ``~/.gnupg``, ``~/.aws``, ``~/.local/share/keyrings``: credential stores and agent config); a
-    credential location the engine knows (:func:`engine.sensitive_path`). ``home``: the sandbox's ``$HOME``."""
+    credential location the engine knows (:func:`engine.sensitive_path`); a host surface (:data:`_HOST_SURFACES`, the
+    runtime directory, the host's ``/tmp``), one of them above it; a directory with a unix socket in it.
+    ``home``: the sandbox's ``$HOME``."""
     forms = list(dict.fromkeys((os.path.normpath(mount), os.path.realpath(mount))))
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    surfaces = (*_HOST_SURFACES, *([os.path.normpath(runtime)] if os.path.isabs(runtime) else []))
+    for form in forms:
+        above = form.rstrip("/") + "/"
+        if any(form == x or form.startswith(x + "/") or x.startswith(above) for x in surfaces) or (
+            form == "/tmp" or "/tmp".startswith(above)
+        ):
+            return "it is a host surface (/run, /proc, /sys, /dev, a container socket directory, /tmp) or above one"
+        if os.path.isdir(form) and _holds_socket(form):
+            return "it holds a unix socket (a read-only bind does not stop connect())"
     homes = list(dict.fromkeys(os.path.normpath(h) for h in (str(home), os.path.realpath(home))))
     kept = [*homes, *dict.fromkeys(os.path.normpath(h) for h in (str(paths.home()), os.path.realpath(paths.home())))]
     for form in forms:
@@ -217,6 +300,7 @@ class JobContainment:
             if glob.startswith("/") or ".." in parts or any(_is_git(p) for p in parts):
                 raise ValueError(f"job containment: allowed path {glob!r} must be relative, without .. or .git")
         clone = self.clone
+        _CLONES.update((os.path.normpath(clone), os.path.realpath(clone)))
         home = Path.home().resolve()
         if home.is_relative_to(Path(clone).resolve()) or protected_path(clone):
             raise ValueError(f"job containment: {clone} is the home directory, contains it, or is protected")
@@ -270,7 +354,7 @@ class JobContainment:
         credential and agent paths (as ``~``, ``~user``, ``$HOME``, ``${HOME}`` and the home as written and resolved),
         the work root except this job's clone (and no ``..`` climbing out of it), then the job's own extras."""
         homes = "|".join(re.escape(h) for h in dict.fromkeys((os.path.expanduser("~"), os.path.realpath(Path.home()))))
-        lines = [*JOB_HARDLINE, rf"""(?:~[^/\s'"]*|\$HOME|\$\{{HOME\}}|{homes})/{_HOME_ENTRIES}{_END}"""]
+        lines = [*JOB_HARDLINE, rf"""(?:~[^/\s'"~]*|\$HOME|\$\{{HOME\}}|{homes})/{_HOME_ENTRIES}{_END}"""]
         job = re.escape(self.job)
         for root in dict.fromkeys((self.work_root, os.path.realpath(self.work_root))):
             r = re.escape(root)

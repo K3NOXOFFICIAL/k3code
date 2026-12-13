@@ -30,8 +30,10 @@ from k3code.tools.safe_open import (
     NotAllowed,
     NotRegular,
     beneath_root,
+    open_dir,
     open_regular,
     parent_beneath,
+    path_allowed,
     session_search_roots,
 )
 from k3code.tools.validate import shown
@@ -174,11 +176,20 @@ def _write_via_temp(target: Path, data: bytes, old: os.stat_result | None, dir_f
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        if old is not None:
-            os.chmod(tmp, mode, **at)
-            if getattr(os, "geteuid", lambda: -1)() == 0:
-                with contextlib.suppress(OSError):
-                    os.chown(tmp, old.st_uid, old.st_gid, **at)
+            if (
+                old is not None
+            ):  # on the descriptor: a name can be swapped for a link to a file elsewhere (chmod follows it)
+                os.fchmod(f.fileno(), mode)
+                if getattr(os, "geteuid", lambda: -1)() == 0:
+                    with contextlib.suppress(OSError):
+                        os.fchown(f.fileno(), old.st_uid, old.st_gid)
+            written = os.fstat(f.fileno())
+        if (
+            dir_fd is not None
+        ):  # a guarded job's write: the name it renames is still the file written, not a swapped-in link
+            now = os.stat(tmp, dir_fd=dir_fd, follow_symlinks=False)
+            if (now.st_dev, now.st_ino) != (written.st_dev, written.st_ino):
+                raise OSError(errno.EBUSY, "the temporary file was replaced while it was written", tmp)
         os.replace(tmp, target, **({} if dir_fd is None else {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}))
     except BaseException:
         with contextlib.suppress(OSError):
@@ -950,6 +961,8 @@ async def tool_grep(arguments: dict[str, Any], *, cwd: Path | None = None) -> di
         return {"error": f"Path not found: {path} (grep 'path'); send an existing file or directory, or omit 'path'"}
     roots = _search_roots(cwd)
     try:
+        if beneath_root() is not None:  # a guarded job: rg opens ``path`` by name and follows a link swapped in after
+            raise FileNotFoundError("rg")  # the decision; the fallback's worker holds what it opens (see grep_worker)
         # --null: a NUL after each file name, so a credential file is told apart even with ':' in its path
         cmd = ["rg", "--line-number", "--no-heading", "--color=never", "--null"]
         cmd += [f"--max-columns={_RG_MAX_COLUMNS}", "--max-columns-preview"]
@@ -1097,12 +1110,17 @@ def _git_files(path: Path) -> list[str] | None:
     return [f for f in out.stdout.decode("utf-8", errors="replace").split("\0") if f]
 
 
-def _iter_tree(path: Path, deadline: float) -> Iterator[tuple[str | None, bool]]:
+def _iter_tree(
+    path: Path, deadline: float, held: int | None = None, git: bool = True
+) -> Iterator[tuple[str | None, bool]]:
     """Yield ``(relative posix path, is_dir)`` under ``path``: from git when ``path`` is in a work tree (so
     ``.gitignore`` holds; that listing may name a file deleted from the work tree, see ``_git_files``), else from a
     walk pruning WALK_SKIP_DIRS and SKIP_SUBPATHS. Past ``deadline`` (``time.monotonic``) it yields ``(None, False)``
-    once and stops, so the caller can say the result is partial."""
-    tracked = _git_files(path)
+    once and stops, so the caller can say the result is partial. ``held``: a descriptor of ``path`` (a guarded job's,
+    see safe_open.open_dir): the tree is walked through it, never by name. ``git`` False (a guarded job: a repository
+    the job's own bash planted in the tree can name a program in its config, ``core.fsmonitor``, that ``git ls-files``
+    runs in the daemon, outside the sandbox) never starts git; ``.gitignore`` is then honoured only by ripgrep."""
+    tracked = _git_files(path) if git and held is None else None
     if tracked:  # empty: not a work tree, or a path git ignores as a whole (asked for on purpose): walk it
         files = [f for f in tracked if not SKIP_DIRS.intersection(f.split("/")[:-1]) and not _skipped_subpath(f)]
         dirs = sorted({"/".join(f.split("/")[:i]) for f in files for i in range(1, f.count("/") + 1)})
@@ -1113,14 +1131,14 @@ def _iter_tree(path: Path, deadline: float) -> Iterator[tuple[str | None, bool]]
                     return
                 yield rel, is_dir
         return
-    if shutil.which("rg"):
+    if held is None and shutil.which("rg"):
         yield from _rg_files(path, deadline)
         return
-    for root, subdirs, names in os.walk(path):
+    for root, subdirs, names, *_ in os.walk(path) if held is None else os.fwalk(".", dir_fd=held):
         if time.monotonic() > deadline:
             yield None, False
             return
-        rel = Path(root).relative_to(path).as_posix()
+        rel = Path(root).relative_to(path if held is None else ".").as_posix()
         prefix = "" if rel == "." else rel + "/"
         subdirs[:] = sorted(d for d in subdirs if d not in WALK_SKIP_DIRS and not _skipped_subpath(prefix + d))
         yield from ((prefix + d, True) for d in subdirs)
@@ -1205,20 +1223,32 @@ def _glob_sync(path: Path, pattern: str, roots: list[str] | None = None) -> dict
     found: list[str] = []
     timed_out = False
     hide = outside_search_withheld(str(path), roots) if roots is not None else None
-    for rel, _ in _iter_tree(path, time.monotonic() + SEARCH_BUDGET_S):
-        if rel is None:
-            timed_out = True
-            break
-        # the work tree decides on a hit the index still lists (see _git_files); a stat per listed path would not
-        if (
-            basename_ok(rel.rpartition("/")[2])
-            and _glob_match(rel, pattern)
-            and os.path.lexists(path / rel)
-            and not (hide and hide(str(path / rel)))
-        ):
-            found.append(rel)
-            if len(found) > MAX_SEARCH_RESULTS:  # one past the cap proves the cut; no need to walk further
+    held = None
+    if (
+        beneath_root() is not None
+    ):  # a guarded job: the directory the engine allowed, held (a link swapped in is refused)
+        try:
+            held = open_dir(os.path.realpath(path))
+        except OSError as e:
+            return {"error": f"Permission denied: {path} leads to a directory the job may not list ({e.strerror})"}
+    try:
+        for rel, _ in _iter_tree(path, time.monotonic() + SEARCH_BUDGET_S, held):
+            if rel is None:
+                timed_out = True
                 break
+            # the work tree decides on a hit the index still lists (see _git_files); a stat per listed path would not
+            if (
+                basename_ok(rel.rpartition("/")[2])
+                and _glob_match(rel, pattern)
+                and (held is not None or os.path.lexists(path / rel))
+                and not (hide and hide(str(path / rel)))
+            ):
+                found.append(rel)
+                if len(found) > MAX_SEARCH_RESULTS:  # one past the cap proves the cut; no need to walk further
+                    break
+    finally:
+        if held is not None:
+            os.close(held)
     files, note = _capped(sorted(found))
     if timed_out:
         note = f"search stopped after {SEARCH_BUDGET_S:.0f} s with {len(files)} results so far: {_NARROW}"
@@ -1388,7 +1418,10 @@ def _grep_fallback(
         feed.sent = 1
     else:
         real_base = os.path.realpath(path)  # path itself may be a link the engine decided on
-        candidates = _iter_tree(path, deadline)
+        if beneath_root() is not None and not path_allowed(real_base):  # a guarded job: swapped for a link since then
+            gone = f"{path} leads to a directory the permission check did not allow (a link on the path): not searched"
+            return {"matches": "", "warnings": gone}
+        candidates = _iter_tree(path, deadline, git=beneath_root() is None)
         allowed = _walk_filter(path, real_base, includes, excludes, search_withheld(str(path), roots))
         job.update(base=real_base, display=str(path))
     proc = subprocess.Popen(

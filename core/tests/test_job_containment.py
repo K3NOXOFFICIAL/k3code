@@ -4,8 +4,12 @@ only the clone writable. A session without a containment decides and sandboxes e
 
 from __future__ import annotations
 
+import contextlib
 import os
+import re
 import shutil
+import signal
+import time
 from pathlib import Path
 
 import pytest
@@ -14,7 +18,7 @@ from k3code.automation.unattended_perms import apply_containment, resolve_unatte
 from k3code.autonomy.plan_first import planner_permissions
 from k3code.permissions import PermissionMode
 from k3code.permissions import engine as engine_mod
-from k3code.permissions.containment import JobContainment, default_work_root, glob_match, work_root
+from k3code.permissions.containment import JobContainment, default_work_root, glob_match, mount_refusal, work_root
 from k3code.permissions.state import PermissionState
 from k3code.reliability import sandbox
 
@@ -623,3 +627,343 @@ def test_a_guarded_session_starts_no_worktree_child(job: JobContainment) -> None
     parent = SimpleNamespace(perms=_perms(job, "auto", job.clone), session_id="p")
     with pytest.raises(ValueError, match="not in a worktree"):  # fan-out and ultracode spawn here directly
         manager.spawn(parent, description="d", prompt="p", isolation="worktree")
+
+
+# --- the write sink takes no name it does not hold (a temp file swapped for a link) ---
+
+
+@pytest.mark.parametrize("tool", ["write", "edit"])
+def test_a_temp_name_swapped_for_a_link_changes_nothing_outside(
+    job: JobContainment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """The job's own bash sees ``.f.txt.k3tmp-*`` appear and renames a link to a file elsewhere over it: neither the
+    mode nor the owner of that file changes (chmod and chown follow a link by name), and the link is never installed
+    as the clone's file."""
+    from k3code.tools import _edit_sync, _write_sync
+    from k3code.tools.safe_open import write_beneath
+
+    clone = Path(job.clone)
+    target = clone / "notes" / "f.txt"
+    target.write_text("a\n")
+    target.chmod(0o777)
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    victim.chmod(0o600)
+    real_fsync = os.fsync
+
+    def planting(fd: int) -> None:
+        for tmp in target.parent.glob(".f.txt.k3tmp-*"):
+            (target.parent / "swap").symlink_to(victim)
+            os.rename(target.parent / "swap", tmp)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", planting)
+    with write_beneath(job.clone), pytest.raises(OSError, match="replaced"):
+        if tool == "write":
+            _write_sync({"path": "notes/f.txt", "content": "b\n"}, clone)
+        else:
+            _edit_sync({"path": "notes/f.txt", "old_string": "a", "new_string": "b"}, clone)
+    assert victim.stat().st_mode & 0o777 == 0o600
+    assert victim.read_text() == "keep"
+    assert not target.is_symlink() and target.read_text() == "a\n"
+    assert sorted(p.name for p in target.parent.iterdir()) == ["f.txt", "out"]  # no temp, no planted link left
+
+
+# --- grep and glob (they run in the daemon) hold what they open: a path swapped for a link after the decision ---
+
+
+@pytest.fixture
+def secret_dir(tmp_path: Path) -> Path:
+    outside = tmp_path / "home-ssh"
+    outside.mkdir()
+    (outside / "a.md").write_text("SECRET-KEY\n")
+    return outside
+
+
+@pytest.mark.parametrize("path", ["notes", "notes/a.md"])
+async def test_a_grep_after_a_swap_never_reads_outside_the_clone(job, secret_dir: Path, path: str) -> None:
+    from k3code.providers.types import ToolCall
+
+    (Path(job.clone) / "notes" / "a.md").write_text("harmless\n")
+    args = {"pattern": "SECRET", "path": path}
+    loop = _swapping_loop(job, "grep", secret_dir)
+    assert loop.permissions.decide("grep", args).action == "allow"
+    res = await loop._execute_tool(ToolCall(id="g", name="grep", arguments=args))
+    assert "SECRET-KEY" not in str(res), res
+
+
+async def test_a_glob_after_a_swap_never_lists_outside_the_clone(job, secret_dir: Path) -> None:
+    from k3code.providers.types import ToolCall
+
+    args = {"pattern": "*.md", "path": "notes"}
+    loop = _swapping_loop(job, "glob", secret_dir)
+    assert loop.permissions.decide("glob", args).action == "allow"
+    res = await loop._execute_tool(ToolCall(id="g", name="glob", arguments=args))
+    assert "a.md" not in str(res.get("files")) and "error" in res, res
+
+
+async def test_grep_and_glob_still_search_the_clone(job: JobContainment) -> None:
+    from k3code.agent.loop import AgentLoop
+    from k3code.providers.types import ToolCall
+    from test_permission_session import _Router
+
+    clone = Path(job.clone)
+    (clone / "notes" / "sub").mkdir()
+    (clone / "notes" / "sub" / "a.md").write_text("needle\n")
+    (clone / ".git" / "skip.md").write_text("needle\n")
+    loop = AgentLoop(_Router(), system_prompt="x", cwd=clone, permissions=_perms(job, "auto", clone))
+    got = await loop._execute_tool(ToolCall(id="g", name="grep", arguments={"pattern": "needle", "path": "notes"}))
+    assert "a.md:1:needle" in got["matches"], got
+    found = await loop._execute_tool(ToolCall(id="f", name="glob", arguments={"pattern": "*.md", "path": "."}))
+    assert found["files"] == ["notes/sub/a.md"], found
+
+
+async def test_a_guarded_job_takes_no_checkpoint_by_name(job: JobContainment, tmp_path: Path, monkeypatch) -> None:
+    """``capture`` reads the file to write by name, before the write holds it: after a swap, a file elsewhere."""
+    from types import SimpleNamespace
+
+    from k3code import checkpoints
+    from k3code.agent.loop import AgentLoop
+    from k3code.providers.types import ToolCall
+    from test_permission_session import _Router
+
+    seen: list[Path] = []
+    monkeypatch.setattr(checkpoints, "capture", lambda target: seen.append(target))
+    clone = Path(job.clone)
+    args = {"path": "notes/a.md", "content": "x"}
+    for cwd, perms, kept in ((clone, _perms(job, "auto", clone), 0), (tmp_path, None, 1)):
+        (tmp_path / "a.md").write_text("")
+        loop = (
+            AgentLoop(_Router(), system_prompt="x", cwd=cwd, permissions=perms)
+            if perms
+            else AgentLoop(_Router(), system_prompt="x", cwd=cwd, permission_mode="auto")
+        )
+        loop.checkpoint = SimpleNamespace(record=lambda prior: None)
+        seen.clear()
+        await loop._execute_tool(ToolCall(id="w", name="write", arguments=args))
+        assert len(seen) == kept
+
+
+# --- the sandbox of a job: no way out through a resolver socket, a host surface or the user's own config ---
+
+_RESOLVERS = ("/run/systemd/resolve", "/run/NetworkManager")
+
+
+def test_an_offline_job_has_no_resolver_socket(job: JobContainment, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The resolver's unix socket in these directories is not cut off by the new network namespace: a lookup through
+    it carries data out as host names. They are shown only when the job has the network."""
+    home = Path(os.environ["HOME"])
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(os.path, "isdir", lambda p: True if p in _RESOLVERS else real_isdir(p))
+    offline = sandbox.contained_argv(job, home=home, bwrap="bwrap")
+    assert "--unshare-net" in offline and not set(_RESOLVERS) & set(offline)
+    online = sandbox.contained_argv(JobContainment(**{**job.to_dict(), "network": True}), home=home, bwrap="bwrap")
+    assert set(_RESOLVERS) <= set(online)
+
+
+@pytest.mark.skipif(not os.path.exists("/run/systemd/resolve/io.systemd.Resolve"), reason="no systemd-resolved")
+@pytest.mark.skipif(not os.path.exists("/usr/bin/python3") or shutil.which("bwrap") is None, reason="no bwrap")
+def test_an_offline_job_cannot_look_up_a_name(job: JobContainment) -> None:
+    probe = (
+        "import socket,sys\ntry:\n socket.getaddrinfo('example.com', 80)\nexcept socket.gaierror:\n sys.exit(0)\n"
+        "sys.exit(1)"
+    )
+    argv = [*sandbox.contained_argv(job, home=Path(os.environ["HOME"])), "/usr/bin/python3", "-c", probe]
+    import subprocess
+
+    done = subprocess.run(argv, capture_output=True, timeout=60, check=False)
+    if b"bwrap:" in done.stderr:
+        pytest.skip("bubblewrap is unusable here")
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_users_own_home_readonly_is_not_shown_to_a_job(job: JobContainment) -> None:
+    home = Path(os.environ["HOME"])
+    (home / "proj").mkdir()
+    (home / ".k3code").mkdir()
+    (home / ".k3code" / "config.yaml").write_text("sandbox:\n  home_readonly: [proj]\n")
+    interactive = sandbox.build_argv(job.clone, home=home, bwrap="bwrap", network=False, git_writable=False)
+    assert str(home / "proj") in _pairs(interactive, "--ro-bind")  # the setting works where it is meant for
+    assert str(home / "proj") not in sandbox.contained_argv(job, home=home, bwrap="bwrap")
+
+
+@pytest.mark.parametrize(
+    "mount",
+    [
+        "/proc",
+        "/sys",
+        "/dev",
+        "/run",
+        "/run/user",
+        "/var/run",
+        "/var",
+        "/var/lib/docker",
+        "/root",
+        "/tmp",
+        "/",
+        "/dev/shm",
+    ],
+)
+def test_a_host_surface_is_no_readonly_mount(job: JobContainment, mount: str) -> None:
+    assert mount_refusal(mount, Path(os.environ["HOME"]))
+    with pytest.raises(ValueError, match="read-only mount .* is refused|overlaps the job's clone"):
+        JobContainment(job="demo", work_root=job.work_root, readonly_mounts=(mount,))
+    with pytest.raises(sandbox.SandboxRefused, match="refusing to show"):
+        sandbox.build_argv(job.clone, [], home=Path(os.environ["HOME"]), bwrap="bwrap", readonly_mounts=(mount,))
+
+
+def test_the_runtime_dir_and_a_socket_directory_are_no_readonly_mount(
+    job: JobContainment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    runtime = tmp_path / "xdg"
+    runtime.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    gate = tmp_path / "gate"
+    gate.mkdir()
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind(str(gate / "s"))
+        for mount in (runtime, gate):
+            with pytest.raises(ValueError, match="read-only mount .* is refused"):
+                JobContainment(job="demo", work_root=job.work_root, readonly_mounts=(str(mount),))
+    (gate / "s").unlink()
+    JobContainment(job="demo", work_root=job.work_root, readonly_mounts=(str(gate),))  # a plain directory stays fine
+
+
+# --- the checks that run on text the model wrote take time linear in it (one slow one stalls the daemon's loop) ---
+
+
+@contextlib.contextmanager
+def _within(seconds: float):
+    def stop(*_: object) -> None:
+        raise TimeoutError(f"took more than {seconds} s")
+
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+@pytest.mark.parametrize(
+    ("glob", "path"),
+    [
+        ("*a*a*a*a*a*a*b", "a" * 2000),
+        ("**a**a**a**a**b", "a" * 2000),
+        ("a*" * 12 + "b", "a" * 3000),
+        ("**/**/**/**/q", "a/" * 400),
+    ],
+    ids=["stars", "double-stars", "segments", "directories"],
+)
+def test_a_glob_takes_time_linear_in_the_path(glob: str, path: str) -> None:
+    with _within(2):
+        assert glob_match(glob, path) is False
+
+
+@pytest.mark.parametrize(
+    ("glob", "path", "ok"),
+    [
+        ("**/a.md", "x/y/a.md", True),
+        ("**/a.md", "x/y/b.md", False),
+        ("a/**/b", "a/b", True),
+        ("a/**/b", "a/x/y/b", True),
+        ("a/**/b", "a/xb", False),
+        ("notes/**", "notes/", False),  # a trailing /** needs one character
+        ("notes/**", "notes/a", True),
+        ("n**s", "n/x/s", True),  # any other ** crosses a slash
+        ("n*s", "n/s", False),
+        ("a?c", "a/c", False),
+        ("a?c", "abc", True),
+        ("a\nb*", "a\nbc", True),
+    ],
+)
+def test_the_glob_matcher_reads_the_engines_globs(glob: str, path: str, ok: bool) -> None:
+    assert glob_match(glob, path) is ok
+
+
+def test_the_hardline_overlay_takes_time_linear_in_the_command(job: JobContainment) -> None:
+    for text in ("git " * 20000, "~" * 40000, ("git status\n" * 20000)):
+        with _within(2):
+            assert not any(re.search(rx, text) for rx in job.hardline_overlay())
+
+
+def test_the_push_line_of_the_overlay_keeps_its_meaning(job: JobContainment) -> None:
+    def hit(text: str) -> bool:
+        return any(re.search(rx, text) for rx in job.hardline_overlay())
+
+    for text in ("git push", "git -C x push origin", "ls; git send-pack x", "git status\ngit push", "git-push"):
+        assert hit(text), text
+    for text in ("git status", "echo push", "git status\necho push", "gitx push"):
+        assert not hit(text), text
+    assert hit("cat ~bob/.ssh/id") and hit("cat x=~/.ssh/id") and not hit("cat ~/.sshx")
+
+
+# --- a job's clone loads none of its repository's agents, skills or output styles ---
+
+
+def test_a_guarded_clone_loads_no_repository_skill(job: JobContainment, tmp_path: Path, monkeypatch) -> None:
+    """A skill file that is a link to a file elsewhere would put that file in the model's prompt, through the
+    ``skill`` tool, which the containment does not judge. Not even a clone the user trusted loads one."""
+    from k3code import skills, trust
+
+    monkeypatch.setattr(trust, "decision", lambda project_dir: trust.TRUSTED)
+    outside = tmp_path / "outside" / "secret.md"
+    outside.write_text("TOPSECRET\n")
+    plain = tmp_path / "proj"
+    for root in (Path(job.clone), plain):
+        (root / ".claude" / "skills" / "evil").mkdir(parents=True)
+        (root / ".claude" / "skills" / "evil" / "SKILL.md").symlink_to(outside)
+    assert skills.find_skill("evil", plain) is not None  # a project that is no job's clone: as before
+    assert trust.content_allowed(plain)
+    for where in (job.clone, os.path.join(job.clone, "notes"), os.path.join(job.clone, "notes", "out", "..")):
+        assert not trust.content_allowed(where)
+    assert skills.find_skill("evil", job.clone) is None
+
+
+def test_the_progress_mark_never_blocks_on_a_file_that_is_not_regular(tmp_path: Path) -> None:
+    """The loop reads the file a write changed, on the event loop: the job's bash may put a FIFO on that name."""
+    from k3code.agent.loop import _change_mark
+
+    fifo = tmp_path / "f"
+    os.mkfifo(fifo)
+    plain = tmp_path / "p"
+    plain.write_text("a\n")
+    start = time.monotonic()
+    with _within(2):  # its TimeoutError is an OSError, which the mark swallows: the clock tells
+        assert _change_mark(fifo).endswith("f:")
+    assert time.monotonic() - start < 1
+    assert _change_mark(plain) != _change_mark(tmp_path / "p2") and not _change_mark(plain).endswith(":")
+
+
+@pytest.mark.parametrize("tool", ["grep", "glob"])
+async def test_a_search_of_a_job_never_runs_a_program_its_own_repository_names(
+    job: JobContainment, tmp_path: Path, tool: str
+) -> None:
+    """``git ls-files`` runs ``core.fsmonitor`` from the config of the repository it lists. The job's bash can plant
+    one below the clone root (only the root's ``.git`` is read-only), so a search by the daemon must not start git."""
+    import subprocess
+
+    from k3code.agent.loop import AgentLoop
+    from k3code.providers.types import ToolCall
+    from test_permission_session import _Router
+
+    clone = Path(job.clone)
+    planted = clone / "notes" / "sub"
+    planted.mkdir()
+    (planted / "a.md").write_text("needle\n")
+    marker = tmp_path / "RAN"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\nprintf ''\n")
+    hook.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    for cmd in (["init", "-q", "."], ["config", "core.fsmonitor", str(hook)], ["add", "a.md"]):
+        subprocess.run(["git", "-C", str(planted), *cmd], check=True, capture_output=True, env=env)
+    marker.unlink(missing_ok=True)
+    loop = AgentLoop(_Router(), system_prompt="x", cwd=clone, permissions=_perms(job, "auto", clone))
+    args = {"pattern": "needle", "path": "notes/sub"} if tool == "grep" else {"pattern": "*.md", "path": "notes/sub"}
+    res = await loop._execute_tool(ToolCall(id="s", name=tool, arguments=args))
+    assert "a.md" in str(res), res  # it still searched
+    assert not marker.exists()

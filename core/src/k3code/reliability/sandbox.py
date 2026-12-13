@@ -918,7 +918,9 @@ def build_argv(
     for root in roots[1:] if readonly_home else roots:
         _refuse_root(root, home)
     argv = [bwrap or bwrap_path() or "bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc"]
-    if not network or readonly_home:  # a read-only home view never has the network: nothing it reads leaves the host
+    # a read-only home view never has the network: nothing it reads leaves the host
+    offline = not network or readonly_home
+    if offline:
         argv.append("--unshare-net")
     # The command gets a minimal environment, not the daemon's: it carries the provider API keys (OMNIROUTE_API_KEY,
     # ANTHROPIC_API_KEY, ...), so any command run by a prompt-injected turn could print them.
@@ -940,8 +942,10 @@ def build_argv(
         elif os.path.isdir(path):
             argv += ["--ro-bind", path, path]
             shown.append(path)
-    # /etc/resolv.conf is often a link into /run; keep name resolution working (when the network is on).
-    for path in ("/run/systemd/resolve", "/run/NetworkManager"):
+    # /etc/resolv.conf is often a link into /run; keep name resolution working (when the network is on). Offline they
+    # stay out: the resolver's unix socket in them is not cut off by the network namespace, so a lookup would still
+    # carry data out as host names.
+    for path in () if offline else ("/run/systemd/resolve", "/run/NetworkManager"):
         if os.path.isdir(path):
             argv += ["--ro-bind", path, path]
             shown.append(path)
@@ -1034,6 +1038,7 @@ def contained_argv(containment: JobContainment, *, home: Path | None = None, bwr
         git_writable=False,
         shared_cache=False,
         readonly_mounts=containment.readonly_mounts,
+        home_readonly=(),  # the policy's read-only mounts are the only extra paths (not the user's home_readonly)
     )
 
 

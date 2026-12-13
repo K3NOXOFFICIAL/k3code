@@ -217,6 +217,31 @@ def open_regular(path: str | os.PathLike[str], *, guard: Guard | None = None) ->
         os.close(cur)
 
 
+def path_allowed(path: str) -> bool:
+    """Whether the guard of this context (see :func:`file_guard`) allows ``path``, a real path; True with no guard."""
+    guard = _GUARD.get()
+    return guard is None or guard(path)
+
+
+def open_dir(path: str) -> int:
+    """A descriptor for the directory ``path`` (absolute, links already resolved by the caller), opened one component at
+    a time from ``/`` with ``O_NOFOLLOW``, so a component swapped for a link fails (ELOOP, ENOTDIR). The guard of this
+    context then decides on where the descriptor really is: a tool that lists or walks through it (``dir_fd``) never
+    leaves the directory the engine allowed. Raises :class:`NotAllowed` when the guard refuses. The caller closes it."""
+    cur = os.open("/", _DIR)
+    try:
+        for name in (p for p in path.split("/") if p):
+            nxt = os.open(name, _DIR, dir_fd=cur)
+            os.close(cur)
+            cur = nxt
+        if not path_allowed(_fd_path(cur)):
+            raise NotAllowed(errno.EACCES, "not the directory the permission check allowed", path)
+        return cur
+    except BaseException:
+        os.close(cur)
+        raise
+
+
 def _checked(fd: int, guard: Guard | None, path: str) -> BinaryIO:
     """The open ``fd`` as a file object, if it is a regular file the guard allows (decided on where it really is)."""
     try:

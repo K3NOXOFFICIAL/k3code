@@ -77,17 +77,29 @@ rule, hook, classifier verdict or mode switch reaches past it:
   The check takes the path as written, as the kernel opens it after a `..`, and with symlinks resolved. When the
   tool then opens the file, it walks the path from the clone one directory at a time and never follows a link. So a
   directory that the job's bash swaps for a link after the check leads to a refusal, not outside the clone. A
-  consequence: `write` and `edit` refuse any link in the clone, also one that leads inside it. `read`, `grep` and
-  `glob` run in the daemon too, so they reach only the clone and the policy's read-only mounts. bash runs only from
-  inside the clone.
+  consequence: `write` and `edit` refuse any link in the clone, also one that leads inside it. The temporary file
+  they write is changed by descriptor (mode, owner) and renamed only while it is still the file that was written, so
+  a link that the job's bash puts on the temporary name changes nothing outside. `read`, `grep` and `glob` run in the
+  daemon too, so they reach only the clone and the policy's read-only mounts. They hold what they open the same way:
+  `read` and a named `grep` open the file from `/` one component at a time, `grep` never runs ripgrep by name (its
+  Python worker opens every file without following a link), and `glob` walks the directory through a descriptor.
+  Neither starts git: a repository that the job's bash plants below the clone root can name a program in its config
+  (`core.fsmonitor`) that `git ls-files` would run in the daemon. So they honour `.gitignore` only through ripgrep. A path swapped for a link after the check is refused. bash runs only from
+  inside the clone. A guarded job takes no checkpoint (`/undo`), and its clone never loads its own agents, skills
+  or output styles, also when the clone is trusted.
 - **Tools.** Every tool whose arguments the containment cannot judge is denied: MCP tools, `sudo_run`, and any tool
   that is not built in. The web tools work only when the job's network flag is on. Sub-agents run in the job's clone,
   never in a worktree: a worktree child is refused for the `task` tool, fan-out and ultracode alike.
 - **Sandbox.** bash sees the clone as its only writable directory. `.git` is read-only, and there is no shared cache.
-  The policy's read-only mounts (tools a gate needs) are shown. A mount is refused when it is or contains the home
-  directory or the k3code home, lies in a hidden entry of the home directory (`~/.config`, `~/.gnupg`, `~/.aws`,
-  keyrings), or is a credential location. The network follows the job's own flag (default off),
-  not `autonomy.unattended_network`. Without a usable sandbox, or with `sandbox.enabled: false`, a guarded job runs no
+  The policy's read-only mounts (tools a gate needs) are the only extra paths shown: the user's own
+  `sandbox.home_readonly` is not. A mount is refused when it is or contains the home directory or the k3code home,
+  lies in a hidden entry of the home directory (`~/.config`, `~/.gnupg`, `~/.aws`, keyrings), is a credential
+  location, is or contains a host surface (`/run`, `/var/run`, `/proc`, `/sys`, `/dev`, `/root`, the runtime
+  directory, container engine state, the host's `/tmp`), or holds a unix socket (a read-only bind does not stop
+  `connect()`). The network follows the job's own flag (default off), not `autonomy.unattended_network`. Off, it
+  also cuts the resolver: its socket directories (`/run/systemd/resolve`, `/run/NetworkManager`) are not shown, so a
+  host name lookup cannot carry data out. On, the sandbox shares the host's network namespace, including its abstract
+  unix sockets (for example the X server's `@/tmp/.X11-unix/X0`): give such a job the flag only when you accept that. Without a usable sandbox, or with `sandbox.enabled: false`, a guarded job runs no
   bash at all. On a host where AppArmor blocks bubblewrap, fix that first (see `/doctor`). Do not switch the
   sandbox off.
 - **Mode.** A guarded job runs in auto (or accept-edits), never yolo. The policy is stored with the session, so a

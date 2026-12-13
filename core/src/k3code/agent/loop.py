@@ -7,7 +7,9 @@ import difflib
 import hashlib
 import itertools
 import logging
+import os
 import re
+import stat
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -981,6 +983,7 @@ class AgentLoop:
                 prior = None
                 if (
                     self.checkpoint is not None
+                    and self.permissions.containment is None  # a guarded job's files are not read by name here
                     and tool_call.name in FILE_TOOLS
                     and (target := self._tool_path(args)) is not None
                 ):
@@ -1030,11 +1033,12 @@ class AgentLoop:
         return result
 
     def _file_guard(self, tool: str, args: dict[str, Any], decision: Decision) -> Guard | None:
-        """What ``read`` and a named ``grep`` check on the file they open (see tools.safe_open): the engine's decision
-        for the path actually reached, so a directory swapped for a link after this call was decided cannot lead the
-        tool to a file the engine did not allow (K3NOX-719). A call that was allowed needs an allow for that path
+        """What ``read`` and a named ``grep`` check on the file they open, and a guarded job's ``grep`` and ``glob`` on
+        the directory they search (see tools.safe_open): the engine's decision for the path actually reached, so a
+        directory swapped for a link after this call was decided cannot lead the tool to a file the engine did not
+        allow (K3NOX-719). A call that was allowed needs an allow for that path
         too; one a person approved only needs it not to be refused (a deny rule, a hardline or credential path)."""
-        if tool not in ("read", "grep"):
+        if tool not in ("read", "grep", "glob"):
             return None
         approved = decision.action == "ask"
 
@@ -1445,11 +1449,18 @@ def _preview(tool: str, args: dict[str, Any]) -> str:
     return f"{tool} {args.get('path', '')}".strip()
 
 
+#: Most bytes of a file the progress mark reads.
+_MARK_BYTES = 32 << 20
+
+
 def _change_mark(path: Path) -> str:
     """``<resolved path>:<content digest>``: the loop guard's progress mark for a successful write/edit."""
     resolved = path.resolve()
-    try:
-        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()[:16]
+    digest = ""
+    try:  # on the event loop: a FIFO swapped onto the name would block here for good, a device never end
+        with open(os.open(resolved, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC), "rb") as f:
+            if stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                digest = hashlib.sha256(f.read(_MARK_BYTES)).hexdigest()[:16]
     except OSError:
-        digest = ""
+        pass
     return f"{resolved}:{digest}"

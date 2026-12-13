@@ -250,8 +250,13 @@ _warned: set[str] = set()
 def content_allowed(project_dir: str | Path) -> bool:
     """May the project's agents, skills and output styles be loaded? Only when the user trusted the project.
 
-    The first refusal per project in a process logs one line; the loaders call this on every prompt build.
+    The first refusal per project in a process logs one line; the loaders call this on every prompt build. Never for a
+    guarded job's clone (see ``permissions.containment``), whatever was answered for it.
     """
+    from k3code.permissions.containment import is_job_clone
+
+    if is_job_clone(project_dir):
+        return False
     if decision(project_dir) == TRUSTED:
         return True
     key = _key(project_dir)
