@@ -189,6 +189,13 @@ export type Options = {
    * (Cmd+click is consumed by the TUI, not Terminal.app).
    */
   onHyperlinkClick?: (url: string) => void;
+  /**
+   * Slow-link mode (ssh, a phone client): the host resolves it (env, config or
+   * auto-detection) and passes it here. It slows the instance's frame cadence
+   * and the mouse watchdog; `setRemote` changes it once config arrives.
+   * Default false: the local cadence is unchanged.
+   */
+  remote?: boolean;
 };
 export default class Ink {
   private readonly log: LogUpdate;
@@ -217,6 +224,7 @@ export default class Ink {
   private backFrame: Frame;
   private lastPoolResetTime = performance.now();
   private drainTimer: ReturnType<typeof setTimeout> | null = null;
+  private remoteMode = false;
   // Write-drain telemetry: pendingWriteStart is the performance.now() of
   // the most recent stdout.write waiting for its drain callback.  Set to
   // null when the callback fires (drained).  Read on the NEXT frame and
@@ -360,6 +368,7 @@ export default class Ink {
     // nothing. The field stays writable so tests / debug overlays can
     // still rebind it after construction.
     this.onHyperlinkClick = options.onHyperlinkClick;
+    this.remoteMode = options.remote ?? false;
 
     this.terminal = {
       stdout: options.stdout,
@@ -1420,6 +1429,15 @@ export default class Ink {
     // Clear displayCursor so the cursor preamble doesn't emit a stale
     // relative move from where we last parked it.
     this.displayCursor = null;
+  }
+
+  /** True in slow-link mode (see Options.remote). */
+  get remote(): boolean {
+    return this.remoteMode;
+  }
+
+  setRemote(remote: boolean): void {
+    this.remoteMode = remote;
   }
 
   /**

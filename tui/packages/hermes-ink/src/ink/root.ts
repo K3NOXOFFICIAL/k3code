@@ -60,6 +60,14 @@ export type RenderOptions = {
    * click in any terminal where mouse tracking is on.
    */
   onHyperlinkClick?: (url: string) => void;
+
+  /**
+   * Slow-link mode: a slower frame cadence for a terminal on a slow link (ssh,
+   * a phone client). The host decides; see `setRemoteMode` to change it later.
+   *
+   * @default false
+   */
+  remote?: boolean;
 };
 
 export type Instance = {
@@ -99,6 +107,22 @@ export const forceRedraw = (
   }
 
   instance.forceRedraw();
+
+  return true;
+};
+
+/** Switch slow-link mode on a running instance (config arrives after the first render). */
+export const setRemoteMode = (
+  remote: boolean,
+  stdout: NodeJS.WriteStream = process.stdout,
+): boolean => {
+  const instance = instances.get(stdout);
+
+  if (!instance) {
+    return false;
+  }
+
+  instance.setRemote(remote);
 
   return true;
 };
@@ -169,6 +193,7 @@ export async function createRoot({
   patchConsole = true,
   onFrame,
   onHyperlinkClick,
+  remote,
 }: RenderOptions = {}): Promise<Root> {
   // See wrappedRender — preserve microtask boundary from the old WASM await.
   await Promise.resolve();
@@ -181,6 +206,7 @@ export async function createRoot({
     patchConsole,
     onFrame,
     onHyperlinkClick,
+    remote,
   });
 
   // Register in the instances map so that code that looks up the Ink

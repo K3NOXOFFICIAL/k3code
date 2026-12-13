@@ -42,6 +42,7 @@ export {
   forceRedraw,
   default as render,
   renderSync,
+  setRemoteMode,
 } from "./ink/root.js";
 export { stringWidth } from "./ink/stringWidth.js";
 export {

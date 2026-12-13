@@ -196,6 +196,8 @@ export interface UiState {
   notice: Notice | null;
   pasteCollapseLines: number;
   pasteCollapseChars: number;
+  /** Slow-link mode: slower frame, stream and animation cadence (K3CODE_TUI_REMOTE, display.remote_mode, or an SSH session). */
+  remote: boolean;
 
   sections: SectionVisibility;
   /** The other-sessions line in the strip below the composer (/strip, display.tui_session_strip); off counts only needs-input ones. */

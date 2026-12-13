@@ -9,6 +9,7 @@ import { setRpcErrorLogSink } from "./app/userMessages.js";
 import {
   DASHBOARD_TUI_MODE,
   NATIVE_MODE,
+  REMOTE_MODE,
   TERMUX_TUI_MODE,
 } from "./config/env.js";
 import { GatewayClient } from "./gatewayClient.js";
@@ -202,6 +203,8 @@ const onFrame =
 ink.render(<App gw={gw} />, {
   exitOnCtrlC: false,
   onFrame,
+  // Boot value; display.remote_mode from config.yaml re-resolves it (app.tsx).
+  remote: REMOTE_MODE,
   // Open URLs in the user's default browser when a link cell is clicked.
   // The TUI's mouse tracking captures click events before Terminal.app's
   // own URL detection can fire, so without this hook clicks on `<Link>`
