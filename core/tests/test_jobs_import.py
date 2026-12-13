@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -41,8 +42,6 @@ models:
   - auto/free
   - auto/coding
 max_cycles_per_day: 8
-allowed_paths:
-  - docs/**
 guards:
   hardline: ["sudo"]
 """
@@ -83,7 +82,6 @@ def test_interval_spec_maps_to_row(tmp_path: Path) -> None:
 def test_old_concepts_become_warnings_not_silent(tmp_path: Path) -> None:
     spec = parse_k3jobs_spec(_write(tmp_path, "docs-tidy.yaml", INTERVAL_SPEC))
     joined = "\n".join(spec.warnings)
-    assert "allowed_paths" in joined and "not applied" in joined
     assert "guards" in joined and "hardline" in joined and "not applied" in joined
     assert "k3jobs/docs-tidy" in joined
     assert "KILL" in joined
@@ -179,10 +177,10 @@ def test_apply_stores_paused_jobs_with_the_mapped_fields(tmp_path: Path, home: P
 def test_apply_keeps_every_warning_in_last_result_and_the_log(tmp_path: Path, home: Path) -> None:
     assert _apply(_write(tmp_path, "docs-tidy.yaml", INTERVAL_SPEC)).exit_code == 0
     job = _stored(home)[0]
-    for needle in ("allowed_paths", "guards", "hardline", "k3jobs/docs-tidy", "KILL", "max_cycles_per_day: 8"):
+    for needle in ("guards", "hardline", "k3jobs/docs-tidy", "KILL", "max_cycles_per_day: 8"):
         assert needle in job["last_result"], needle
     log = (home / "jobs" / f"{job['id']}.log").read_text(encoding="utf-8")
-    assert "allowed_paths" in log and "KILL" in log and "imported" in log
+    assert "hardline" in log and "KILL" in log and "imported" in log
 
 
 def test_apply_skips_a_name_collision_and_never_overwrites(tmp_path: Path, home: Path) -> None:
@@ -439,3 +437,139 @@ def test_only_an_imported_job_carries_guards(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="only an imported job"):
         manager.create(session_id="s", prompt="p", name="x", guards={"gate": "true"})
     assert manager.list() == []
+
+
+# ── malformed and hostile specs (review findings) ──
+
+
+@pytest.mark.parametrize("dialect", ["auto", "prompt"])
+def test_a_prompt_spec_with_engine_guards_is_refused_not_stored_unguarded(
+    tmp_path: Path, home: Path, dialect: str
+) -> None:
+    mixed = (
+        "name: mixed\nprompt: do work\nworkdir: /srv/example/repo\ngate: /opt/x/bin/python -m pytest\ninterval: 30m\n"
+    )
+    with pytest.raises(SpecError, match="engine field.*gate.*workdir"):
+        parse_k3jobs_spec(mixed)
+    for extra in ("precheck: true", "allowed_paths: [notes/**]", "goal: g", "branch_base: main"):
+        with pytest.raises(SpecError, match="engine field"):
+            parse_k3jobs_spec(f"name: m\nprompt: p\n{extra}\n")
+    result = CliRunner().invoke(
+        cli, ["jobs", "import", "--apply", "--dialect", dialect, str(_write(tmp_path, "mixed.yaml", mixed))]
+    )
+    assert result.exit_code == 1 and "engine field" in result.output, result.output
+    assert _stored(home) == []
+
+
+@pytest.mark.parametrize(
+    "name", ["../../../etc/cron.d/x", "a\nb; touch x", "a/b", "Upper", ".hidden", "a..b", "x" * 65]
+)
+def test_an_engine_job_name_that_is_not_a_safe_path_segment_is_an_error(name: str) -> None:
+    text = ENGINE_SPEC.replace("name: notes-tidy", "name: " + json.dumps(name))
+    with pytest.raises(SpecError, match="name"):
+        parse_engine_spec(text)
+
+
+def test_real_style_engine_names_pass() -> None:
+    for name in ("notes-tidy", "k3x-improver", "lab_2"):
+        assert parse_engine_spec(ENGINE_SPEC.replace("name: notes-tidy", f"name: {name}")).name == name
+
+
+@pytest.mark.parametrize("value", [".inf", "-.inf", ".nan", "1.0e+400", "'" + "9" * 400 + "s'"])
+def test_a_non_finite_cycle_timeout_falls_back_to_the_default(value: str) -> None:
+    spec = parse_engine_spec(ENGINE_SPEC.replace("cycle_timeout: 25m", f"cycle_timeout: {value}"))
+    assert spec.guards["cycle_timeout_s"] == 1500
+
+
+@pytest.mark.parametrize("value", ["!!binary aGk=", "2026-01-01", "{a: {b: 1}}", "[1, 2]"])
+def test_an_idle_backoff_that_is_not_a_scalar_or_flat_mapping_is_dropped(value: str) -> None:
+    spec = parse_engine_spec(ENGINE_SPEC + f"idle_backoff: {value}\n")
+    assert spec.guards["idle_backoff"] is None and any("idle_backoff" in w for w in spec.warnings)
+    json.dumps(spec.guards)  # what --apply stores
+    kept = parse_engine_spec(ENGINE_SPEC + "idle_backoff: {max_factor: 8, dwell: 2}\n")
+    assert kept.guards["idle_backoff"] == {"max_factor": 8, "dwell": 2}
+
+
+def test_one_bad_spec_never_stops_the_batch(tmp_path: Path, home: Path) -> None:
+    inf = _write(tmp_path, "inf.yaml", ENGINE_SPEC.replace("cycle_timeout: 25m", "cycle_timeout: .inf"))
+    deep = _write(tmp_path, "deep.yaml", "name: deep\ngoal: " + "[" * 5000 + "]" * 5000 + "\n")
+    ok = _write(tmp_path, "inbox.yaml", CONTINUOUS_SPEC)
+    result = CliRunner().invoke(cli, ["jobs", "import", "--apply", str(inf), str(deep), str(ok)])
+    assert "deep.yaml: error" in result.output, result.output
+    assert sorted(r["name"] for r in _stored(home)) == ["inbox", "notes-tidy"]
+
+
+def _alias_bomb(levels: int, width: int) -> str:
+    lines = ["a0: &a0 [" + ", ".join(["x"] * width) + "]"]
+    for i in range(1, levels):
+        lines.append(f"a{i}: &a{i} [" + ", ".join([f"*a{i - 1}"] * width) + "]")
+    return "\n".join(lines) + "\n"
+
+
+def test_yaml_aliases_are_refused_before_anything_expands_them() -> None:
+    bomb = _alias_bomb(6, 10)  # 10^6 leaves once expanded
+    engine = "name: bomb\nworkdir: /srv/example/r\ngoal: g\n" + bomb + "description: *a5\ngate: *a5\ntasks: *a5\n"
+    with pytest.raises(SpecError, match="alias"):
+        parse_engine_spec(engine)
+    with pytest.raises(SpecError, match="alias"):
+        parse_k3jobs_spec("name: bomb\nprompt: p\n" + bomb + "model: *a5\n")
+
+
+def test_a_spec_over_the_size_cap_is_an_error(tmp_path: Path) -> None:
+    big = _write(tmp_path, "big.yaml", ENGINE_SPEC + "# " + "x" * (300 * 1024) + "\n")
+    with pytest.raises(SpecError, match="KiB"):
+        parse_engine_spec(big)
+
+
+@pytest.mark.parametrize(
+    ("change", "guard"),
+    [
+        (("interval: 30m", "interval: 30m\nprovider: [claude-cli]"), "provider"),
+        (('precheck: "python3 bin/ready.py"', "precheck: {a: /etc/passwd}"), "precheck"),
+        (('gate: "python3 -m unittest discover -s tests -q && python3 bin/check.py"', "gate: [make, test]"), "gate"),
+        (("workdir: /srv/example/notes-repo", "workdir: [/srv/example/notes-repo]"), "workdir"),
+        (("branch_base: main", "branch_base: {x: 1}"), "branch_base"),
+    ],
+)
+def test_a_command_or_path_field_that_is_not_a_string_is_refused(tmp_path: Path, change, guard) -> None:
+    spec = parse_engine_spec(ENGINE_SPEC.replace(*change))
+    assert [r.guard for r in spec.refusals] == [guard]
+    assert "{'a'" not in str(spec.guards) and "['make'" not in str(spec.guards)
+
+
+@pytest.mark.parametrize(
+    "workdir", ["/nonexistent/../etc", "/srv/example/../../usr/lib", "/srv/example/live-app", "/srv/example/live-app/x"]
+)
+def test_a_workdir_is_normalised_and_checked_against_the_deny_list(workdir: str) -> None:
+    text = ENGINE_SPEC.replace("/srv/example/notes-repo", workdir)
+    spec = parse_engine_spec(text, deny_workdirs=[Path("/srv/example/live-app")])
+    assert [r.guard for r in spec.refusals] == ["workdir"]
+    assert parse_engine_spec(ENGINE_SPEC, deny_workdirs=[Path("/srv/example/live-app")]).refusals == ()
+
+
+def test_the_cli_reads_the_workdir_deny_list_from_the_config(tmp_path: Path, home: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("jobs:\n  deny_workdirs: [/srv/example/notes-repo]\n", encoding="utf-8")
+    result = CliRunner().invoke(cli, ["jobs", "import", str(_write(tmp_path, "notes-tidy.yaml", ENGINE_SPEC))])
+    assert result.exit_code == 1 and "verdict: REFUSED, not stored: workdir" in result.output, result.output
+
+
+@pytest.mark.parametrize("gate", ["cat${IFS}/etc/shadow", "cd ..;ls", "cd ..&&ls", "(cd ..)"])
+def test_shell_forms_that_reach_outside_the_clone_are_not_rated_clone_local(gate: str) -> None:
+    spec = parse_engine_spec(
+        ENGINE_SPEC.replace('"python3 -m unittest discover -s tests -q && python3 bin/check.py"', json.dumps(gate))
+    )
+    assert [(r.guard, r.accept) for r in spec.refusals] == [("gate", "host-exec")]
+
+
+def test_the_dry_run_says_an_existing_name_would_be_skipped(tmp_path: Path, home: Path) -> None:
+    engine = _write(tmp_path, "notes-tidy.yaml", ENGINE_SPEC)
+    plain = _write(tmp_path, "inbox.yaml", CONTINUOUS_SPEC)
+    assert _apply(engine, plain).exit_code == 0
+    before = (home / "automation.db").read_bytes()
+    result = CliRunner().invoke(cli, ["jobs", "import", str(engine), str(plain)])
+    assert result.exit_code == 0, result.output
+    assert "verdict: SKIPPED on --apply: a job named notes-tidy already exists" in result.output
+    assert "OK: stored paused" not in result.output
+    assert "--apply skips it: a job named inbox already exists" in result.output
+    assert (home / "automation.db").read_bytes() == before

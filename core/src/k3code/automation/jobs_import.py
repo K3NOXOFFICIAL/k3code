@@ -14,7 +14,10 @@ guards are stored with the row. Such a job is inert in this build: it is never s
 
 from __future__ import annotations
 
+import math
+import os
 import re
+import sqlite3
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +34,7 @@ if TYPE_CHECKING:
     from k3code.automation.jobs import JobManager
 
 _PATH_HINT_MAX = 4096
+SPEC_MAX_BYTES = 256 * 1024  # a job spec is a few KiB; a bigger file is refused before it is parsed
 
 # Keys mapped onto the row.
 _MAPPED_KEYS = frozenset(
@@ -53,12 +57,11 @@ _MAPPED_KEYS = frozenset(
 _NOTE_KEYS: dict[str, str] = {
     "guards": "per-job guards are not applied; the global hardline stays on, map rules to allow/deny by hand",
     "hardline": "per-job hardline regexes are not applied; the global hardline stays on, map rules by hand",
-    "allowed_paths": "allowed_paths is not applied; the new engine uses path rules, set them by hand",
-    "precheck": "precheck command is not applied (no precheck hook in /jobs yet)",
-    "gate": "gate command is not applied (no gate hook in /jobs yet)",
     "idle_backoff": "idle_backoff is not applied (the new engine uses error backoff and the loop-guard)",
     "paused": "spec was paused; the imported row is not (pause it after applying)",
 }
+# Engine guards a prompt-dialect spec cannot carry: such a spec would become a plain job that runs without them.
+_ENGINE_ONLY_KEYS = ("allowed_paths", "branch_base", "gate", "goal", "precheck", "workdir")
 
 
 class SpecError(ValueError):
@@ -84,12 +87,20 @@ class JobSpec:
 def _read(text_or_path: str | Path) -> tuple[str, str | None]:
     """Return (yaml text, file stem or None)."""
     if isinstance(text_or_path, Path):
-        return text_or_path.read_text(encoding="utf-8"), text_or_path.stem
+        return _read_file(text_or_path), text_or_path.stem
     if "\n" not in text_or_path and len(text_or_path) < _PATH_HINT_MAX:
         path = Path(text_or_path).expanduser()
         if path.is_file():
-            return path.read_text(encoding="utf-8"), path.stem
+            return _read_file(path), path.stem
+    if len(text_or_path.encode("utf-8")) > SPEC_MAX_BYTES:
+        raise SpecError(f"spec is larger than {SPEC_MAX_BYTES // 1024} KiB")
     return text_or_path, None
+
+
+def _read_file(path: Path) -> str:
+    if path.stat().st_size > SPEC_MAX_BYTES:
+        raise SpecError(f"spec is larger than {SPEC_MAX_BYTES // 1024} KiB")
+    return path.read_text(encoding="utf-8")
 
 
 def _string_list(value: Any, key: str, warnings: list[str]) -> tuple[str, ...]:
@@ -98,9 +109,19 @@ def _string_list(value: Any, key: str, warnings: list[str]) -> tuple[str, ...]:
     if isinstance(value, str):
         return (value,)
     if isinstance(value, list):
-        return tuple(str(v) for v in value)
+        items = tuple(str(v) for v in value if _is_scalar(v))
+        if len(items) < len(value):
+            warnings.append(f"{key}: {len(value) - len(items)} item(s) that are not strings ignored")
+        return items
     warnings.append(f"{key}: expected a list of strings, ignored")
     return ()
+
+
+def _is_scalar(value: Any) -> bool:
+    """A string or a finite number (never a container, a date or bytes, which ``str`` would turn into a repr)."""
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, (str, int)) and not isinstance(value, bool)
 
 
 def _interval(value: Any, warnings: list[str]) -> str | None:
@@ -120,20 +141,20 @@ def _number(value: Any, key: str, kind: type, warnings: list[str]) -> Any:
         return None
     try:
         return kind(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         warnings.append(f"{key}: {value!r} is not a number, ignored")
         return None
 
 
 def parse_k3jobs_spec(text_or_path: str | Path) -> JobSpec:
     """Parse one old-engine YAML job spec. Raises SpecError when it cannot become a job."""
-    text, stem = _read(text_or_path)
-    try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError as e:
-        raise SpecError(f"invalid YAML: {e}") from e
-    if not isinstance(data, dict):
-        raise SpecError("spec must be a YAML mapping")
+    data, stem = load_spec_data(text_or_path)
+    engine_keys = [k for k in _ENGINE_ONLY_KEYS if k in data]
+    if engine_keys:
+        raise SpecError(
+            f"prompt spec with engine field(s) {', '.join(engine_keys)}: a plain job would run without them; "
+            "drop prompt to import it as a guarded engine spec"
+        )
     prompt = data.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         raise SpecError("missing prompt")
@@ -227,6 +248,8 @@ DEFAULT_MAX_CYCLES = 48
 CYCLE_TIMEOUT_RANGE_S = (30, 86400)
 
 # A spec without ``prompt`` but with one of these is an engine spec.
+# An engine job's name is a path segment (``<work_root>/<name>/work``) and a branch name (``k3jobs/<name>``).
+_ENGINE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _ENGINE_MARKERS = frozenset({"workdir", "goal", "gate", "allowed_paths", "branch_base"})
 _ENGINE_KEYS = frozenset(
     {
@@ -242,7 +265,7 @@ _SYSTEM_DIRS = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/ro
 
 # A precheck/gate word that reaches outside the clone: an absolute path, ~, $HOME or a parent dir.
 _OUTSIDE = re.compile(
-    r"""(?:^|(?<=[\s=:'"(;&|]))(/[^\s'";&|)]+|~[^\s'";&|)]*|\$\{?HOME\}?[^\s'";&|)]*|\.\.(?=/|\s|$))"""
+    r"""(?:^|(?<=[\s=:'"(;&|}]))(/[^\s'";&|)]+|~[^\s'";&|)]*|\$\{?HOME\}?[^\s'";&|)]*|\.\.(?=[/\s;&|)]|$))"""
 )
 # A precheck/gate that handles a credential (an upper-case variable named like a key, token or password).
 _CREDENTIAL = re.compile(r"\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Z0-9_]*)\b")
@@ -285,7 +308,9 @@ class EngineSpec:
     def refusals(self) -> tuple[GuardRating, ...]:
         return tuple(r for r in self.ratings if r.action == REFUSE)
 
-    def verdict(self) -> str:
+    def verdict(self, *, name_taken: bool = False) -> str:
+        if not self.refusals and name_taken:
+            return f"SKIPPED on --apply: a job named {self.name} already exists"
         if not self.refusals:
             return "OK: stored paused on --apply (it does not start: " + GUARDS_UNAVAILABLE + ")"
         reasons = []
@@ -308,12 +333,18 @@ def detect_dialect(data: dict[str, Any]) -> str:
 
 
 def load_spec_data(text_or_path: str | Path) -> tuple[dict[str, Any], str | None]:
-    """The spec as a mapping and its file stem. Raises SpecError for bad YAML or a non-mapping."""
+    """The spec as a mapping and its file stem. Raises SpecError for bad YAML, a non-mapping, a YAML alias (an alias
+    is shared when loaded but expanded by every ``str``/``json`` of the value: nested ones blow up), a file over
+    ``SPEC_MAX_BYTES`` or nesting too deep to load."""
     text, stem = _read(text_or_path)
     try:
+        if any(isinstance(event, yaml.AliasEvent) for event in yaml.parse(text)):
+            raise SpecError("YAML aliases (*name) are not supported in a job spec; write the value out")
         data = yaml.safe_load(text)
     except yaml.YAMLError as e:
         raise SpecError(f"invalid YAML: {e}") from e
+    except RecursionError as e:
+        raise SpecError("YAML nested too deeply") from e
     if not isinstance(data, dict):
         raise SpecError("spec must be a YAML mapping")
     return data, stem
@@ -336,22 +367,43 @@ def accepted_for(name: str, accept: dict[str, set[str]]) -> set[str]:
     return accept.get("*", set()) | accept.get(name, set())
 
 
+def existing_job_names(db_path: Path) -> set[str]:
+    """The job names in the store, read-only (the dry run never creates or migrates it). Empty if there is none."""
+    if not db_path.is_file():
+        return set()
+    try:
+        db = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            return {row[0] for row in db.execute("SELECT name FROM agent_jobs")}
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return set()
+
+
 def default_work_root() -> Path:
     """``jobs.work_root`` when it is not set: ``<data dir>/job-work`` (for example ~/.local/share/k3code/job-work)."""
     return data_dir() / "job-work"
 
 
 def parse_engine_spec(
-    text_or_path: str | Path, *, accept: dict[str, set[str]] | None = None, work_root: Path | None = None
+    text_or_path: str | Path,
+    *,
+    accept: dict[str, set[str]] | None = None,
+    work_root: Path | None = None,
+    deny_workdirs: Sequence[Path] = (),
 ) -> EngineSpec:
     """Parse one engine-dialect spec, rate every guard and build the guarded row. ``accept`` is ``parse_accept``'s
-    result: the downgrades accepted for every spec ("*") or by job name. Raises SpecError when it cannot be read at
-    all; a spec whose guards cannot be represented comes back with refusals (see ``EngineSpec.refusals``)."""
+    result: the downgrades accepted for every spec ("*") or by job name; ``deny_workdirs`` (``jobs.deny_workdirs``)
+    are source dirs never cloned for a job. Raises SpecError when it cannot be read at all or its name is not a safe
+    path segment; a spec whose guards cannot be represented comes back with refusals (see ``EngineSpec.refusals``)."""
     data, stem = load_spec_data(text_or_path)
     raw_name = data.get("name") or stem
     if not isinstance(raw_name, str) or not raw_name.strip():
         raise SpecError("missing name (and no file name to fall back on)")
     name = raw_name.strip()
+    if not _ENGINE_NAME.fullmatch(name):
+        raise SpecError(f"name {name[:70]!r}: use 1-64 of a-z, 0-9, - and _ (it names a directory and a branch)")
     allowed_downgrades = accepted_for(name, accept or {})
     goal = data.get("goal")
     if not isinstance(goal, str) or not goal.strip():
@@ -373,25 +425,32 @@ def parse_engine_spec(
     tasks = _string_list(data.get("tasks"), "tasks", warnings)
     allowed = _string_list(data.get("allowed_paths"), "allowed_paths", warnings)
     models = _string_list(data.get("models"), "models", warnings)
-    description = " ".join(str(data.get("description") or "").split())
+    description = data.get("description") or ""
+    if not isinstance(description, str):
+        warnings.append("description: not a string, ignored")
+        description = ""
+    description = " ".join(description.split())
     timeout_s, timeout_note = _cycle_timeout(data.get("cycle_timeout"))
     max_cycles, cycles_note = _max_cycles(data.get("max_cycles_per_day"))
+    commands = {key: data.get(key) or "" for key in ("precheck", "gate")}
     texts = {
         "goal": goal,
         "tasks": "\n".join(tasks),
         "description": description,
-        "precheck": str(data.get("precheck") or ""),
-        "gate": str(data.get("gate") or ""),
+        **{key: value if isinstance(value, str) else "" for key, value in commands.items()},
     }
+    branch_base = data.get("branch_base") or ""
     ratings = [
         GuardRating("name", EXACT, CONVERT, "agent_jobs.name"),
-        _rate_workdir(data.get("workdir"), name),
-        GuardRating(
+        _rate_workdir(data.get("workdir"), name, deny_workdirs),
+        GuardRating("branch_base", NOT_REPRESENTABLE, REFUSE, "not a string: a branch name expected")
+        if not isinstance(branch_base, str)
+        else GuardRating(
             "branch_base",
             EXACT,
             CONVERT,
-            f"clone -b {data['branch_base']}, work branch k3jobs/{name}"
-            if data.get("branch_base")
+            f"clone -b {branch_base}, work branch k3jobs/{name}"
+            if branch_base
             else f"the repository's default branch, work branch k3jobs/{name}",
         ),
     ]
@@ -417,9 +476,11 @@ def parse_engine_spec(
             else "none: the engine's discover mode comes later; the prompt asks for a read-only audit",
         ),
     ]
-    for key in ("precheck", "gate"):
-        if data.get(key):
-            ratings.append(_rate_command(key, str(data[key]), allowed_downgrades))
+    for key, command in commands.items():
+        if command and not isinstance(command, str):
+            ratings.append(GuardRating(key, NOT_REPRESENTABLE, REFUSE, "not a string: one shell command expected"))
+        elif command:
+            ratings.append(_rate_command(key, command, allowed_downgrades))
     ratings += [
         _rate_models(models),
         GuardRating(
@@ -438,17 +499,18 @@ def parse_engine_spec(
             "bash writes are confined only where bwrap works on the daemon host",
         ),
     ]
-    if data.get("idle_backoff") is not None:
+    idle_backoff = _idle_backoff(data.get("idle_backoff"), warnings)
+    if idle_backoff is not None:
         ratings.append(GuardRating("idle_backoff", EXACT, CONVERT, "stored; applied once idle backoff lands"))
     if data.get("provider"):
-        ratings.append(_rate_provider(str(data["provider"])))
+        ratings.append(_rate_provider(data["provider"]))
     ratings.append(_rate_network(texts))
     host_exec = any(r.accepted and r.accept == "host-exec" for r in ratings)
     guards = {
         "dialect": ENGINE_DIALECT,
         "source": str(text_or_path) if isinstance(text_or_path, Path) or stem else "",
-        "workdir": str(data.get("workdir") or ""),
-        "branch_base": str(data.get("branch_base") or ""),
+        "workdir": data.get("workdir") if isinstance(data.get("workdir"), str) else "",
+        "branch_base": branch_base if isinstance(branch_base, str) else "",
         "goal": goal,
         "tasks": list(tasks),
         "precheck": texts["precheck"] or None,
@@ -457,7 +519,7 @@ def parse_engine_spec(
         "models": list(models),
         "cycle_timeout_s": timeout_s,
         "max_cycles_per_day": max_cycles,
-        "idle_backoff": data.get("idle_backoff"),
+        "idle_backoff": idle_backoff,
         "network": False,
         "host_exec": host_exec,
         "accepted": sorted({r.accept for r in ratings if r.accepted}),
@@ -513,7 +575,7 @@ def render_prompt(goal: str, tasks: Sequence[str], allowed: Sequence[str]) -> st
     return "\n".join(parts) + "\n"
 
 
-def engine_report(spec: EngineSpec) -> list[str]:
+def engine_report(spec: EngineSpec, *, name_taken: bool = False) -> list[str]:
     """The dry-run block of one engine spec: the row, one line per guard, the config snippets and the verdict."""
     tasks = len(spec.guards["tasks"])
     lines = [
@@ -527,7 +589,7 @@ def engine_report(spec: EngineSpec) -> list[str]:
         lines.append(f"  {r.guard:<19} {r.fidelity:<18} {action:<21} {r.detail}")
     lines += [f"  warning: {w}" for w in spec.warnings]
     lines += [f"  config: {s}" for s in spec.snippets]
-    lines.append(f"  verdict: {spec.verdict()}")
+    lines.append(f"  verdict: {spec.verdict(name_taken=name_taken)}")
     return lines
 
 
@@ -588,10 +650,13 @@ def _clean(text: str) -> str:
     return " ".join(str(text).split())
 
 
-def _rate_workdir(value: Any, name: str) -> GuardRating:
+def _rate_workdir(value: Any, name: str, deny: Sequence[Path] = ()) -> GuardRating:
     if not value:
         return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, "missing: an engine job needs a git repository")
-    path = Path(str(value)).expanduser()
+    if not isinstance(value, str):
+        return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, "not a string: a path expected")
+    # lexical: the source may live on the daemon host only, so symlinks cannot be resolved here
+    path = Path(os.path.normpath(Path(value).expanduser()))
     if not path.is_absolute():
         return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, f"{value}: not an absolute path")
     forbidden = [Path("/"), Path.home(), k3code_home()]
@@ -599,6 +664,9 @@ def _rate_workdir(value: Any, name: str) -> GuardRating:
         return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, f"{value}: a system, home or k3code directory")
     if k3code_home() in path.parents:
         return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, f"{value}: inside the k3code home")
+    for d in (Path(os.path.normpath(p.expanduser())) for p in deny):
+        if path == d or d in path.parents:
+            return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, f"{value}: in jobs.deny_workdirs ({d})")
     if path.exists() and not (path / ".git").exists():
         return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, f"{value}: not a git repository")
     where = "" if path.exists() else "; not on this host: the git check runs on the daemon host"
@@ -651,7 +719,9 @@ def _rate_models(models: Sequence[str]) -> GuardRating:
     )
 
 
-def _rate_provider(provider: str) -> GuardRating:
+def _rate_provider(provider: Any) -> GuardRating:
+    if not isinstance(provider, str):
+        return GuardRating("provider", NOT_REPRESENTABLE, REFUSE, "not a string: one provider name expected")
     if provider.lower() in _REFUSED_PROVIDERS:
         return GuardRating("provider", NOT_REPRESENTABLE, REFUSE, f"{provider}: jobs use the gateway provider only")
     return GuardRating("provider", APPROXIMATE, WARN, f"{provider}: ignored; jobs use the daemon home's provider")
@@ -675,8 +745,10 @@ def _seconds(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return int(value)
-    text, pos, total = str(value).strip(), 0, 0.0
+        return int(value) if math.isfinite(value) else None
+    if not isinstance(value, str):
+        return None
+    text, pos, total = value.strip(), 0, 0.0
     if not text:
         return None
     while pos < len(text):
@@ -685,7 +757,17 @@ def _seconds(value: Any) -> int | None:
             return None
         total += float(m.group(1)) * _UNIT_S[m.group(2).lower()]
         pos = m.end()
-    return int(total)
+    return int(total) if math.isfinite(total) else None
+
+
+def _idle_backoff(value: Any, warnings: list[str]) -> Any:
+    """A scalar or a flat mapping of scalars (what the engine reads), else None with a warning."""
+    if value is None or _is_scalar(value):
+        return value
+    if isinstance(value, dict) and all(isinstance(k, str) and _is_scalar(v) for k, v in value.items()):
+        return value
+    warnings.append("idle_backoff: not a number, a string or a flat mapping of them, ignored")
+    return None
 
 
 def _cycle_timeout(value: Any) -> tuple[int, str]:

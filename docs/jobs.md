@@ -98,6 +98,10 @@ k3jobs spec to `/jobs` with `k3code jobs import <spec.yaml>` (a dry run) and `k3
   `allowed_paths`, `models`, `interval`, `cycle_timeout`, `max_cycles_per_day`, `workdir` and `branch_base`. A spec
   without `prompt` that has one of `workdir`, `goal`, `gate`, `allowed_paths` or `branch_base` is an engine spec.
 
+A spec with `prompt` and also one of `workdir`, `goal`, `gate`, `precheck`, `allowed_paths` or `branch_base` is an
+error: as a plain job it would run without those guards. Drop `prompt` to import it as an engine spec. A spec file is at
+most 256 KiB and may not use YAML aliases (`*name`); write the value out instead.
+
 An engine spec becomes a **guarded** job. The goal, the allowed paths and the tasks are rendered into the prompt text.
 The other guards are stored with the job (`guards`, `description` and `session_policy` columns).
 
@@ -122,9 +126,15 @@ Refusals:
   - A precheck or gate that handles a credential.
   - A Claude model id.
   - `provider: claude-cli` or `pool/free`.
-  - A missing, relative or system `workdir`, or a `workdir` that exists here but is not a git repository.
+  - A missing, relative or system `workdir`, a `workdir` in `jobs.deny_workdirs`, or a `workdir` that exists here but
+    is not a git repository. The path is normalised first (`/srv/x/../../etc` is `/etc`).
+  - A `precheck`, `gate`, `provider`, `workdir` or `branch_base` that is not a string.
 
-A refused spec is listed with its reasons and never stored, and the run exits 1.
+An engine job's name (or the file name, when the spec has no `name`) must be 1-64 of `a-z`, `0-9`, `-` and `_`: it
+names the clone directory and the work branch. Any other name is an error.
+
+A refused spec is listed with its reasons and never stored, and the run exits 1. A name that a stored job already has
+is reported by the dry run as `SKIPPED on --apply`; `--apply` never overwrites a job.
 
 `--apply` stores every accepted spec. Each one is stored paused and without a session, in permission mode `auto` with
 `yolo_ok` off; any yolo or permission field in the spec is ignored. The detail (`/jobs status <job>`) shows the stored
@@ -137,6 +147,8 @@ Settings and prerequisites:
 
 - `jobs.work_root`: where the private clones will go (`<work_root>/<name>/work`). Empty means `<data dir>/job-work`, for
   example `~/.local/share/k3code/job-work`.
+- `jobs.deny_workdirs`: source directories (and everything under them) that an imported job may never use as its
+  `workdir`, for example the live checkout of a deployed app or your main working tree. Default: none. List yours.
 - bubblewrap (`bwrap`) on the daemon host. It is a prerequisite for confining a job's bash writes to `allowed_paths`.
   If the host's AppArmor blocks it, fix the profile. Never disable the sandbox for jobs.
 

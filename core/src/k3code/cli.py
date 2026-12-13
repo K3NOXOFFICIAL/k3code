@@ -1849,6 +1849,7 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool, dialect: str, accept: tu
         default_work_root,
         detect_dialect,
         engine_report,
+        existing_job_names,
         load_spec_data,
         parse_accept,
         parse_engine_spec,
@@ -1864,12 +1865,15 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool, dialect: str, accept: tu
     except ValueError as e:
         raise click.BadParameter(str(e), param_hint="--accept") from e
     manager = None
+    taken: set[str] = set()
     if dry_run:
         click.echo("Dry run: no jobs are stored.")
+        taken = existing_job_names(k3_home() / "automation.db")
     else:
         # CRUD only, like `k3code schedule`: the daemon ticks jobs, and these are stored paused
         manager = JobManager(AutomationDB(k3_home() / "automation.db"), None, SystemClock())  # type: ignore[arg-type]
     work_root: Path | None = None
+    deny_workdirs: list[Path] = []
     failed = False
     imported = skipped = refused = 0
     for path in paths:
@@ -1877,11 +1881,13 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool, dialect: str, accept: tu
             kind = dialect if dialect != "auto" else detect_dialect(load_spec_data(path)[0])
             if kind == ENGINE_DIALECT:
                 if work_root is None:
-                    configured = load_config().jobs.work_root
+                    jobs_config = load_config().jobs
+                    configured = jobs_config.work_root
                     work_root = Path(configured).expanduser() if configured else default_work_root()
-                engine = parse_engine_spec(path, work_root=work_root, accept=accepted)
+                    deny_workdirs = [Path(d) for d in jobs_config.deny_workdirs]
+                engine = parse_engine_spec(path, work_root=work_root, accept=accepted, deny_workdirs=deny_workdirs)
                 click.echo(f"{path}:")
-                click.echo("\n".join(engine_report(engine)))
+                click.echo("\n".join(engine_report(engine, name_taken=engine.name in taken)))
                 if engine.refusals:
                     failed, refused = True, refused + 1
                 elif manager is not None:
@@ -1896,9 +1902,15 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool, dialect: str, accept: tu
             failed = True
             click.echo(f"{path}: error: {e}")
             continue
+        except Exception as e:  # one unreadable spec never stops the batch
+            failed = True
+            click.echo(f"{path}: error: {type(e).__name__}: {e}")
+            continue
         click.echo(f"{path}:")
         if manager is None:
             click.echo(json.dumps(to_job_row(spec), indent=2))
+            if spec.name in taken:
+                click.echo(f"  --apply skips it: a job named {spec.name} already exists")
         else:
             click.echo(f"  {message}")
             imported, skipped = imported + done, skipped + (not done)
