@@ -1,0 +1,91 @@
+# Runs scripts/ci/check.sh --post on the owner's self-hosted runner for the owner's own pull requests, so the
+# required status `local-ci` is set without a person and "Enable auto-merge" can merge. Off until the repository
+# variable LOCAL_CI_RUNNER_ENABLED is `true`. The security model is in docs/RELEASING.md, "The runner workflow and
+# auto-merge".
+#
+# Only local actions are allowed in this repository: every step is plain bash, git and gh. Values from the event go
+# into the scripts through env, never through ${{ }} inside `run:`.
+name: local-ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: local-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    # Not named `local-ci`: a skipped job's check run of that name would count as the required check.
+    name: check.sh --post
+    if: >-
+      vars.LOCAL_CI_RUNNER_ENABLED == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == github.repository_owner &&
+      github.actor == github.repository_owner
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Check the trigger again (fail closed)
+        env:
+          ENABLED: ${{ vars.LOCAL_CI_RUNNER_ENABLED }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [ "$GITHUB_EVENT_NAME" = pull_request ] || { echo "not a pull_request event"; exit 1; }
+          [ "$ENABLED" = true ] || { echo "LOCAL_CI_RUNNER_ENABLED is not true"; exit 1; }
+          [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] || { echo "head is not this repository"; exit 1; }
+          [ -n "$PR_AUTHOR" ] && [ "$PR_AUTHOR" = "$GITHUB_REPOSITORY_OWNER" ] || { echo "author is not the owner"; exit 1; }
+          [ "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER" ] || { echo "actor is not the owner"; exit 1; }
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "bad head sha"; exit 1; }
+
+      - name: Put the toolchains on PATH
+        # ~/.local/bin (uv, gitleaks, gh), ~/.cargo/bin (rustup) and the Node and Go that install/install.sh fetches.
+        run: |
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          for p in node/node-v go/go; do
+            d=$(printf '%s\n' "$HOME/.local/share/k3code/$p"*/bin | sort -V | tail -n 1)
+            if [ -d "$d" ]; then echo "$d" >>"$GITHUB_PATH"; fi
+          done
+
+      - name: Fresh clone of the pull request head
+        # A new clone every run: nothing a previous branch left (node_modules, .venv, target, hooks, config) is reused.
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          run_dir=${RUNNER_TEMP:?}/local-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
+          rm -rf "$run_dir"
+          mkdir -p "$run_dir"
+          cd "$run_dir" || exit 1
+          git init -q
+          git config core.hooksPath /dev/null
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch -q --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          git checkout -q --detach "$HEAD_SHA"
+          [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] || { echo "HEAD is not $HEAD_SHA"; exit 1; }
+          git branch -r --contains "$HEAD_SHA" | grep '^ *origin/' >/dev/null || { echo "$HEAD_SHA is on no origin branch"; exit 1; }
+
+      - name: scripts/ci/check.sh --post
+        # The full check of the head; it posts local-ci=success or failure on it and fails the step on failure.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd "${RUNNER_TEMP:?}/local-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || exit 1
+          scripts/ci/check.sh --post
+
+      - name: Remove the clone
+        if: always()
+        run: rm -rf "${RUNNER_TEMP:?}/local-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

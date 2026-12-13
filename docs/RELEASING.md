@@ -1,7 +1,8 @@
 # Checks, merges and releases without GitHub Actions
 
-k3code runs no GitHub Actions. Every check, merge and release runs on a maintainer's machine with three scripts, so
-they cost no CI minutes:
+k3code runs no GitHub-hosted Actions. Every check, merge and release runs on a maintainer's machine with three
+scripts, so they cost no CI minutes (the optional [runner workflow](#the-runner-workflow-and-auto-merge) runs
+`check.sh` on the owner's self-hosted runner):
 
 | Script | Replaces | What it does |
 | --- | --- | --- |
@@ -18,7 +19,9 @@ they cost no CI minutes:
    `panes`, `vendor_check` and `scan` with one required status check named **`local-ci`**. Keep "require a pull
    request" if you want it; "require branches to be up to date" works with `merge-pr.sh`, which merges `Main` in
    before it checks.
-2. **Actions:** Settings → Actions → General → "Disable actions". Nothing in the repository needs them any more.
+2. **Actions:** Settings → Actions → General → "Disable actions". Nothing in the repository needs them any more,
+   unless you use the [runner workflow](#the-runner-workflow-and-auto-merge): it needs Actions on, with local actions
+   only.
 3. Each maintainer runs `scripts/dev/install-hooks.sh` once per clone (it sets `core.hooksPath` in that clone only).
 
 ## The local check
@@ -89,6 +92,43 @@ When the check passes it pushes the merge commit to the PR branch
 `gh pr merge 42 --merge --match-head-commit <sha>`, so GitHub merges exactly the commit that was checked. On a
 conflict or a failed check it stops and prints the log folder; nothing is pushed. The worktree is removed in every
 case; the logs stay in `.k3dev/merge-pr/42-<time>/ci/`.
+
+## The runner workflow and auto-merge
+
+`.github/workflows/local-ci.yml` runs `scripts/ci/check.sh --post` on the owner's self-hosted runner (labels
+`self-hosted`, `Linux`, `X64`) when the owner opens, pushes to, reopens or marks ready a pull request whose branch is in
+this repository. Each run makes a fresh clone of all branches in the runner's temp folder (hooks off), checks out the
+PR head, checks that it is on an `origin` branch, runs the full check and removes the clone, also after a failure or a
+cancel. `check.sh` posts `local-ci=success` or `failure` on the head with the job's token (`statuses: write`); nothing
+else is posted. A newer push cancels the run of the older head. The job is called `check.sh --post`, not `local-ci`:
+a skipped job of that name would satisfy the required check.
+
+**Turn it on:**
+
+1. Bring the runner online as a user with the tools on `PATH`: uv, Node 22+ with npm, Go, cargo with clippy and
+   rustfmt, gitleaks, shellcheck, bubblewrap, gh, a C compiler and Python 3.12+. The workflow adds `~/.local/bin`,
+   `~/.cargo/bin` and the newest Node and Go that `install/install.sh` puts under `~/.local/share/k3code/`.
+2. Set the repository variable `LOCAL_CI_RUNNER_ENABLED` to `true` (Settings → Secrets and variables → Actions →
+   Variables). Until then every run is skipped and posts nothing.
+
+**Turn it off:** set the variable to anything else or delete it; the next run is skipped. Cancel a run that is already
+queued or running (or stop the runner).
+
+**Auto-merge:** open the PR and press "Enable auto-merge" (or `gh pr merge N --auto --merge`). When the run posts
+`local-ci=success` on the head, GitHub merges. A failed check posts `failure` and the PR waits for a new push. A run
+that dies before the end (timeout after 60 minutes, a missing `origin/Main`, an offline runner) posts nothing and the
+PR stays pending; push again, re-run the job, or use `merge-pr.sh`. Unlike `merge-pr.sh`, the run checks the head
+as it is and does not merge `Main` into it first.
+
+**Security model.** A pushed branch of the owner becomes code execution on the runner host: the check runs the
+branch's tests and build scripts, and on a `pull_request` event GitHub runs the workflow file of the branch itself, so
+a branch can change or drop the guards in it. The guards (the variable, a branch in this repository, the owner as
+author and actor) stop honest runs that should not happen; they are not a lock. What keeps others out is that only the
+owner can push, and the setting that fork PR workflows from outside collaborators need approval: never approve a fork
+run on this repository. Anyone who gets write access, or a token with push rights that leaks, can run code on the
+runner. So run the runner as a dedicated unprivileged user with no access to personal files or secrets, or in a
+container or VM, ideally ephemeral (`--ephemeral`, one job per runner). Keep the variable off while the runner is not
+isolated. The hard off switch is stopping or removing the runner.
 
 ## Releasing
 
