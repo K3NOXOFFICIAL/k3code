@@ -2483,7 +2483,11 @@ class GatewayServer:
         if self._retry_forever_on() and goal_turn:
             reliability.retry_config.retry_forever = True
             reliability.retry_config.max_wait = None  # forever ignores any bound (incl. --max-wait)
-        await self.mcp.ensure_started()
+        # a hung or slow server does not hold up the turn: its tools join a later one (mcp.turn_wait_s)
+        for name, notice in await self.mcp.ensure_started(wait=self.config.mcp.turn_wait_s):
+            # one warning per failed server and back-off period: the turn goes on without that server's tools
+            payload = {"text": notice, "level": "warn", "kind": "ttl", "ttl_ms": 10000, "key": f"k3.mcp.{name}"}
+            session.emit("notification.show", payload, importance="essential")
         approval = await self._approval_callback_for(session)
 
         # M4a: which tier runs this turn; cheap/fast tiers escalate when the attempt stalls.
@@ -4896,6 +4900,8 @@ def _mcp_rows(server: GatewayServer, params: dict[str, Any]) -> list[dict[str, A
         }
         if st is not None and st.error:
             row["error"] = st.error
+        if st is not None and (retry := server.mcp.retry_in(st)) is not None:
+            row["retry_in"] = retry  # failed: seconds until the next turn may restart it
         rows.append(row)
     return rows
 

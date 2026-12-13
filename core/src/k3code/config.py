@@ -200,6 +200,9 @@ def env_value(name: str) -> str:
 
 class McpConfig(BaseModel):
     servers: dict[str, McpServerConfig] = Field(default_factory=dict)
+    #: how long a model turn waits for servers that are still connecting (0: not at all; at most 35); the turn then
+    #: starts with the tools of the ready ones, and a later server's tools join from a later turn on
+    turn_wait_s: float = 2.0
 
 
 class SkillsConfig(BaseModel):
