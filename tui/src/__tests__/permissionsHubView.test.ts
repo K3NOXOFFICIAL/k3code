@@ -364,9 +364,12 @@ describe("retry confirm", () => {
 
   it("wraps a long command over three rows, then marks the cut", () => {
     const command = "x".repeat(500);
-    const state = asking({ action: "allow", rid: "r1", scope: "project" }, {
-      command,
-    });
+    const state = asking(
+      { action: "allow", rid: "r1", scope: "project" },
+      {
+        command,
+      },
+    );
     const shown = rows(state);
     const mark = / … \(truncated, (\d+) more chars\)$/;
 

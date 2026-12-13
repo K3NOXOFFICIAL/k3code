@@ -10,8 +10,9 @@ from typing import Any
 import httpx
 
 from k3code.providers.base import Provider, ProviderError, request_headers, to_provider_error
-from k3code.providers.effort import openai_effort
+from k3code.providers.effort import NO_THINKING, openai_effort
 from k3code.providers.stall import StreamWatchdog
+from k3code.providers.textcalls import parse_text_tool_calls
 from k3code.providers.types import (
     Message,
     StreamEvent,
@@ -37,6 +38,9 @@ class OpenAICompatProvider(Provider):
         client: httpx.AsyncClient | None = None,
         prompt_cache: str = "auto",
         cache_models: list[str] | None = None,
+        reasoning_effort: str | None = None,
+        tool_profile: str = "full",
+        repair_text_calls: bool = False,
         first_event_timeout: float | None = None,
         idle_timeout: float | None = None,
     ) -> None:
@@ -53,6 +57,11 @@ class OpenAICompatProvider(Provider):
         self._cache_auto = prompt_cache == "auto"
         self._cache_always = prompt_cache == "on"
         self._cache_models = list(cache_models or [])
+        #: static effort for a local server that takes one (ProviderEntry.reasoning_effort); /effort wins per turn
+        self._reasoning_effort = reasoning_effort
+        self._tool_profile = tool_profile  # "slim": shorter tool schemas (providers/slim.py)
+        #: turn a tool call the model wrote as text into a real one (providers/textcalls.py)
+        self._repair_text_calls = repair_text_calls
         self.prompt_cache = prompt_cache == "on" or (
             self._cache_auto and httpx.URL(self.base_url).host != "api.openai.com"
         )
@@ -92,10 +101,11 @@ class OpenAICompatProvider(Provider):
         temperature: float | None,
     ) -> dict[str, Any]:
         wire = messages_to_openai(messages)
-        if self._marks(model):
+        if tools and self._marks(model):  # a tool-less side call is never read back: no write premium
             _add_cache_breakpoints(wire)
         # Reasoning models (gpt-5, o-series) on api.openai.com reject max_tokens (#171): send
         # max_completion_tokens instead, matching takes_effort (relay-prefixed ids like openai/gpt-5 covered).
+        from k3code.providers.effort import NO_THINKING
         from k3code.providers.effort import takes_effort as _takes_effort
 
         payload: dict[str, Any] = {
@@ -109,7 +119,18 @@ class OpenAICompatProvider(Provider):
             payload["temperature"] = temperature
         if effort := openai_effort(model):
             payload["reasoning_effort"] = effort
+        elif self._reasoning_effort:
+            from k3code.providers.effort import current as _current_effort
+
+            payload["reasoning_effort"] = _current_effort() or self._reasoning_effort
+        # a local server (llama.cpp) takes the template flag; a hosted API may reject a field it does not know
+        if NO_THINKING.get() and httpx.URL(self.base_url).host in ("127.0.0.1", "localhost", "::1"):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
+            if self._tool_profile == "slim":
+                from k3code.providers.slim import slim_tool_specs
+
+                tools = slim_tool_specs(tools)
             payload["tools"] = [
                 {
                     "type": "function",
@@ -129,7 +150,7 @@ class OpenAICompatProvider(Provider):
         temperature: float | None = None,
     ) -> AsyncIterator[StreamEvent]:
         while True:
-            cached = self._marks(model)
+            cached = bool(tools) and self._marks(model)
             request = self._client.build_request(
                 "POST",
                 self._url(),
@@ -158,6 +179,7 @@ class OpenAICompatProvider(Provider):
             usage = None
             complete = False  # [DONE] or a finish_reason arrived: the answer is whole
             finish_reason: str | None = None
+            guard = _StrayThinkGuard(active=not NO_THINKING.get())
             try:
                 async for line in watchdog.lines(response):
                     if not line.startswith("data:"):
@@ -182,7 +204,7 @@ class OpenAICompatProvider(Provider):
                             complete = True
                             finish_reason = choices[0]["finish_reason"]
                         delta = choices[0].get("delta") or {}
-                        if text := delta.get("content"):
+                        if text := guard.feed(delta.get("content") or ""):
                             content_parts.append(text)
                             yield StreamEvent(type="text_delta", text=text)
                         for tc in delta.get("tool_calls") or []:
@@ -206,6 +228,9 @@ class OpenAICompatProvider(Provider):
                                 slot["args"].append(args)
                     if chunk_usage := chunk.get("usage"):
                         usage = _parse_usage(chunk_usage)
+                    if guard.repeated and not tool_calls:  # a second stray </think>: the rest is one more repeat
+                        complete, finish_reason = True, finish_reason or "stop"
+                        break
             except httpx.HTTPError:
                 if not complete:
                     raise
@@ -220,6 +245,9 @@ class OpenAICompatProvider(Provider):
                     ),
                     kind="openai",
                 )
+            if held := guard.flush():  # a reply that ends on "<" or "</": not a tag after all
+                content_parts.append(held)
+                yield StreamEvent(type="text_delta", text=held)
             final_calls: list[ToolCall] = []
             for idx in sorted(tool_calls):
                 slot = tool_calls[idx]
@@ -228,6 +256,16 @@ class OpenAICompatProvider(Provider):
                 final_calls.append(
                     ToolCall(id=slot["id"] or f"call_{idx}", name=slot["name"], arguments=arguments, raw_arguments=raw)
                 )
+            if self._repair_text_calls and not final_calls:
+                text = "".join(content_parts)
+                for n, (name, args, start) in enumerate(parse_text_tool_calls(text, {t.name for t in tools})):
+                    final_calls.append(
+                        ToolCall(id=f"repair_{n}", name=name, arguments=args, raw_arguments=json.dumps(args))
+                    )
+                    if n == 0:
+                        content_parts[:] = [text[:start].rstrip()]  # keep the prose before the call
+                if final_calls and finish_reason in (None, "stop"):
+                    finish_reason = "tool_calls"
             final = Message(
                 role="assistant",
                 content="".join(content_parts) or None,
@@ -240,6 +278,69 @@ class OpenAICompatProvider(Provider):
             raise to_provider_error(exc, kind="openai") from exc
         finally:
             await response.aclose()
+
+
+_THINK_OPEN = "<think>"
+_THINK_CLOSE = "</think>"
+
+
+class _StrayThinkGuard:
+    """Drops a stray ``</think>`` inside ``content`` and the repeated answer after it.
+
+    A local model (llama-server, Qwopus3.6) sometimes closes its reasoning a second time in the reply; the text after
+    that tag repeats the answer. Off for a no-thinking turn and once the content opens its own ``<think>`` (inline
+    reasoning is legitimate). A trailing prefix of the tag is held back, so a tag split across chunks is still seen.
+    """
+
+    def __init__(self, *, active: bool) -> None:
+        self.active = active
+        self.cut = False  # a stray tag arrived: the rest of the content is dropped, tool calls still count
+        self.repeated = False  # a second stray tag arrived: the stream can end
+        self._held = ""  # a trailing prefix of the tag, not shown yet
+        self._tail = ""  # the last characters shown, to see a <think> split across chunks
+        self._spoke = False  # non-whitespace content was shown
+
+    def feed(self, text: str) -> str:
+        """The part of ``text`` to show and store."""
+        if not self.active:
+            return text
+        buf, self._held = self._held + text, ""
+        close = buf.find(_THINK_CLOSE)
+        if self.cut:  # dropping the repeat: only watch for a second tag
+            self.repeated = self.repeated or close >= 0
+            if not self.repeated:
+                self._held = buf[len(buf) - _tag_prefix(buf) :]
+            return ""
+        opened = (self._tail + buf).find(_THINK_OPEN)
+        if opened >= 0 and (close < 0 or opened - len(self._tail) < close):
+            self.active = False  # the model reasons inline: its own </think> is part of the reply
+            return buf
+        if close < 0:
+            keep = len(buf) - _tag_prefix(buf)
+            self._held = buf[keep:]
+            return self._shown(buf[:keep])
+        before, rest = buf[:close], buf[close + len(_THINK_CLOSE) :]
+        if self._spoke or before.strip():  # a tag with only whitespace before it ends reasoning: drop just the tag
+            self.cut = True
+        return self._shown(before) + self.feed(rest)
+
+    def flush(self) -> str:
+        """The held-back text when the stream ends: a prefix that never became a tag."""
+        held, self._held = self._held, ""
+        return "" if self.cut else held
+
+    def _shown(self, text: str) -> str:
+        self._tail = (self._tail + text)[-(len(_THINK_OPEN) - 1) :]
+        self._spoke = self._spoke or bool(text.strip())
+        return text
+
+
+def _tag_prefix(text: str) -> int:
+    """Length of the longest end of ``text`` that begins ``</think>`` (at most 7 characters)."""
+    for size in range(min(len(text), len(_THINK_CLOSE) - 1), 0, -1):
+        if text.endswith(_THINK_CLOSE[:size]):
+            return size
+    return 0
 
 
 async def _error_from_response(response: httpx.Response) -> ProviderError:

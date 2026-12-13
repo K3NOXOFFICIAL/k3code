@@ -11,8 +11,11 @@ import {
 
 const snap: SettingsSnapshot = {
   agentsView: false,
+  archiveDays: 14,
   busy: "queue",
   compact: false,
+  defaultModel: "a",
+  defaultProvider: "p1",
   details: "collapsed",
   effort: "default",
   indicator: "kaomoji",
@@ -25,6 +28,8 @@ const snap: SettingsSnapshot = {
   outputStyles: ["default", "concise"],
   permissionMode: "default",
   permissionModes: ["default", "plan"],
+  providers: ["p1", "p2"],
+  sessionStrip: true,
   showReasoning: false,
   statusBar: "top",
   statusLines: ["x", "y"],
@@ -113,6 +118,109 @@ describe("settings panel state", () => {
   });
 });
 
+describe("settings panel default model and provider rows", () => {
+  const row = (s: SettingsSnapshot, id: string) =>
+    buildSettingsItems(s).find((i) => i.id === id);
+
+  it("offer the model keys and provider names and save them as the default", () => {
+    const model = row(snap, "default_model");
+    const provider = row(snap, "default_provider");
+
+    expect([model?.value, model?.options]).toEqual(["a", ["a", "b"]]);
+    expect(model?.command("b")).toBe("/tune b --global");
+    expect([provider?.value, provider?.options]).toEqual(["p1", ["p1", "p2"]]);
+    expect(provider?.command("p2")).toBe("/provider p2 --save");
+  });
+
+  it("drop the provider row when no provider is configured", () => {
+    expect(row({ ...snap, providers: [] }, "default_provider")).toBeUndefined();
+  });
+
+  it("read default_model, default_provider and provider names from settings.get", () => {
+    const s = settingsSnapshot(
+      {
+        settings: {
+          default_model: "cheap",
+          default_provider: "b",
+          providers: [{ name: "a" }, { name: "b" }, {}],
+        },
+      },
+      {
+        agentsView: false,
+        busy: "queue",
+        compact: false,
+        details: "expanded",
+        indicator: "kaomoji",
+        indicators: ["kaomoji"],
+        mouse: true,
+        retryForever: false,
+        showReasoning: false,
+        statusBar: "top",
+      },
+    );
+
+    expect([s.defaultModel, s.defaultProvider, s.providers]).toEqual([
+      "cheap",
+      "b",
+      ["a", "b"],
+    ]);
+  });
+});
+
+describe("settings panel session strip row", () => {
+  it("shows the flag and toggles it with /strip", () => {
+    const strip = buildSettingsItems(snap).find(
+      (i) => i.id === "session_strip",
+    );
+
+    expect(strip?.value).toBe("on");
+    expect(strip?.command("off")).toBe("/strip off");
+    expect(
+      buildSettingsItems({ ...snap, sessionStrip: false }).find(
+        (i) => i.id === "session_strip",
+      )?.value,
+    ).toBe("off");
+  });
+
+  it("has a Sandbox row that sets sandbox.enabled and reflects settings.get", () => {
+    const row = (s: typeof snap) =>
+      buildSettingsItems(s).find((i) => i.id === "sandbox");
+
+    expect(row(snap)?.value).toBe("on"); // absent = on
+    expect(row({ ...snap, sandbox: false })?.value).toBe("off");
+    expect(row(snap)?.command("off")).toBe("/config set sandbox.enabled false");
+    expect(row(snap)?.command("on")).toBe("/config set sandbox.enabled true");
+
+    const parsed = settingsSnapshot(
+      { settings: { sandbox_enabled: false } },
+      {} as never,
+    );
+
+    expect(parsed.sandbox).toBe(false);
+    expect(settingsSnapshot({ settings: {} }, {} as never).sandbox).toBe(true);
+  });
+
+  it("reads display.tui_session_strip from the local values, on when absent", () => {
+    const local = {
+      agentsView: false,
+      busy: "queue",
+      compact: false,
+      details: "expanded",
+      indicator: "kaomoji",
+      indicators: ["kaomoji"],
+      mouse: true,
+      retryForever: false,
+      showReasoning: false,
+      statusBar: "top",
+    };
+
+    expect(settingsSnapshot({}, local).sessionStrip).toBe(true);
+    expect(
+      settingsSnapshot({}, { ...local, sessionStrip: false }).sessionStrip,
+    ).toBe(false);
+  });
+});
+
 describe("settings panel theme row", () => {
   const local = {
     agentsView: false,
@@ -151,5 +259,81 @@ describe("settings panel theme row", () => {
     );
 
     expect(theme?.options).toEqual(["auto", "light", "dark"]);
+  });
+});
+
+describe("settings panel archive row", () => {
+  const local = {
+    agentsView: false,
+    busy: "queue",
+    compact: false,
+    details: "expanded",
+    indicator: "kaomoji",
+    indicators: ["kaomoji"],
+    mouse: true,
+    retryForever: false,
+    showReasoning: false,
+    statusBar: "top",
+  };
+  const row = (s: SettingsSnapshot) =>
+    buildSettingsItems(s).find((i) => i.id === "archive_days")!;
+
+  it("shows core's 14 days until a threshold is saved", () => {
+    expect(row(snap).value).toBe("14 days");
+    expect(settingsSnapshot({}, local).archiveDays).toBe(14);
+    expect(
+      settingsSnapshot({}, { ...local, archiveDays: 30 }).archiveDays,
+    ).toBe(30);
+    expect(
+      settingsSnapshot({}, { ...local, archiveDays: -1 }).archiveDays,
+    ).toBe(14);
+    expect(
+      settingsSnapshot({}, { ...local, archiveDays: Number.NaN }).archiveDays,
+    ).toBe(14);
+  });
+
+  it("reads 0 as off and keeps a hand-set value selectable", () => {
+    expect(row({ ...snap, archiveDays: 0 }).value).toBe("off");
+    expect(row({ ...snap, archiveDays: 1 }).value).toBe("1 day");
+
+    const odd = row({ ...snap, archiveDays: 21 });
+
+    expect(odd.value).toBe("21 days");
+    expect(odd.options).toContain("21 days");
+  });
+
+  it("sets the retention key core reads, 0 for off", () => {
+    const item = row(snap);
+
+    expect(item.options).toEqual([
+      "off",
+      "7 days",
+      "14 days",
+      "30 days",
+      "90 days",
+    ]);
+    expect(item.command("30 days")).toBe(
+      "/config set retention.session_archive_days 30",
+    );
+    expect(item.command("off")).toBe(
+      "/config set retention.session_archive_days 0",
+    );
+  });
+
+  it("cycles from the panel to the next threshold", () => {
+    let s = initSettingsState(snap);
+
+    for (const ch of ["/", "a", "r", "c", "h", "i", "v", "e"]) {
+      s = settingsKey(s, ch, {}).state;
+    }
+
+    s = settingsKey(s, "", { return: true }).state;
+
+    expect(settingsKey(s, "", { rightArrow: true }).action).toEqual({
+      command: "/config set retention.session_archive_days 30",
+      id: "archive_days",
+      type: "apply",
+      value: "30 days",
+    });
   });
 });

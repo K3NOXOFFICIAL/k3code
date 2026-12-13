@@ -35,7 +35,11 @@ def register_skill_tool(reg: ToolRegistry, cwd: Path, roots: list[str]) -> None:
             if not text.strip():
                 return {"error": f"Skill {skill.name} is empty ({skill.path})"}
             if len(text) > MAX_SKILL_CHARS:
-                text = text[:MAX_SKILL_CHARS] + "\n…(truncated)"
+                total = len(text)
+                text = (
+                    text[:MAX_SKILL_CHARS]
+                    + f"\n…(truncated: showing {MAX_SKILL_CHARS} of {total} chars; read {skill.path} for the rest)"
+                )
             return {"content": f"# Skill: {skill.name}\n(location: {skill.path.parent})\n\n{text}"}
         if query:
             hits = skills_mod.search(query, base, roots)
@@ -63,6 +67,13 @@ def register_mcp_tools(reg: ToolRegistry, mcp: McpManager) -> None:
     if not tools:
         return
 
+    def down() -> str:
+        """The servers that are configured but not connected, for a search that finds nothing."""
+        bad = [
+            f"{s.name} ({s.status}{': ' + s.error if s.error else ''})" for s in mcp.states() if s.status != "connected"
+        ]
+        return f" Not connected: {', '.join(bad)}." if bad else ""
+
     def make_handler(qualified: str) -> Any:
         async def handler(arguments: dict[str, Any], *, cwd: Path | None = None) -> dict[str, Any]:
             return await mcp.call(qualified, arguments)
@@ -88,7 +99,7 @@ def register_mcp_tools(reg: ToolRegistry, mcp: McpManager) -> None:
         hits = mcp.search(query)
         reg.activate([t.qualified for t in hits])
         if not hits:
-            return {"content": "No matching MCP tools."}
+            return {"content": "No matching MCP tools." + down()}
         body = [{"name": t.qualified, "description": t.description, "input_schema": t.schema} for t in hits]
         return {"content": json.dumps(body, indent=2) + "\n\nThese tools can now be called directly."}
 
@@ -110,7 +121,7 @@ def mcp_prompt(mcp: McpManager, limit: int = 150) -> str:
     tools = mcp.tools()
     if not tools:
         return ""
-    names = [t.qualified for t in tools]
+    names = [t.qualified for t in sorted(tools, key=lambda t: (t.server, t.name))]  # not connection order
     shown = ", ".join(names[:limit]) + (f", …(+{len(names) - limit} more)" if len(names) > limit else "")
     return (
         "## MCP tools (deferred)\n\n"

@@ -429,6 +429,7 @@ const ComposerPane = memo(function ComposerPane({
     onModelSelect: actions.onModelSelect,
     onNewLiveSession: actions.newLiveSession,
     onNewPromptSession: actions.newPromptSession,
+    onProviderNotice: actions.onProviderNotice,
     onProviderSelect: actions.onProviderSelect,
     onResumeSelect: actions.resumeById,
     onSettingsApply: actions.onSettingsApply,
@@ -843,7 +844,7 @@ export const AppLayout = memo(function AppLayout({
                 cols={composer.cols}
                 onApprovalChoice={actions.answerApproval}
                 onClarifyAnswer={actions.answerClarify}
-                onClarifyQuestionAnswer={actions.answerClarifyQuestion}
+                onClarifyBatch={actions.answerClarifyBatch}
                 onSecretSubmit={actions.answerSecret}
                 onSudoSubmit={actions.answerSudo}
               />

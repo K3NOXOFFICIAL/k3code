@@ -74,7 +74,14 @@ const snapshot = (over: Record<string, unknown> = {}) => ({
     { description: "", effort: false, key: "tiny", resolved: ["tiny"] },
   ],
   ultra_mode: "off",
-  wake_words: ["ultracode", "ultraplan", "ultraresearch", "fanout", "ultrasketch", "ultrareview"],
+  wake_words: [
+    "ultracode",
+    "ultraplan",
+    "ultraresearch",
+    "fanout",
+    "ultrasketch",
+    "ultrareview",
+  ],
   wake_words_enabled: true,
   ...over,
 });
@@ -381,7 +388,9 @@ describe("TunePicker", () => {
     expect(frame).toContain("▲");
     expect(frame).toMatch(/default\s+low\s+medium\s+high\s+xhigh\s+max/);
     // 80 columns: the key line is the shortened one, Esc still named
-    expect(frame).toMatch(/Space ultracode · r rename · Enter default · s session · Esc\s/);
+    expect(frame).toMatch(
+      /Space ultracode · r rename · Enter default · s session · Esc\s/,
+    );
     // sixteen models crowd the wake footer off the 24 rows entirely (six
     // words fit nowhere at 80 columns once the list takes its floor).
     expect(frame).not.toContain("Wake words");
@@ -502,7 +511,11 @@ describe("TunePicker", () => {
         gets += 1;
 
         return Promise.resolve(
-          snapshot(gets === 1 ? withWindow(200_000, false) : withWindow(1_000_000, true)),
+          snapshot(
+            gets === 1
+              ? withWindow(200_000, false)
+              : withWindow(1_000_000, true),
+          ),
         );
       },
     });
@@ -617,9 +630,23 @@ describe("TunePicker", () => {
     const all = t.frame();
 
     expect(all.slice(all.lastIndexOf("╔"))).toContain("failed to save key");
-    expect(
-      t.request.mock.calls.filter(([m]) => m === "tune.get"),
-    ).toHaveLength(1);
+    expect(t.request.mock.calls.filter(([m]) => m === "tune.get")).toHaveLength(
+      1,
+    );
+  });
+
+  it("`e` on a provider block hands its name to onAddProvider (the edit form)", async () => {
+    const t = mount({ initialFocus: "provider", snap: BLOCKS });
+
+    await settle();
+    t.stdin.send(DOWN);
+    await settle();
+    t.stdin.send("e");
+    await waitFor(() => expect(t.onAddProvider).toHaveBeenCalledWith("openai"));
+
+    expect(t.onApply).not.toHaveBeenCalled();
+    expect(t.onCancel).not.toHaveBeenCalled();
+    t.stop();
   });
 
   it("Enter on + add provider hands off to onAddProvider", async () => {

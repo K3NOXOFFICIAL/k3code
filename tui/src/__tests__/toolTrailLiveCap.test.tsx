@@ -33,6 +33,8 @@ const paint = (liveDetails: boolean) => {
       cols: 100,
       liveDetails,
       msg: { kind: "trail", role: "system", text: "", tools: trail },
+      // Tool calls start collapsed now; the cap applies to the opened list.
+      sections: { tools: "expanded" },
       t: DEFAULT_THEME,
     }),
     {

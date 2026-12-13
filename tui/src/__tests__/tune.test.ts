@@ -44,7 +44,14 @@ const wire = (over: Record<string, unknown> = {}) => ({
   ],
   ultra_mode: "off",
   ultra_modes: ["off", "ultracode"],
-  wake_words: ["ultracode", "ultraplan", "ultraresearch", "fanout", "ultrasketch", "ultrareview"],
+  wake_words: [
+    "ultracode",
+    "ultraplan",
+    "ultraresearch",
+    "fanout",
+    "ultrasketch",
+    "ultrareview",
+  ],
   wake_words_enabled: true,
   ...over,
 });
@@ -99,7 +106,14 @@ describe("normalizeTuneSnapshot", () => {
       ultraOn: false,
       wakeWordsEnabled: true,
     });
-    expect(snap.wakeWords).toEqual(["ultracode", "ultraplan", "ultraresearch", "fanout", "ultrasketch", "ultrareview"]);
+    expect(snap.wakeWords).toEqual([
+      "ultracode",
+      "ultraplan",
+      "ultraresearch",
+      "fanout",
+      "ultrasketch",
+      "ultrareview",
+    ]);
   });
 
   it("reads the effort level, treating default/empty as no override", () => {
@@ -164,7 +178,12 @@ describe("real model names", () => {
       models: [
         { id: "claude-opus-5-5", key: "strong", resolved: ["claude-opus-5-5"] },
         { id: "claude-haiku-5", key: "fast", resolved: ["claude-haiku-5"] },
-        { alias: "qwen4-uncensored", id: "qwen4-35b-unc-intf4", key: "cheap", label: "qwen4-uncensored" },
+        {
+          alias: "qwen4-uncensored",
+          id: "qwen4-35b-unc-intf4",
+          key: "cheap",
+          label: "qwen4-uncensored",
+        },
       ],
     });
 
@@ -180,7 +199,11 @@ describe("real model names", () => {
       "qwen4-uncensored",
     ]);
     // the default row names its model faintly; the key shows only beside a label it differs from
-    expect(rows.map((r) => r.tag)).toEqual(["claude-opus-5-5", "fast", "cheap"]);
+    expect(rows.map((r) => r.tag)).toEqual([
+      "claude-opus-5-5",
+      "fast",
+      "cheap",
+    ]);
   });
 
   it("keeps the key for tune.set while the row shows the alias", () => {
@@ -202,7 +225,12 @@ describe("provider section", () => {
       providers: [
         { authenticated: true, current: true, models: 2, name: "anthropic" },
         { authenticated: true, models: 1, name: "openai" },
-        { authenticated: false, key_env: "GROQ_API_KEY", models: 0, name: "groq" },
+        {
+          authenticated: false,
+          key_env: "GROQ_API_KEY",
+          models: 0,
+          name: "groq",
+        },
       ],
       ...over,
     });
@@ -215,45 +243,85 @@ describe("provider section", () => {
     expect(press(s, tab).state.focus).toBe("effort");
     expect(press(s, tab, tab).state.focus).toBe("ultra");
     expect(press(s, tab, tab, tab).state.focus).toBe("provider");
-    expect(press(s, ["", { shift: true, tab: true }]).state.focus).toBe("provider");
+    expect(press(s, ["", { shift: true, tab: true }]).state.focus).toBe(
+      "provider",
+    );
   });
 
   it("picking a provider lists only its models and sends provider only when it changed", () => {
-    const s = initTuneState(snapshot({ ...wireBlocks() }), { focus: "provider" });
+    const s = initTuneState(snapshot({ ...wireBlocks() }), {
+      focus: "provider",
+    });
 
     expect(s.rows.map((r) => r.key)).toEqual(["main", "fast"]);
     const moved = press(s, DOWN);
 
     expect(moved.state.rows.map((r) => r.key)).toEqual(["gpt"]);
     expect(press(s, DOWN, ENTER).action).toEqual({
-      params: { model: "gpt", provider: "openai", scope: "default", session_id: "sid-1" },
+      params: {
+        model: "gpt",
+        provider: "openai",
+        scope: "default",
+        session_id: "sid-1",
+      },
       type: "apply",
     });
     expect(press(s, DOWN, UP, ["s"]).action).toEqual({ type: "cancel" });
   });
 
   it("Enter on a needs-setup block opens the key prompt; on + add asks for the usage", () => {
-    const s = initTuneState(snapshot({ ...wireBlocks() }), { focus: "provider" });
+    const s = initTuneState(snapshot({ ...wireBlocks() }), {
+      focus: "provider",
+    });
     const keyed = press(s, DOWN, DOWN, ENTER);
 
-    expect(keyed.state.prompt).toEqual({ kind: "key", target: "groq", text: "" });
+    expect(keyed.state.prompt).toEqual({
+      kind: "key",
+      target: "groq",
+      text: "",
+    });
     expect(press(keyed.state, ["g"], ["k"], ENTER).action).toEqual({
       apiKey: "gk",
       provider: "groq",
       type: "saveKey",
     });
-    expect(press(s, DOWN, DOWN, DOWN, ENTER).action).toEqual({ type: "addProvider" });
+    expect(press(s, DOWN, DOWN, DOWN, ENTER).action).toEqual({
+      type: "addProvider",
+    });
+  });
+
+  it("`e` on a provider block asks for its edit form; not on + add, not outside the provider section", () => {
+    const s = initTuneState(snapshot({ ...wireBlocks() }), {
+      focus: "provider",
+    });
+
+    expect(press(s, DOWN, ["e"]).action).toEqual({
+      name: "openai",
+      type: "editProvider",
+    });
+    expect(press(s, DOWN, DOWN, DOWN, ["e"]).action).toEqual({ type: "none" });
+    expect(press(s, ["", { tab: true }], ["e"]).action).toEqual({
+      type: "none",
+    });
   });
 
   it("`r` renames the highlighted model inline: Enter sends the alias, empty resets, Esc cancels", () => {
     const s = blocks();
     const open = press(s, ["r"]).state;
 
-    expect(open.prompt).toEqual({ kind: "alias", target: "claude-fast-4", text: "claude-fast-4" });
+    expect(open.prompt).toEqual({
+      kind: "alias",
+      target: "claude-fast-4",
+      text: "claude-fast-4",
+    });
     const BS: [string, Record<string, boolean>] = ["", { backspace: true }];
 
     expect(press(open, BS, BS, ["5"], ENTER).action).toEqual({
-      params: { alias: { model_id: "claude-fast-4", name: "claude-fast5" }, scope: "session", session_id: "sid-1" },
+      params: {
+        alias: { model_id: "claude-fast-4", name: "claude-fast5" },
+        scope: "session",
+        session_id: "sid-1",
+      },
       type: "alias",
     });
     expect(press(open, ["u", { ctrl: true }], ENTER).action).toMatchObject({
@@ -264,8 +332,22 @@ describe("provider section", () => {
   });
 
   it("fits 80x24 with the provider line", () => {
-    const s = blocks({ models: Array.from({ length: 16 }, (_, i) => ({ key: `m${i}`, id: `vendor/model-${i}` })), model: "m1", default_model: "m0" });
-    const layout = tuneLayout({ cols: 80, providers: true, rows: 24, stops: s.stops, total: s.rows.length, wakeWords: s.wakeWords });
+    const s = blocks({
+      models: Array.from({ length: 16 }, (_, i) => ({
+        key: `m${i}`,
+        id: `vendor/model-${i}`,
+      })),
+      model: "m1",
+      default_model: "m0",
+    });
+    const layout = tuneLayout({
+      cols: 80,
+      providers: true,
+      rows: 24,
+      stops: s.stops,
+      total: s.rows.length,
+      wakeWords: s.wakeWords,
+    });
     const screen = tuneScreen(s, layout);
 
     expect(screen.some((l) => l.kind === "provider")).toBe(true);
@@ -286,7 +368,12 @@ describe("provider section", () => {
       providers: [
         { authenticated: true, current: true, models: 2, name: "anthropic" },
         { authenticated: true, models: 1, name: "openai" },
-        { authenticated: false, key_env: "GROQ_API_KEY", models: 0, name: "groq" },
+        {
+          authenticated: false,
+          key_env: "GROQ_API_KEY",
+          models: 0,
+          name: "groq",
+        },
       ],
     };
   }
@@ -925,7 +1012,9 @@ describe("tuneScreen", () => {
 
   it("describes ultracode only while it is on", () => {
     const off = screenFor(wire(), 100, 30).lines.map(lineText).join("\n");
-    const on = screenFor(wire(), 100, 30, [SPACE]).lines.map(lineText).join("\n");
+    const on = screenFor(wire(), 100, 30, [SPACE])
+      .lines.map(lineText)
+      .join("\n");
 
     expect(off).not.toContain("multi-agent pipeline");
     expect(on).toContain(
@@ -1045,8 +1134,18 @@ describe("context window", () => {
   const windows = (over: Record<string, unknown> = {}) =>
     state({
       models: [
-        { context_window: { custom: false, value: 200_000 }, effort: true, id: "claude-main-4", key: "main" },
-        { context_window: { custom: true, value: 131_072 }, effort: true, id: "claude-fast-4", key: "fast" },
+        {
+          context_window: { custom: false, value: 200_000 },
+          effort: true,
+          id: "claude-main-4",
+          key: "main",
+        },
+        {
+          context_window: { custom: true, value: 131_072 },
+          effort: true,
+          id: "claude-fast-4",
+          key: "fast",
+        },
         { effort: false, id: "tiny-1", key: "tiny" },
       ],
       ...over,
@@ -1054,7 +1153,10 @@ describe("context window", () => {
 
   const BS: [string, Record<string, boolean>] = ["", { backspace: true }];
   const CLEAR: [string, Record<string, boolean>] = ["u", { ctrl: true }];
-  const type = (text: string) => [CLEAR, ...[...text].map((c): [string] => [c])];
+  const type = (text: string) => [
+    CLEAR,
+    ...[...text].map((c): [string] => [c]),
+  ];
 
   it("parses decimal k/m and plain digits; formatting round-trips", () => {
     expect(parseTokens("128k")).toBe(128_000);
@@ -1078,17 +1180,31 @@ describe("context window", () => {
   it("`w` opens the prompt prefilled with the current value, only on a row that has one", () => {
     const s = windows();
 
-    expect(press(s, ["w"]).state.prompt).toEqual({ kind: "context", target: "claude-fast-4", text: "131072" });
-    expect(press(s, UP, ["w"]).state.prompt).toEqual({ kind: "context", target: "claude-main-4", text: "200k" });
+    expect(press(s, ["w"]).state.prompt).toEqual({
+      kind: "context",
+      target: "claude-fast-4",
+      text: "131072",
+    });
+    expect(press(s, UP, ["w"]).state.prompt).toEqual({
+      kind: "context",
+      target: "claude-main-4",
+      text: "200k",
+    });
     expect(press(s, DOWN, ["w"]).state.prompt).toBeNull();
-    expect(tuneNote(press(s, ["w"]).state)).toBe("Context window for claude-fast-4: 131072▎");
+    expect(tuneNote(press(s, ["w"]).state)).toBe(
+      "Context window for claude-fast-4: 131072▎",
+    );
   });
 
   it("Enter sends the parsed tokens for the real model id; the same count is a no-op", () => {
     const open = press(windows(), UP, ["w"]).state;
 
     expect(press(open, ...type("1m"), ENTER).action).toEqual({
-      params: { context_window: { model_id: "claude-main-4", tokens: 1_000_000 }, scope: "session", session_id: "sid-1" },
+      params: {
+        context_window: { model_id: "claude-main-4", tokens: 1_000_000 },
+        scope: "session",
+        session_id: "sid-1",
+      },
       type: "context",
     });
     // "200000" is the same count as the prefilled "200k"
@@ -1120,18 +1236,38 @@ describe("context window", () => {
 
   it("shows the value first in the row detail, marked when custom", () => {
     const s = windows();
-    const layout = tuneLayout({ cols: 100, rows: 40, stops: s.stops, total: s.rows.length, wakeWords: s.wakeWords });
-    const rows = tuneScreen(s, layout).filter((l) => l.kind === "model").map(lineText);
+    const layout = tuneLayout({
+      cols: 100,
+      rows: 40,
+      stops: s.stops,
+      total: s.rows.length,
+      wakeWords: s.wakeWords,
+    });
+    const rows = tuneScreen(s, layout)
+      .filter((l) => l.kind === "model")
+      .map(lineText);
 
-    expect(rows[0]).toMatch(/Default \(recommended\) {2}200k window · claude-main-4$/);
-    expect(rows[1]).toMatch(/claude-fast-4 ✓\s+131072 window \(custom\) · fast$/);
+    expect(rows[0]).toMatch(
+      /Default \(recommended\) {2}200k window · claude-main-4$/,
+    );
+    expect(rows[1]).toMatch(
+      /claude-fast-4 ✓\s+131072 window \(custom\) · fast$/,
+    );
     expect(rows[2]).not.toContain("window");
   });
 
   it("names `w` in the key legend at the widest popup", () => {
     const s = windows();
-    const layout = tuneLayout({ cols: 100, rows: 40, stops: s.stops, total: s.rows.length, wakeWords: s.wakeWords });
-    const keys = tuneScreen(s, layout).filter((l) => l.kind === "keys").map(lineText);
+    const layout = tuneLayout({
+      cols: 100,
+      rows: 40,
+      stops: s.stops,
+      total: s.rows.length,
+      wakeWords: s.wakeWords,
+    });
+    const keys = tuneScreen(s, layout)
+      .filter((l) => l.kind === "keys")
+      .map(lineText);
 
     expect(keys).toHaveLength(1);
     expect(keys[0]).toMatch(/ w window · .*Esc cancel$/);

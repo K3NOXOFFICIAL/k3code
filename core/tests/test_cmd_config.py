@@ -306,6 +306,9 @@ def test_memory_listing_uses_the_prompts_per_file_cap_and_learning_switch(tmp_pa
 
 
 async def test_skills_command_and_tool(tmp_path, monkeypatch):
+    from k3code import skills
+
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     server, provider = make_server(tmp_path, monkeypatch)
     write_skill(home() / "skills", "alpha", "Does alpha things", body="ALPHA-SECRET-BODY")
     proj = tmp_path / "proj"

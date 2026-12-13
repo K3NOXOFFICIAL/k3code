@@ -34,7 +34,7 @@ import { AppLayout } from "../components/appLayout.js";
 import { ESC_INTERRUPT_HINT } from "../components/workingLine.js";
 import { DOUBLE_ESC_MS } from "../config/timing.js";
 import type { GatewayClient } from "../gatewayClient.js";
-import { AGENT_VIEW_HINT } from "../k3/agentView.js";
+import { AGENT_VIEW_INPUT_HINT } from "../k3/agentView.js";
 import { $stripSessions, setStripHandlers } from "../k3/agentStripStore.js";
 import { DEFAULT_THEME } from "../theme.js";
 import type { SubagentProgress } from "../types.js";
@@ -189,7 +189,7 @@ const layoutProps: AppLayoutProps = {
     activateLiveSession: () => {},
     answerApproval: () => {},
     answerClarify: () => {},
-    answerClarifyQuestion: () => {},
+    answerClarifyBatch: () => {},
     answerSecret: () => {},
     answerSudo: () => {},
     clearSelection: () => {},
@@ -603,7 +603,7 @@ describe("AppLayout status-rule visibility", () => {
 
     await flush();
 
-    expect(layout.output()).toContain(AGENT_VIEW_HINT);
+    expect(layout.output()).toContain(AGENT_VIEW_INPUT_HINT);
     // the composer (and the status rule inside it) unmounts with the view up
     expect(layout.output()).not.toContain("~/repo");
     expect(clockTimers(timeoutSpy)).toBe(0);
@@ -652,15 +652,20 @@ describe("AppLayout agent view: leaving the startup session", () => {
       ]);
       await waitFor(() => expect(layout.output()).toContain("busy one"));
 
-      // The view rests on this session's row (s1); s2 (working) is listed above it, so ↑ selects it for ⏎ to attach.
+      // The view rests on this session's row (s1); s2 (working) is listed above it, past s1's group header. The first ↑
+      // hands the keyboard from the composer to the list, the second stops on the Completed header, the third selects
+      // s2 for ⏎ to attach.
       if (key === "\r") {
         layout.press("\x1b[A");
+        await flush();
+        layout.press("\x1b[A");
+        await flush();
+        layout.press("\x1b[A");
         await waitFor(() => expect(layout.output()).toContain("› ◐ busy one"));
+        layout.press(key);
       }
 
-      layout.press(key);
-
-      // For "n": it focuses the composer; type the session name and press Enter.
+      // For "n": the composer has the keyboard on open; type the session name and press Enter.
       if (key === "n") {
         await waitFor(() =>
           expect(layout.output()).toContain("start a new session"),
@@ -671,7 +676,7 @@ describe("AppLayout agent view: leaving the startup session", () => {
           layout.press(ch);
           await new Promise((r) => setTimeout(r, 10));
         }
-            layout.press("\n");
+        layout.press("\n");
         await new Promise((r) => setTimeout(r, 200));
       }
 
@@ -830,10 +835,11 @@ describe("AppLayout agent view: the gateway closes the session left behind", () 
     const { layout, request } = mountWithLifecycle("s1");
 
     await waitFor(() =>
-      expect(layout.output()).toContain("No sessions yet - press n"),
+      expect(layout.output()).toContain("No sessions yet - type a prompt"),
     );
-    layout.press("n");
-    await waitFor(() => expect(layout.output()).toContain("start a new session"));
+    await waitFor(() =>
+      expect(layout.output()).toContain("start a new session"),
+    );
     // let React (re)subscribe the focused TextInput before typing
     await new Promise((r) => setTimeout(r, 60));
     for (const ch of "test session") {
@@ -895,10 +901,11 @@ describe("AppLayout agent view: the gateway closes the session left behind", () 
     const { layout, request, rpc } = mountWithLifecycle(null);
 
     await waitFor(() =>
-      expect(layout.output()).toContain("No sessions yet - press n"),
+      expect(layout.output()).toContain("No sessions yet - type a prompt"),
     );
-    layout.press("n");
-    await waitFor(() => expect(layout.output()).toContain("start a new session"));
+    await waitFor(() =>
+      expect(layout.output()).toContain("start a new session"),
+    );
     // let React (re)subscribe the focused TextInput before typing
     await new Promise((r) => setTimeout(r, 60));
     for (const ch of "test session") {
@@ -1078,7 +1085,9 @@ describe("useInputHandlers: ← opens the agent view from an idle, empty prompt"
     layout.press(LEFT);
 
     await waitFor(() => expect(getOverlayState().agentView).toBe(true));
-    await waitFor(() => expect(layout.output()).toContain(AGENT_VIEW_HINT));
+    await waitFor(() =>
+      expect(layout.output()).toContain(AGENT_VIEW_INPUT_HINT),
+    );
   });
 
   it.each<
@@ -1188,7 +1197,9 @@ describe("useInputHandlers: Esc that closes the agent view does not count toward
       },
     );
 
-    await waitFor(() => expect(layout.output()).toContain(AGENT_VIEW_HINT));
+    await waitFor(() =>
+      expect(layout.output()).toContain(AGENT_VIEW_INPUT_HINT),
+    );
 
     // Date.now is pinned to T0, so both presses sit well inside DOUBLE_ESC_MS.
     layout.press(ESC);
@@ -1206,6 +1217,123 @@ describe("useInputHandlers: Esc that closes the agent view does not count toward
     expect(probe.clearIn).not.toHaveBeenCalled();
     expect(probe.input).toBe("keep me");
   });
+});
+
+describe("useInputHandlers: Escs the question picker consumes do not count toward double-Esc", () => {
+  it("Esc out of the text field, then Esc to cancel, keeps the composer draft", async () => {
+    const probe = newProbe();
+    const hits = { f12: 0 };
+    const answerClarifyBatch = vi.fn();
+    const layout = mountLayout(
+      {
+        clarify: {
+          choices: null,
+          question: "",
+          questions: [
+            { choices: ["red", "blue"], qid: "q1", question: "Colour?" },
+            { choices: ["s", "m"], qid: "q2", question: "Size?" },
+          ],
+          requestId: "batch-1",
+        },
+      },
+      { busy: false },
+      { answerClarifyBatch },
+      {
+        beside: (
+          <>
+            <InputHarness initialInput="keep me" probe={probe} />
+            <SentinelProbe hits={hits} />
+          </>
+        ),
+      },
+    );
+
+    await waitFor(() => expect(layout.output()).toContain("Type something"));
+
+    // ↓ ↓ to "Type something", Enter opens the field.
+    await pressThenSentinel(layout, hits, DOWN);
+    await pressThenSentinel(layout, hits, DOWN);
+    await pressThenSentinel(layout, hits, "\r");
+    await waitFor(() => expect(layout.output()).toContain("Enter save"));
+
+    // Date.now is pinned to T0, so both Escs sit well inside DOUBLE_ESC_MS. A lone Esc is only emitted after Ink's
+    // 50 ms escape-sequence flush; the sentinel must follow after that.
+    for (let esc = 0; esc < 2; esc++) {
+      layout.press(ESC);
+      await flush();
+      await flush();
+      await flush();
+      await pressThenSentinel(layout, hits, "");
+    }
+
+    await waitFor(() => expect(answerClarifyBatch).toHaveBeenCalledWith(null));
+    expect(answerClarifyBatch).toHaveBeenCalledTimes(1);
+    expect(probe.clearIn).not.toHaveBeenCalled();
+    expect(probe.input).toBe("keep me");
+  });
+});
+
+describe("AppLayout question picker fits a short terminal", () => {
+  const original = Object.getOwnPropertyDescriptor(process.stdout, "rows");
+
+  afterEach(() => {
+    if (original) {
+      Object.defineProperty(process.stdout, "rows", original);
+    } else {
+      delete (process.stdout as { rows?: number }).rows;
+    }
+  });
+
+  it.each([14, 16, 20, 24])(
+    "at %i rows the hint, Chat about this and the status rule stay on screen",
+    async (rows) => {
+      // The vendored Ink's useStdout() reads process.stdout, not the fake stdout.
+      Object.defineProperty(process.stdout, "rows", {
+        configurable: true,
+        value: rows,
+        writable: true,
+      });
+
+      const layout = mountLayout(
+        {
+          clarify: {
+            choices: null,
+            question: "",
+            questions: [
+              {
+                choices: ["one", "two", "three", "four"],
+                descriptions: ["one", "two", "three", "four"].map((name) =>
+                  `A long description of option ${name} `.repeat(8),
+                ),
+                header: "Many",
+                multiSelect: true,
+                qid: "q1",
+                question: "Pick any?",
+              },
+            ],
+            requestId: "batch-1",
+          },
+        },
+        {},
+        {},
+        { columns: 80, rows },
+      );
+
+      await waitFor(() => expect(layout.output()).toContain("Pick any?"));
+      await flush();
+
+      // Nothing was pressed, so the output is the first full paint: rows past the screen are never drawn.
+      const screen = layout.output();
+
+      expect(screen.replace(/\n+$/, "").split("\n").length).toBeLessThanOrEqual(
+        rows,
+      );
+
+      expect(screen).toContain("Chat about this");
+      expect(screen).toContain("Esc cancel");
+      expect(screen).toContain("~/repo");
+    },
+  );
 });
 
 describe("useInputHandlers: a double Esc interrupts a running turn", () => {
@@ -1509,7 +1637,9 @@ describe("useInputHandlers: a double Esc interrupts a running turn", () => {
       overlay: { agentView: true },
     });
 
-    await waitFor(() => expect(layout.output()).toContain(AGENT_VIEW_HINT));
+    await waitFor(() =>
+      expect(layout.output()).toContain(AGENT_VIEW_INPUT_HINT),
+    );
     await escThenSentinel();
     await waitFor(() => expect(getOverlayState().agentView).toBe(false));
     await escThenSentinel();

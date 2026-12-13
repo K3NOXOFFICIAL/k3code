@@ -50,7 +50,7 @@ def test_default_todo_allowed() -> None:
 
 
 def test_chained_bash_worst_wins() -> None:
-    d = decide(mode="default", tool="bash", args={"command": "git status && echo hi"}, cwd=CWD)
+    d = decide(mode="default", tool="bash", args={"command": "git status && npm test"}, cwd=CWD)
     assert d.action == "ask"
     d = decide(mode="default", tool="bash", args={"command": "ls && git status"}, cwd=CWD)
     assert d.action == "allow"
@@ -184,7 +184,8 @@ def test_bash_cwd_resolves_redirects_and_outside_cwd_asks() -> None:
     assert action("echo hi > out.txt", "sub") == "allow"
     assert action("echo hi > out.txt", "/etc") == "ask"  # writes /etc/out.txt
     assert action("echo hi > .bashrc", "..") == "ask"
-    assert action("ls", "/") == "ask"  # a read-only command run outside the project asks too
+    assert action("ls", "/etc") == "allow"  # a read-only command run outside the project is allowed (secrets excluded)
+    assert action("ls", "/") == "ask"  # but only in the roots outside reads may use (see _outside_root_ok)
     assert action("ls", ".") == "allow"
 
 
@@ -459,7 +460,7 @@ def test_builtin_bash_readers_do_not_reach_outside_the_roots_or_secrets(tmp_path
     for command in ("cat ~/.config/k3code/env", "cat /proc/self/environ", "rg . ~/.ssh/id_ed25519"):
         assert action(command) == "deny", command
     assert action("grep -r KEY ~/.config") == "ask"
-    assert action("cat /etc/hosts") == "ask"
+    assert action("cat /etc/hosts") == "allow"  # a read-only command may read outside the project (not secrets)
     assert action("grep -rn --file=/etc/x y") == "ask"
     assert action("cat $HOME/notes") == "ask"
     assert action("grep KEY .env") == "deny"
@@ -775,6 +776,71 @@ def test_reads_of_home_stores_outside_the_roots_are_unchanged(fake_home) -> None
     assert decide(mode="auto", tool="read", args={"path": store}, cwd=CWD).action == "deny"
     d = decide(mode="auto", tool="read", args={"path": "~/.local/share/uv/credentials/x.toml"}, cwd=CWD)
     assert d.action == "ask" and d.needs_human
+
+
+def test_accept_edits_reads_outside_the_roots_without_asking(fake_home, tmp_path) -> None:
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    (sibling / "notes.txt").write_text("x\n")
+    for tool, path in (
+        ("read", f"{sibling}/notes.txt"),
+        ("grep", str(sibling)),
+        ("glob", str(sibling)),
+        ("read", "/var/log/syslog"),
+        ("read", "~/notes.txt"),  # an ordinary file of $HOME, which no root covers
+        ("grep", "~"),  # a walk of $HOME withholds its dot folders and stores (search_withheld)
+    ):
+        d = decide(mode="accept-edits", tool=tool, args={"path": path, "pattern": "*"}, cwd=CWD)
+        assert d.action == "allow" and not d.needs_human, (tool, path, d)
+        # default mode asks a person as before; plan mode too; auto refuses with a hint as before
+        d = decide(mode="default", tool=tool, args={"path": path, "pattern": "*"}, cwd=CWD)
+        assert d.action == "ask" and d.needs_human, (tool, path, d)
+        d = decide(mode="plan", tool=tool, args={"path": path, "pattern": "*"}, cwd=CWD)
+        assert d.action == "ask" and d.needs_human, (tool, path, d)
+        d = decide(mode="auto", tool=tool, args={"path": path, "pattern": "*"}, cwd=CWD)
+        assert d.action == "deny" and "/add-dir" in (d.message or ""), (tool, path, d)
+    # the planning turn of an accept-edits session is plan mode: it still asks
+    d = decide(mode="plan", tool="read", args={"path": f"{sibling}/notes.txt"}, cwd=CWD, plan_for="accept-edits")
+    assert d.action == "ask" and d.needs_human, d
+    # writes outside the roots still ask
+    for tool in ("write", "edit"):
+        d = decide(mode="accept-edits", tool=tool, args={"path": f"{sibling}/notes.txt"}, cwd=CWD)
+        assert d.action == "ask", (tool, d)
+    # a user/project/session rule still decides
+    for layer in ("user_rules", "project_rules", "session_rules"):
+        for action in ("ask", "deny"):
+            rules = [_r("read", f"{sibling}/*", action)]
+            d = decide(
+                mode="accept-edits", tool="read", args={"path": f"{sibling}/notes.txt"}, cwd=CWD, **{layer: rules}
+            )
+            assert d.action == action, (layer, action, d)
+
+
+def test_accept_edits_still_asks_for_home_secrets_and_etc_outside_the_roots(fake_home, tmp_path) -> None:
+    # the stores and dot folders of $HOME are guarded by the outside-roots prompt when no root covers them
+    link = tmp_path / "innocent.txt"
+    link.symlink_to(fake_home / ".netrc")
+    for tool, path in (
+        ("read", "~/.config/gh/hosts.yml"),
+        ("read", "~/.netrc"),
+        ("read", "~/.npmrc"),
+        ("read", "~/.docker/config.json"),
+        ("read", "~/.config/gcloud/credentials.db"),
+        ("read", "~/.cache/huggingface/token"),
+        ("grep", "~/.config"),
+        ("glob", "~/.config/gh"),
+        ("read", str(link)),  # a link to a store, by its target
+        ("read", f"{fake_home}/creds"),
+        ("read", "~/.local/share/uv/credentials/credentials.toml"),
+        ("read", "/etc/hostname"),
+    ):
+        d = decide(mode="accept-edits", tool=tool, args={"path": path, "pattern": "*"}, cwd=CWD)
+        assert d.action == "ask" and d.needs_human, (tool, path, d)
+        assert decide(mode="accept-edits", tool=tool, args={"path": path}, cwd=CWD, headless=True).action == "deny"
+    # key and credential locations stay a hardline deny
+    for path in ("~/.ssh/id_rsa", "~/.aws/credentials", "/proc/self/environ", f"{tmp_path}/.env"):
+        d = decide(mode="accept-edits", tool="read", args={"path": path}, cwd=CWD)
+        assert d.action == "deny" and d.hardline == "sensitive-path", (path, d)
 
 
 def test_the_stricter_of_the_written_and_the_reached_path_keeps_always_ask(fake_home, tmp_path) -> None:

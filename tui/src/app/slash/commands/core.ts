@@ -331,6 +331,30 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
+    help: "show or hide other sessions below the composer",
+    name: "strip",
+    run: (arg, ctx) => {
+      const next = flagFromArg(arg, ctx.ui.sessionStrip);
+
+      if (next === null) {
+        return ctx.transcript.sys("usage: /strip [on|off|toggle]");
+      }
+
+      patchUiState({ sessionStrip: next });
+      ctx.gateway
+        .rpc<ConfigSetResponse>("config.set", {
+          key: "session_strip",
+          value: next ? "on" : "off",
+        })
+        .catch(() => {});
+
+      queueMicrotask(() =>
+        ctx.transcript.sys(`session strip ${next ? "on" : "off"}`),
+      );
+    },
+  },
+
+  {
     help: "start k3code in the agent view on launch",
     name: "agents-view",
     run: (arg, ctx) => {
@@ -446,6 +470,17 @@ export const coreCommands: SlashCommand[] = [
           value: next,
         })
         .catch(() => {});
+      // Save each section too: the config sync after this write (and the next
+      // start) rebuilds `sections` from display.sections, so the view this
+      // command sets must be on disk, not only in this session.
+      for (const section of SECTION_NAMES) {
+        gateway
+          .rpc<ConfigSetResponse>("config.set", {
+            key: `details_mode.${section}`,
+            value: next,
+          })
+          .catch(() => {});
+      }
       transcript.sys(`details: ${next}`);
     },
   },
@@ -879,7 +914,8 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
-    help: "undo last exchange",
+    aliases: ["rewind"],
+    help: "undo last exchange and the agent's file edits in it",
     name: "undo",
     run: (_arg, ctx) => {
       if (!ctx.sid) {
@@ -895,6 +931,10 @@ export const coreCommands: SlashCommand[] = [
                 ctx.transcript.trimLastExchange(prev),
               );
               ctx.transcript.sys(`undid ${r.removed} messages`);
+
+              if (r.note) {
+                ctx.transcript.sys(r.note);
+              }
             } else {
               ctx.transcript.sys("nothing to undo");
             }
@@ -928,6 +968,11 @@ export const coreCommands: SlashCommand[] = [
             ctx.transcript.setHistoryItems((prev: Msg[]) =>
               ctx.transcript.trimLastExchange(prev),
             );
+
+            if (r.note) {
+              ctx.transcript.sys(r.note);
+            }
+
             ctx.transcript.resend(last);
           }),
         );

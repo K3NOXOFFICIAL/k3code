@@ -535,3 +535,19 @@ def test_scores_are_stored_and_compared_with_the_last_run_of_the_same_set(tmp_pa
     assert sc.previous(path, "blind", "b")["weighted"] == 0.9
     sc.append(path, {**rec, "weighted": 0.7})
     assert sc.previous(path, "blind", "b")["weighted"] == 0.7
+
+
+def test_strong_is_main_is_judged_on_the_provider_the_session_starts_on():
+    """Two blocks, as with a local model plus cloud blocks: only the active block decides whether the advisor is the
+    same model as the main one (the other block's different tiers must not hide it)."""
+    from k3code.autonomy.advisor import strong_is_main
+
+    a = ProviderEntry(name="a", kind="openai", base_url="http://a", api_key_env="X", models={"default": "m-a"})
+    a.tiers = {"strong": "s-a"}
+    b = ProviderEntry(name="b", kind="openai", base_url="http://b", api_key_env="X", models={"default": "local"})
+    b.tiers = {"strong": "local"}
+    assert strong_is_main(Settings(providers=[a, b], default_provider="b")) is True
+    assert strong_is_main(Settings(providers=[a, b], default_provider="a")) is False
+    assert strong_is_main(Settings(providers=[a, b])) is False  # no default_provider: the first block
+    assert strong_is_main(Settings(providers=[a, b]), "b") is True  # a session's /provider pick
+    assert strong_is_main(Settings(providers=[])) is False

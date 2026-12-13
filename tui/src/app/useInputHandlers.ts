@@ -486,8 +486,14 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       hideEscInterruptHint();
     }
 
-    // The agent view owns Esc (it closes the view); counting it here would let the next Esc discard the draft.
-    if (key.escape && !pairEsc && !overlay.agentView) {
+    // The agent view owns Esc (it closes the view); counting it here would let the next Esc discard the draft. So
+    // does the question picker (Esc leaves its text field, then cancels the set): neither Esc may wipe the draft.
+    if (
+      key.escape &&
+      !pairEsc &&
+      !overlay.agentView &&
+      !overlay.clarify?.questions?.length
+    ) {
       const now = Date.now();
       const isDouble = now - lastEscRef.current <= DOUBLE_ESC_MS;
 
@@ -924,7 +930,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       });
     }
 
-    // shift-tab cycles the permission mode: default → accept-edits → plan → auto
+    // shift-tab cycles the permission mode: default → accept-edits → plan → auto → yolo
     // (the gateway answers with the new mode and emits session.info for the status line).
     if (key.shift && key.tab && !cState.completions.length) {
       if (!live.sid) {

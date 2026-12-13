@@ -21,6 +21,7 @@ from typing import Any
 from k3code import userhooks
 from k3code.agent.loop import AgentLoop
 from k3code.autonomy import autonomy_cfg
+from k3code.context_budget import router_window, tool_output_chars
 from k3code.goals import loop_evidence
 from k3code.permissions import PermissionMode
 from k3code.permissions.state import PermissionState
@@ -362,6 +363,10 @@ class SubagentManager:
                 text=(h.result or h.error)[:2000],
             )
             self._record_usage(h)
+            with contextlib.suppress(Exception):  # a hook is the user's own script: it must not break the parent
+                await userhooks.load(parent.perms.cwd, h.id).run(
+                    "SubagentStop", {"stop_hook_active": False, "subagent_status": h.status, "subagent_id": h.id}
+                )
             rel = getattr(parent, "reliability", None)
             if rel is not None and rel.governor is not None:  # the parent's session budget includes its children
                 rel.governor.charge(h.tokens_in, h.tokens_out)
@@ -448,6 +453,8 @@ class SubagentManager:
             unattended_network=bool(autonomy_cfg(server.config)["unattended_network"]),
             task_kind=TaskKind.SUBAGENT.value,
             approval_callback=getattr(parent, "_approval_cb", None),
+            tool_output_chars=tool_output_chars(server.config),
+            context_window=router_window(server.config, router, server._active_model(parent)),
         )
         from k3code.extratools import register_skill_tool
 

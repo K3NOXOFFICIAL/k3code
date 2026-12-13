@@ -76,7 +76,9 @@ async def test_stdin_carries_the_event_as_json(proj: Path) -> None:
 
 async def test_json_decision_block_and_post_tool_feedback(proj: Path) -> None:
     block = Hook("PreToolUse", """echo '{"decision": "block", "reason": "policy says no"}'""")
-    assert (await _loop(proj, [block])._execute_tool(_bash("true")))["error"].endswith("policy says no")
+    blocked = _loop(proj, [block])
+    assert (await blocked._execute_tool(_bash("true")))["error"].endswith("policy says no")
+    assert blocked._denied == {}  # a hook block is advice, not a refusal the loop guard counts toward its stop
     note = Hook("PostToolUse", """echo '{"additionalContext": "lint is red"}'""")
     result = await _loop(proj, [note])._execute_tool(_bash("echo out"))
     assert result["content"] == "out\n\n[PostToolUse hook] lint is red"

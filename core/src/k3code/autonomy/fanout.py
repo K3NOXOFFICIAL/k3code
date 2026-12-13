@@ -121,7 +121,7 @@ async def preflight(repo: str | Path, test_cmd: str, *, detected: bool) -> str:
     """
     from k3code.reliability import sandbox
 
-    if not await asyncio.to_thread(sandbox.usable):
+    if not await asyncio.to_thread(sandbox.disabled) and not await asyncio.to_thread(sandbox.usable):
         return "bubblewrap is unusable here, so sub-agents could not run commands or test a merge; see /doctor"
     if not (test_cmd and detected):
         return ""

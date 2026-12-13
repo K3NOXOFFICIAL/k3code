@@ -17,6 +17,7 @@ import type { ActiveWidget } from "../sdk/types.js";
 import type { Theme } from "../theme.js";
 import type {
   ApprovalReq,
+  ClarifyBatchResult,
   ClarifyReq,
   ConfirmReq,
   DetailsMode,
@@ -149,6 +150,8 @@ export interface OverlayState {
   settingsPanel: boolean;
   /** /provider popup: provider-block switcher (bare /provider). */
   providerPicker: boolean;
+  /** The provider block `/provider edit <name>` opened the popup on, straight into its edit form ("" = the list). */
+  providerEdit: string;
   /** Permissions hub (bare /permissions); a section opens it there (bare /mcp: "mcp"). */
   permissionsHub: boolean | HubSection;
   /** /tune popup; "provider" opens it on the provider section (bare /provider). */
@@ -195,6 +198,8 @@ export interface UiState {
   pasteCollapseChars: number;
 
   sections: SectionVisibility;
+  /** Other sessions in the strip below the composer (/strip, display.tui_session_strip); off keeps only needs-input ones. */
+  sessionStrip: boolean;
   sessionTitle: string;
   showReasoning: boolean;
   indicatorStyle: IndicatorStyle;
@@ -439,7 +444,7 @@ export interface SlashHandlerContext {
 export interface AppLayoutActions {
   answerApproval: (choice: string, scope?: "project" | "user") => void;
   answerClarify: (answer: string) => void;
-  answerClarifyQuestion: (qid: string, answer: string) => void;
+  answerClarifyBatch: (result: ClarifyBatchResult | null) => void;
   answerSecret: (value: string) => void;
   answerSudo: (pw: string) => void;
   clearSelection: () => void;
@@ -459,10 +464,12 @@ export interface AppLayoutActions {
     opts?: { dropSid?: string; keepAgentView?: boolean },
   ) => void;
   onModelSelect: (value: string) => void;
-  /** The /tune popup's "+ add provider": closes it and prints the chain-add usage. */
-  onAddProvider: () => void;
+  /** The /tune popup's "+ add provider" (or `e` on a provider block): closes it and opens the /provider popup's form. */
+  onAddProvider: (edit?: string) => void;
   /** The /provider popup's Enter: closes it and switches the session's provider. */
   onProviderSelect: (slug: string, saveDefault: boolean) => void;
+  /** The /provider add form's outcome when the popup was closed (Ctrl+C) while it saved: a system line. */
+  onProviderNotice: (text: string) => void;
   /** The /tune popup's Enter / `s`: closes it and sends the one `tune.set`. */
   onSettingsApply: (command: string) => void;
   onTuneApply: (params: TuneSetParams) => void;
@@ -526,16 +533,18 @@ export interface AppOverlaysProps {
   completions: CompletionItem[];
   onApprovalChoice: (choice: string, scope?: "project" | "user") => void;
   onClarifyAnswer: (value: string) => void;
-  onClarifyQuestionAnswer: (qid: string, value: string) => void;
+  /** Batch clarify (`questions[]`): submit the whole set in one frame; null = cancel. */
+  onClarifyBatch: (result: ClarifyBatchResult | null) => void;
   onActiveSessionSelect: (sessionId: string) => void;
   onActiveSessionClose: (
     sessionId: string,
   ) => Promise<null | SessionCloseResponse>;
-  onAddProvider: () => void;
+  onAddProvider: (edit?: string) => void;
   onModelSelect: (value: string) => void;
   onNewLiveSession: () => void;
   onNewPromptSession: (prompt: string, modelArg?: string) => void;
   onProviderSelect: (slug: string, saveDefault: boolean) => void;
+  onProviderNotice?: (text: string) => void;
   onResumeSelect: (sessionId: string) => void;
   onSecretSubmit: (value: string) => void;
   onSudoSubmit: (pw: string) => void;

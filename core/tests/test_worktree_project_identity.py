@@ -48,7 +48,8 @@ async def _child(repo: Path) -> Path:
     return tree.path
 
 
-async def test_a_worktree_child_sees_what_its_parent_sees(tmp_path: Path, caplog) -> None:
+async def test_a_worktree_child_sees_what_its_parent_sees(tmp_path: Path, caplog, monkeypatch) -> None:
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     repo = _trusted_repo(tmp_path)
     child = await _child(repo)
     assert [s.name for s in skills.discover(repo)] == ["deploy"]
@@ -79,7 +80,8 @@ async def test_a_child_still_reads_the_files_of_its_own_worktree(tmp_path: Path)
     assert "this branch uses tabs" in prompt and "run the linter first" not in prompt
 
 
-async def test_trust_in_a_worktree_is_still_bound_to_the_exact_files(tmp_path: Path) -> None:
+async def test_trust_in_a_worktree_is_still_bound_to_the_exact_files(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     """The worktree shares the main checkout's answer, not its approval of other bytes: a child that edits a skill
     (or a project that is not trusted at all) loads nothing."""
     repo = _trusted_repo(tmp_path)
@@ -96,7 +98,8 @@ async def test_trust_in_a_worktree_is_still_bound_to_the_exact_files(tmp_path: P
     assert skills.discover(other.path) == []
 
 
-async def test_a_git_file_that_is_not_a_worktree_of_that_repo_is_its_own_project(tmp_path: Path) -> None:
+async def test_a_git_file_that_is_not_a_worktree_of_that_repo_is_its_own_project(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     repo = _trusted_repo(tmp_path)
     child = await _child(repo)
     assert main_checkout(child) == repo.resolve()

@@ -60,8 +60,11 @@ async def test_invalid_call_never_asks_for_approval(tmp_path):
         return ApprovalResult("once")
 
     loop = _loop(tmp_path, mode="ask", headless=False, approval_callback=approve)
-    result = await loop._execute_tool(ToolCall(id="c", name="bash", arguments={"cmd": "ls"}))
+    # ({"cmd": "ls"} is no longer invalid: cmd is an alias of command, see tools.validate.ALIASES)
+    result = await loop._execute_tool(ToolCall(id="c", name="bash", arguments={"timeout": 5}))
     assert "missing required 'command'" in result["error"]
+    result = await loop._execute_tool(ToolCall(id="c", name="bash", arguments={"command": "ls", "cmd": "ls"}))
+    assert "send only 'command'" in result["error"]
     assert asked == []
 
 
@@ -95,3 +98,28 @@ def test_validator_subset():
     assert check_arguments(schema, {"mode": "a", "zzz": 1}) == ["unexpected argument 'zzz'"]
     assert check_arguments({"type": "object", "properties": {}}, {"zzz": 1}) == []  # extras allowed by default
     assert compact_schema(schema) == "{mode: a|b, n?: integer, x?: string|array, flag?: boolean}"
+
+
+_NESTED = {
+    "type": "object",
+    "properties": {
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "opts": {
+            "type": "object",
+            "required": ["mode"],
+            "properties": {"mode": {"type": "string"}, "n": {"type": "integer"}},
+        },
+        "any": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer"}]}},
+    },
+}
+
+
+def test_nested_array_item_type_rejected():
+    assert check_arguments(_NESTED, {"tags": ["a", "b"], "any": ["a", 1]}) == []
+    assert check_arguments(_NESTED, {"tags": ["a", 3]}) == ["'tags[1]' must be string, got int"]
+
+
+def test_nested_object_required_rejected():
+    assert check_arguments(_NESTED, {"opts": {"mode": "x", "n": 2, "extra": 1}}) == []
+    assert check_arguments(_NESTED, {"opts": {"n": 2}}) == ["missing required 'opts.mode'"]
+    assert check_arguments(_NESTED, {"opts": {"mode": "x", "n": "2"}}) == ["'opts.n' must be integer, got str"]

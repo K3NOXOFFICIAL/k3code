@@ -18,6 +18,7 @@ const buildOverlayState = (): OverlayState => ({
   modelPicker: false,
   pager: null,
   providerPicker: false,
+  providerEdit: "",
   permissionsHub: false,
   secret: null,
   sessions: false,
@@ -194,13 +195,16 @@ export const openTunePicker = (focus?: "provider"): boolean => {
   return true;
 };
 
-/** Open the /provider popup; false (nothing opened) while a prompt is waiting for an answer. */
-export const openProviderPicker = (): boolean => {
+/**
+ * Open the /provider popup, on `edit`'s edit form when set; false (nothing opened) while a prompt is waiting for an
+ * answer.
+ */
+export const openProviderPicker = (edit = ""): boolean => {
   if (tuneLocked($overlayState.get())) {
     return false;
   }
 
-  patchOverlayState({ providerPicker: true });
+  patchOverlayState({ providerEdit: edit, providerPicker: true });
 
   return true;
 };

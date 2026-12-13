@@ -122,9 +122,13 @@ def test_toolchain_reads_never_prompt_in_any_mode(mode: PermissionMode, tmp_path
     assert decide(mode=mode, tool="read", args={"path": site}, cwd=tmp_path).action == "allow"
     usr = decide(mode=mode, tool="grep", args={"path": "/usr/lib/python3", "pattern": "x"}, cwd=tmp_path)
     assert usr.action == "allow"
-    # anything else outside the roots still asks a person; a user rule still wins
+    # anything else outside the roots still asks a person (accept-edits reads it: a non-secret path); a user rule
+    # still wins
     d = decide(mode=mode, tool="read", args={"path": "/tmp/elsewhere.py"}, cwd=tmp_path)
-    assert d.action == "ask" and d.needs_human
+    if mode == PermissionMode.ACCEPT_EDITS:
+        assert d.action == "allow" and not d.needs_human
+    else:
+        assert d.action == "ask" and d.needs_human
     user = [Rule(tool="read", pattern="/srv/venv/*", action="ask")]
     assert decide(mode=mode, tool="read", args={"path": site}, cwd=tmp_path, user_rules=user).action == "ask"
     dotenv = decide(mode=mode, tool="read", args={"path": "/srv/venv/lib/site-packages/.env"}, cwd=tmp_path)
@@ -254,6 +258,84 @@ async def test_auto_mode_at_home_still_asks_for_a_tree_walker(tmp_path, monkeypa
     loop, built, asked = _home_loop(tmp_path, monkeypatch, "auto")
     await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "rg KEY"}))
     assert len(asked) == 1 and "home directory" in asked[0] and built == []
+
+
+def _record_bash(loop) -> list:
+    """Swap the home loop's bash handler for one that records the sandbox argv it is handed (None = unsandboxed)."""
+    spec, _ = loop.tools.get("bash")
+    seen: list = []
+
+    async def ran(args, **kw):
+        seen.append(kw.get("sandbox", "missing"))
+        return {"ok": True}
+
+    loop.tools._tools["bash"] = (spec, ran)
+    return seen
+
+
+@pytest.mark.parametrize("command", ["touch x", "echo hi > note.txt", "rg KEY", "git diff"])
+async def test_yolo_at_home_runs_every_command_unsandboxed_without_asking(command: str, tmp_path, monkeypatch) -> None:
+    # yolo is the no-prompt mode (README): no sandbox can contain $HOME, so it runs on the host like it does when
+    # bwrap is unusable, instead of asking per command as auto does
+    from k3code.providers.types import ToolCall
+
+    loop, built, asked = _home_loop(tmp_path, monkeypatch, "yolo")
+    seen = _record_bash(loop)
+    out = await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": command}))
+    assert out.get("ok") is True and "error" not in out, (command, out)
+    assert asked == [] and built == [] and seen == [None], (command, asked, built, seen)
+
+
+async def test_yolo_at_home_tells_the_session_once_that_it_has_no_sandbox(tmp_path, monkeypatch) -> None:
+    from k3code.providers.types import ToolCall
+
+    loop, built, asked = _home_loop(tmp_path, monkeypatch, "yolo")
+    _record_bash(loop)
+    told: list[int] = []
+    loop.on_unsandboxed = lambda: told.append(1)
+    for n in range(2):
+        await loop._execute_tool(ToolCall(id=f"c{n}", name="bash", arguments={"command": "touch x"}))
+    assert told == [1]
+
+
+async def test_auto_at_home_does_not_claim_no_sandbox_for_a_sandboxed_reader(tmp_path, monkeypatch) -> None:
+    from k3code.providers.types import ToolCall
+
+    loop, built, asked = _home_loop(tmp_path, monkeypatch, "auto")
+    told: list[int] = []
+    loop.on_unsandboxed = lambda: told.append(1)
+    await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "pwd"}))
+    assert built == ["ro-home"] and asked == [] and told == []  # sandboxed read-only: nothing to warn about
+
+
+async def test_auto_at_home_still_asks_where_yolo_runs(tmp_path, monkeypatch) -> None:
+    from k3code.providers.types import ToolCall
+
+    loop, built, asked = _home_loop(tmp_path, monkeypatch, "auto")
+    seen = _record_bash(loop)
+    out = await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "touch x"}))
+    assert len(asked) == 1 and "home directory" in asked[0], asked
+    assert "User denied" in out.get("error", "") and seen == [], (out, seen)
+
+
+async def test_yolo_at_home_still_refuses_the_hardline_list(tmp_path, monkeypatch) -> None:
+    from k3code.providers.types import ToolCall
+
+    loop, built, asked = _home_loop(tmp_path, monkeypatch, "yolo")
+    seen = _record_bash(loop)
+    out = await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "rm -rf ~"}))
+    assert "error" in out and asked == [] and seen == [], (out, asked, seen)
+
+
+async def test_unattended_yolo_at_home_is_still_refused(tmp_path, monkeypatch) -> None:
+    # nobody is there to see an unsandboxed run: bash at $HOME stays refused for background/sub-agent work
+    from k3code.providers.types import ToolCall
+
+    loop, built, asked = _home_loop(tmp_path, monkeypatch, "yolo")
+    loop.unattended = True
+    seen = _record_bash(loop)
+    out = await loop._execute_tool(ToolCall(id="c1", name="bash", arguments={"command": "touch x"}))
+    assert "bash refused" in out.get("error", "") and asked == [] and seen == [], (out, asked, seen)
 
 
 @pytest.mark.parametrize("command", ["git show HEAD", "git diff", "git log -p", "git log --patch"])

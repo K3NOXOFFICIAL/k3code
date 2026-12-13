@@ -129,6 +129,8 @@ async def _housekeeping(server: Any, home: Path) -> None:
             maybe_auto_clear(server, home)
         with contextlib.suppress(Exception):
             await server.watchdog_tick()
+        with contextlib.suppress(Exception):
+            await server.learning.optimizer_tick()
 
 
 async def _sweep_empty_sessions(server: Any) -> None:
@@ -446,8 +448,9 @@ async def slash_via_daemon(command: str, *, cwd: str, sock: Path | None = None, 
                 continue
             if msg.get("id") in pending and "method" not in msg:
                 pending[msg["id"]].set_result(msg)
-            elif msg.get("method") == "clarify" and "id" in msg:
-                refused.append(str((msg.get("params") or {}).get("question") or "a question"))
+            elif msg.get("method") in ("clarify", "sudo") and "id" in msg:
+                asked = "a sudo password" if msg["method"] == "sudo" else (msg.get("params") or {}).get("question")
+                refused.append(str(asked or "a question"))
                 reason = "k3code slash cannot answer questions; run the command in the TUI"
                 reply = {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": reason}}
                 writer.write((json.dumps(reply) + "\n").encode())

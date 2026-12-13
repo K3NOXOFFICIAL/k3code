@@ -111,6 +111,8 @@ export interface ConfigDisplayConfig {
   tui_start_agents_view?: boolean;
   tui_auto_resume_recent?: boolean;
   tui_compact?: boolean;
+  /** Other sessions in the strip below the composer (/strip); false keeps only sessions that need input. */
+  tui_session_strip?: boolean;
   /** Legacy alias for display.mouse_tracking. */
   tui_mouse?: boolean | null | number | string;
   // Forward-compat: backend may send styles this client doesn't know yet —
@@ -455,6 +457,49 @@ export interface SessionDeleteResponse {
   deleted: string;
 }
 
+/** `session.list` filters the k3code gateway adds to the Hermes params: the project, and the archived state. */
+export interface SessionListFilter {
+  /** Absent or false: archived sessions are left out; true: only archived ones. */
+  archived?: boolean;
+  cwd?: string;
+  limit?: number;
+}
+
+/** `session.archive`: archives stored sessions, or restores them with `archived: false`. */
+export interface SessionArchiveParams {
+  archived?: boolean;
+  session_ids: string[];
+}
+
+export interface SessionArchiveResponse {
+  archived: number;
+  /** Sessions left as they were, each with why (one that does not exist, say). */
+  skipped: { id: string; reason: string }[];
+}
+
+/** `session.archive_suggestions {cwd}`: the project's sessions idle for `days` or more, proposed for archiving. */
+export interface SessionArchiveSuggestion {
+  id: string;
+  idle_days: number;
+  message_count: number;
+  preview?: null | string;
+  title?: null | string;
+}
+
+export interface SessionArchiveSuggestionsResponse {
+  /** `retention.session_archive_days`; 0 = proposals off (and no items). */
+  days: number;
+  /** Oldest idle first, at most 20. */
+  items: SessionArchiveSuggestion[];
+  /** Every idle session, `items` being the first of them. */
+  total: number;
+}
+
+/** `session.archive_decline`: keep these sessions and stop proposing them until they are used and idle again. */
+export interface SessionArchiveDeclineParams {
+  session_ids: string[];
+}
+
 export interface SessionMostRecentResponse {
   session_id?: null | string;
   source?: string;
@@ -473,6 +518,8 @@ export interface SessionSaveResponse {
 }
 
 export interface SessionUndoResponse {
+  // the files the undone turns changed and were rewound, and anything left alone (core k3code.checkpoints)
+  note?: string;
   removed?: number;
 }
 
@@ -550,12 +597,6 @@ export interface PromptSubmitResponse {
 
 export interface BackgroundStartResponse {
   task_id?: string;
-}
-
-/** `clarify.lock` — one batch-clarify answer locked; `expired` when the request already ended. */
-export interface ClarifyLockResponse {
-  remaining?: string[];
-  status: "expired" | "ok";
 }
 
 // ── Shell / clipboard / input ────────────────────────────────────────

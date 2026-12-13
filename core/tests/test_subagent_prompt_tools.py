@@ -16,7 +16,7 @@ from test_subagents import final, task_call
 
 TYPES = ["explorer", "planner", "reviewer", "worker"]
 #: every tool name that exists somewhere in k3code: the ones a child may be told about only if it has them
-EXTRA_TOOLS = {"skill", "task", "task_result", "advisor", "mcp_tool_search", "mcp__demo__lookup"}
+EXTRA_TOOLS = {"skill", "task", "task_result", "advisor", "ask_user_question", "mcp_tool_search", "mcp__demo__lookup"}
 
 
 def named_tools(text: str) -> set[str]:
@@ -40,7 +40,9 @@ async def spawn(tmp_path, monkeypatch, agent_type: str, description: str = "chil
         autonomy={"plan_first": False, "proposals": False, "advisor": "strong"},
         skills={"roots": [str(tmp_path / "skills")], "import_claude": False},
     )
-    tool = SimpleNamespace(qualified="mcp__demo__lookup", description="look it up", schema=None)
+    tool = SimpleNamespace(
+        server="demo", name="lookup", qualified="mcp__demo__lookup", description="look it up", schema=None
+    )
 
     async def nothing():
         return None

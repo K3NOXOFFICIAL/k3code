@@ -184,6 +184,8 @@ export function TunePicker({
         .catch(fail);
     } else if (step.action.type === "addProvider") {
       onAddProvider();
+    } else if (step.action.type === "editProvider") {
+      onAddProvider(step.action.name);
     }
   });
 
@@ -231,8 +233,8 @@ interface TunePickerProps {
   /** Where the cursor starts; "provider" for bare /provider. */
   initialFocus?: TuneFocus;
   maxWidth?: number;
-  /** The "+ add provider" item: the caller prints the chain-add usage. */
-  onAddProvider: () => void;
+  /** The "+ add provider" item (no name), or `e` on a provider block (its name): the caller opens that form. */
+  onAddProvider: (edit?: string) => void;
   onApply: (params: TuneSetParams) => void;
   onCancel: () => void;
   sessionId: null | string;

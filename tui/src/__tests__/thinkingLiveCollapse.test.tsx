@@ -96,6 +96,31 @@ describe("ToolTrail — collapsed mode auto-expands while reasoning is live", ()
     instance.cleanup();
   });
 
+  it("opens live reasoning and closes it at the end under the global collapsed mode with no section pin", async () => {
+    // The user's real config: display.details_mode collapsed, no display.sections.
+    const { finalChevronOpen, instance } = mountTrail(true, {});
+
+    await flushEffects();
+
+    expect(finalChevronOpen()).toBe(true);
+
+    instance.rerender(
+      <ToolTrail
+        reasoning="Live reasoning text."
+        reasoningActive={false}
+        sections={{}}
+        t={DEFAULT_THEME}
+      />,
+    );
+
+    await flushEffects();
+
+    expect(finalChevronOpen()).toBe(false);
+
+    instance.unmount();
+    instance.cleanup();
+  });
+
   it("leaves expanded-mode panels fully manual (no forced collapse)", async () => {
     const { finalChevronOpen, instance } = mountTrail(false, {
       thinking: "expanded",

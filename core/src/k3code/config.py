@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -76,12 +77,52 @@ class ProviderEntry(BaseModel):
     #: openai kind, ``prompt_cache: auto``: globs (case-insensitive, whole id, e.g. ``auto/*``) of further model ids
     #: that get the breakpoints.
     cache_models: list[str] = Field(default_factory=list)
+    #: anthropic kind: TTL of the tools and system breakpoints (the conversation tail always keeps 5m). auto = 1h when
+    #: base_url is the first-party api.anthropic.com, 5m (no ttl field) everywhere else; ``1h`` forces it for a relay
+    #: that takes the field; ``5m`` never sends it. The openai kind never sends a ttl.
+    prompt_cache_ttl: str = "auto"
+    #: openai kind: a ``reasoning_effort`` value sent on every request to this entry, for local servers that take one
+    #: (a model served by Maya/Inkling reads none|low|medium|high|max or a number; "none" skips the thinking block and
+    #: answers in about half the time). /effort wins for the turns it sets. None = send nothing (the default).
+    reasoning_effort: str | None = None
+    #: openai kind: "slim" sends every tool with a one-sentence description and no per-parameter prose (names, types and
+    #: required fields unchanged). For a local model whose prompt cache is cold on a new session; on Maya/Inkling it
+    #: halved the prompt tokens of an agent run with the same pass rate. "full" (default) sends the schemas as they are.
+    tool_profile: str = "full"
+    #: openai kind: turn a tool call the model wrote as text (``{"name":"bash","args":{...}}``, or GLM style
+    #: ``<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>``) into a real tool call,
+    #: for a local model that sometimes ends a turn that way. Only a tool the request advertised counts. Off by default.
+    repair_text_calls: bool = False
+
+    @field_validator("tool_profile")
+    @classmethod
+    def validate_tool_profile(cls, v: str) -> str:
+        if v not in ("full", "slim"):
+            raise ValueError("tool_profile must be 'full' or 'slim'")
+        return v
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def validate_reasoning_effort(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip().lower()
+        if not re.fullmatch(r"[a-z0-9.]{1,16}", v):
+            raise ValueError("reasoning_effort must be a short word or number such as none, low, high or 0.9")
+        return v
 
     @field_validator("prompt_cache")
     @classmethod
     def validate_prompt_cache(cls, v: str) -> str:
         if v not in ("auto", "on", "off"):
             raise ValueError("prompt_cache must be 'auto', 'on' or 'off'")
+        return v
+
+    @field_validator("prompt_cache_ttl")
+    @classmethod
+    def validate_prompt_cache_ttl(cls, v: str) -> str:
+        if v not in ("auto", "5m", "1h"):
+            raise ValueError("prompt_cache_ttl must be 'auto', '5m' or '1h'")
         return v
 
     @field_validator("effort")
@@ -203,6 +244,15 @@ class SubagentsConfig(BaseModel):
     max_turns: int = 200
 
 
+class JobsConfig(BaseModel):
+    """/k3jobs and /pause: control the k3jobs 24/7 engine through its ``--json`` CLI."""
+
+    bin: str = "~/k3jobs/bin/k3jobs"  # the k3jobs executable, on this machine or on ``ssh_host``
+    ssh_host: str = ""  # empty = run ``bin`` on this machine; else ``ssh -o BatchMode=yes <host> <bin> ...``
+    root: str = ""  # exported as K3JOBS_ROOT for the call when set (default: k3jobs' own)
+    timeout_s: float = 30.0
+
+
 class AutomationConfig(BaseModel):
     """/loop, /schedule and automations."""
 
@@ -239,6 +289,9 @@ class Settings(BaseModel):
     #: the family default, so compaction follows it (k3code.context_budget.context_window)
     context_windows: dict[str, int] = Field(default_factory=dict)
     max_turns: int = 0  # model calls per prompt; 0 = no cap (a reached cap stops the turn as needs_input)
+    #: continue-nudges per prompt when a turn ends empty, as a tool call written as text, or announcing an action
+    #: ("Let me check ..."); for local models that stop mid-task. 0 = off
+    nudge_stalled_turns: int = 0
     max_tokens: int = 8192
     temperature: float | None = None
     permission_mode: str = "ask"  # ask | auto-edit | plan | auto | yolo
@@ -249,8 +302,19 @@ class Settings(BaseModel):
     #                 session_tokens: 2000000, session_usd: 5.0}
     # retry_forever: never abort on transient/infra errors; park with capped
     # backoff and retry forever (forces max_wait=None).
+    # loop_limits: loop-guard thresholds, e.g. {deny_stop: 2, wander_note: 60, wander_stop: 120, cut_note: 2,
+    # cut_stop: 4}; 0 turns one off (see reliability.loopguard).
     reliability: dict[str, Any] = Field(default_factory=dict)
-    # permissions: {<tool>: "allow"|"ask"|"deny" | {<pattern>: action}, hardline: [regex]}
+    # permissions: {<tool>: "allow"|"ask"|"deny" | {<pattern>: action}, hardline: [regex],
+    #               classifier: {enabled: bool, timeout_s: 8}, mcp_trusted_servers: [<server>]}
+    # classifier: in auto mode a cheap-tier model judges each call only the mode allowed (k3code.permissions.
+    # classifier); on by default when a provider names a cheap model (tiers.cheap / models.cheap), read from the
+    # user's config only (a project cannot turn it off). No verdict in timeout_s: ask a person, or deny unattended.
+    # mcp_trusted_servers: [<server>]: their tools that declare readOnlyHint (and not destructiveHint) run without a
+    # prompt (engine.decide); read from the user's config only, and only for a server that runs as the user's own
+    # mcp.servers defines it (a project cannot add a server or redefine a trusted one). In auto mode such a tool still
+    # goes to the classifier unless it also declares openWorldHint: false (a search or fetch tool can send its
+    # arguments out; the classifier's exfiltration check sees them).
     permissions: dict[str, Any] = Field(default_factory=dict)
     output_style: str = "default"
     display: DisplayConfig = Field(default_factory=DisplayConfig)
@@ -261,6 +325,7 @@ class Settings(BaseModel):
     subagents: SubagentsConfig = Field(default_factory=SubagentsConfig)
     automation: AutomationConfig = Field(default_factory=AutomationConfig)
     gamify: GamifyConfig = Field(default_factory=GamifyConfig)
+    jobs: JobsConfig = Field(default_factory=JobsConfig)
 
     # router knobs: {max_inline_wait: 20, quota_cooldown: 3600}; see router.router.Router
     router: dict[str, Any] = Field(default_factory=dict)
@@ -306,7 +371,8 @@ class Settings(BaseModel):
     # is trusted, the project's: both apply (k3code.userhooks.load reads each file; this merged value is not used).
     hooks: dict[str, Any] = Field(default_factory=dict)
     # What the daemon prunes at start: {usage_days: 180, journal_days: 30, debug_bundles: 10, decisions_days: 365};
-    # see retention()
+    # see retention(). Also session_archive_days: 14 (idle days before archiving is offered, 0 = off; see
+    # session_archive_days())
     retention: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("providers")
@@ -383,6 +449,20 @@ def retention(config: Any) -> dict[str, int]:
         if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
             out[key] = int(value)
     return out
+
+
+#: Days a worked-in session sits untouched before the agent view offers to archive it.
+SESSION_ARCHIVE_DAYS = 14
+
+
+def session_archive_days(config: Any) -> int:
+    """``retention.session_archive_days``: 0 turns the archive proposals off; a value that is not a number of zero or
+    more keeps :data:`SESSION_ARCHIVE_DAYS`. Not in :data:`RETENTION_DEFAULTS`: :func:`retention` maps 0 to default."""
+    raw = getattr(config, "retention", None) or {}
+    value = raw.get("session_archive_days")
+    if isinstance(value, int | float) and not isinstance(value, bool) and value >= 0:
+        return int(value)
+    return SESSION_ARCHIVE_DAYS
 
 
 def _current_home() -> Path:

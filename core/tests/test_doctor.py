@@ -37,6 +37,24 @@ def test_sandbox_is_ok_when_bwrap_is_usable(monkeypatch):
     assert chk.status == doctor.OK and "/usr/bin/bwrap" in chk.detail
 
 
+def test_ripgrep_warns_when_rg_is_missing_and_names_the_fix(monkeypatch):
+    from k3code import doctor
+
+    monkeypatch.setattr(doctor.shutil, "which", lambda name, *a, **kw: None)
+    chk = doctor.check_ripgrep()
+    assert chk.status == doctor.WARN and chk.name == "ripgrep"
+    assert "~10x slower" in chk.detail and "cut off after 10 s" in chk.detail
+    assert "install ripgrep" in chk.fix and "dnf/apt" in chk.fix and "brew" in chk.fix
+
+
+def test_ripgrep_is_ok_when_rg_is_on_path(monkeypatch):
+    from k3code import doctor
+
+    monkeypatch.setattr(doctor.shutil, "which", lambda name, *a, **kw: "/usr/bin/rg" if name == "rg" else None)
+    chk = doctor.check_ripgrep()
+    assert chk.status == doctor.OK and "/usr/bin/rg" in chk.detail
+
+
 async def test_sandbox_no_probe_still_reports_an_unusable_bwrap(monkeypatch, tmp_path):
     """--no-probe skips network probes, not the local bwrap self-test: it printed "bubblewrap at ..." as OK on a host
     where every sandboxed command fails (and so did the summary step of `setup --no-probe`)."""
@@ -711,3 +729,55 @@ async def test_run_checks_includes_the_jobs_check_and_does_not_probe_the_daemon_
     )
     checks = {c.name: c for c in await doctor.run_checks(probe=False, network=False, home=tmp_path)}
     assert checks["jobs"].status == doctor.WARN and seen == [False]
+
+
+def _k3d_install(tmp_path, monkeypatch, version: str, ref: str | None = None):
+    """versions/<version> made current in a data dir of the test's own, without bin/k3d."""
+    data = tmp_path / "data"
+    root = data / "versions" / version
+    root.mkdir(parents=True)
+    if ref is not None:
+        (root / ".ref").write_text(ref + "\n")
+    (data / "current").symlink_to(root)
+    monkeypatch.setenv("K3CODE_DATA", str(data))
+    return root
+
+
+def test_k3d_check_reports_the_sidecar_present_or_absent(monkeypatch, tmp_path):
+    """Without cargo (k3server, the laptop, the Pi) the installer skips k3d: doctor warns and names rustup."""
+    from k3code import doctor, paths
+    from k3code import update as upd
+
+    root = _k3d_install(tmp_path, monkeypatch, "1.0.0-src.abc1234", ref="main")
+    monkeypatch.setattr(paths, "install_roots", lambda: [root])
+    monkeypatch.setattr(upd, "has_cargo", lambda: False)
+    chk = doctor.check_k3d()
+    assert chk.status == doctor.WARN and chk.name == "k3d"
+    assert "absent" in chk.detail and "k3d_unavailable" in chk.detail and "rustup" in chk.fix
+    assert "k3code update" in chk.fix
+    monkeypatch.setattr(upd, "has_cargo", lambda: True)
+    assert "rustup" not in doctor.check_k3d().fix and "k3code update" in doctor.check_k3d().fix
+    k3d = root / "bin" / "k3d"
+    k3d.parent.mkdir(parents=True)
+    k3d.write_text("#!/bin/sh\n")
+    k3d.chmod(0o755)
+    chk = doctor.check_k3d()
+    assert chk.status == doctor.OK and chk.data == {"path": str(k3d)} and "present" in chk.detail
+
+
+def test_k3d_fix_fits_the_install_origin(monkeypatch, tmp_path):
+    """A git or source install builds k3d on `k3code update`; a release update never does, so it says to reinstall
+    from source instead."""
+    from k3code import doctor, paths
+    from k3code import update as upd
+
+    monkeypatch.setattr(upd, "has_cargo", lambda: True)
+    origins = {"git": ("1.0.0-src.abc1234", "main", True), "source": ("1.0.0-src.abc1234", None, True)}
+    origins["release"] = ("1.0.0", None, False)
+    for name, (version, ref, update) in origins.items():
+        root = _k3d_install(tmp_path / name, monkeypatch, version, ref)
+        monkeypatch.setattr(paths, "install_roots", lambda root=root: [root])
+        fix = doctor.check_k3d().fix
+        assert ("k3code update" in fix) is update, (name, fix)
+        from_source = "install/install.sh --from-source" in fix and "release installs never build k3d" in fix
+        assert from_source is not update, (name, fix)

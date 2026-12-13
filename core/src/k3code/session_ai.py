@@ -86,6 +86,16 @@ def task_anchor(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
     return None
 
 
+def _focus_note(focus: str) -> str:
+    focus = " ".join(focus.split())[:300]
+    if not focus:
+        return ""
+    return (
+        f"\n\nThe user asked for this summary to focus on: {focus}\n"
+        "Keep what bears on that in detail (exact paths, names, decisions); compress the rest harder."
+    )
+
+
 async def compact_messages(
     caller: Any,
     messages: list[dict[str, Any]],
@@ -95,6 +105,7 @@ async def compact_messages(
     max_input_chars: int = COMPACT_INPUT_CHARS,
     state: str = "",
     archive_dir: Path | None = None,
+    focus: str = "",
 ) -> tuple[list[dict[str, Any]], int]:
     """Summarize the old part of the transcript. Returns (new messages, number of messages folded).
 
@@ -103,7 +114,8 @@ async def compact_messages(
     after it the user's later messages verbatim (``compaction.USER_WORDS_PREFIX``, extended by every compaction and
     never re-summarised) and ``state``, the block the controller built. With ``archive_dir`` the folded messages are
     written there whole and the summary names the file. Fewer than ``compaction.MIN_FOLD_MESSAGES`` new messages to
-    fold are left alone: a compaction of its own output would only repeat itself.
+    fold are left alone: a compaction of its own output would only repeat itself. ``focus`` (the text after
+    ``/compact``) names what the summary should keep in detail; empty leaves the prompt as it was.
     """
     cut = split_for_compaction(messages, keep)
     old = [m for m in messages[:cut] if m.get("role") != "system"]
@@ -120,7 +132,7 @@ async def compact_messages(
     res = await caller.complete(
         TaskKind.COMPACTION,
         [
-            Message(role="system", content=SUMMARY_SYSTEM),
+            Message(role="system", content=SUMMARY_SYSTEM + _focus_note(focus)),
             Message(role="user", content=text),
         ],
         session_id=session_id,

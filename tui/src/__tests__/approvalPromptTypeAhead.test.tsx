@@ -4,10 +4,7 @@ import { renderSync } from "@k3code/ink";
 import React from "react";
 import { describe, expect, it } from "vitest";
 
-import {
-  ApprovalPrompt,
-  approvalScopeAction,
-} from "../components/prompts.js";
+import { ApprovalPrompt, approvalScopeAction } from "../components/prompts.js";
 import { DARK_THEME } from "../theme.js";
 
 // The approval prompt takes every key while it is open (the composer is
@@ -145,9 +142,7 @@ describe("ApprovalPrompt: Always allow asks project or user", () => {
   it("3 then Enter in one read stores the rule for the project", async () => {
     expect(await drive(["3", ENTER], BOTH)).toEqual(["always:project"]);
     // Kitty keyboard protocol: `3` and Enter are two keys of one read.
-    expect(await drive([`\x1b[51u${ENTER}`], BOTH)).toEqual([
-      "always:project",
-    ]);
+    expect(await drive([`\x1b[51u${ENTER}`], BOTH)).toEqual(["always:project"]);
   });
 
   it("a digit in the second step picks the scope directly", async () => {

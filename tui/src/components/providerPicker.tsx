@@ -4,6 +4,7 @@ import { useStore } from "@nanostores/react";
 import { useEffect, useMemo, useState } from "react";
 import { $overlayState, tuneLocked } from "../app/overlayStore.js";
 import {
+  ADD_PROVIDER_SLUG,
   isAddProviderRow,
   initialProviderIdx,
   pickerNeedsKey,
@@ -16,6 +17,8 @@ import { asRpcResult, rpcErrorMessage } from "../lib/rpc.js";
 import type { Theme } from "../theme.js";
 
 import { OverlayHint, windowItems } from "./overlayControls.js";
+import { ProviderAddForm } from "./providerAddForm.js";
+import { ProviderEditForm } from "./providerEditForm.js";
 import { chipRowProps, clampOverlayWidth } from "./overlayPrimitives.js";
 
 const VISIBLE = 12;
@@ -27,14 +30,19 @@ const MAX_WIDTH = 90;
  * `model.options`, marks the active one (`*`), and switches the session to
  * the highlighted block on Enter. `Ctrl+G` toggles `--save` (also write it
  * as `default_provider`); `/provider <name> [--save]` typed still goes to
- * the gateway. Stays shut while a prompt waits for an answer.
+ * the gateway. "+ Add new provider" opens the add form (providerAddForm.tsx)
+ * in the popup; after a save the list comes back with the new block
+ * highlighted, to switch to now (Enter) or later (Esc). Stays shut while a
+ * prompt waits for an answer.
  */
-type Stage = "key" | "list";
+type Stage = "add" | "edit" | "key" | "list";
 
 export function ProviderPicker({
+  edit,
   gw,
   maxWidth,
   onCancel,
+  onNotice,
   onSelect,
   sessionId,
   t,
@@ -44,10 +52,17 @@ export function ProviderPicker({
   const [loading, setLoading] = useState(true);
   const [idx, setIdx] = useState(0);
   const [saveDefault, setSaveDefault] = useState(false);
-  const [stage, setStage] = useState<Stage>("list");
+  // `edit` = ADD_PROVIDER_SLUG opens the add form at once (the /tune popup's "+ add provider")
+  const addFirst = edit === ADD_PROVIDER_SLUG;
+  const [stage, setStage] = useState<Stage>(
+    addFirst ? "add" : edit ? "edit" : "list",
+  );
+  const [editName, setEditName] = useState(addFirst ? "" : (edit ?? ""));
   const [keyInput, setKeyInput] = useState("");
   const [keySaving, setKeySaving] = useState(false);
   const [keyError, setKeyError] = useState("");
+  const [added, setAdded] = useState("");
+  const [addedWarning, setAddedWarning] = useState("");
   const overlay = useStore($overlayState);
   const locked = tuneLocked(overlay);
   const { stdout } = useStdout();
@@ -57,7 +72,7 @@ export function ProviderPicker({
     maxWidth,
   );
 
-  const fetchOptions = () => {
+  const fetchOptions = (focus = "") => {
     setLoading(true);
     gw.request<ModelOptionsResult>("model.options", {
       ...(sessionId ? { session_id: sessionId } : {}),
@@ -75,7 +90,8 @@ export function ProviderPicker({
 
         const next = (r.providers ?? []) as ProviderPickerEntry[];
         setProviders(next);
-        setIdx(initialProviderIdx(next));
+        const at = focus ? next.findIndex((p) => p.slug === focus) : -1;
+        setIdx(at >= 0 ? at : initialProviderIdx(next));
         setErr("");
         setLoading(false);
       })
@@ -99,7 +115,7 @@ export function ProviderPicker({
   // Key stage (inline API-key paste, ModelPicker pattern): raw useInput,
   // printable append, backspace delete, Ctrl+U clear, Enter submit, Esc back.
   useInput((ch, key) => {
-    if (locked) {
+    if (locked || stage === "add" || stage === "edit") {
       return;
     }
 
@@ -194,6 +210,17 @@ export function ProviderPicker({
       return;
     }
 
+    if (ch === "e" && !key.ctrl && !key.meta) {
+      const entry = rows[idx]?.entry;
+
+      if (entry && !isAddProviderRow(entry) && entry.kind !== "claude-cli") {
+        setEditName(entry.slug);
+        setStage("edit");
+      }
+
+      return;
+    }
+
     if (key.ctrl && ch === "g") {
       setSaveDefault((v) => !v);
 
@@ -208,7 +235,8 @@ export function ProviderPicker({
       }
 
       if (isAddProviderRow(row.entry)) {
-        onSelect(row.entry.slug, saveDefault);
+        setAdded("");
+        setStage("add");
 
         return;
       }
@@ -241,7 +269,8 @@ export function ProviderPicker({
       }
 
       if (isAddProviderRow(row.entry)) {
-        onSelect(row.entry.slug, saveDefault);
+        setAdded("");
+        setStage("add");
 
         return;
       }
@@ -285,8 +314,49 @@ export function ProviderPicker({
     );
   }
 
+  if (stage === "add") {
+    return (
+      <ProviderAddForm
+        existingNames={providers.map((p) => p.slug)}
+        gw={gw}
+        locked={locked}
+        onCancel={() => setStage("list")}
+        onClosedNotice={onNotice}
+        onSaved={(slug, warning) => {
+          setStage("list");
+          setAdded(slug);
+          setAddedWarning(warning ?? "");
+          fetchOptions(slug);
+        }}
+        sessionId={sessionId}
+        t={t}
+        width={width}
+      />
+    );
+  }
+
+  if (stage === "edit") {
+    return (
+      <ProviderEditForm
+        gw={gw}
+        locked={locked}
+        name={editName}
+        onCancel={() => setStage("list")}
+        onClosedNotice={onNotice}
+        onSaved={() => {
+          setStage("list");
+          fetchOptions(editName);
+        }}
+        t={t}
+        width={width}
+      />
+    );
+  }
+
   if (stage === "key" && keyEntry && !isAddProviderRow(keyEntry)) {
-    const masked = keyInput ? "\u2022".repeat(Math.min(keyInput.length, 40)) : "";
+    const masked = keyInput
+      ? "\u2022".repeat(Math.min(keyInput.length, 40))
+      : "";
 
     return (
       <Box flexDirection="column" width={width}>
@@ -365,6 +435,14 @@ export function ProviderPicker({
           : " "}
       </Text>
 
+      {added && current?.slug === added ? (
+        <Text color={t.color.accent} wrap="truncate-end">
+          {addedWarning
+            ? `added ${added} · ${addedWarning}`
+            : `added ${added} · Enter use now · Esc later`}
+        </Text>
+      ) : null}
+
       {current?.warning ? (
         <Text color={t.color.label} wrap="truncate-end">
           warning: {current.warning}
@@ -376,16 +454,20 @@ export function ProviderPicker({
         toggle save
       </Text>
       <OverlayHint t={t}>
-        ↑/↓ select · Enter switch/setup · ^g save toggle · Esc/q close
+        ↑/↓ select · Enter switch/setup · e edit · ^g save toggle · Esc/q close
       </OverlayHint>
     </Box>
   );
 }
 
 interface ProviderPickerProps {
+  /** Open straight into the edit form for this provider block (`/provider edit <name>`). */
+  edit?: string;
   gw: GatewayClient;
   maxWidth?: number;
   onCancel: () => void;
+  /** A system line for an add-form save that ended after the popup closed (Ctrl+C while saving). */
+  onNotice?: (text: string) => void;
   onSelect: (slug: string, saveDefault: boolean) => void;
   sessionId: string | null;
   t: Theme;

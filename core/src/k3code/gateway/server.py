@@ -28,6 +28,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -40,12 +41,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import yaml
 from pydantic import TypeAdapter, ValidationError
 
-from k3code import compaction, confio, mcpjson, userhooks, wakewords
+from k3code import ask_user, checkpoints, compaction, confio, mcpjson, sudo_run, userhooks, wakewords
 from k3code import skills as skills_mod
 from k3code._version import build_version
-from k3code.agent.loop import AgentLoop, ApprovalResult
+from k3code.agent.loop import PERMISSION_CHECK_FAILED, AgentLoop, ApprovalResult
 from k3code.artifacts import ArtifactStore
 from k3code.autonomy import advisor, auto_continue_on, auto_continue_turns, autonomy_cfg, is_plain_question
 from k3code.autonomy.fanout import FanoutExecutor
@@ -53,23 +55,39 @@ from k3code.autonomy.plan_first import GateResult, PlanFirst
 from k3code.autonomy.scope import SCOPES
 from k3code.autonomy.ultra import Ultra, ultra_cfg
 from k3code.blockers import BlockerStore
+from k3code.cache_watch import CacheWatch
 from k3code.commands import CommandRegistry
 from k3code.commands import tune as tune_cmd
 from k3code.commands.builtin import build_registry as build_commands
 from k3code.commands.ultra_cmd import JobSpec, typed_mode_word
-from k3code.config import Settings, default_project_dir, load_config, retention
-from k3code.context_budget import compact_threshold, context_window, overhead_tokens
+from k3code.config import (
+    Settings,
+    default_project_dir,
+    load_config,
+    load_user_section,
+    retention,
+    session_archive_days,
+)
+from k3code.context_budget import (
+    TokenCalibration,
+    compact_threshold,
+    context_window,
+    overhead_tokens,
+    router_window,
+)
 from k3code.context_select import decide, decision_settings
 from k3code.errors import AllProvidersUnreachable, ChainExhausted, ContextOverflow
 from k3code.extratools import register_mcp_tools, register_skill_tool
 from k3code.gamify import Gamify
 from k3code.gateway import auth as gw_auth
+from k3code.gateway import k3d as k3d_client
 from k3code.gateway import tui_display
 from k3code.gateway.asks import AskRecord, AskRing
 from k3code.gateway.protocol import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
     INVALID_REQUEST,
+    K3D_UNAVAILABLE,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     TOO_MANY_REQUESTS,
@@ -81,25 +99,28 @@ from k3code.gateway.protocol import (
     encode_server_request,
     next_request_id,
 )
-from k3code.gateway.sessions import EMPTY_SESSION_MAX_AGE_S, SessionStore, SessionSummary
+from k3code.gateway.sessions import EMPTY_SESSION_MAX_AGE_S, SessionStore, SessionSummary, summarize_messages
 from k3code.goals import MAX_KICKS_PER_WINDOW, GoalManager, TurnEvidence, make_judge, turn_evidence
 from k3code.halt import Halt, clear_halt, load_halt, set_halt
 from k3code.learning import optimizer
 from k3code.learning.hub import LearningHub
-from k3code.mcpclient import McpManager
+from k3code.mcpclient import McpManager, defined_servers
 from k3code.memory import fenced
 from k3code.paths import project_config_path as _proj_cfg
 from k3code.paths import user_config_path as _user_cfg
 from k3code.permissions import MODE_CYCLE_NAMES, PermissionMode, Rule, permission_mode_from_config, suggest_rules
-from k3code.permissions.state import PermissionState, persist_rules, project_config_path
-from k3code.prompting import base_prompt, build_system_prompt
+from k3code.permissions.classifier import classifier_settings
+from k3code.permissions.classifier import classify as classify_permission
+from k3code.permissions.state import PermissionState, mcp_trusted_servers, persist_rules, project_config_path
+from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
 from k3code.providers import effort as effort_mod
 from k3code.providers import make_providers, provider_signature
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
-from k3code.redact import redact, scrub_text
+from k3code.redact import REDACTED, redact, scrub_text, scrub_urls
 from k3code.reliability import BudgetExceeded, DiskGuardFull, Reliability, build_reliability, shared_netwatch
 from k3code.reliability import events as rev
 from k3code.reliability.journal import delete_session_journal, prune_journals
+from k3code.reliability.loopguard import RUN_STOP_KINDS
 from k3code.reliability.persistent_retry import PERMANENT_REASONS, TurnCancelled
 from k3code.research.browser import BrowserManager
 from k3code.research.fetch import WebFetcher
@@ -146,11 +167,13 @@ OPEN_METHODS = frozenset(
         "commands.catalog",
         "complete.slash",
         "model.options",
+        "provider.get",
         "tune.get",
         "permissions.get",
         "settings.get",
         "config.get",
         "session.list",
+        "session.archive_suggestions",
         "session.active_list",
         "session.most_recent",
         "session.status",
@@ -225,7 +248,9 @@ class LiveSession:
         self.session_id = session_id
         self.stored = stored
         self.server = server
-        self.system_prompt = base_prompt()  # base prompt; per-turn extras via build_system_prompt
+        self.system_prompt = base_prompt(
+            prompt_profile(server.config)
+        )  # base prompt; per-turn extras via build_system_prompt
         self.loop: AgentLoop | None = None
         self.turn_task: asyncio.Task[None] | None = None
         self._tools_cache: dict[str, list[str]] | None = None  # banner info, see live_info
@@ -305,6 +330,8 @@ class LiveSession:
         self.needs_input = False
         #: (provider, model) of the latest router attempt, for usage rows.
         self.last_entry: tuple[str, str] = ("", "")
+        #: the turn's answering entry and the entries its calls passed over (router ``route``), for message.complete
+        self.turn_route: dict[str, Any] = {}
         #: M4a: tier and task kind of the call in flight (for usage rows); /scope override for the next task.
         self.last_tier = "main"
         self.current_kind = "interactive_turn"
@@ -323,6 +350,15 @@ class LiveSession:
         self.scope_override: str | None = None
         #: Estimated tokens of the system prompt + tool schemas of this session's latest loop (0 = none built yet).
         self.overhead_tokens = 0
+        #: Warns once when the provider's prompt cache stops hitting (see k3code.cache_watch).
+        self.cache_watch = CacheWatch()
+        #: The file checkpoints of the turn in flight, shared by every loop the turn builds (see _run_turn).
+        self.checkpoint_turn: checkpoints.Turn | None = None
+        #: Real tokens per estimated token, learned from this session's provider reports (shared by its loops).
+        self.calibration = TokenCalibration()
+        #: Provider-reported prompt tokens of the session's last model request (0 = none yet, or stale after a
+        #: compaction or an /undo): the size of the context as the provider counted it.
+        self.last_prompt_tokens = 0
         #: /advisor text awaiting "accept" (kept out of the main context until then).
         self.pending_advisor: str = ""
         #: Tool installers run on each turn's registry (loop sessions add ``schedule_next``).
@@ -339,15 +375,28 @@ class LiveSession:
         self.task_kind: str = ""
         #: /go after /ultraplan: {task, plan, path}; consumed by the next turn's scope gate.
         self.preapproved_plan: dict[str, Any] | None = None
-        #: The prompt's learned tail (memory files, learned notes, facts, gotchas, overlay) as the session's first
-        #: prompt read it (``prompting.frozen_learned_sections``): the background review and distill rewrite those
-        #: files mid-session, and the prompt must stay the cached prefix until the conversation is rewritten anyway.
+        #: What the session's first prompt read of the inputs that change under it (``prompting.prompt_sections``):
+        #: the custom style text, the skills index, the MCP section and the learned tail (memory files, learned notes,
+        #: facts, gotchas, overlay). Skill files, MCP connections and the background review and distill change those
+        #: mid-session, and the prompt must stay the cached prefix until the conversation is rewritten anyway or the
+        #: user changes an input on purpose.
         self.prompt_frozen: dict[str, Any] = {}
 
-    def refresh_prompt_inputs(self) -> None:
-        """Read the learned tail of the prompt afresh at the next loop: the conversation was rewritten (compaction,
-        /clear), the session moved to another project, or the user changed its memory on purpose (/memory add)."""
-        self.prompt_frozen.clear()
+    def refresh_prompt_inputs(self, *slots: str) -> None:
+        """Read the prompt's snapshot afresh at the next loop: all of it when the conversation was rewritten
+        (compaction, /clear), the session moved to another project or the user changed its memory on purpose
+        (/memory add); only ``slots`` (``style``, ``skills``, ``mcp``, ``learned``) after a command that changed
+        those (/output-style, /reload-skills, /mcp reload, /reload)."""
+        if not slots:
+            self.prompt_frozen.clear()
+            self.cache_watch.reset()  # a rewritten conversation is a new cache prefix: its first call is a miss
+        for slot in slots:
+            self.prompt_frozen.pop(slot, None)
+
+    @property
+    def unattended(self) -> bool:
+        """A run nobody watches (background, cron/loop/automation task, goal continuation): it asks nobody anything."""
+        return bool(self.background or self.task_kind or self.goal_continuation)
 
     @property
     def turn_in_flight(self) -> bool:
@@ -392,7 +441,10 @@ class LiveSession:
 
     #: Notification key of the "started in your home directory" notice (see notify_home_started).
     HOME_KEY = "k3.session.home"
-    HOME_NOTICE = "k3code started in your home directory: start it inside a project for full auto mode"
+    HOME_NOTICE = (
+        "k3code started in your home directory: no sandbox here (auto asks before each command, yolo runs them all). "
+        "Start it inside a project for full auto mode"
+    )
 
     def notify_home_started(self) -> None:
         """Tell the clients, once per session, that its cwd is $HOME (bash there asks unless a rule allows it)."""
@@ -408,15 +460,24 @@ class LiveSession:
     def notify_unsandboxed(self) -> None:
         """Tell the clients that this auto/yolo session's bash runs without the sandbox (bwrap is unusable here). The
         notice is sticky: it stays until the mode leaves auto/yolo."""
-        if self.perms.mode == PermissionMode.YOLO:
-            what = "yolo mode runs every command on this machine"
+        from k3code.reliability import sandbox
+
+        if sandbox.disabled():
+            text = "⚠ The sandbox is off (your choice), so every command runs on this machine. See /doctor."
         else:
-            what = "auto mode asks before each command it would have run in the sandbox"
+            if self.perms.mode == PermissionMode.YOLO:
+                what = "yolo mode runs every command on this machine"
+            else:
+                what = "auto mode asks before each command it would have run in the sandbox"
+            text = (
+                "⚠ No sandbox here (bubblewrap is unusable, or the session's root is your home directory or "
+                f"above), so {what}. See /doctor."
+            )
         self.unsandboxed_notice = True
         self.emit(
             "notification.show",
             {
-                "text": f"⚠ No sandbox: bubblewrap is unusable here, so {what}. See /doctor.",
+                "text": text,
                 "level": "warn",
                 "kind": "sticky",
                 "key": self.UNSANDBOXED_KEY,
@@ -556,6 +617,15 @@ def _first_model_id(spec: str | list[str]) -> str:
     return (spec[0] if spec else "") if isinstance(spec, list) else spec
 
 
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _one_line(text: str, limit: int) -> str:
+    """``text`` on one line for a list row: control characters (an escape sequence pasted into a prompt) and runs of
+    whitespace become one space, cut at ``limit``."""
+    return " ".join(_CONTROL_CHARS.sub(" ", text).split())[:limit]
+
+
 def _model_label(config: Any, key: str, provider: str = "") -> str:
     """The model id the active provider block (``provider``, the session's /provider pick, else ``default_provider``,
     else the first block) uses for ``key`` (what the user recognises), else the key itself.
@@ -575,20 +645,30 @@ CONTEXT_DEFAULTS: dict[str, Any] = {"keep_messages": 8, "compact_input_chars": 6
 
 
 def _estimate_tokens(messages: list[dict[str, Any]]) -> int:
-    """Rough size of what a conversation sends (~4 characters per token), tool calls included.
+    """Rough size of what a conversation sends (~4 bytes per token), tool calls included.
+
+    Counted in UTF-8 bytes like ``context_budget.message_tokens``, which the loop pairs with the provider's own count:
+    the calibration ratio learned there is applied here, so the two must measure the same way (CJK text is 3 bytes a
+    character, and 3-4 times more tokens than a character count says).
 
     Tool results are counted as the model receives them (head+tail clip), so the stored full text does not trigger
     compaction early; everything else is counted as stored.
     """
-    chars = 0
+    nbytes = 0
     for m in messages:
         c = m.get("content")
         if m.get("role") == "tool" and isinstance(c, str):
             c = clip_for_model(m.get("name"), c)
-        chars += len(c) if isinstance(c, str) else len(json.dumps(c, ensure_ascii=False)) if c else 0
+        nbytes += (
+            len(c.encode("utf-8"))
+            if isinstance(c, str)
+            else len(json.dumps(c, ensure_ascii=False).encode())
+            if c
+            else 0
+        )
         if m.get("tool_calls"):
-            chars += len(json.dumps(m["tool_calls"], ensure_ascii=False))
-    return chars // 4
+            nbytes += len(json.dumps(m["tool_calls"], ensure_ascii=False).encode("utf-8"))
+    return nbytes // 4
 
 
 def _socket_is_live(path: Path) -> bool:
@@ -608,6 +688,12 @@ def _socket_is_live(path: Path) -> bool:
         probe.close()
 
 
+#: A finished (completed/failed) live session stays in the active list this many seconds, and at most this many of
+#: them do (newest first). Neither deletes anything: the session is still live and stored, it just leaves the strip.
+_COMPLETED_LIVE_TTL_S = 1800.0
+_COMPLETED_LIVE_MAX = 20
+
+
 class Client:
     """One attached JSON-RPC peer (the stdio pipe, or one Unix-socket connection)."""
 
@@ -615,6 +701,8 @@ class Client:
         self.send = send
         self.name = name
         self.session_id: str | None = None
+        #: The project (normalised cwd) this client last asked ``session.active_list`` for; scopes its pushed snapshots.
+        self.cwd: str | None = None
         self.closed = False
         self.pending_bytes = 0  # queued for the peer but not yet accepted by its socket (see MAX_CLIENT_BACKLOG)
         self.close_peer: Callable[[], None] | None = None  # drops the connection (socket clients)
@@ -770,6 +858,7 @@ class GatewayServer:
         ):
             return {"closed": False, "reason": "not disposable"}
         self.live.pop(sid, None)
+        self.fire_hook_soon(live, "SessionEnd", {"reason": "closed"})
         self.learning.settle_turns(sid)  # the session ended: its last turn can no longer be undone
         await tool_jobs.reap(sid)  # background bash jobs end with their session
         if live.reliability is not None:
@@ -915,8 +1004,23 @@ class GatewayServer:
             if not client.closed:
                 self._send(client, line)
 
+    def _client_cwd(self, client: Client) -> str | None:
+        """The project a client's strip is scoped to: the cwd it last asked for, else its session's, else none."""
+        if client.cwd:
+            return client.cwd
+        live = self.live.get(client.session_id) if client.session_id else None
+        return _norm_cwd(live.stored.cwd) if live is not None else None
+
     def broadcast_active_list(self) -> None:
-        self.broadcast("session.active_list", {"sessions": self._active_rows(None)})
+        """Push every client its own snapshot: scoped to its project, with its own session marked ``current``."""
+        lines: dict[tuple[str | None, str | None], str] = {}
+        for client in self.clients:
+            if client.closed:
+                continue
+            key = (client.session_id, self._client_cwd(client))
+            if key not in lines:
+                lines[key] = encode_event("session.active_list", {"sessions": self._active_rows(*key)}, None)
+            self._send(client, lines[key])
 
     async def ensure_automation(self) -> Any:
         """The automation engine, started on first use (the daemon starts it eagerly)."""
@@ -966,7 +1070,7 @@ class GatewayServer:
     async def reap_orphan_worktrees(self) -> None:
         """Reap what fan-out and sub-agent workers left behind when their process died (``worktree.reap``), in each
         repository these sessions worked in: nothing else removes a dead worker's checkout and branch."""
-        cwds = dict.fromkeys(cwd for _, cwd in self.store.worked_in(limit=self.REAP_SESSIONS) if cwd)
+        cwds = dict.fromkeys(cwd for _, cwd in self.store.worked_in(limit=self.REAP_SESSIONS, archived=None) if cwd)
         for cwd in cwds:
             if not Path(cwd).is_dir():
                 continue
@@ -1270,17 +1374,37 @@ class GatewayServer:
             return {}
         return {"job_name": job["name"], "job_state": job["state"], "last_tick_at": job["last_tick_at"]}
 
-    def _active_rows(self, current: str | None) -> list[dict[str, Any]]:
+    def _active_rows(
+        self, current: str | None, cwd: str | None = None, now: float | None = None
+    ) -> list[dict[str, Any]]:
+        """The strip's rows. ``cwd`` (normalised) keeps only that project's sessions and their sub-agents. A finished
+        (completed/failed) session stays listed for ``_COMPLETED_LIVE_TTL_S`` and at most ``_COMPLETED_LIVE_MAX`` of
+        them, newest first: it is still live and resumable, it just stops crowding the strip and the agent view."""
+        now = time.time() if now is None else now
         rows = []
+        scope_ids: set[str] = set()
+        finished = 0
         for s in sorted(self.live.values(), key=lambda x: x.stored.updated_at, reverse=True):
+            if cwd is not None:
+                if _norm_cwd(s.stored.cwd) != cwd:
+                    continue
+                scope_ids.add(s.session_id)
+            state = s.state
+            if state in ("completed", "failed") and s.session_id != current:  # the asking client's own never expires
+                if now - s.stored.updated_at > _COMPLETED_LIVE_TTL_S or finished >= _COMPLETED_LIVE_MAX:
+                    continue
+                finished += 1
+            # a session without a generated title is called by the start of its first prompt, not "Session" for all
+            first_prompt = _one_line(summarize_messages(s.stored.messages)[1], 120)
             rows.append(
                 {
                     "current": s.session_id == current,
                     "id": s.session_id,
                     "last_active": s.stored.updated_at,
                     "message_count": len(s.stored.messages),
-                    "model": s.stored.model,
-                    "preview": (s.stored.title or "")[:120],
+                    # the model id the user recognises (as session.info shows it), not the config key "default"
+                    "model": _model_label(self.config, s.stored.model or self.config.default_model, s.stored.provider),
+                    "preview": (s.stored.title or first_prompt)[:120],
                     "session_key": s.session_id,
                     "started_at": s.stored.created_at,  # when the stored session was created: age and sorting only
                     # Elapsed time of the turn in flight (also while paused or waiting on an approval); None between
@@ -1292,12 +1416,14 @@ class GatewayServer:
                     "offline_protection": not s.offline_protection_error,
                     "background": s.background,
                     "origin": s.stored.meta.get("origin", ""),
-                    "title": s.stored.title or "Session",
+                    "title": s.stored.title or first_prompt[:80] or "Session",
                     **self._job_fields(s),
                 }
             )
         for h in self.subagents.handles.values():  # sub-agent / fan-out children share the strip
             if h.status not in ("queued", "running"):
+                continue
+            if cwd is not None and h.parent_sid not in scope_ids:
                 continue
             rows.append(
                 {
@@ -1460,6 +1586,10 @@ class GatewayServer:
             reply = encode_response(req_id, result)  # inside the try: a result that does not encode still answers
         except _InvalidParams as e:
             self._reply(client, encode_error(req_id, INVALID_PARAMS, str(e)))
+        except k3d_client.K3dUnavailable as e:
+            logger.info("%s: %s", method, e)
+            data = {"code": k3d_client.UNAVAILABLE_CODE}
+            self._reply(client, encode_error(req_id, K3D_UNAVAILABLE, f"{k3d_client.UNAVAILABLE_CODE}: {e}", data))
         except Exception as e:  # noqa: BLE001 - one bad method must not kill the gateway
             logger.exception("method %s failed", method)
             self._reply(client, encode_error(req_id, INTERNAL_ERROR, f"{type(e).__name__}: {e}"))
@@ -1946,7 +2076,7 @@ class GatewayServer:
         ``auto_continue_max_turns`` judged turns. A plain question gets no goal; a prompt the scope gate rates trivial
         ends after its first turn (see ``_run_turn_locked``).
         """
-        if session.background or session.task_kind or session.goal_continuation:
+        if session.unattended:
             return
         state = mgr.state
         if state is not None and not state.implicit and state.status in ("active", "paused"):
@@ -2178,7 +2308,7 @@ class GatewayServer:
                 )
             )
             or None,
-            context_window=self._router_window(router, session),
+            context_window=router_window(self.config, router, self._active_model(session)),
         )
         loop.on_unsandboxed = session.notify_unsandboxed
         loop.on_home_started = session.notify_home_started
@@ -2186,8 +2316,13 @@ class GatewayServer:
         loop.on_turn_start = lambda: self._checkpoint_turn_start(session)  # and the prompt before the model
         loop.take_steer = lambda: _take_all(session.steer_queue)
         loop.file_stamps = session.file_stamps
+        loop.calibration = session.calibration
+        # write/edit checkpoints for /undo, keyed by where this turn's messages start (where an /undo cuts)
+        loop.checkpoint = session.checkpoint_turn or checkpoints.Turn(session.session_id, len(session.stored.messages))
         register_todo(loop.tools, session.stored.meta)  # the list lives in the session's meta and is saved with it
         self._register_advisor(loop, session)
+        ask_user.register(loop.tools, self, session)  # always: whether anyone can answer is decided per call
+        sudo_run.register(loop.tools, self, session)
         loop.hooks = userhooks.load(session.perms.cwd, session.session_id)  # re-read per loop: config edits apply
         loop.tool_error_stop_message = not escalates
         decision = decision_settings(self.config)
@@ -2200,6 +2335,32 @@ class GatewayServer:
                 decision,
                 session_id=session.session_id,
                 router=self._decision_router(decision),
+            )
+        # auto mode's classifier: settings from the user's own config only (a project must not turn the check off)
+        try:
+            user_permissions = load_user_section("permissions") or {}
+        except Exception:  # noqa: BLE001 - a config.yaml broken mid-session keeps the default, never fails the turn
+            user_permissions = {}
+        classifier = classifier_settings(self.config, user_permissions)
+        # read-only tools of the MCP servers the user trusts run without a prompt: the list from the user's own config
+        # (a project must not add a server), and only for a server that runs as the user's own config defines it (a
+        # project can define a server under a trusted name); the tools' hints from the servers this gateway connected
+        try:
+            own_servers = defined_servers(load_user_section("mcp"))
+        except Exception:  # noqa: BLE001 - as above: no server is trusted, the turn goes on
+            own_servers = {}
+        session.perms.mcp_trusted_servers = mcp_trusted_servers(user_permissions)
+        session.perms.mcp_lookup = lambda qualified: self.mcp.find_defined(qualified, own_servers)
+        if classifier.enabled:
+            loop.classify_call = lambda call, history, *, cwd, interactive: classify_permission(
+                self.model_caller,
+                call,
+                history,
+                cwd=cwd,
+                session_id=session.session_id,
+                interactive=interactive,
+                timeout_s=classifier.timeout_s,
+                cache=session.perms.classifier_cache,
             )
         loop.on_tool_outcome = lambda call, result, failure, **kw: self.learning.tool_outcome(
             session, call, result, failure, **kw
@@ -2272,13 +2433,9 @@ class GatewayServer:
             **router_options(self.config),
         )
 
-    def _router_window(self, router: Router, session: LiveSession) -> int:
-        """The smallest context window among the models ``router`` can send to (a cheap tier or an escalated one
-        has its own), so in-turn elision starts before the tightest model overflows."""
-        models = [e.model for e in getattr(router, "chain", None) or [] if e.model]
-        if not models:
-            return context_window(self.config, self._active_model(session))
-        return min(context_window(self.config, m) for m in models)
+    def _context_max(self, session: LiveSession) -> int:
+        """The window of the session's active model: the denominator of the context usage shown to clients."""
+        return context_window(self.config, self._active_model(session))
 
     async def _run_one_turn(
         self, session: LiveSession, text: str, *, hooked: userhooks.HookOutcome | None = None
@@ -2291,9 +2448,13 @@ class GatewayServer:
         tiers = self._ensure_router(session.stored.model or None, session.stored.provider)
         assert self.router is not None
         session.turn_id = uuid.uuid4().hex[:12]
+        session.turn_route = {}
         session.user_stopped, session.turn_denials, session.advisor_calls = False, 0, 0
         # where this turn's messages start in the stored conversation: an /undo that cuts there removes this turn
         msg_start = len(session.stored.messages)
+        # one checkpoint turn for every loop of this turn (a stall escalates to a second loop, built after more messages
+        # exist): all their edits are filed under where the turn starts, which is where /undo cuts
+        session.checkpoint_turn = checkpoints.Turn(session.session_id, msg_start)
         session.perms.cwd = Path(session.stored.cwd or Path.cwd())  # session cwd, never the process cwd
         session.perms.reload()
         session.needs_input = False
@@ -2455,7 +2616,7 @@ class GatewayServer:
                     )
                 climbs = cheap_start or (main_climbs and tier is Tier.MAIN)
                 # the max_turns cap is the user's limit on the task, not a stall: no tier gets a fresh round of calls
-                stalled = attempt_reason and attempt_reason != "max_turns"
+                stalled = attempt_reason and attempt_reason != "max_turns" and not _run_level_stop(attempt_reason)
                 new_tier = escalation.record(attempt_reason) if climbs and stalled else None
                 if new_tier is None and attempt_reason in ("tool_errors", "max_turns") and not loop.interrupted:
                     # the loop stopped after N failed calls in a row (and listed them) or at the configured max_turns
@@ -2470,7 +2631,7 @@ class GatewayServer:
                 tier = new_tier
                 session.needs_input = False
                 if reliability.loop_guard is not None:
-                    reliability.loop_guard.reset()
+                    reliability.loop_guard.reset(run=False)  # a climb continues the same run
                 history = [m for m in loop.turn_messages if m.role != "system"]
                 prompt = (
                     f"The previous attempt stalled ({reason}). Continue the task from where it left off, "
@@ -2491,6 +2652,7 @@ class GatewayServer:
                 )
                 loop.on_text_delta = on_text_delta
                 loop.on_text_reset = on_text_reset
+                loop.continues_run = True  # the same task: refusals and calls without progress keep counting
                 session.loop = loop
             if session.needs_input:
                 # The loop guard stopped the turn (the escalation above clears the flag when a higher tier takes
@@ -2537,6 +2699,7 @@ class GatewayServer:
                 session.turn_id,
                 history_len=len(history),
             )
+            session.checkpoint_turn = None  # a job's loop that follows files its own turn
             if session.paused:  # a cancelled wait never saw "resumed"
                 session.paused = False
                 session.emit("notification.clear", {"key": self.PAUSE_KEY}, importance="essential")
@@ -2567,11 +2730,14 @@ class GatewayServer:
             "message.complete",
             {
                 "text": final_text,
-                "usage": _usage_payload(usage),
+                "usage": _usage_payload(usage, self._context_max(session)),
                 "status": status,
                 "error": error,
                 "error_surface": _error_surface(session.last_exc) if status == "error" else None,
                 "state": session.state,
+                "provider": session.turn_route.get("provider", ""),
+                "model": session.turn_route.get("model", ""),
+                "hops": session.turn_route.get("hops", []),
             },
         )
         session.emit("status.update", {"kind": "status", "text": "", "state": session.state})
@@ -2769,11 +2935,14 @@ class GatewayServer:
         own = optimizer.session_settings(self.config, session.session_id)  # a treatment arm's compact_input_chars
         cfg = {**CONTEXT_DEFAULTS, **dict(getattr(own, "context", None) or {})}
         messages = session.stored.messages
-        if not force and self._request_tokens(session) < compact_threshold(self.config, self._active_model(session)):
+        # compared in the provider's units: the estimate is bytes/4, which the session's own reports have corrected
+        estimate = session.calibration.correct(self._request_tokens(session))
+        if not force and estimate < compact_threshold(self.config, self._active_model(session)):
             return 0
         last = session.stored.meta.get("compaction") or {}
         if not force and len(messages) < int(last.get("messages_after", 0)) + compaction.MIN_NEW_MESSAGES:
             return 0  # the last compaction left this much: folding again before the conversation grew only repeats it
+        await self.fire_hook(session, "PreCompact", {"trigger": "auto"})
         try:
             new, folded = await compact_messages(
                 self.model_caller,
@@ -2790,9 +2959,11 @@ class GatewayServer:
         if folded:
             session.stored.messages = new
             session.stored.meta["compaction"] = {"messages_after": len(new), "count": int(last.get("count", 0)) + 1}
+            session.last_prompt_tokens = 0  # the reported size described the history before it was folded
             # the pending turns' message ranges point into the list that was just rewritten: an /undo could no longer
-            # be matched to its turn, so their outcomes stop waiting for one
+            # be matched to its turn, so their outcomes stop waiting for one, and their file checkpoints are dropped
             self.learning.settle_turns(session.session_id)
+            await asyncio.to_thread(checkpoints.drop, session.session_id)
             session.refresh_prompt_inputs()  # the old prefix is no longer cached anyway: show what was learned
             self.store.save(session.stored)
             logger.info("compacted %d messages of session %s (%d left)", folded, session.session_id, len(new))
@@ -2834,6 +3005,8 @@ class GatewayServer:
         """Estimated size of the session's next request: the stored conversation (its stored system entry is not sent:
         the loop builds a fresh one) plus the system prompt and the tool schemas every request carries."""
         if not session.overhead_tokens:  # no loop built yet in this daemon: the prompt and the built-in tools
+            # an estimate, not the session's snapshot: on the first turn after a daemon start this runs before the MCP
+            # servers are started, and a snapshot taken here would leave their tools out of the prompt for good
             prompt = build_system_prompt(
                 session.system_prompt,
                 cwd=session.perms.cwd,
@@ -2841,7 +3014,6 @@ class GatewayServer:
                 session_meta=session.stored.meta,
                 mcp=self.mcp,
                 session_id=session.session_id,
-                frozen=session.prompt_frozen,
                 model_key=session.stored.model,
                 provider=session.stored.provider,
             )
@@ -2865,6 +3037,23 @@ class GatewayServer:
         self.gamify.note_call(session.session_id, tc.id, tc.name, tc.arguments)
         session.emit("tool.generating", {"name": tc.name})
         session.emit("tool.start", {"tool_id": tc.id, "name": tc.name, "args": tc.arguments})
+
+    def _watch_cache(self, session: LiveSession, u: Usage) -> None:
+        """One notice per cache-hit collapse (``context.cache_warning: false`` silences it); never raises."""
+        if not (getattr(self.config, "context", None) or {}).get("cache_warning", True):
+            return
+        try:
+            note = session.cache_watch.observe(u.prompt_tokens, u.cache_read_tokens, time.monotonic())
+        except Exception:  # noqa: BLE001 - a watcher must never break a turn
+            logger.exception("cache watch failed")
+            return
+        if note:
+            self.usage.record("cache_regression", session=session.session_id, detail=note[:200])
+            session.emit(
+                "notification.show",
+                {"text": note, "level": "warn", "kind": "cache", "key": "k3.cache_regression"},
+                importance="essential",
+            )
 
     def _on_stream_event(self, session: LiveSession, event: StreamEvent) -> None:
         if event.type == "tool_call" and event.tool_call:
@@ -2895,6 +3084,9 @@ class GatewayServer:
                 )
             elif msg.role == "assistant":
                 provider, model = session.last_entry
+                if event.route:  # the latest call's answering entry; hops add up over the turn's calls
+                    hops = [*session.turn_route.get("hops", []), *event.route.get("hops", [])]
+                    session.turn_route = {**event.route, "hops": hops}
                 u = msg.usage
                 self.usage.record(
                     "call",
@@ -2914,11 +3106,29 @@ class GatewayServer:
                 session.call_started = None
                 session.tool_mark = time.monotonic()  # the loop executes the tool calls right after this message
                 if u:
-                    session.emit("session.usage", {"usage": _usage_payload(u)})
+                    session.last_prompt_tokens = max(0, u.prompt_tokens)
+                    session.emit("session.usage", {"usage": _usage_payload(u, self._context_max(session))})
+                    self._watch_cache(session, u)
                 # openai_compat and anthropic stream no tool_call events: their calls arrive on this message only
                 for tc in msg.tool_calls:
                     self._announce_tool(session, tc)
                 session.announced_tools.clear()
+
+    async def fire_hook(self, session: LiveSession, event: str, payload: dict[str, Any] | None = None) -> None:
+        """Run the user's hooks for a lifecycle event (PreCompact, Notification, SessionEnd), for their side effects.
+        Never raises; each hook is bounded by its own timeout."""
+        try:
+            hooks = userhooks.load(session.perms.cwd, session.session_id)
+            if hooks:
+                await hooks.run(event, payload)
+        except Exception:  # noqa: BLE001 - a hook is the user's own script
+            logger.exception("%s hook failed", event)
+
+    def fire_hook_soon(self, session: LiveSession, event: str, payload: dict[str, Any] | None = None) -> None:
+        """:meth:`fire_hook` as a side task, for events the caller must not wait on (the user's hook may be slow)."""
+        task = asyncio.get_running_loop().create_task(self.fire_hook(session, event, payload))
+        self._side_tasks.add(task)
+        task.add_done_callback(self._side_tasks.discard)
 
     async def _approval_callback_for(self, session: LiveSession) -> Any:
         async def approve(
@@ -2927,10 +3137,17 @@ class GatewayServer:
             # a background sub-agent asks through its parent's callback while the parent may have moved on to another
             # project: ``perms`` is the asking loop's own state, so the preview and an "always" rule use its project
             where = perms if perms is not None else session.perms
-            decision = decision or where.decide(tool_name, arguments)
+            try:
+                decision = decision or where.decide(tool_name, arguments)
+            except Exception as e:  # noqa: BLE001 - a check that raises is a deny (fail closed), as in AgentLoop._decide
+                logger.exception("permission check of %s failed", tool_name)
+                return ApprovalResult("deny", f"{PERMISSION_CHECK_FAILED}: {type(e).__name__}")
             rules = suggest_rules(tool_name, decision)
             pattern = ", ".join(r.pattern for r in rules)
             self.usage.record("approval", session=session.session_id, detail=tool_name)
+            self.fire_hook_soon(
+                session, "Notification", {"message": f"k3code needs your permission to use {tool_name}"}
+            )
             preview = await _change_preview(tool_name, arguments, where.cwd)
             listed = {"session": _listed_rules(rules, "session"), "always": _listed_rules(rules, "project")}
             rid = _record_ask(session, tool_name, arguments, decision, pattern, listed).rid
@@ -2947,11 +3164,14 @@ class GatewayServer:
                         or arguments.get("path")
                         or arguments.get("pattern")
                         or "",
-                        "choices": ["once", "session", "always", "deny"],
+                        # a root command (sudo_run) is confirmed one at a time: no session or permanent rule
+                        "choices": ["once", "deny"]
+                        if tool_name == sudo_run.NAME
+                        else ["once", "session", "always", "deny"],
                         # where "always" may store its rule; the reply's ``scope`` picks one (default "project")
                         "scopes": ["project", "user"],
-                        "allow_permanent": True,
-                        "allow_session": True,
+                        "allow_permanent": tool_name != sudo_run.NAME,
+                        "allow_session": tool_name != sudo_run.NAME,
                         "tool_name": tool_name,
                         "pattern": pattern,
                         # the rules each choice adds, as /permissions lists them: "always" on `touch a.txt` stores
@@ -3040,6 +3260,12 @@ class GatewayServer:
         live = self.live.get(session_id)
         return live.turn_id if live is not None else ""
 
+    def refresh_prompts(self, *slots: str) -> None:
+        """``refresh_prompt_inputs(*slots)`` for every live session: the user changed an input the daemon shares (its
+        config, the MCP servers), and a session's snapshot would otherwise keep naming what is gone."""
+        for live in list(self.live.values()):
+            live.refresh_prompt_inputs(*slots)
+
     def apply_file_config(self, cwd: str | Path | None = None) -> None:
         """Re-read config files into the live settings.
 
@@ -3060,7 +3286,8 @@ class GatewayServer:
         if "providers" in changed:
             self.router = None
             self._tiers = None
-        self.mcp.configure(mcpjson.merged(self.config.mcp.servers, base))
+        if self.mcp.configure(mcpjson.merged(self.config.mcp.servers, base)):
+            self.refresh_prompts("mcp")  # the restarted servers' tools, not the old set's
 
     def activate_session(self, session_id: str) -> LiveSession | None:
         stored = self.store.get(session_id)
@@ -3262,6 +3489,7 @@ class GatewayServer:
             return
         home = self._home()
         delete_session_journal(home, sid)
+        checkpoints.drop(sid)  # copies of the files the agent changed: gone with the session
         pastes = home / PASTES_DIR / sid
         if pastes.is_dir() and not pastes.is_symlink():
             shutil.rmtree(pastes, ignore_errors=True)
@@ -3289,7 +3517,15 @@ class GatewayServer:
             now=now,
         )
         decisions = self.learning.log.prune(keep["decisions_days"])
-        return {"usage_rows": rows, "journal_files": files, "decisions": decisions, "compaction_dirs": archives}
+        # file checkpoints follow the journal's age limit: nobody resumes a session after that long to undo it
+        cps = checkpoints.prune(lambda sid: sid in self.live, keep["journal_days"] * 86400, now=now)
+        return {
+            "usage_rows": rows,
+            "journal_files": files,
+            "decisions": decisions,
+            "compaction_dirs": archives,
+            "checkpoints": cps,
+        }
 
     def compact_storage(self) -> int:
         """Daemon start: return the pages that deleted transcripts left in ``sessions.db`` to the filesystem."""
@@ -3692,6 +3928,13 @@ def _resolve_model_specs(config: Any, key: str) -> list[str | list[str]]:
 CONTINUATION_META: dict[str, Any] = {"continuation": True}
 
 
+def _run_level_stop(reason: str) -> bool:
+    """A loop-guard stop for refusals, wandering or the output cap (``loop_guard:<kind>``): a stronger tier would hit
+    the same wall (and a refused read would go on to a cloud model), so the turn ends as needs_input, no climb."""
+    kind = reason.split(":", 1)[1] if reason.startswith("loop_guard:") else ""
+    return kind in RUN_STOP_KINDS
+
+
 def _serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for m in messages:
@@ -3781,7 +4024,7 @@ async def _change_preview(tool_name: str, arguments: dict[str, Any], cwd: Path) 
 
 def _command_for_tool(tool_name: str, arguments: dict[str, Any]) -> str:
     """Human-readable command line shown in the approval prompt."""
-    if tool_name == "bash":
+    if tool_name in ("bash", sudo_run.NAME):
         return str(arguments.get("command", ""))
     if tool_name in ("write", "edit"):
         return f"{tool_name} {arguments.get('path', '')}"
@@ -3801,9 +4044,26 @@ def _file_keys(base: Path) -> set[str]:
     return keys
 
 
-def _usage_payload(usage: Usage) -> dict[str, Any]:
-    """The ``usage`` of ``session.usage`` and ``message.complete``. The cache counts are part of prompt_tokens."""
+def _context_fields(used: int, window: int) -> dict[str, int]:
+    """``context_used`` / ``context_max`` / ``context_percent`` (percent capped at 100; ``context_used`` is not);
+    empty when either is unknown, so clients hide the segment."""
+    if used <= 0 or window <= 0:
+        return {}
+    return {"context_used": used, "context_max": window, "context_percent": min(100, round(100 * used / window))}
+
+
+def _usage_payload(usage: Usage, context_max: int = 0) -> dict[str, Any]:
+    """The ``usage`` of ``session.usage`` and ``message.complete``. The cache counts are part of prompt_tokens.
+
+    ``usage`` is one model request's (the last of the turn for ``message.complete``), so its prompt_tokens is the
+    current context size. ``cache_hit_pct`` is present only when the provider reported cache reads; the context keys
+    only with ``context_max`` and a reported prompt (clients hide a segment whose key is missing)."""
+    extra: dict[str, int] = {}
+    if usage.cache_read_tokens > 0 and usage.prompt_tokens > 0:
+        extra["cache_hit_pct"] = round(100 * usage.cache_read_tokens / usage.prompt_tokens)
+    extra.update(_context_fields(usage.prompt_tokens, context_max))
     return {
+        **extra,
         "prompt_tokens": usage.prompt_tokens,
         "completion_tokens": usage.completion_tokens,
         "total_tokens": usage.prompt_tokens + usage.completion_tokens,
@@ -3880,26 +4140,60 @@ async def _session_create(server: GatewayServer, params: dict[str, Any]) -> dict
 _SESSION_LIST_SCAN_CAP = 2000
 
 
-def _project_sessions(server: GatewayServer, cwd: str, limit: int) -> list[SessionSummary]:
-    """The ``limit`` newest non-empty, non-automation sessions whose normalised cwd is ``cwd`` (already normalised)."""
+def _project_session_ids(server: GatewayServer, cwd: str, *, archived: bool = False) -> list[str]:
+    """Ids of the newest non-empty, non-automation sessions whose normalised cwd is ``cwd`` (already normalised), newest
+    first, out of the newest ``_SESSION_LIST_SCAN_CAP``; archived ones only with ``archived``, else none of them."""
     spelled: dict[str, str | None] = {}  # one realpath per distinct stored spelling
     ids: list[str] = []
-    for sid, stored_cwd in server.store.worked_in(limit=_SESSION_LIST_SCAN_CAP):
+    for sid, stored_cwd in server.store.worked_in(limit=_SESSION_LIST_SCAN_CAP, archived=archived):
         if stored_cwd not in spelled:
             spelled[stored_cwd] = _norm_cwd(stored_cwd)
         if spelled[stored_cwd] == cwd:
             ids.append(sid)
-            if len(ids) >= limit:
-                break
-    return server.store.summaries(ids)
+    return ids
+
+
+def _project_sessions(
+    server: GatewayServer, cwd: str, limit: int, *, archived: bool = False, offset: int = 0
+) -> list[SessionSummary]:
+    """The ``limit`` sessions of :func:`_project_session_ids` after the first ``offset``."""
+    return server.store.summaries(_project_session_ids(server, cwd, archived=archived)[offset : offset + limit])
+
+
+def _bool_param(params: dict[str, Any], key: str) -> bool:
+    """A boolean parameter, absent or null meaning false. ``"false"`` is false, not a non-empty string."""
+    value = params.get(key)
+    if value is None:
+        return False
+    if isinstance(value, bool):  # before int: bool is an int subclass
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    raise _InvalidParams(f"{key} must be true or false")
 
 
 async def _session_list(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
     """``cwd`` (optional) narrows the list to that project's earlier sessions: same normalised cwd, at least one
-    message, no automation runs, ``limit`` applied after the filter. Without it: the newest ``limit`` of all."""
-    limit = int(params.get("limit") or 50)
+    message, no automation runs, ``limit`` applied after the filter. Without it: the newest ``limit`` of all.
+    ``offset`` skips that many rows first (page with the number of rows already fetched); ``total`` counts every
+    matching row, out of the newest ``_SESSION_LIST_SCAN_CAP`` when ``cwd`` is given.
+    Archived sessions are left out, unless ``archived`` is true: then only they are listed."""
+    try:
+        limit = int(params.get("limit") or 50)
+        offset = max(0, int(params.get("offset") or 0))
+    except (TypeError, ValueError) as e:
+        raise _InvalidParams("limit and offset must be whole numbers") from e
     cwd = _norm_cwd(params.get("cwd"))
-    sessions = _project_sessions(server, cwd, max(1, limit)) if cwd else server.store.list(limit=limit)
+    archived = _bool_param(params, "archived")
+    if cwd:
+        ids = _project_session_ids(server, cwd, archived=archived)
+        total = len(ids)
+        sessions = server.store.summaries(ids[offset : offset + max(1, limit)])
+    else:
+        total = server.store.count(archived=archived)
+        sessions = server.store.list(limit=limit, offset=offset, archived=archived)
     rows = []
     for s in sessions:
         preview = s.preview
@@ -3911,18 +4205,96 @@ async def _session_list(server: GatewayServer, params: dict[str, Any]) -> dict[s
                 "title": s.title or preview or "Session",
                 "preview": preview,
                 "started_at": s.created_at,
+                "updated_at": s.updated_at,
+                "archived_at": s.archived_at,
                 "message_count": s.message_count,
                 "status": state,
                 "state": state,
                 "cwd": _norm_cwd(s.cwd),
             }
         )
-    return {"sessions": rows}
+    return {"sessions": rows, "total": total, "offset": offset}
+
+
+#: Most rows one ``session.archive_suggestions`` reply carries (``total`` counts them all).
+_ARCHIVE_SUGGESTIONS_MAX = 20
+
+
+def _session_ids(params: dict[str, Any]) -> list[str]:
+    raw = params.get("session_ids")
+    if not isinstance(raw, list) or not all(isinstance(sid, str) for sid in raw):
+        raise _InvalidParams("session_ids must be a list of session ids")
+    return list(dict.fromkeys(raw))
+
+
+async def _session_archive(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """Archive stored sessions (``archived`` false: restore them). A live session is skipped either way: it is in
+    use (attaching to it already took it out of the archive). Neither direction touches ``updated_at``;
+    ``archived`` counts the rows that changed."""
+    ids = _session_ids(params)
+    archive = params.get("archived", True)
+    if not isinstance(archive, bool):
+        raise _InvalidParams("archived must be true or false")
+    known = server.store.existing(ids)
+    skipped: list[dict[str, str]] = []
+    todo: list[str] = []
+    for sid in ids:
+        if sid not in known:
+            skipped.append({"id": sid, "reason": "unknown"})
+        elif sid in server.live:
+            skipped.append({"id": sid, "reason": "live"})
+        else:
+            todo.append(sid)
+    changed = server.store.set_archived(todo, time.time() if archive else None)
+    return {"archived": changed, "skipped": skipped}
+
+
+async def _session_archive_decline(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """Mark sessions "keep, stop asking": ``session.archive_suggestions`` leaves each out until it is saved again."""
+    return {"declined": server.store.decline_archive(_session_ids(params), time.time())}
+
+
+async def _session_archive_suggestions(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """The project's worked-in sessions untouched for ``retention.session_archive_days`` (oldest first, at most
+    ``_ARCHIVE_SUGGESTIONS_MAX``; ``total`` is the full count). Never one the sweep would keep: live, current, a
+    client's, or one a loop or automation points at; without the automation engine that cannot be told, so none."""
+    cwd = _norm_cwd(str(_require(params, "cwd")))
+    days = session_archive_days(server.config)
+    keep = server._sweep_keep()
+    if days == 0 or keep is None:
+        return {"days": days, "total": 0, "items": []}
+    now = time.time()
+    spelled: dict[str, str | None] = {}  # one realpath per distinct stored spelling, as in _project_sessions
+    ids: list[str] = []
+    for sid, stored_cwd in server.store.idle_candidates(now - days * 86400):
+        if stored_cwd not in spelled:
+            spelled[stored_cwd] = _norm_cwd(stored_cwd)
+        if spelled[stored_cwd] == cwd and not keep(sid):
+            ids.append(sid)
+    items = [
+        {
+            "id": s.session_id,
+            "title": s.title or s.preview or "Session",
+            "preview": s.preview,
+            "idle_days": int((now - s.updated_at) // 86400),
+            "message_count": s.message_count,
+        }
+        for s in server.store.summaries(ids[:_ARCHIVE_SUGGESTIONS_MAX])
+    ]
+    return {"days": days, "total": len(ids), "items": items}
 
 
 async def _session_active_list(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``cwd`` (optional) scopes the rows to that project; the client's later pushed snapshots keep that scope."""
+    raw_cwd = params.get("cwd")
+    if raw_cwd is not None and not isinstance(raw_cwd, str):
+        raise _InvalidParams("cwd must be a string")
+    cwd = _norm_cwd(raw_cwd)
+    client = _ctx_client.get()
+    if client is not None and cwd:
+        client.cwd = cwd
     current = server.session
-    out: dict[str, Any] = {"sessions": server._active_rows(current.session_id if current else None)}
+    out: dict[str, Any] = {"sessions": server._active_rows(current.session_id if current else None, cwd)}
     if server.automation is not None:
         counts = server.automation.counts()
         out["automation"] = {**counts, "active": sum(counts.values())}
@@ -3962,6 +4334,8 @@ async def _session_resume(server: GatewayServer, params: dict[str, Any]) -> dict
     stored = server.store.get(str(sid))
     if stored is None:
         raise _InvalidParams(f"unknown session: {sid}")
+    # in use again: out of the archive, and not proposed again until saved
+    server.store.set_archived([stored.session_id], None)
     live = server.live_for(stored)  # a background session keeps its running state
     server.live[live.session_id] = live
     server.attach(_ctx_client.get() or server._stdio_client, live, replay_delay=0.15)
@@ -3983,6 +4357,7 @@ async def _session_activate(server: GatewayServer, params: dict[str, Any]) -> di
     stored = server.store.get(str(sid))
     if stored is None:
         raise _InvalidParams(f"unknown session: {sid}")
+    server.store.set_archived([stored.session_id], None)  # as session.resume
     live = server.live_for(stored)
     server.live[live.session_id] = live
     server.attach(_ctx_client.get() or server._stdio_client, live, replay_delay=0.15)
@@ -4336,6 +4711,7 @@ def _provider_option(entry: Any, active: str, config: Any) -> dict[str, Any]:
     row: dict[str, Any] = {
         "slug": entry.name,
         "name": entry.name,
+        "kind": entry.kind,  # the TUI offers no edit form for claude-cli
         "models": sorted(entry.models.keys()),  # the keys /model and --provider take
         "model_ids": {k: _first_model_id(spec) for k, spec in entry.models.items()},  # key -> the model id it sends
         # key -> what the model is shown as: its alias (model_aliases, the block's aliases), else the real id
@@ -4683,6 +5059,321 @@ async def _model_save_key(server: GatewayServer, params: dict[str, Any]) -> dict
     return {"provider": _option_for(server, params, entry.name)}
 
 
+#: A provider block name the popup may create: a slug (``/provider <name>`` and ``provider/model`` take it as one word).
+_PROVIDER_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,39}$")
+#: The custom kinds the add form offers next to the vendor presets of the setup wizard (``probe.PRESETS``).
+_CUSTOM_PRESETS = {
+    "custom": ("openai", "any OpenAI-compatible endpoint"),
+    "custom-anthropic": ("anthropic", "any Anthropic-compatible endpoint"),
+}
+
+
+async def _provider_presets(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``provider.presets``: the /provider add form's first step, from the setup wizard's own preset list.
+
+    ``key_set`` says whether the preset's variable already holds a key (never the key);
+    ``name`` is a free block name."""
+    from k3code.config import env_value
+    from k3code.setup import probe
+    from k3code.setup.onboard import PROVIDER_HELP
+    from k3code.setup.steps import unique_name
+
+    taken = {p.name.lower() for p in server.config.providers}
+    rows = [
+        {
+            "id": pid,
+            "label": PROVIDER_HELP.get(pid, pid),
+            "kind": spec["kind"],
+            "base_url": spec["base_url"],
+            "key_env": spec["api_key_env"],
+            "keyless": pid == "local",
+            "key_set": bool(env_value(spec["api_key_env"])),
+            "name": unique_name(pid, taken),
+        }
+        for pid, spec in probe.PRESETS.items()
+    ]
+    rows += [
+        {"id": pid, "label": label, "kind": kind, "base_url": "", "key_env": "", "keyless": False, "key_set": False}
+        | {"name": unique_name("endpoint", taken)}
+        for pid, (kind, label) in _CUSTOM_PRESETS.items()
+    ]
+    return {"presets": rows}
+
+
+def _add_form_endpoint(params: dict[str, Any]) -> tuple[str, dict[str, str], str]:
+    """``(preset id, {kind, base_url}, key to send)`` of an add-form request; the key is never part of an error."""
+    from k3code.config import env_value
+    from k3code.setup import probe
+    from k3code.setup.onboard import clean_key
+
+    preset = str(params.get("preset") or "custom")
+    kind = str(params.get("kind") or "")
+    if kind not in ("openai", "anthropic"):
+        raise _InvalidParams("kind must be openai or anthropic")
+    known = probe.PRESETS.get(preset, {})
+    if known:
+        kind = known["kind"]  # a vendor preset speaks its own protocol, whatever the client sent
+    url = str(params.get("base_url") or "").strip().rstrip("/")
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, userinfo = parts.hostname, parts.username is not None or parts.password is not None
+    except ValueError:  # e.g. an unclosed IPv6 bracket
+        raise _InvalidParams("base URL must start with http:// or https:// and name a host") from None
+    if parts.scheme not in ("http", "https") or not host or any(c.isspace() for c in url):
+        raise _InvalidParams("base URL must start with http:// or https:// and name a host")
+    if userinfo:  # it would land in config.yaml and the log; the URL is not echoed, it holds a password
+        raise _InvalidParams("base URL must not carry a user name or password: the key goes in the API key field")
+    if parts.query or parts.fragment or "?" in url or "#" in url:  # same: a secret there is stored and shown, and
+        raise _InvalidParams("base URL must not carry a query string or fragment")  # models_url cannot build on it
+    if parts.query or parts.fragment or "?" in url or "#" in url:  # same: a secret there is stored and shown, and
+        raise _InvalidParams("base URL must not carry a query string or fragment")  # models_url cannot build on it
+    if params.get("reuse_key"):
+        if not known or url != known["base_url"].rstrip("/"):
+            raise _InvalidParams("a saved key is reused only at its own vendor's URL")
+        key = env_value(known["api_key_env"])
+        if not key:
+            raise _InvalidParams(f"{known['api_key_env']} holds no key to reuse")
+        return preset, {"kind": kind, "base_url": url}, key
+    raw = params.get("api_key")
+    key = clean_key(raw) if isinstance(raw, str) else ""
+    if any(c.isspace() or not c.isprintable() or c in _BAD_KEY_CHARS for c in key):
+        raise _InvalidParams("that does not look like an API key (spaces, quotes or control characters): paste the key")
+    return preset, {"kind": kind, "base_url": url}, key
+
+
+async def _provider_probe(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``provider.probe {preset, kind, base_url, api_key? | reuse_key?}``: the setup wizard's live test (list the
+    endpoint's models) for the add form. Models come best first; ``suggested`` is the default model to preselect."""
+    from k3code.setup import probe
+    from k3code.setup.onboard import TIER_MODELS
+
+    preset, entry, key = _add_form_endpoint(params)
+    ok, ms, ids, detail = await asyncio.to_thread(probe.list_models, entry, key)
+    hint = "" if ok else probe.explain(detail)[1]
+    known = TIER_MODELS.get(preset, {}).get("main", "")
+    suggested = known if known in ids else (ids[0] if ids else "")
+    return {"ok": ok, "ms": round(ms), "detail": detail, "hint": hint, "models": ids, "suggested": suggested}
+
+
+async def _provider_add(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``provider.add {preset, name, kind, base_url, model, api_key? | reuse_key?}``: the /provider popup's add form.
+
+    The block is added the way ``/model chain add`` adds one (``chain_config.edit_config``: validate, back up, write
+    config.yaml) and the live providers are rebuilt the same way (``reload_providers``). The key goes where the setup
+    wizard and ``model.save_key`` put it: ``set_env_var`` into the 0600 env file under the block's ``api_key_env``, a
+    variable that held nothing (the vendor preset's own when it is free and the URL is the vendor's, else
+    ``K3CODE_<NAME>_API_KEY``: that variable holds only the vendor's key, as in ``key_env_at``), so no other block's
+    key is replaced; a reused key keeps the preset's variable. Nothing echoes the key: not the reply, an error or the
+    log. A failed config write (any error) removes the key line it stored; a failed reload after the write does not: the
+    reply is the normal one plus a ``warning`` string."""
+    from k3code import chain_config
+    from k3code.setup import probe
+    from k3code.setup.state import read_env_file, set_env_var, unset_env_var
+    from k3code.setup.steps import key_env_for
+
+    preset, entry, key = _add_form_endpoint(params)
+    name = str(params.get("name") or "").strip()
+    if not _PROVIDER_NAME.match(name):
+        raise _InvalidParams("name: a letter, then letters, digits, - or _ (at most 40)")
+    model = str(params.get("model") or "").strip()
+    if not model or any(c.isspace() for c in model):
+        raise _InvalidParams("model: one model id, no spaces")
+    path = chain_config.config_path()
+    # The config lock (reentrant: edit_config takes it again) makes the name check, the choice of a free variable
+    # and both writes one step for every k3code process, so a second add of the same name cannot slip in between.
+
+    def commit() -> tuple[str, str]:
+        """The locked read-modify-write; no await in it, so it runs on a worker thread (the flock does not block the
+        event loop). ``(key variable, backup)``."""
+        with confio.locked(path):
+            try:
+                on_disk = confio.read_yaml(path).get("providers") or []
+            except yaml.YAMLError:
+                raise _InvalidParams(f"cannot read {path}: not valid YAML") from None  # its text may hold anything
+            except (confio.ConfigError, OSError) as e:
+                raise _InvalidParams(f"cannot read {path}: {e}") from None
+            blocks = [p for p in on_disk if isinstance(p, dict)]
+            names = {p.name.lower() for p in server.config.providers} | {str(p.get("name", "")).lower() for p in blocks}
+            if name.lower() in names:
+                raise _InvalidParams(f"a provider named {name} already exists")
+            stored = ""
+            if params.get("reuse_key"):
+                var = probe.PRESETS[preset]["api_key_env"]
+            elif not key:
+                if preset != "local":
+                    raise _InvalidParams("an API key is needed (the local preset is the keyless one)")
+                var = ""  # Ollama takes no key: an empty name declares the block keyless (#107)
+            else:
+                used = {str(p.get("api_key_env") or "") for p in blocks} | {
+                    p.api_key_env for p in server.config.providers
+                }
+                held = {*os.environ, *read_env_file()}
+                own = probe.PRESETS.get(preset, {}).get("api_key_env", "")
+                # the vendor's variable holds only the vendor's key: a key for an edited URL gets a variable of its own
+                at_vendor = own and entry["base_url"] == probe.PRESETS[preset]["base_url"].rstrip("/")
+                free = at_vendor and own not in used and own not in held
+                presets = {s["api_key_env"] for s in probe.PRESETS.values()}
+                var = own if free else key_env_for(name, used | held | presets)
+                try:
+                    set_env_var(var, key)
+                except OSError as e:
+                    raise _InvalidParams(f"cannot write the key file: {e.strerror or type(e).__name__}") from None
+                stored = var
+            args = [name, model, f"kind={entry['kind']}", f"base_url={entry['base_url']}", f"key_env={var}"]
+            try:
+                backup = chain_config.edit_config("add", args)
+            except Exception as e:  # whatever it was, the key line stored above must not outlive the failed add
+                if stored:
+                    unset_env_var(stored)
+                if isinstance(e, yaml.YAMLError):
+                    msg = f"{path} is not valid YAML"
+                elif isinstance(e, chain_config.ChainEditError | OSError):
+                    msg = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
+                else:  # RuntimeError (a $K3CODE_HOME another user owns), ValueError ...: the class says enough
+                    msg = type(e).__name__
+                if key:
+                    msg = msg.replace(key, REDACTED)
+                raise _InvalidParams(f"could not add {name}: {msg}") from None
+            return var, backup
+
+    var, backup = await asyncio.to_thread(commit)
+    warning = ""
+    try:
+        chain_config.reload_providers(server)
+    except Exception as e:  # the block and key are written for good: report the add, not a failure
+        warning = f"providers not reloaded: {type(e).__name__}; run /reload"
+        logger.warning("provider.add: added %s but the provider reload failed: %s", name, type(e).__name__)
+    logger.info("provider.add: added %s (%s), key variable %s", name, scrub_urls(entry["base_url"]), var or "(keyless)")
+    reply = {"provider": _option_for(server, params, name), "key_env": var, "backup": backup}
+    return reply | {"warning": warning} if warning else reply
+
+
+#: The context windows (tokens) ``provider.edit`` accepts for ``models.<id>.context_window``.
+_WINDOW_MIN, _WINDOW_MAX = 1_024, 10_000_000
+
+
+def _named_provider(server: GatewayServer, params: dict[str, Any]) -> Any:
+    name = str(_require(params, "name"))
+    entry = next((p for p in server.config.providers if p.name == name), None)
+    if entry is None:
+        valid = ", ".join(p.name for p in server.config.providers) or "none configured"
+        raise _InvalidParams(f"Unknown provider: {name} (valid: {valid})")
+    return entry
+
+
+async def _provider_get(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``provider.get {name}``: one block for the /provider edit form: kind, base URL, its ``models`` (key -> id or
+    fallback list) and each model id's ``models.<id>.context_window`` (None: the default window). Never the key."""
+    entry = _named_provider(server, params)
+    ids = sorted({m for spec in entry.models.values() for m in ([spec] if isinstance(spec, str) else spec)})
+    table = server.config.models or {}
+    windows = {m: (table.get(m) or {}).get("context_window") if isinstance(table.get(m), dict) else None for m in ids}
+    return {
+        "name": entry.name,
+        "kind": entry.kind,
+        "base_url": entry.base_url,
+        "models": dict(entry.models),
+        "context_windows": windows,
+    }
+
+
+def _edit_models(raw: Any) -> dict[str, str | list[str]]:
+    if not isinstance(raw, dict) or not raw:
+        raise _InvalidParams("models: at least one model key -> model id")
+    out: dict[str, str | list[str]] = {}
+    for key, spec in raw.items():
+        ids = [spec] if isinstance(spec, str) else spec
+        bad = not isinstance(ids, list) or not ids or not str(key).strip()
+        if bad or any(not isinstance(m, str) or not m.strip() or any(c.isspace() for c in m) for m in ids):
+            raise _InvalidParams(f"models.{key}: one model id or a list of them, no spaces")
+        out[str(key).strip()] = ids[0] if len(ids) == 1 else list(ids)
+    return out
+
+
+def _edit_windows(raw: Any) -> dict[str, int | None]:
+    if not isinstance(raw, dict):
+        raise _InvalidParams("context_windows: a mapping of model id -> tokens (null clears it)")
+    for model, window in raw.items():
+        whole = isinstance(window, int) and not isinstance(window, bool)
+        if not str(model).strip() or (window is not None and not (whole and _WINDOW_MIN <= window <= _WINDOW_MAX)):
+            raise _InvalidParams(
+                f"context_windows.{model}: a whole number of tokens from {_WINDOW_MIN} to {_WINDOW_MAX}, or null"
+            )
+    return {str(m).strip(): w for m, w in raw.items()}
+
+
+async def _provider_edit(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``provider.edit {name, models?, context_windows?, base_url?}``: the /provider edit form's save.
+
+    ``models`` replaces the block's model keys (a model left out is removed); ``context_windows`` sets
+    ``models.<id>.context_window`` per model id, ``null`` clears the override; ``base_url`` is checked as the add form
+    checks it. One locked read-modify-write of config.yaml (validate, back up, write), then the live providers and the
+    ``models`` table are reloaded, so the next turn's router and context budget use the new windows. The key and its
+    variable are not touched."""
+    from k3code import chain_config
+
+    entry = _named_provider(server, params)
+    name = entry.name
+    models = _edit_models(params["models"]) if params.get("models") is not None else None
+    windows = _edit_windows(params.get("context_windows") or {})
+    url = None
+    if params.get("base_url") is not None:
+        if entry.kind == "claude-cli":
+            raise _InvalidParams(f"{name} uses the Claude Code login: it has no base URL")
+        url = _add_form_endpoint({"kind": entry.kind, "base_url": params["base_url"]})[1]["base_url"]
+    path = chain_config.config_path()
+
+    def commit() -> str:
+        with confio.locked(path):
+            try:
+                data = confio.read_yaml(path)
+            except yaml.YAMLError:
+                raise _InvalidParams(f"cannot read {path}: not valid YAML") from None
+            except (confio.ConfigError, OSError) as e:
+                raise _InvalidParams(f"cannot read {path}: {e}") from None
+            block = next(
+                (p for p in data.get("providers") or [] if isinstance(p, dict) and p.get("name") == name), None
+            )
+            if block is None:
+                raise _InvalidParams(f"{name} is not in {path} (a project config defines it): edit it there")
+            if models is not None:
+                block["models"] = models
+            if url is not None:
+                block["base_url"] = url
+            table = dict(data["models"]) if isinstance(data.get("models"), dict) else {}
+            for model, window in windows.items():
+                spec = dict(table.get(model) or {})
+                if window is None:
+                    spec.pop("context_window", None)
+                else:
+                    spec["context_window"] = window
+                if spec:
+                    table[model] = spec
+                else:
+                    table.pop(model, None)
+            if table:
+                data["models"] = table
+            else:
+                data.pop("models", None)
+            try:
+                confio.validate(data)
+                return str(confio.write_yaml(path, data) or "")
+            except confio.ConfigError as e:
+                raise _InvalidParams(f"could not edit {name}: {e}") from None
+            except OSError as e:
+                raise _InvalidParams(f"could not edit {name}: {e.strerror or type(e).__name__}") from None
+
+    backup = await asyncio.to_thread(commit)
+    reply: dict[str, Any] = {"backup": backup}
+    try:
+        chain_config.reload_providers(server)
+    except Exception as e:  # the edit is written for good: report it, not a failure
+        reply["warning"] = f"providers not reloaded: {type(e).__name__}; run /reload"
+        logger.warning("provider.edit: edited %s but the provider reload failed: %s", name, type(e).__name__)
+    logger.info("provider.edit: edited %s", name)
+    return {"provider": await _provider_get(server, {"name": name}), **reply}
+
+
 async def _model_disconnect(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
     """``model.disconnect {slug}``: remove the saved key of provider ``slug`` and stop using it from the next turn.
 
@@ -4723,7 +5414,7 @@ async def _session_mode_set(server: GatewayServer, params: dict[str, Any]) -> di
     try:
         mode = PermissionMode(raw)
     except ValueError:
-        raise _InvalidParams(f"unknown mode: {raw} (one of {', '.join(MODE_CYCLE_NAMES)}, yolo)") from None
+        raise _InvalidParams(f"unknown mode: {raw} (one of {', '.join(MODE_CYCLE_NAMES)})") from None
     session.set_mode(mode)
     return {"mode": mode.value, "info": session.live_info()}
 
@@ -4736,6 +5427,10 @@ async def _config_get(server: GatewayServer, params: dict[str, Any]) -> dict[str
         return {"value": "1" if server.config.display.focus_mode else "0"}
     if tui_display.handles(key):
         return tui_display.get(server.config.display, key)
+    if key == "sandbox.enabled":  # resolved: K3CODE_SANDBOX / --no-sandbox win over the config
+        from k3code.reliability import sandbox
+
+        return {"value": not sandbox.disabled()}
     # Every key is looked up in the redacted JSON dump: provider api_key, mcp server env/headers never go to clients,
     # and a section ("providers", "mcp.servers") is plain JSON. Before, a sub-key returned the pydantic object (the
     # reply failed to encode and never came) or a secret unredacted ("mcp.servers.x.headers").
@@ -4870,6 +5565,16 @@ async def _setup_status(server: GatewayServer, params: dict[str, Any]) -> dict[s
         "version": build_version(),  # doctor and `k3code update` compare it with `current` to spot a stale daemon
         "background_paused": server.background_paused,  # restart-storm safe mode; doctor warns about it
     }
+
+
+async def _k3d_ping(server: GatewayServer, params: dict[str, Any]) -> Any:
+    """Forward ``k3d.ping`` to the k3d sidecar and return its reply (``{ok: true}``); K3D_UNAVAILABLE without one."""
+    return await k3d_client.call("k3d.ping")
+
+
+async def _k3d_version(server: GatewayServer, params: dict[str, Any]) -> Any:
+    """Forward ``k3d.version`` to the k3d sidecar (``{name, version}``); K3D_UNAVAILABLE without a reply."""
+    return await k3d_client.call("k3d.version")
 
 
 async def _system_battery(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
@@ -5085,7 +5790,11 @@ async def _session_undo(server: GatewayServer, params: dict[str, Any]) -> dict[s
     The goal's continuation prompts are no user messages here: after an auto-continued (or /goal) run, /undo drops
     the whole run back to the prompt the user sent, as the TUI's transcript does (it never showed the continuations).
     It used to drop only the last continuation turn, so the run's earlier turns stayed in the conversation the next
-    prompt (and /retry) went on from. ``removed``: the number of messages dropped."""
+    prompt (and /retry) went on from. ``removed``: the number of messages dropped.
+
+    The files the dropped turns' write/edit calls changed are rewound too (k3code.checkpoints): when there was any,
+    or a shell command ran in them (its changes are not rewound), the result also lists the files and has a ``note``
+    to show. /rewind is the same command."""
     session = server._session_for(params.get("session_id"))
     if session is None:
         raise _InvalidParams("no active session")
@@ -5105,9 +5814,21 @@ async def _session_undo(server: GatewayServer, params: dict[str, Any]) -> dict[s
     # the turns these messages came from (each turn of an auto-continued run) were rejected: their outcomes are
     # failures, not "finished" (issue #140)
     server.learning.turn_undone(session, last_user)
+    # a turn's checkpoints are filed under where its messages start: the first one's with the system prompt
+    start = last_user
+    while start > 0 and messages[start - 1].get("role") == "system":
+        start -= 1
+    roots = [str(session.stored.cwd or session.perms.cwd), *session.perms.add_dirs]
+    rewind = await asyncio.to_thread(checkpoints.restore, session.session_id, start, roots)
+    called = {c.get("name") for m in messages[last_user:] for c in m.get("tool_calls") or []}
+    shell, delegated = "bash" in called, "task" in called  # neither's changes on disk are checkpointed
     session.messages = messages[:last_user]
+    session.last_prompt_tokens = 0
     server.store.save(session.stored)
-    return {"removed": len(messages) - last_user}
+    out: dict[str, Any] = {"removed": len(messages) - last_user}
+    if rewind or shell or delegated:
+        out.update(rewind.report(shell=shell, delegated=delegated))
+    return out
 
 
 async def _session_usage(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
@@ -5118,12 +5839,18 @@ async def _session_usage(server: GatewayServer, params: dict[str, Any]) -> dict[
     rows = server.usage.aggregate(by="session", session=session.session_id)
     row = rows[0] if rows else {}
     t_in, t_out = int(row.get("tokens_in") or 0), int(row.get("tokens_out") or 0)
+    reported = session.last_prompt_tokens > 0
+    used = session.last_prompt_tokens if reported else server._request_tokens(session)
+    ctx = _context_fields(used, server._context_max(session))
+    if ctx:
+        ctx["context_estimated"] = not reported
     return {
         "model": session.stored.model or server.config.default_model,
         "input": t_in,
         "output": t_out,
         "total": t_in + t_out,
         "calls": int(row.get("calls") or 0),
+        **ctx,
     }
 
 
@@ -5177,6 +5904,7 @@ async def _reload_mcp(server: GatewayServer, params: dict[str, Any]) -> dict[str
     await server.mcp.reload(
         mcpjson.merged(server.config.mcp.servers, _session_cwd(server, params) or default_project_dir())
     )
+    server.refresh_prompts("mcp")
     return {"status": "reloaded"}
 
 
@@ -5185,11 +5913,14 @@ async def _reload_env(server: GatewayServer, params: dict[str, Any]) -> dict[str
     from k3code.setup.state import read_env_file
 
     server.apply_file_config(_session_cwd(server, params))
+    server.refresh_prompts("style", "skills", "mcp")  # the config names the skill roots, the style, the servers
     return {"updated": len(read_env_file())}
 
 
 async def _skills_reload(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
-    """/reload-skills: skill discovery is never cached, so this lists what a fresh scan finds."""
+    """/reload-skills: lists what a fresh scan finds, and the session's prompt names those skills from its next loop
+    (its skills index is otherwise the snapshot of its first prompt)."""
+    server.refresh_prompts("skills")  # skill files are global: every session, as /mcp reload does for the servers
     res = await server.dispatch_command("skills", "", params.get("session_id"))
     return {"output": str(res.get("message") or res.get("output") or "")}
 
@@ -5303,6 +6034,9 @@ _HANDLERS: dict[str, Any] = {
     "session.activate": _session_activate,
     "session.close": _session_close,
     "session.delete": _session_delete,
+    "session.archive": _session_archive,
+    "session.archive_decline": _session_archive_decline,
+    "session.archive_suggestions": _session_archive_suggestions,
     "session.title": _session_title,
     "session.interrupt": _session_interrupt,
     "session.steer": _session_steer,
@@ -5348,10 +6082,17 @@ _HANDLERS: dict[str, Any] = {
     "tune.set": _tune_set,
     "model.save_key": _model_save_key,
     "model.disconnect": _model_disconnect,
+    "provider.presets": _provider_presets,
+    "provider.probe": _provider_probe,
+    "provider.add": _provider_add,
+    "provider.get": _provider_get,
+    "provider.edit": _provider_edit,
     "config.get": _config_get,
     "config.set": _config_set,
     "setup.status": _setup_status,
     "system.battery": _system_battery,
+    "k3d.ping": _k3d_ping,
+    "k3d.version": _k3d_version,
     "browser.manage": _browser_manage,
     "commands.catalog": _commands_catalog,
     "shell.exec": _shell_exec,

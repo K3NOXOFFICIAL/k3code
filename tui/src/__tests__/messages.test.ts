@@ -247,6 +247,8 @@ describe("MessageLine", () => {
           text: "",
           thinking: "step one\nstep two",
         },
+        // Live reasoning opens while it streams (and closes when it ends).
+        reasoningActive: true,
         t: DEFAULT_THEME,
       }),
       {

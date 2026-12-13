@@ -8,6 +8,7 @@ from k3code.agent.loop import CUT_OFF_CONTINUE, AgentLoop
 from k3code.providers.anthropic import AnthropicProvider
 from k3code.providers.openai_compat import OpenAICompatProvider
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
+from k3code.reliability import Reliability, ReliabilitySettings
 from k3code.router import Router, build_chain
 
 MSGS = [Message(role="user", content="hi")]
@@ -95,7 +96,12 @@ async def test_text_cut_off_at_max_tokens_is_continued(tmp_path):
 async def test_continuations_are_capped(tmp_path):
     cut = Message(role="assistant", content="x", stop_reason="max_tokens")
     p = Scripted([[_done_ev(cut)]] * 10)
-    [e async for e in _loop(p, tmp_path).run("go")]
+    loop = _loop(p, tmp_path)
+    # the loop guard's output-cap stop (4 cuts in a row) would end it at the same 4 calls: off, to pin the nudge cap
+    settings = ReliabilitySettings(loop_limits={"cut_note": 0, "cut_stop": 0})
+    settings.flags.netwatch = settings.flags.persistent_retry = settings.flags.journal = False
+    loop.reliability = Reliability.from_settings(settings)
+    [e async for e in loop.run("go")]
     assert len(p.calls) == 4  # the answer plus at most 3 continue nudges
 
 

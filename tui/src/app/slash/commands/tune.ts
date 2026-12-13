@@ -3,6 +3,7 @@ import { parseCommandDispatch } from "@k3code/shared/slash";
 import type { SlashExecResponse } from "../../../gatewayTypes.js";
 import {
   openPermissionsHub,
+  openProviderPicker,
   openSettingsPanel,
   openTunePicker,
 } from "../../overlayStore.js";
@@ -28,8 +29,9 @@ export function openTunePopup(ctx: SlashRunCtx): void {
  * Bare `/provider` opens the /tune popup focused on its provider section.
  * Typed `/provider <name> [--save]` goes to the gateway.
  */
-export function openProviderPopup(ctx: SlashRunCtx): void {
-  if (!openTunePicker("provider")) {
+export function openProviderPopup(ctx: SlashRunCtx, edit = ""): void {
+  // `/provider edit <name>` opens the provider popup on that block's edit form
+  if (!(edit ? openProviderPicker(edit) : openTunePicker("provider"))) {
     ctx.transcript.sys(
       "answer the open prompt first, then run the command again",
     );
@@ -49,7 +51,12 @@ export function openPermissionsPopup(ctx: SlashRunCtx): void {
 }
 
 /** `/<name> <arg>` on the gateway, which owns the /tune grammar; its message is what the user sees. */
-function runOnGateway(name: string, arg: string, ctx: SlashRunCtx) {
+function runOnGateway(
+  name: string,
+  arg: string,
+  ctx: SlashRunCtx,
+  after?: () => void,
+) {
   return ctx.gateway.gw
     .request<SlashExecResponse>("slash.exec", {
       command: arg ? `${name} ${arg}` : name,
@@ -58,6 +65,7 @@ function runOnGateway(name: string, arg: string, ctx: SlashRunCtx) {
     .then((r) => {
       if (!ctx.stale()) {
         ctx.transcript.sys(r?.output || `/${name}: no output`);
+        after?.();
       }
     })
     .catch(ctx.guardedErr);
@@ -164,13 +172,34 @@ export const tuneCommands: SlashCommand[] = [
   },
 
   {
-    help: "list the providers, or switch this session's (--save: also the default in config.yaml)",
+    help: "popup: switch this session's provider, add a new one (+ add) or edit one (e); /provider <name> [--save] switches (--save: also the default in config.yaml); /provider edit <name> edits its models and context windows",
     name: "provider",
-    usage: "/provider [<name> [--save]]",
-    run: (arg, ctx) =>
-      arg.trim()
-        ? runOnGateway("provider", arg.trim(), ctx)
-        : openProviderPopup(ctx),
+    usage: "/provider [<name> [--save] | edit <name>]",
+    run: (arg, ctx) => {
+      if (!arg.trim()) {
+        return openProviderPopup(ctx);
+      }
+
+      // `/provider edit <name>`: the popup's edit form for that block (a single word `edit` is still a block name)
+      const words = arg.trim().split(/\s+/);
+
+      if (
+        words.length === 2 &&
+        words[0] === "edit" &&
+        !words[1]?.startsWith("--")
+      ) {
+        return openProviderPopup(ctx, words[1]);
+      }
+
+      // Setup Required has no session to switch (the popup's "use now" after the first add lands here): the switch
+      // sets the daemon's default, then a session starts on it, as /setup does once onboarding has added a provider.
+      const startSession =
+        !ctx.sid && ctx.ui.status === "setup required"
+          ? () => ctx.session.newSession()
+          : undefined;
+
+      return runOnGateway("provider", arg.trim(), ctx, startSession);
+    },
   },
 
   {

@@ -138,11 +138,7 @@ export function PermissionsHub({
   const fail = (e: unknown) => notify(hubRpcErrorNotice(e));
 
   // A retry reply: a preview to confirm, or queued / not queued as the notice.
-  const retried = (
-    raw: unknown,
-    sent: PermissionsRetryParams,
-    seq: number,
-  ) => {
+  const retried = (raw: unknown, sent: PermissionsRetryParams, seq: number) => {
     if (live.current) {
       const { notice: _notice, ...base } = live.current;
       const { notice, state: next } = applyRetryResult(

@@ -59,6 +59,21 @@ def context_window(config: Any, model_id: str) -> int:
     return _explicit_window(config, model_id) or family_window(model_id) or FALLBACK_WINDOW
 
 
+def router_window(config: Any, router: Any, fallback_model: str) -> int:
+    """The smallest context window among the models ``router`` can send to (a cheap tier or an escalated one has
+    its own), so in-turn elision starts before the tightest model overflows. ``fallback_model``: the window to use
+    when the router's chain names no model."""
+    models = [e.model for e in getattr(router, "chain", None) or [] if e.model]
+    if not models:
+        return context_window(config, fallback_model)
+    return min(context_window(config, m) for m in models)
+
+
+def tool_output_chars(config: Any) -> int | None:
+    """``context.tool_output_chars`` from config, or None when unset (the loop then clips at its default)."""
+    return int((getattr(config, "context", None) or {}).get("tool_output_chars", 0)) or None
+
+
 def has_explicit_window(config: Any, model_id: str) -> bool:
     """Whether config sets ``models.<model_id>.context_window``."""
     return _explicit_window(config, model_id) is not None
@@ -162,3 +177,42 @@ def elide_old_results(
             m = dataclasses.replace(m, content=f"{marker}\nStill relevant: {note}" if note else marker)
         out.append(m)
     return out
+
+
+#: How much a new provider report moves the calibration, and the range it may take (a report far outside it is a
+#: different tokenizer or an image, not a trend).
+CALIBRATION_ALPHA = 0.3
+CALIBRATION_MIN, CALIBRATION_MAX = 0.5, 2.0
+#: Tokens kept free for the reply on top of ``max_tokens`` (see elide_threshold).
+RESERVE_MARGIN = 1024
+
+
+class TokenCalibration:
+    """Real tokens per estimated token. The estimate is bytes/4, which is off by a lot for code, JSON or non-English
+    text; every provider reply carries the real prompt size, so the first report sets the ratio and later ones move it
+    (an exponential moving average, clamped). A session shares one across its turns and tiers."""
+
+    def __init__(self) -> None:
+        self.ratio = 1.0
+        self.samples = 0
+
+    def observe(self, real_tokens: int, estimate: int) -> None:
+        """One request: the provider counted ``real_tokens`` where the estimate said ``estimate``."""
+        if real_tokens <= 0 or estimate <= 0:
+            return
+        r = min(CALIBRATION_MAX, max(CALIBRATION_MIN, real_tokens / estimate))
+        self.ratio = r if self.samples == 0 else (1 - CALIBRATION_ALPHA) * self.ratio + CALIBRATION_ALPHA * r
+        self.samples += 1
+
+    def correct(self, estimate: int) -> int:
+        """``estimate`` as the provider would count it."""
+        return round(estimate * self.ratio)
+
+
+def elide_threshold(window: int, ratio: float, max_tokens: int) -> float:
+    """Estimated request size past which old tool results are elided: ``ratio`` of the window, or less when the reply
+    needs room: a request must leave ``max_tokens`` (plus RESERVE_MARGIN) free, which on a small window is more than the
+    share the ratio leaves. A window the reply alone would fill keeps the plain share."""
+    limit = window - max_tokens - RESERVE_MARGIN
+    plain = window * ratio
+    return min(plain, limit) if limit > 0 else plain

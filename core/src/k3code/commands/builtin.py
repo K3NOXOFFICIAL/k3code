@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from k3code import chain_config, compaction
+from k3code import chain_config, checkpoints, compaction
 from k3code.commands import CommandDef, CommandRegistry, tune
 from k3code.commands.autonomy import AdvisorCommand, GoCommand, PreviewCommand, ProposalsCommand, ScopeCommand
 from k3code.commands.daemon import DaemonCommand
@@ -15,7 +15,6 @@ from k3code.commands.stats import StatsCommand
 from k3code.commands.tune import TuneCommand
 from k3code.commands.update_cmd import UpdateCommand
 from k3code.commands.vibe import VibeCommand
-from k3code.config import load_config
 from k3code.providers.effort import LEVELS as EFFORT_LEVELS
 from k3code.routing.tiers import active_provider
 from k3code.session_ai import compact_messages
@@ -104,10 +103,7 @@ class _ModelCommand(CommandDef):
             backup = chain_config.edit_config(args[0], args[1:])
         except chain_config.ChainEditError as e:
             return {"type": "message", "message": f"/model chain: {e}"}
-        reloaded = load_config(project_dir=Path.cwd())
-        ctx.config.providers = reloaded.providers
-        if hasattr(ctx, "_chain_key"):
-            ctx._chain_key = None  # rebuild the router on the next turn
+        chain_config.reload_providers(ctx)
         note = f" (backup: {backup})" if backup else ""
         return {
             "type": "message",
@@ -136,6 +132,8 @@ class _ProviderCommand(CommandDef):
             return {"type": "message", "message": "Providers (* = active):\n" + "\n".join(rows)}
         save = "--save" in words
         rest = [w for w in words if w != "--save"]
+        if len(rest) == 2 and rest[0] == "edit" and not save:
+            return self._edit_info(config, rest[1])
         if len(rest) != 1 or rest[0].startswith("--"):
             return {"type": "message", "message": f"Usage: {self._USAGE}"}
         # names are unique regardless of case (Settings checks it), so a case-insensitive match is unambiguous
@@ -162,6 +160,22 @@ class _ProviderCommand(CommandDef):
             ctx.store.save(live.stored)
             live.emit("session.info", live.live_info())
         return {"type": "message", "message": "\n".join(lines)}
+
+    @staticmethod
+    def _edit_info(config: Any, arg: str) -> dict[str, Any]:
+        """``edit <name>``: the block's models, read-only. The TUI catches it first and opens its edit form."""
+        entry = next((p for p in config.providers if p.name.lower() == arg.lower()), None)
+        if entry is None:
+            valid = ", ".join(p.name for p in config.providers) or "none configured"
+            return {"type": "message", "message": f"Unknown provider: {arg} (valid: {valid})"}
+        rows = [f"  {key}: {', '.join(spec) if isinstance(spec, list) else spec}" for key, spec in entry.models.items()]
+        return {
+            "type": "message",
+            "message": "\n".join(
+                [f"Provider {entry.name} ({entry.kind}, {entry.base_url or 'default URL'}):", *rows]
+                + ["Edit its models and context windows in the TUI: /provider edit " + entry.name]
+            ),
+        }
 
 
 class _EffortCommand(CommandDef):
@@ -190,6 +204,9 @@ def _settle_turns(ctx: Any, live: Any) -> None:
     hub = getattr(ctx, "learning", None)
     if hub is not None:
         hub.settle_turns(live.session_id)
+    # the file checkpoints are keyed by message index, which a rewritten conversation no longer matches: an /undo
+    # that found an old key would put back a file the user kept
+    checkpoints.drop(live.session_id)
 
 
 class _ClearCommand(CommandDef):
@@ -217,7 +234,11 @@ class _ClearCommand(CommandDef):
 
 class _CompactCommand(CommandDef):
     def __init__(self) -> None:
-        super().__init__(name="compact", help="Summarize the older transcript to free context", aliases=["compress"])
+        super().__init__(
+            name="compact",
+            help="Summarize the older transcript to free context; /compact <focus> keeps that in detail",
+            aliases=["compress"],
+        )
 
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
         live = ctx.sessions.get(session_id) if session_id else None
@@ -226,12 +247,14 @@ class _CompactCommand(CommandDef):
         if getattr(live, "streaming", False):  # the running turn's persist would overwrite the summary
             return {"type": "message", "message": "A turn is running in this session; /compact when it ends."}
         before = len(live.messages)
+        await ctx.fire_hook(live, "PreCompact", {"trigger": "manual", "custom_instructions": arg.strip()})
         try:
             messages, folded = await compact_messages(
                 ctx.model_caller,
                 list(live.messages),
                 session_id=live.session_id,
                 archive_dir=compaction.archive_dir(live.session_id),
+                focus=arg.strip(),
             )
         except Exception as e:  # noqa: BLE001 - e.g. every provider rate-limited
             return {"type": "message", "message": f"Compact failed: {e}"}
@@ -341,11 +364,13 @@ def build_registry() -> CommandRegistry:
     from k3code.commands.bg import BgCommand
     from k3code.commands.branch import BranchCommand
     from k3code.commands.config_cmd import ConfigCommand
+    from k3code.commands.context_cmd import ContextCommand
     from k3code.commands.export import ExportCommand
     from k3code.commands.fork import ForkCommand
     from k3code.commands.goal import GoalCommand
     from k3code.commands.import_ import ImportCommand
     from k3code.commands.jobs import JobsCommand
+    from k3code.commands.k3jobs_cmd import K3jobsCommand, PauseCommand
     from k3code.commands.k3suite_cmd import ClipCommand, HistCommand
     from k3code.commands.learned_cmd import LearnedCommand
     from k3code.commands.learning_cmd import (
@@ -388,6 +413,8 @@ def build_registry() -> CommandRegistry:
         LoopCommand(),
         JobsCommand(),
         ScheduleCommand(),
+        K3jobsCommand(),
+        PauseCommand(),
         AutomationsCommand(),
         ArtifactsCommand(),
         BgCommand(),
@@ -396,6 +423,7 @@ def build_registry() -> CommandRegistry:
         UltraResearchCommand(),
         PermissionsCommand(),
         FocusCommand(),
+        ContextCommand(),
         UpdateConfigCommand(),
         OptimizerCommand(),
         SelfImproveCommand(),

@@ -30,6 +30,7 @@ const buildUiState = (): UiState => ({
   pasteCollapseLines: 5,
   pasteCollapseChars: 2000,
   sections: {},
+  sessionStrip: true,
   sessionTitle: "",
   showReasoning: false,
   sid: null,

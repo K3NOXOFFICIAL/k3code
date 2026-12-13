@@ -106,12 +106,18 @@ def _warn_unsandboxed(mode: str) -> None:
         if mode == "yolo"
         else "auto mode refuses each command it would have run in the sandbox (nobody can approve it here)"
     )
-    sys.stderr.write(f"[k3code] no sandbox: bubblewrap is unusable here, so {what}; see k3code doctor\n")
+    sys.stderr.write(
+        "[k3code] no sandbox: bubblewrap is unusable here, or the session's root is your home directory or above, "
+        f"so {what}; see k3code doctor\n"
+    )
 
 
 def _warn_home_started() -> None:
     """A run whose cwd is $HOME: said once on stderr (see AgentLoop._tell_home_started)."""
-    sys.stderr.write("[k3code] k3code started in your home directory: start it inside a project for full auto mode\n")
+    sys.stderr.write(
+        "[k3code] k3code started in your home directory: no sandbox here (auto asks before each command, yolo runs"
+        " them all). Start it inside a project for full auto mode\n"
+    )
 
 
 def _build_reliability(config: Any, session: str) -> Reliability:
@@ -179,11 +185,12 @@ async def _run_headless(
     """
     from k3code import userhooks
     from k3code.agent.loop import AgentLoop
+    from k3code.context_budget import router_window, tool_output_chars
     from k3code.errors import AllProvidersUnreachable, ChainExhausted, ContextOverflow
     from k3code.extratools import register_skill_tool
     from k3code.memory import fenced
     from k3code.permissions.state import PermissionState
-    from k3code.prompting import base_prompt, build_system_prompt
+    from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
     from k3code.providers import make_providers
     from k3code.reliability import BudgetExceeded, DiskGuardFull
     from k3code.reliability.events import GAVE_UP
@@ -195,7 +202,9 @@ async def _run_headless(
         return {"error": "unknown_model", "message": err}
     run_id = session or f"{HEADLESS_SESSION}-{uuid.uuid4().hex[:8]}"
     session = session or HEADLESS_SESSION
-    system_prompt = build_system_prompt(base_prompt(), cwd=Path.cwd(), config=config, session_id=run_id)
+    system_prompt = build_system_prompt(
+        base_prompt(prompt_profile(config)), cwd=Path.cwd(), config=config, session_id=run_id
+    )
 
     providers = make_providers(config.providers)
     chain = build_chain(providers, _resolve_model_specs(config))
@@ -220,6 +229,7 @@ async def _run_headless(
         router,
         system_prompt=system_prompt,
         max_turns=config.max_turns,
+        nudge_stalled=config.nudge_stalled_turns,
         # the config of the project the run applies (--config-dir) is the one its rules come from
         permissions=PermissionState(mode=permission_mode, cwd=Path.cwd(), project_dir=project_dir),
         headless=True,
@@ -227,6 +237,8 @@ async def _run_headless(
         cwd=Path.cwd(),
         reliability=reliability,
         session=session,
+        tool_output_chars=tool_output_chars(config),
+        context_window=router_window(config, router, config.default_model),
     )
     loop.on_unsandboxed = lambda: _warn_unsandboxed(loop.permissions.mode.value)
     loop.on_home_started = _warn_home_started
@@ -520,11 +532,12 @@ async def _run_repl(
     """Run minimal REPL."""
     from k3code import userhooks
     from k3code.agent.loop import AgentLoop
+    from k3code.context_budget import router_window, tool_output_chars
     from k3code.errors import AllProvidersUnreachable, ChainExhausted, ContextOverflow
     from k3code.extratools import register_skill_tool
     from k3code.memory import fenced
     from k3code.permissions.state import PermissionState
-    from k3code.prompting import base_prompt, build_system_prompt
+    from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
     from k3code.providers import make_providers
     from k3code.reliability import BudgetExceeded, DiskGuardFull
     from k3code.reliability.persistent_retry import TurnCancelled
@@ -534,7 +547,7 @@ async def _run_repl(
     if model and (err := _use_model_key(config, model)):
         print(f"[Error] {err}; using {config.default_model}")
         model = None
-    system_prompt = build_system_prompt(base_prompt(), cwd=Path.cwd(), config=config)
+    system_prompt = build_system_prompt(base_prompt(prompt_profile(config)), cwd=Path.cwd(), config=config)
 
     providers = make_providers(config.providers)
     chain = build_chain(providers, _resolve_model_specs(config))
@@ -558,12 +571,15 @@ async def _run_repl(
         router,
         system_prompt=system_prompt,
         max_turns=config.max_turns,
+        nudge_stalled=config.nudge_stalled_turns,
         # the config of the project the run applies (--config-dir) is the one its rules come from
         permissions=PermissionState(mode=permission_mode, cwd=Path.cwd(), project_dir=project_dir),
         headless=False,
         on_event=_print_event,
         cwd=Path.cwd(),
         reliability=reliability,
+        tool_output_chars=tool_output_chars(config),
+        context_window=router_window(config, router, config.default_model),
     )
     loop.on_unsandboxed = lambda: _warn_unsandboxed(loop.permissions.mode.value)
     loop.on_home_started = _warn_home_started
@@ -601,7 +617,9 @@ async def _run_repl(
             if err := _use_model_key(config, user_input[7:].strip()):
                 print(f"[Error] {err}")
             else:
-                loop.router = make_router()  # the chain resolves the key to each provider's model id
+                router = make_router()  # the chain resolves the key to each provider's model id
+                loop.router = router
+                loop.context_window = router_window(config, router, config.default_model)
                 print(f"Model set to: {config.default_model}")
             continue
 
@@ -676,6 +694,17 @@ PERMISSION_HELP = (
     "older names for default and accept-edits. Default: permission_mode from the config, or headless_permission "
     "for -p"
 )
+NO_SANDBOX_HELP = (
+    "Run every command on this machine, without the bubblewrap sandbox (also K3CODE_SANDBOX=off, or "
+    "sandbox.enabled: false in the user config). Use it where bubblewrap is unusable"
+)
+
+
+def _no_sandbox(flag: bool) -> None:
+    """``--no-sandbox``: switch the sandbox off for this process and its children (the TUI's gateway) unless
+    ``K3CODE_SANDBOX`` already says otherwise. A daemon already running keeps its own setting."""
+    if flag:
+        os.environ.setdefault("K3CODE_SANDBOX", "off")
 
 
 def _permission_from_config(key: str, value: str) -> PermissionMode:
@@ -702,6 +731,7 @@ def _permission_from_config(key: str, value: str) -> PermissionMode:
     default=None,
     help=PERMISSION_HELP,
 )
+@click.option("--no-sandbox", "no_sandbox", is_flag=True, help=NO_SANDBOX_HELP)
 @click.option("--json", "json_output", is_flag=True, help="Output final result as JSON (headless only)")
 @click.option("--session", "session", default=None, help="Session id (journal + transcript name; default: headless)")
 @click.option("--resume", is_flag=True, help="Resume the session's saved transcript after a crash (headless)")
@@ -725,6 +755,7 @@ def main(
     prompt: str | None,
     model: str | None,
     permission: str | None,
+    no_sandbox: bool,
     json_output: bool,
     session: str | None,
     resume: bool,
@@ -741,6 +772,7 @@ def main(
       git diff | k3code -p "review this"
       k3code  # starts the TUI (or the REPL with --repl / non-tty)
     """
+    _no_sandbox(no_sandbox)
     if stdio_flag:
         # `k3code gateway --stdio` / `k3code --stdio`: JSON-RPC on stdio.
         _run_gateway()
@@ -1019,6 +1051,7 @@ def _print_version(ctx: click.Context, _param: click.Parameter, value: bool) -> 
     default=None,
     help=PERMISSION_HELP,
 )
+@click.option("--no-sandbox", "no_sandbox", is_flag=True, help=NO_SANDBOX_HELP)
 @click.option("--json", "json_output", is_flag=True, help="Output final result as JSON (headless only)")
 @click.option("--session", "session", default=None, help="Session id (journal + transcript name; default: headless)")
 @click.option("--resume", is_flag=True, help="Resume the session's saved transcript after a crash (headless)")
@@ -1037,6 +1070,7 @@ def cli(
     prompt: str | None,
     model: str | None,
     permission: str | None,
+    no_sandbox: bool,
     json_output: bool,
     session: str | None,
     resume: bool,
@@ -1047,6 +1081,7 @@ def cli(
     """k3code — terminal coding agent."""
     from k3code.paths import tighten_home
 
+    _no_sandbox(no_sandbox)
     # Every entry point passes here (the systemd unit runs `k3code daemon`): a $K3CODE_HOME that an older version made
     # 0755 under the usual umask is made 0700 once, before anything reads or writes in it (issue #163).
     if tighten_home():
@@ -1066,6 +1101,7 @@ def cli(
             prompt=prompt,
             model=model,
             permission=permission,
+            no_sandbox=no_sandbox,
             json_output=json_output,
             session=session,
             resume=resume,
@@ -1504,7 +1540,8 @@ def update_cmd(
             head = upd.remote_head(cfg["url"], git_ref)
         except upd.SourceUpdateError as e:
             raise click.ClickException(str(e)) from e
-        if upd.is_commit_sha(git_ref):
+        retry_k3d = upd.k3d_retry_due()  # the installer builds a missing k3d into the version it reuses
+        if upd.is_commit_sha(git_ref) and not retry_k3d:
             click.echo(
                 f"{block}\nThis install is pinned to commit {git_ref[:12]}: there is nothing to update. "
                 f"Reinstall with {upd.installer_command('--from-git --ref Main')} to follow a branch."
@@ -1514,15 +1551,23 @@ def update_cmd(
         if check:
             return
         have = upd.installed_sha()
-        if have and head.startswith(have):
+        same = bool(have and head.startswith(have))
+        if same and not retry_k3d:
             click.echo(upd.up_to_date(daemon_behind, "Already up to date."))
             return
+        if same:
+            click.echo("The k3d sidecar of this version is not built: running the installer again to build it.")
         if not yes:
-            click.confirm(f"Update to {head[:7]} ({git_ref})?", abort=True)
+            click.confirm(f"{'Rebuild' if same else 'Update to'} {head[:7]} ({git_ref})?", abort=True)
         try:
             ver = upd.update_from_git(cfg["url"], git_ref)
         except upd.SourceUpdateError as e:
             raise click.ClickException(str(e)) from e
+        if ver == cur and same:  # the installer reused the active version and built k3d into it (no switch)
+            click.echo(upd.up_to_date(daemon_behind, f"Already up to date ({ver})."))
+            built = not upd.k3d_retry_due()
+            click.echo("The k3d sidecar is built." if built else "The k3d sidecar still did not build (see above).")
+            return
         if ver == cur:  # the installer's own fetch failed and it fell back to the installed build of the ref
             raise click.ClickException(
                 f"the installer could not fetch {git_ref} and kept the installed {ver}: nothing was changed. "
@@ -1633,6 +1678,28 @@ def memory_cmd(action: str, user: bool) -> None:
     if action == "edit":
         raise SystemExit(open_editor(target))
     click.echo(memory_listing(Path.cwd(), load_config(project_dir=Path.cwd()))[0])
+
+
+@cli.group("learned")
+def learned_group() -> None:
+    """See and forget what k3code learned (the same as /learned)."""
+
+
+@learned_group.command("list")
+def learned_list() -> None:
+    """List learned gotchas, notes, preferences and overlays with an id each."""
+    from k3code.commands.learned_cmd import list_text
+
+    click.echo(list_text(Path.cwd()))
+
+
+@learned_group.command("forget")
+@click.argument("item_id")
+def learned_forget(item_id: str) -> None:
+    """Forget one learned item by the id `k3code learned list` shows."""
+    from k3code.commands.learned_cmd import _experiments, forget_text
+
+    click.echo(forget_text(Path.cwd(), item_id, _experiments(None)))
 
 
 # ── schedule (cron jobs) ──────────────────────────────────────────────

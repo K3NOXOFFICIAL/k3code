@@ -7,19 +7,29 @@ import logging
 import os
 import re
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
 from k3code import trust
-from k3code.paths import ensure_private_dir, ensure_state_dir
+from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
 
 from .engine import Decision, PermissionMode, decide
 from .rules import Rule, from_config
 
-MODE_CYCLE = [PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS, PermissionMode.PLAN, PermissionMode.AUTO]
+if TYPE_CHECKING:
+    from k3code.mcpclient import McpToolInfo
+
+MODE_CYCLE = [
+    PermissionMode.DEFAULT,
+    PermissionMode.ACCEPT_EDITS,
+    PermissionMode.PLAN,
+    PermissionMode.AUTO,
+    PermissionMode.YOLO,
+]
 logger = logging.getLogger(__name__)
 
 
@@ -44,21 +54,23 @@ def _unreadable(why: str) -> tuple[list[Rule], list[str], list[str]]:
     return list(UNREADABLE), [UNREADABLE_HARDLINE], [problem]
 
 
-def load_permissions_config(path: Path) -> tuple[list[Rule], list[str]]:
+def load_permissions_config(path: Path, others: Iterable[str] = ()) -> tuple[list[Rule], list[str]]:
     """Read ``permissions:`` from a config.yaml: (rules, extra hardline regexes). Malformed content fails closed."""
-    rules, hard, problems = read_permissions(path)
+    rules, hard, problems = read_permissions(path, others)
     _warn_once(str(path), problems)
     return rules, hard
 
 
-def permissions_from_text(text: str | None, source: str = "config") -> tuple[list[Rule], list[str]]:
+def permissions_from_text(
+    text: str | None, source: str = "config", others: Iterable[str] = ()
+) -> tuple[list[Rule], list[str]]:
     """The ``permissions:`` section of config text: (rules, extra hardline regexes). Malformed content fails closed."""
-    rules, hard, problems = parse_permissions(text)
+    rules, hard, problems = parse_permissions(text, others)
     _warn_once(source, problems)
     return rules, hard
 
 
-def read_permissions(path: Path) -> tuple[list[Rule], list[str], list[str]]:
+def read_permissions(path: Path, others: Iterable[str] = ()) -> tuple[list[Rule], list[str], list[str]]:
     """:func:`parse_permissions` of a config.yaml; a missing file has no rules, an unreadable one fails closed."""
     try:
         text = path.read_text(encoding="utf-8") if path.is_file() else None
@@ -66,11 +78,12 @@ def read_permissions(path: Path) -> tuple[list[Rule], list[str], list[str]]:
         text = None
     except (OSError, UnicodeDecodeError):
         return _unreadable("cannot read the file")
-    return parse_permissions(text)
+    return parse_permissions(text, others)
 
 
-def parse_permissions(text: str | None) -> tuple[list[Rule], list[str], list[str]]:
-    """(rules, extra hardline regexes, problems) of config text.
+def parse_permissions(text: str | None, others: Iterable[str] = ()) -> tuple[list[Rule], list[str], list[str]]:
+    """(rules, extra hardline regexes, problems) of config text. ``others``: the MCP server names every other source
+    configures (see rules.from_config).
 
     Fails closed and says so in ``problems``: an invalid entry is a deny (``from_config``), an invalid
     ``permissions.hardline`` gives :data:`UNREADABLE_HARDLINE`, and text whose ``permissions:`` cannot be read at all
@@ -90,9 +103,61 @@ def parse_permissions(text: str | None) -> tuple[list[Rule], list[str], list[str
     if not isinstance(section, dict):
         return _unreadable("permissions: is not a mapping")
     section = dict(section)
+    section.pop("classifier", None)  # auto mode's classifier settings (permissions.classifier), not a tool's rules
+    section.pop("mcp_trusted_servers", None)  # read from the user's own config only (mcp_trusted_servers), no rules
     problems: list[str] = []
     hard = _hardline(section.pop("hardline", None), problems)
-    return from_config(section, problems), hard, problems
+    # the MCP servers this same file configures tell a server `mcp__engineering__slack` from one tool (_mcp_readings)
+    mcp = (data or {}).get("mcp")
+    servers = mcp.get("servers") if isinstance(mcp, dict) else None
+    names = [str(s) for s in servers] if isinstance(servers, dict) else None
+    return from_config(section, problems, servers=names, others=others), hard, problems
+
+
+def _mcp_server_names(user_config: Path, project_dir: Path, project_text: str | None) -> frozenset[str]:
+    """The names of the MCP servers of every source the MCP manager loads (gateway, mcpjson.merged): the user's and
+    the trusted project's ``mcp.servers`` (an entry that defines no valid server too), the project's ``.mcp.json``
+    (each server it declares, enabled or not) and the servers accepted from a project recipe. An allow
+    ``mcp__a__b`` means the whole server only when none of them can share its tools' names (rules.from_config)."""
+    from k3code import mcpjson
+    from k3code.learning.projectstate import mcp_servers
+
+    names: set[str] = set()
+    for text in (_read_text(user_config), project_text):
+        try:
+            data = yaml.safe_load(text) if text is not None else None
+        except (yaml.YAMLError, ValueError, RecursionError):
+            continue  # its own rules fail closed (parse_permissions)
+        mcp = data.get("mcp") if isinstance(data, dict) else None
+        servers = mcp.get("servers") if isinstance(mcp, dict) else None
+        names |= {str(s) for s in servers} if isinstance(servers, dict) else set()
+    for read in (mcpjson.declared, mcp_servers):
+        try:
+            names |= set(read(project_dir))
+        except (RecursionError, ValueError, OSError):  # a file that cannot be parsed runs no server; never raise
+            continue
+    return frozenset(names)
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def mcp_trusted_servers(section: object) -> frozenset[str]:
+    """``mcp_trusted_servers`` of the user's own ``permissions:`` section (config.load_user_section: a project config
+    must never add a server): the MCP servers whose read-only tools run without a prompt (see engine.decide). Absent
+    is empty; a value that is not a list of non-blank names is logged and empty as a whole (fails closed, never
+    raises: the gateway reads it on every turn)."""
+    raw = section.get("mcp_trusted_servers") if isinstance(section, dict) else None
+    if raw is None:
+        return frozenset()
+    if not isinstance(raw, list) or not all(isinstance(n, str) and n.strip() for n in raw):
+        _warn_once("permissions", ["mcp_trusted_servers: must be a list of MCP server names; ignored"])
+        return frozenset()
+    return frozenset(raw)
 
 
 def _hardline(value: object, problems: list[str]) -> list[str]:
@@ -174,6 +239,62 @@ def log_decision(*, session: str, tool: str, pattern: str, choice: str, cwd: str
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+#: Where an audit row's decision came from (see log_audit)
+AUDIT_SOURCES = frozenset({"engine", "rule", "hardline", "classifier", "hook", "fail_closed", "approval"})
+_AUDIT_ARGS_CHARS = 200
+_AUDIT_REASON_CHARS = 300
+
+
+def _args_summary(tool: str, args: dict[str, Any]) -> str:
+    if tool == "bash":
+        text = str(args.get("command", ""))
+    elif "path" in args:
+        text = str(args.get("path", ""))
+    elif "url" in args:
+        text = str(args.get("url", ""))
+    else:
+        text = json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
+    return text[:_AUDIT_ARGS_CHARS]
+
+
+def log_audit(
+    *,
+    session: str,
+    tool: str,
+    mode: str,
+    action: str,
+    source: str,
+    reason: str,
+    args: dict[str, Any],
+    home: Path | None = None,
+) -> None:
+    """Append one permission outcome of a tool call to ``$K3CODE_HOME/permission_audit.jsonl``: what was decided,
+    by what (:data:`AUDIT_SOURCES`) and why, with a short summary of the arguments. Credentials in the summary and the
+    reason are masked (redact.scrub_text). Never raises: the audit trail must not fail the call it records."""
+    try:
+        from k3code.redact import scrub_text
+
+        path = (home or _home()) / "permission_audit.jsonl"
+        ensure_private_dir(path.parent)
+        if path.is_file() and path.stat().st_size > _DECISIONS_MAX_BYTES:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            path.write_text("\n".join(lines[len(lines) // 2 :]) + "\n", encoding="utf-8")
+        row = {
+            "ts": time.time(),
+            "session": session,
+            "tool": tool,
+            "mode": mode,
+            "action": action,
+            "source": source,
+            "reason": scrub_text(reason or "", opaque=True)[:_AUDIT_REASON_CHARS],
+            "args": scrub_text(_args_summary(tool, args), opaque=True),
+        }
+        with private_file(path).open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.debug("permission audit row not written", exc_info=True)
+
+
 #: session_rules is append-only (every "always"/"session" approval adds one); past this many rules every
 #: permission decision pays a longer linear scan, so exact duplicates go and the oldest overflow is dropped.
 _SESSION_RULES_MAX = 200
@@ -199,21 +320,34 @@ class PermissionState:
     #: Set by reload(). decide() reloads first while it is unset: a loop built without a reload (`k3code -p`, the
     #: REPL, a sub-agent) applied none of the configured deny rules and hardline patterns.
     loaded: bool = field(default=False, init=False, repr=False)
+    #: Auto mode's classifier verdicts for this session (permissions.classifier.classify): the gateway builds a loop
+    #: per turn and tier, the session's state outlives them.
+    classifier_cache: dict[tuple[str, str, str, str, str], tuple[str, str]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    #: The user's permissions.mcp_trusted_servers and the connected MCP tool of a qualified name (McpManager.find),
+    #: both set by the gateway per turn. Unset (a sub-agent, `k3code -p`: no MCP tools) every MCP call asks.
+    mcp_trusted_servers: frozenset[str] = field(default_factory=frozenset, repr=False)
+    mcp_lookup: Callable[[str], McpToolInfo | None] | None = field(default=None, repr=False)
 
     def reload(self) -> None:
         """Re-read user + project config (cheap; called per turn)."""
-        user, user_hard = load_permissions_config(self.user_config or _home() / "config.yaml")
         # Rules the user accepted from a project recipe live in k3code's state for this project, not in the repo:
         # they rank as the user's own (k3code.learning.projectstate.rules_path).
         from k3code.learning.projectstate import rules_path
 
         project_dir = self.project_dir or self.cwd
-        accepted, accepted_hard = load_permissions_config(rules_path(project_dir))
-        user = [*user, *accepted]
+        user_config = self.user_config or _home() / "config.yaml"
         # A project config the user has not trusted contributes no rules and no hardline patterns.
         text = trust.trusted_text(project_dir)
+        servers = _mcp_server_names(user_config, project_dir, text)  # every source's, for an `mcp__a__b` allow
+        user, user_hard = load_permissions_config(user_config, servers)
+        accepted, accepted_hard = load_permissions_config(rules_path(project_dir), servers)
+        user = [*user, *accepted]
         project, project_hard = (
-            permissions_from_text(text, str(project_config_path(project_dir))) if text is not None else ([], [])
+            permissions_from_text(text, str(project_config_path(project_dir)), servers)
+            if text is not None
+            else ([], [])
         )
         self.user_rules, self.project_rules = user, project
         self.hardline_extra = [*user_hard, *accepted_hard, *project_hard]
@@ -248,10 +382,13 @@ class PermissionState:
             hardline_extra=self.hardline_extra,
             headless=headless,
             plan_for=self.plan_for,
+            mcp_trusted_servers=self.mcp_trusted_servers,
+            mcp_lookup=self.mcp_lookup,
         )
 
     def cycle_mode(self) -> PermissionMode:
-        """default → accept-edits → plan → auto → default (yolo is never cycled into)."""
+        """default → accept-edits → plan → auto → yolo → default (yolo last, so a Shift+Tab from default reaches it
+        only after the three sandboxed or prompting modes)."""
         try:
             nxt = MODE_CYCLE[(MODE_CYCLE.index(self.mode) + 1) % len(MODE_CYCLE)]
         except ValueError:

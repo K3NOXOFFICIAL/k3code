@@ -24,6 +24,7 @@ KEYS: dict[str, tuple[str, str]] = {
     "battery": ("battery", "bool"),
     "mouse": ("mouse_tracking", "bool"),
     "density": ("tui_compact", "bool"),
+    "session_strip": ("tui_session_strip", "bool"),
     "agents_view": ("tui_start_agents_view", "bool"),
     "busy": ("busy_input_mode", "str"),
     "details_mode": ("details_mode", "str"),

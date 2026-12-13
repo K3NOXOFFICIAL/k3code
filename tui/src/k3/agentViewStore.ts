@@ -1,22 +1,26 @@
 import type { SessionListRow } from "@k3code/shared/gateway-events";
 
 import { resumableHistory } from "../components/activeSessionSwitcher.js";
+import { stripControl } from "../lib/text.js";
 import type { SessionActiveItem } from "../gatewayTypes.js";
 import type { SubagentProgress } from "../types.js";
 
 import { buildStripRows, sessionRow } from "./agentStrip.js";
 import type { StripRow, StripState } from "./agentStripStore.js";
 
-export type ViewGroup = "completed" | "input" | "jobs" | "working";
+export type ViewGroup = "archived" | "completed" | "input" | "jobs" | "working";
 
+/** Archived comes last: it is put-away history, below everything the user may still act on. */
 export const VIEW_GROUPS: readonly ViewGroup[] = [
   "input",
   "working",
   "jobs",
   "completed",
+  "archived",
 ];
 
 export const VIEW_GROUP_LABEL: Record<ViewGroup, string> = {
+  archived: "Archived",
   completed: "Completed",
   input: "Needs input",
   jobs: "Jobs",
@@ -35,8 +39,16 @@ export interface ViewRow extends Omit<StripRow, "kind"> {
   model?: string;
 }
 
-/** `session.list` row. The k3code gateway adds `cwd` (null when unknown); the generated Hermes contract lacks it. */
-export type PastSessionRow = SessionListRow & { cwd?: null | string };
+/**
+ * `session.list` row. The k3code gateway adds `cwd` (null when unknown), `updated_at` (last activity, epoch s) and
+ * `archived_at` (epoch s, null when not archived); the generated Hermes contract lacks them, and an older core omits the
+ * last two.
+ */
+export type PastSessionRow = SessionListRow & {
+  archived_at?: null | number;
+  cwd?: null | string;
+  updated_at?: number;
+};
 
 /** Idle, done and failed all land in Completed; each row keeps its own glyph. */
 const groupOf = (state: StripState): ViewGroup =>
@@ -50,6 +62,7 @@ const noTurnYet = (status: string, messageCount: number | undefined) =>
   (status === "idle" || status === "new") && messageCount === 0;
 
 export function buildViewRows({
+  archived = [],
   currentCwd,
   currentSid,
   nowMs,
@@ -57,6 +70,8 @@ export function buildViewRows({
   sessions,
   subagents,
 }: {
+  /** Archived stored sessions (`session.list` with `archived: true`); they fill the Archived group. */
+  archived?: readonly PastSessionRow[];
   currentCwd?: string;
   currentSid: null | string;
   nowMs: number;
@@ -112,31 +127,41 @@ export function buildViewRows({
   const liveRows = cur ? [live(sessionRow(cur, nowMs), true), ...strip] : strip;
 
   // A past session only belongs here when it ran in this project; rows without a cwd cannot be placed, so they stay out.
-  const pastRows: ViewRow[] = (
-    resumableHistory(past, sessions) as PastSessionRow[]
-  )
-    // An empty stored session (opened, never used) is noise, not history.
-    .filter((h) => h.message_count !== 0)
-    .filter((h) => !!h.cwd && h.cwd === currentCwd)
-    .map((h, i) => ({ h, i }))
-    .sort((a, b) => (b.h.started_at ?? 0) - (a.h.started_at ?? 0) || a.i - b.i)
-    .map(({ h }) => ({
-      activity: h.preview?.trim() ?? "",
-      current: false,
-      elapsedSeconds: null,
-      group: "completed",
-      id: h.id,
-      key: `past:${h.id}`,
-      kind: "past",
-      lastActive: h.started_at ?? null,
-      state: "done",
-      title: h.title?.trim() || h.preview?.trim() || h.id.slice(0, 8),
-    }));
+  // Archived ones go through the same filters; only their group differs (archived is not a state, so not `groupOf`).
+  const pastRows = (
+    list: readonly PastSessionRow[],
+    group: ViewGroup,
+  ): ViewRow[] =>
+    (resumableHistory(list, sessions) as PastSessionRow[])
+      // An empty stored session (opened, never used) is noise, not history.
+      .filter((h) => h.message_count !== 0)
+      .filter((h) => !!h.cwd && h.cwd === currentCwd)
+      .map((h, i) => ({ h, i }))
+      // Newest by last use, the order the rows' ages read in (a session resumed today is not filed under its creation).
+      .sort(
+        (a, b) =>
+          (b.h.updated_at ?? b.h.started_at ?? 0) -
+            (a.h.updated_at ?? a.h.started_at ?? 0) || a.i - b.i,
+      )
+      .map(({ h }) => ({
+        activity: h.preview?.trim() ?? "",
+        current: false,
+        elapsedSeconds: null,
+        group,
+        id: h.id,
+        key: `past:${h.id}`,
+        kind: "past",
+        // When it was last used, not when it was created: a session resumed today is not "3d ago".
+        lastActive: h.updated_at ?? h.started_at ?? null,
+        state: "done",
+        title: h.title?.trim() || h.preview?.trim() || h.id.slice(0, 8),
+      }));
 
-  // Earlier sessions close the Completed group, after the live rows.
+  // Earlier sessions close the Completed group, after the live rows; the archived ones follow in their own group.
   return [
     ...VIEW_GROUPS.flatMap((g) => liveRows.filter((r) => r.group === g)),
-    ...pastRows,
+    ...pastRows(past, "completed"),
+    ...pastRows(archived, "archived"),
   ];
 }
 
@@ -151,13 +176,17 @@ export interface ViewNav {
   collapsedGroups: ViewGroup[];
   /** Which half owns the keyboard: the row list, or the bottom composer. */
   focus: ViewFocus;
+  /** A group's header holds the selection (space, ⏎ or c there fold it); null on a row. */
+  header: null | ViewGroup;
 }
 
+// Archived starts collapsed on every open: its header says how many there are, its rows stay out of the way.
 export const IDLE_VIEW_NAV: ViewNav = {
-  collapsedGroups: [],
+  collapsedGroups: ["archived"],
   confirmKey: null,
   draft: "",
   focus: "list",
+  header: null,
   index: 0,
 };
 
@@ -179,9 +208,9 @@ export type ViewKey = {
 };
 
 export type ViewEffect =
-  | { row: ViewRow; type: "activate" | "stop" }
-  | { type: "close" }
-  | { type: "toggle-group"; group: ViewGroup };
+  | { row: ViewRow; type: "activate" | "archive" | "stop" | "unarchive" }
+  // The archive proposal banner: archive every listed session, or keep them all and stop asking.
+  | { type: "archive_suggested" | "close" | "decline_suggested" };
 
 /**
  * Selected row by key, so a refresh that reorders or inserts rows keeps the cursor on the same row. Only when that row
@@ -228,16 +257,82 @@ export function buildLines(
   return lines;
 }
 
+/** What ↑↓ step through: each group's header, then its rows while the group is open. */
+export type NavItem =
+  { group: ViewGroup; type: "header" } | { index: number; type: "row" };
+
+export function navItems(
+  rows: readonly ViewRow[],
+  collapsedGroups: readonly ViewGroup[],
+): NavItem[] {
+  // In row order (buildViewRows already sorts rows by group): a group's header comes just before its first row.
+  return rows.flatMap((r, index): NavItem[] => [
+    ...(rows.findIndex((o) => o.group === r.group) === index
+      ? [{ group: r.group, type: "header" } as const]
+      : []),
+    ...(collapsedGroups.includes(r.group)
+      ? []
+      : [{ index, type: "row" } as const]),
+  ]);
+}
+
+/** The header holding the selection: any group that still has rows, open or collapsed. */
+export const selectedHeader = (
+  nav: ViewNav,
+  rows: readonly ViewRow[],
+): null | ViewGroup =>
+  nav.header && rows.some((r) => r.group === nav.header) ? nav.header : null;
+
+/**
+ * Collapse or expand `group` (space, c or ⏎ on a header, a click on it). Collapsing the group the selection is in moves
+ * the selection to its header, so it never sits on a hidden row; toggling from the header leaves it there.
+ */
+export function toggleGroup(
+  nav: ViewNav,
+  rows: readonly ViewRow[],
+  group: ViewGroup,
+): ViewNav {
+  if (nav.collapsedGroups.includes(group)) {
+    return {
+      ...nav,
+      collapsedGroups: nav.collapsedGroups.filter((g) => g !== group),
+    };
+  }
+
+  const holdsSelection =
+    !selectedHeader(nav, rows) && rows[nav.index]?.group === group;
+
+  return {
+    ...nav,
+    collapsedGroups: [...nav.collapsedGroups, group],
+    ...(holdsSelection ? { header: group } : {}),
+  };
+}
+
 /** Live sessions other than this one and in-turn agents can be stopped; past rows and the current session cannot. */
 export const isStoppable = (row: ViewRow) =>
   row.kind === "agent" || (row.kind === "session" && !row.current);
 
-/** Pure key reducer for the full-screen view; it owns the screen, so every key is consumed. */
+/** An earlier session can be archived; one in the Archived group can be restored. Live rows can be neither. */
+export const isArchivable = (row: ViewRow) =>
+  row.kind === "past" && row.group !== "archived";
+
+/**
+ * Letters the list always acts on while it has the keyboard: c collapse, n new (compose), x stop. a (archive) and u
+ * (restore) act only on a row they apply to, so `reduceViewKey` decides those per selection.
+ */
+const LIST_HOTKEYS = ["c", "n", "x"];
+
+/**
+ * Pure key reducer for the full-screen view; it owns the screen, so every key is consumed. `suggesting`: the archive
+ * proposal banner is showing, so Alt+Y archives its sessions and Alt+N keeps them.
+ */
 export function reduceViewKey(
   nav: ViewNav,
   rows: readonly ViewRow[],
   key: ViewKey,
   pageSize: number,
+  suggesting = false,
 ): { consumed: true; effect: null | ViewEffect; nav: ViewNav } {
   const last = rows.length - 1;
   const index = Math.max(0, Math.min(nav.index, last));
@@ -248,10 +343,22 @@ export function reduceViewKey(
     effect,
     nav: { ...nav, confirmKey: null, index, ...next },
   });
+  // The banner's chords are the main view's proposal-card ones. Being chords, they work whichever half has the
+  // keyboard: the view opens with the composer focused, where a bare letter would be typed.
+  const chord = suggesting && key.meta && !key.ctrl ? key.ch : undefined;
+  const suggestion: null | ViewEffect =
+    chord === "y"
+      ? { type: "archive_suggested" }
+      : chord === "n"
+        ? { type: "decline_suggested" }
+        : null;
 
-  // The composer owns editing keys through its own useInput; only the two chords
-  // it hands up reach the reducer here. Esc clears the draft first, so leaving
-  // the view takes a second Esc — text is never lost to a stray Esc.
+  // The composer owns editing keys through its own useInput; only the chords it
+  // hands up reach the reducer here. Esc clears the draft first, so leaving the
+  // view takes a second Esc — text is never lost to a stray Esc. ↑/↓ on an empty
+  // composer hand the keyboard to the list, the selection where it was. (⏎ on an
+  // empty composer opens the selected row: the pane does that from the submit,
+  // which sees the real text; the draft here can lag the TextInput by a frame.)
   if (nav.focus === "input") {
     if (key.tab) {
       return done(null, { focus: "list" });
@@ -259,7 +366,10 @@ export function reduceViewKey(
     if (key.escape) {
       return nav.draft ? done(null, { draft: "" }) : done({ type: "close" });
     }
-    return done(null);
+    if ((key.up || key.down) && !nav.draft && rows.length) {
+      return done(null, { focus: "list" });
+    }
+    return done(suggestion);
   }
 
   // A pending confirmation eats the next key and is cleared. Only y/⏎ on a target still listed stops (→ cancels like any
@@ -275,6 +385,10 @@ export function reduceViewKey(
     );
   }
 
+  if (suggestion) {
+    return done(suggestion);
+  }
+
   if (key.escape || key.left) {
     return done({ type: "close" });
   }
@@ -284,20 +398,67 @@ export function reduceViewKey(
     return done(null, { focus: "input" });
   }
 
+  // Navs built before groups could collapse (older callers, tests) may carry no list.
+  const collapsed: readonly ViewGroup[] = nav.collapsedGroups ?? [];
+  // The header holding the selection; a selected row its group's collapse has hidden stands on that group's header.
+  const header =
+    selectedHeader(nav, rows) ??
+    (rows[index] && collapsed.includes(rows[index].group)
+      ? rows[index].group
+      : null);
+  const selected = header ? undefined : rows[index];
+  // a and u are list commands only where they apply (an earlier session; an archived one). Anywhere else they are
+  // plain typing, like every letter that is not a list command, so starting a prompt with one loses nothing.
+  const isListHotkey = (c: string) =>
+    c === "a"
+      ? !!selected && isArchivable(selected)
+      : c === "u"
+        ? selected?.group === "archived"
+        : LIST_HOTKEYS.includes(c);
+
+  // Any other typed text is meant for the composer: it takes the keyboard and the text, so no letter is lost. Space on a
+  // header is the exception: it collapses or expands the group (below).
+  if (
+    ch &&
+    !isListHotkey(ch) &&
+    !(header && ch === " ") &&
+    !key.return &&
+    stripControl(key.ch ?? "") === key.ch
+  ) {
+    return done(null, { draft: nav.draft + (key.ch ?? ""), focus: "input" });
+  }
+
   if (!rows.length) {
     return done(null);
   }
 
   const step = Math.max(1, pageSize);
-  const move = (to: number) =>
-    done(null, { index: Math.max(0, Math.min(last, to)) });
+  const items = navItems(rows, collapsed);
+  const at = Math.max(
+    0,
+    items.findIndex((it) =>
+      it.type === "header"
+        ? it.group === header
+        : !header && it.index === index,
+    ),
+  );
+  const move = (to: number, effect: null | ViewEffect = null) => {
+    const it = items[Math.max(0, Math.min(items.length - 1, to))]!;
+
+    return it.type === "row"
+      ? done(effect, { header: null, index: it.index })
+      : done(effect, {
+          header: it.group,
+          index: rows.findIndex((r) => r.group === it.group),
+        });
+  };
 
   if (key.up) {
-    return move(index - 1);
+    return move(at - 1);
   }
 
   if (key.down) {
-    return move(index + 1);
+    return move(at + 1);
   }
 
   if (key.home) {
@@ -305,15 +466,25 @@ export function reduceViewKey(
   }
 
   if (key.end) {
-    return move(last);
+    return move(items.length - 1);
   }
 
   if (key.pageUp) {
-    return move(index - step);
+    return move(at - step);
   }
 
   if (key.pageDown) {
-    return move(index + step);
+    return move(at + step);
+  }
+
+  // On a header space, ⏎ and c collapse or expand its group, → expands a collapsed one; nothing else applies to it.
+  if (header) {
+    return key.return ||
+      ch === " " ||
+      ch === "c" ||
+      (key.right && collapsed.includes(header))
+      ? done(null, toggleGroup({ ...nav, index }, rows, header))
+      : done(null);
   }
 
   const row = rows[index]!;
@@ -326,12 +497,34 @@ export function reduceViewKey(
     return done(null, { confirmKey: row.key });
   }
 
-  // Collapse/expand group headers with 'c' or Enter when on a header line.
-  // We don't know the current line type here (header vs row) — the caller will
-  // convert a header line selection to a toggle-group effect.
-  // For now, 'c' toggles the group of the currently selected row.
+  // a and u move the row to the other group once the list is refetched. The cursor steps off it now, so it does not
+  // follow the row into a collapsed group where nothing shows it: onto the next row of the same group, else the item
+  // above, stepping over the group's header when this was its last row (the header leaves with it). Reversible, so no
+  // confirmation.
+  if (
+    (ch === "a" && isArchivable(row)) ||
+    (ch === "u" && row.group === "archived")
+  ) {
+    const effect: ViewEffect = {
+      row,
+      type: ch === "a" ? "archive" : "unarchive",
+    };
+    const next = items[at + 1];
+    const to =
+      next?.type === "row" && rows[next.index]!.group === row.group
+        ? at + 1
+        : items[at - 1]?.type === "header"
+          ? at - 2
+          : at > 0
+            ? at - 1
+            : at + 1;
+
+    return items[to] ? move(to, effect) : done(effect);
+  }
+
+  // c collapses the selected row's group; the selection moves to its header.
   if (ch === "c") {
-    return done({ type: "toggle-group", group: row.group });
+    return done(null, toggleGroup({ ...nav, index }, rows, row.group));
   }
 
   return done(null);

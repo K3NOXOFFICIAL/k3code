@@ -7,6 +7,8 @@ import contextlib
 import sys
 from pathlib import Path
 
+import pytest
+
 from k3code.config import McpServerConfig
 from k3code.extratools import mcp_prompt, register_mcp_tools
 from k3code.mcpclient import McpManager, qualified_name
@@ -44,6 +46,24 @@ async def test_manager_lists_calls_and_searches():
 
         prompt = mcp_prompt(mgr)
         assert "mcp__fake__echo" in prompt and "input_schema" not in prompt and "Echo the text" not in prompt
+    finally:
+        await mgr.close()
+
+
+async def test_the_tool_annotations_are_kept():
+    """tools/list's four hints reach McpToolInfo (the permission engine reads readOnlyHint/destructiveHint); a tool
+    without annotations has all four None."""
+    mgr = McpManager({"fake": fake_cfg()})
+    try:
+        await mgr.ensure_started()
+        echo, die, add = (mgr.find(f"mcp__fake__{n}") for n in ("echo", "die", "add"))
+        assert echo and die and add
+        keys = {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
+        assert set(echo.annotations) == set(die.annotations) == set(add.annotations) == keys
+        assert echo.annotations["readOnlyHint"] is True and echo.annotations["openWorldHint"] is False
+        assert echo.annotations["destructiveHint"] is None
+        assert die.annotations["readOnlyHint"] is False and die.annotations["destructiveHint"] is True
+        assert all(v is None for v in add.annotations.values())
     finally:
         await mgr.close()
 
@@ -184,5 +204,29 @@ async def test_an_inflight_call_returns_when_the_server_is_reloaded():
         await mgr.reload()
         res = await asyncio.wait_for(slow, 5)
         assert "error" in res and "stopped" in res["error"]
+    finally:
+        await mgr.close()
+
+
+@pytest.mark.parametrize("extra", [(), (lambda: None,)], ids=["mcp2-pair", "legacy-triple"])
+async def test_http_server_connects_whatever_tuple_the_sdk_yields(monkeypatch, extra):
+    """mcp 2.x streamable_http_client yields (read, write); the 3-way unpack failed every HTTP server with
+    'not enough values to unpack (expected 3, got 2)'. Older SDKs add get_session_id as a third item."""
+    import mcp.client.streamable_http as sh
+    from mcp import StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    @contextlib.asynccontextmanager
+    async def fake_http_client(url, http_client=None):
+        async with stdio_client(StdioServerParameters(command=sys.executable, args=[FAKE])) as (read, write):
+            yield (read, write, *extra)
+
+    monkeypatch.setattr(sh, "streamable_http_client", fake_http_client)
+    mgr = McpManager({"fake": McpServerConfig(url="http://127.0.0.1:1/mcp")})
+    try:
+        await mgr.ensure_started()
+        (state,) = mgr.states()
+        assert state.status == "connected", state.error
+        assert await mgr.call("mcp__fake__echo", {"text": "hi"}) == {"content": "echo:hi"}
     finally:
         await mgr.close()

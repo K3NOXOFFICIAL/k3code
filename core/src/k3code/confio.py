@@ -187,6 +187,19 @@ def _validate_reliability(rel: Any) -> None:
                 raise ConfigError(f"reliability.flags.{key}: unknown flag (known: {', '.join(sorted(fknown))})")
             if not isinstance(val, bool):
                 raise ConfigError(f"reliability.flags.{key}: must be true/false")
+    limits = rel.get("loop_limits")
+    if limits is not None:
+        from k3code.reliability.hooks import LOOP_LIMIT_KEYS
+
+        if not isinstance(limits, dict):
+            raise ConfigError("reliability.loop_limits: must be a mapping")
+        for key, val in limits.items():
+            if key not in LOOP_LIMIT_KEYS:
+                raise ConfigError(
+                    f"reliability.loop_limits.{key}: unknown key (known: {', '.join(sorted(LOOP_LIMIT_KEYS))})"
+                )
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                raise ConfigError(f"reliability.loop_limits.{key}: must be a whole number >= 0 (0 turns it off)")
 
 
 def _validate_permissions(perms: Any) -> None:
@@ -194,8 +207,10 @@ def _validate_permissions(perms: Any) -> None:
 
     if not isinstance(perms, dict):
         raise ConfigError("permissions: must be a mapping")
-    body = {k: v for k, v in perms.items() if k != "hardline"}
+    body = {k: v for k, v in perms.items() if k not in ("hardline", "classifier", "mcp_trusted_servers")}
     for tool, value in body.items():
+        if tool in ("allow", "ask", "deny") and isinstance(value, list):
+            continue  # Claude Code's rule lists: from_config below reads and checks every specifier
         entries = {"*": value} if isinstance(value, str) else value
         if not isinstance(entries, dict):
             raise ConfigError(f"permissions.{tool}: must be an action or a pattern→action mapping")
@@ -205,6 +220,19 @@ def _validate_permissions(perms: Any) -> None:
     from_config(body)
     if "hardline" in perms and not isinstance(perms["hardline"], list):
         raise ConfigError("permissions.hardline: must be a list of regexes")
+    trusted = perms.get("mcp_trusted_servers")
+    names = trusted if isinstance(trusted, list) else None
+    if trusted is not None and not (names is not None and all(isinstance(n, str) and n.strip() for n in names)):
+        raise ConfigError("permissions.mcp_trusted_servers: must be a list of MCP server names")
+    classifier = perms.get("classifier")
+    if classifier is not None and not isinstance(classifier, (bool, dict)):
+        raise ConfigError("permissions.classifier: must be true/false or {enabled: true/false, timeout_s: seconds}")
+    if isinstance(classifier, dict):
+        if not isinstance(classifier.get("enabled", True), bool):
+            raise ConfigError("permissions.classifier.enabled: must be true/false")
+        timeout = classifier.get("timeout_s", 8)
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+            raise ConfigError("permissions.classifier.timeout_s: must be a positive number of seconds")
 
 
 def parse_value(raw: str) -> Any:

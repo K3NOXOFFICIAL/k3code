@@ -58,10 +58,13 @@ class GoalCommand(CommandDef):
         assert state is not None
         gate = f"; check: $ {check}" if check else ""
         budget = f"{state.max_turns} turn budget" if state.max_turns > 0 else "no turn limit"
+        # a goal with no check and no clear end ("keep searching for ideas") ran for hours toward nothing: say how to
+        # give it one
+        hint = "" if check else ' No done-check: add --check "<cmd>" so the goal ends when the command passes.'
         return {
             "type": "send",
             "message": mgr.kick_prompt() or objective,
             "display": f"/goal {objective}",
-            "notice": f"⊙ Goal set ({budget}{gate}). Working…",
+            "notice": f"⊙ Goal set ({budget}{gate}). Working…{hint}",
             "output": f"Goal set: {objective}",
         }

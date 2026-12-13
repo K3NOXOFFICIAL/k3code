@@ -116,9 +116,13 @@ const asStrings = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [];
 
 const asContextWindow = (v: unknown): null | TuneContextWindow => {
-  const w = v && typeof v === "object" ? (v as Partial<TuneContextWindow>) : null;
+  const w =
+    v && typeof v === "object" ? (v as Partial<TuneContextWindow>) : null;
 
-  return w && typeof w.value === "number" && Number.isSafeInteger(w.value) && w.value > 0
+  return w &&
+    typeof w.value === "number" &&
+    Number.isSafeInteger(w.value) &&
+    w.value > 0
     ? { custom: w.custom === true, value: w.value }
     : null;
 };
@@ -243,7 +247,10 @@ const pickable = (p: TuneProvider | undefined) =>
  * what the session is on. With `provider` set to another block than the
  * session's, only that block's models are listed.
  */
-export function buildTuneRows(snap: TuneSnapshot, provider = snap.provider): TuneRow[] {
+export function buildTuneRows(
+  snap: TuneSnapshot,
+  provider = snap.provider,
+): TuneRow[] {
   const own = provider === snap.provider;
   const models = snap.models.filter(
     (m) => !provider || !m.providers.length || m.providers.includes(provider),
@@ -318,10 +325,13 @@ export function parseTokens(text: string): null | number {
     return null;
   }
 
-  const exact = Number(m[1]) * (m[2] ? TOKEN_UNITS[m[2].toLowerCase() as "k" | "m"] : 1);
+  const exact =
+    Number(m[1]) * (m[2] ? TOKEN_UNITS[m[2].toLowerCase() as "k" | "m"] : 1);
   const tokens = Math.round(exact);
 
-  return Math.abs(exact - tokens) < 1e-6 && Number.isSafeInteger(tokens) ? tokens : null;
+  return Math.abs(exact - tokens) < 1e-6 && Number.isSafeInteger(tokens)
+    ? tokens
+    : null;
 }
 
 export interface TuneState {
@@ -402,7 +412,10 @@ export function initTuneState(
 }
 
 /** A fresh snapshot (after an alias or a saved key) with the popup's place kept. */
-export function refreshTuneState(prev: TuneState, snap: TuneSnapshot): TuneState {
+export function refreshTuneState(
+  prev: TuneState,
+  snap: TuneSnapshot,
+): TuneState {
   const next = initTuneState(snap, { focus: prev.focus });
   const key = prev.rows[prev.cursor]?.key;
   const cursor = next.rows.findIndex((r) => r.key === key);
@@ -454,8 +467,10 @@ export type TuneAction =
   | { params: TuneSetParams; type: "context" }
   /** Save a pasted API key for a needs-setup provider (`model.save_key`). */
   | { apiKey: string; provider: string; type: "saveKey" }
-  /** The "+ add provider" item: the caller prints ADD_PROVIDER_USAGE. */
-  | { type: "addProvider" };
+  /** The "+ add provider" item: the caller opens the /provider popup's add form. */
+  | { type: "addProvider" }
+  /** `e` on a provider block: the caller opens the /provider popup's edit form for it. */
+  | { name: string; type: "editProvider" };
 
 export interface TuneStep {
   action: TuneAction;
@@ -509,7 +524,12 @@ export function tuneParams(
     params.ultra_mode = state.ultra ? ULTRA_ON : ULTRA_OFF;
   }
 
-  if (!params.provider && !params.model && !params.effort && !params.ultra_mode) {
+  if (
+    !params.provider &&
+    !params.model &&
+    !params.effort &&
+    !params.ultra_mode
+  ) {
     return null;
   }
 
@@ -580,7 +600,10 @@ function promptKey(
 
       // a notice under an open prompt never shows: bad input closes it
       if (tokens === null) {
-        return none({ ...close, notice: `Not a token count: ${text} (try 128k, 1m or 200000)` });
+        return none({
+          ...close,
+          notice: `Not a token count: ${text} (try 128k, 1m or 200000)`,
+        });
       }
 
       if (tokens === (row?.contextWindow?.value ?? 0)) {
@@ -618,7 +641,8 @@ function promptKey(
     };
   }
 
-  const edit = (text: string) => none({ ...state, prompt: { ...prompt, text } });
+  const edit = (text: string) =>
+    none({ ...state, prompt: { ...prompt, text } });
 
   if (key.backspace || key.delete) {
     return edit(prompt.text.slice(0, -1));
@@ -663,7 +687,8 @@ function providerEnter(state: TuneState): null | TuneStep {
  * the model cursor, and outside Effort and Ultracode ←/→ always move the effort
  * mark, so the old one-screen keys keep working. Space toggles ultracode, `r`
  * renames the highlighted model (inline prompt), `w` edits its context window
- * (inline prompt; only when the gateway reports one), Enter applies with scope
+ * (inline prompt; only when the gateway reports one), `e` on a provider block
+ * opens its edit form (the /provider popup), Enter applies with scope
  * `default`, `s` with scope `session`, Esc closes. Locked (an approval /
  * question / password / confirm prompt is open) every key is ignored, and
  * without a session effort, ultracode and `s` are too.
@@ -702,10 +727,13 @@ export function tuneKey(
     };
   };
 
-  const toggleUltra = () => (from.hasSession ? to({ ultra: !from.ultra }) : same);
+  const toggleUltra = () =>
+    from.hasSession ? to({ ultra: !from.ultra }) : same;
   const effortBy = (d: number) =>
     from.hasSession
-      ? to({ stop: Math.max(0, Math.min(from.stops.length - 1, from.stop + d)) })
+      ? to({
+          stop: Math.max(0, Math.min(from.stops.length - 1, from.stop + d)),
+        })
       : same;
 
   if (key.escape) {
@@ -713,7 +741,9 @@ export function tuneKey(
   }
 
   if (key.return) {
-    return (from.focus === "provider" && providerEnter(from)) || apply("default");
+    return (
+      (from.focus === "provider" && providerEnter(from)) || apply("default")
+    );
   }
 
   if (key.tab) {
@@ -760,6 +790,14 @@ export function tuneKey(
 
   if (ch === "s" || ch === "S") {
     return from.hasSession ? apply("session") : same;
+  }
+
+  if ((ch === "e" || ch === "E") && from.focus === "provider") {
+    const p = from.providers[from.pcursor];
+
+    return p
+      ? { action: { name: p.name, type: "editProvider" }, state: from }
+      : same;
   }
 
   if (ch === "r" || ch === "R") {
@@ -1069,7 +1107,11 @@ function effortLines(state: TuneState, layout: TuneLayout): TuneLine[] {
 
   const captions = line(
     "effort",
-    seg("Effort".padEnd(gutter), state.focus === "effort" ? "accent" : "label", true),
+    seg(
+      "Effort".padEnd(gutter),
+      state.focus === "effort" ? "accent" : "label",
+      true,
+    ),
     seg(
       `Faster${" ".repeat(Math.max(1, sliderWidth - "Faster".length - "Smarter".length))}Smarter`,
       dim,
@@ -1093,7 +1135,11 @@ function effortLines(state: TuneState, layout: TuneLayout): TuneLine[] {
   );
 
   const ultra: TuneSeg[] = [
-    seg("Ultracode  ", state.focus === "ultra" ? "accent" : on ? "plain" : dim, state.focus === "ultra"),
+    seg(
+      "Ultracode  ",
+      state.focus === "ultra" ? "accent" : on ? "plain" : dim,
+      state.focus === "ultra",
+    ),
     state.ultra ? seg("on", lit, true) : seg("off", dim),
   ];
 
@@ -1117,7 +1163,7 @@ function effortLines(state: TuneState, layout: TuneLayout): TuneLine[] {
 }
 
 const KEYS_SESSION = [
-  "Tab section · ↑/↓ model · ←/→ effort · Space ultracode · r rename · w window · Enter set as default · s this session only · Esc cancel",
+  "Tab section · ↑/↓ model · ←/→ effort · Space ultracode · r rename · w window · e edit provider · Enter set as default · s this session only · Esc cancel",
   "Tab · Space ultracode · r rename · w window · Enter default · s session · Esc cancel",
   "Tab section · Space ultracode · r rename · Enter default · s session · Esc cancel",
   "Tab · ↑↓ ←→ · Space ultracode · r rename · Enter default · s session · Esc",
@@ -1126,15 +1172,21 @@ const KEYS_SESSION = [
 ];
 
 const KEYS_NO_SESSION = [
-  "Tab section · ↑/↓ model · r rename · w window · Enter set as default · Esc cancel",
+  "Tab section · ↑/↓ model · r rename · w window · e edit provider · Enter set as default · Esc cancel",
   "Tab section · ↑/↓ model · r rename · Enter set as default · Esc cancel",
   "Tab · ↑↓ model · r rename · Enter default · Esc",
   "↑↓ · r · Enter default · Esc",
 ];
 
 const KEYS_PROMPT = {
-  alias: ["Enter save · empty resets to the model id · Esc cancel", "Enter save · empty resets · Esc"],
-  context: ["Enter save · 128k, 1m or digits · empty or 0 resets · Esc cancel", "Enter save · empty resets · Esc"],
+  alias: [
+    "Enter save · empty resets to the model id · Esc cancel",
+    "Enter save · empty resets · Esc",
+  ],
+  context: [
+    "Enter save · 128k, 1m or digits · empty or 0 resets · Esc cancel",
+    "Enter save · empty resets · Esc",
+  ],
   key: ["Enter save the key · Esc back", "Enter save · Esc"],
 };
 
@@ -1229,7 +1281,9 @@ function providerLine(state: TuneState, layout: TuneLayout): TuneLine {
   const focused = state.focus === "provider";
   const gutter = layout.effort.gutter;
   const items = [
-    ...state.providers.map((p) => `${p.authenticated === false ? "○ " : ""}${p.name}`),
+    ...state.providers.map(
+      (p) => `${p.authenticated === false ? "○ " : ""}${p.name}`,
+    ),
     "+ add",
   ];
   const shown = items.map((text, i) =>

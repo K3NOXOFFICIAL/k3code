@@ -43,6 +43,9 @@ def make_providers(entries: list[ProviderEntry]) -> list[Provider]:
                     keyless=not entry.api_key_env,
                     prompt_cache=entry.prompt_cache,
                     cache_models=entry.cache_models,
+                    reasoning_effort=entry.reasoning_effort,
+                    tool_profile=entry.tool_profile,
+                    repair_text_calls=entry.repair_text_calls,
                 )
             )
         elif entry.kind == "anthropic":
@@ -53,6 +56,7 @@ def make_providers(entries: list[ProviderEntry]) -> list[Provider]:
                     api_key=entry.api_key,
                     keyless=not entry.api_key_env,
                     prompt_cache=entry.prompt_cache,
+                    prompt_cache_ttl=entry.prompt_cache_ttl,
                 )
             )
         elif entry.kind == "claude-cli":

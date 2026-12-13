@@ -103,8 +103,10 @@ def edit_config(op: str, args: list[str], home: Path | None = None) -> str:
     path = config_path(home)
     with confio.locked(path):  # read-modify-write: a second edit waits for the first, then reads its result
         data: dict[str, Any] = (yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}
-        providers = data.get("providers")
-        if not providers:
+        providers = data.get("providers") or []
+        # A full `add` (kind, base_url, key_env) may start the chain: the first provider of a fresh install, added
+        # from the /provider popup. Any other edit needs a chain in this file to edit.
+        if not providers and op != "add":
             raise ChainEditError(f"no providers in {path}; the chain is defined elsewhere (project config?)")
         new = apply_edit(providers, op, args)
         if not new:
@@ -123,6 +125,20 @@ def edit_config(op: str, args: list[str], home: Path | None = None) -> str:
         ensure_private_dir(path.parent)  # $K3CODE_HOME: 0700 whatever the umask (issue #163)
         confio.atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
     return backup
+
+
+def reload_providers(ctx: Any) -> None:
+    """Rebuild the live provider list from the config files after an edit (``/model chain``, ``provider.add``).
+
+    The list is replaced, not edited: the router is rebuilt on the next turn and only the changed blocks get a new
+    provider (``_swap_providers``); a turn in flight keeps its own."""
+    from k3code.config import default_project_dir, load_config
+
+    reloaded = load_config(project_dir=default_project_dir())  # the project a config reload applies (--config-dir)
+    ctx.config.providers = reloaded.providers
+    ctx.config.models = reloaded.models  # models.<id>.context_window: provider.edit sets them, the budget reads them
+    if hasattr(ctx, "_chain_key"):
+        ctx._chain_key = None  # rebuild the router on the next turn
 
 
 def set_default_model(key: str, home: Path | None = None) -> tuple[bool, str]:

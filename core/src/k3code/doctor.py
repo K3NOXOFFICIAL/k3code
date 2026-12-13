@@ -27,6 +27,7 @@ from k3code.context_budget import FALLBACK_WINDOW, compact_threshold, family_win
 from k3code.daemon import k3_home, socket_path
 from k3code.halt import load_halt
 from k3code.paths import ensure_private_dir
+from k3code.providers.anthropic import ttl_policy
 from k3code.reliability.governor import read_psi
 from k3code.reliability.journal import ToolJournal
 from k3code.reliability.netwatch import NetWatchConfig, _default_provider_probe, default_internet_probe
@@ -236,6 +237,35 @@ def check_prompt_cache(config: Settings) -> list[Check]:
                 )
             )
     return checks or [Check("prompt-cache", OK, "no relay alias ids without cache breakpoints")]
+
+
+def check_prompt_cache_ttl(config: Settings) -> list[Check]:
+    """The TTL each anthropic-kind entry puts on its tools and system breakpoints (``prompt_cache_ttl``); an openai
+    entry that sets one is told it has no effect there."""
+    checks: list[Check] = []
+    for p in config.providers:
+        if p.kind == "openai" and p.prompt_cache_ttl != "auto":
+            checks.append(
+                Check(
+                    f"prompt-cache-ttl:{p.name}",
+                    WARN,
+                    f"prompt_cache_ttl {p.prompt_cache_ttl} has no effect on an openai-kind entry (no ttl is sent)",
+                    "remove prompt_cache_ttl from this provider entry",
+                    {"provider": p.name, "ttl": p.prompt_cache_ttl},
+                )
+            )
+        if p.kind != "anthropic" or p.prompt_cache == "off":
+            continue
+        stable = "1h" if ttl_policy(p.base_url, p.prompt_cache_ttl, p.prompt_cache) else "5m"
+        checks.append(
+            Check(
+                f"prompt-cache-ttl:{p.name}",
+                OK,
+                f"prompt_cache_ttl {p.prompt_cache_ttl}: {stable} on tools and system, 5m on the conversation tail",
+                data={"provider": p.name, "ttl": p.prompt_cache_ttl, "stable": stable},
+            )
+        )
+    return checks
 
 
 def check_keys(config: Settings) -> Check:
@@ -523,6 +553,28 @@ def check_tui() -> Check:
     return Check("tui", OK, f"{used}, tui/dist/entry.js present", data=data)
 
 
+def check_k3d() -> Check:
+    """k3d, the Rust sidecar, is optional: the installer builds it into ``bin/k3d`` only when cargo is there."""
+    from k3code import update as upd
+    from k3code.paths import install_roots
+
+    for root in install_roots():
+        k3d = root / "bin" / "k3d"
+        if k3d.is_file() and os.access(k3d, os.X_OK):
+            return Check("k3d", OK, f"k3d sidecar present: {k3d}", data={"path": str(k3d)})
+    rustup = "" if upd.has_cargo() else "install Rust with rustup (https://rustup.rs), then "
+    if upd.installed_sha():  # a git or source build (`X.Y.Z-src.<sha>`): its update runs the installer, which builds it
+        fix = f"{rustup}run `k3code update`" + ("" if rustup else ": it builds k3d with cargo")
+    elif upd.current_version():  # a release ships no k3d and its update never builds one
+        fix = (
+            f"release installs never build k3d: {rustup}reinstall from source with "
+            "`sh install/install.sh --from-source`"
+        )
+    else:  # no versioned install (a dev checkout)
+        fix = f"{rustup}install from source with `sh install/install.sh --from-source`"
+    return Check("k3d", WARN, "k3d sidecar absent: the gateway answers k3d.* with k3d_unavailable", fix)
+
+
 def check_home(home: Path) -> Check:
     try:
         if not home.is_dir():
@@ -649,6 +701,13 @@ def _unusable_bwrap_fix(bwrap: str) -> str:
 def check_sandbox(probe: bool = True) -> Check:
     from k3code.reliability import sandbox
 
+    if sandbox.disabled():
+        return Check(
+            "sandbox",
+            WARN,
+            "off by your choice (--no-sandbox, K3CODE_SANDBOX or sandbox.enabled): every command runs on this machine",
+            "remove the switch to sandbox auto/yolo and unattended bash again",
+        )
     path = sandbox.bwrap_path()
     if path:
         # bwrap present is not enough: user namespaces may be blocked, and then every sandboxed command fails. The
@@ -659,7 +718,7 @@ def check_sandbox(probe: bool = True) -> Check:
                 WARN,
                 "bubblewrap is installed but unusable (user namespaces blocked?); unattended bash is refused, "
                 "interactive auto mode asks before each command it would have sandboxed, yolo bash runs unsandboxed",
-                _unusable_bwrap_fix(path),
+                f"{_unusable_bwrap_fix(path)}; {sandbox.OFF_SWITCH_HINT}",
             )
         # bwrap starting is not enough either: a resolver file the sandbox cannot read means no host name resolves
         hidden = sandbox.hidden_name_lookup_files() if probe else []
@@ -678,7 +737,22 @@ def check_sandbox(probe: bool = True) -> Check:
         WARN,
         "bwrap not found: unattended bash (background, goal, sub-agent) is refused; auto mode asks before each "
         "command it would have sandboxed; yolo bash runs WITHOUT a sandbox",
-        "install bubblewrap (dnf/apt install bubblewrap)",
+        f"install bubblewrap (dnf/apt install bubblewrap), {sandbox.OFF_SWITCH_HINT}",
+    )
+
+
+def check_ripgrep() -> Check:
+    """grep and glob run ripgrep when it is on PATH; without it a pure-Python fallback walks and matches, about ten
+    times slower, and a big repository's search stops at the time budget with partial results."""
+    path = shutil.which("rg")
+    if path:
+        return Check("ripgrep", OK, f"rg at {path}")
+    return Check(
+        "ripgrep",
+        WARN,
+        "rg not found: grep and glob use a Python fallback; searches in big repositories are ~10x slower and are cut "
+        "off after 10 s with partial results",
+        "install ripgrep (dnf/apt install ripgrep, or brew install ripgrep)",
     )
 
 
@@ -929,6 +1003,7 @@ async def run_checks(
     checks.append(check_keys(config))
     checks += check_context_windows(config)
     checks += check_prompt_cache(config)
+    checks += check_prompt_cache_ttl(config)
     checks.append(await check_netwatch_async() if probe and network else Check("netwatch", SKIP, "probe skipped"))
     checks += [check_disk(home), check_psi()]
     daemon_check = await check_daemon() if probe else Check("daemon", SKIP, "probe skipped")
@@ -942,12 +1017,14 @@ async def run_checks(
         check_env_file(),
         check_install_links(),
         check_tui(),
+        check_k3d(),
         check_home(home),
         check_home_mode(home),
         check_journal(home),
         check_vendor(),
         # the self-test runs bwrap (up to 10 s): off the event loop, since /doctor also runs inside the daemon
         await asyncio.to_thread(check_sandbox, probe),
+        check_ripgrep(),
         check_isolation(),
         check_permissions(home, default_project_dir()),
         await asyncio.to_thread(check_project, default_project_dir()),  # the stack scan reads the tree

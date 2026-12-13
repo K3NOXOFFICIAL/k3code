@@ -113,6 +113,7 @@ def test_settings_shows_a_keyless_entry_as_taking_no_key() -> None:
 
     provider = {"name": "local", "kind": "openai", "api_key_env": "", "key_set": False}
     view = {"model_key": "d", "model_chain": [], "effort": "", "permission_mode": "ask", "permission_rules": 0}
+    view |= {"default_model": "d", "default_provider": "local"}
     view |= {"focus_mode": False, "theme": "", "output_style": "", "paths": {}}
     text = render_text({**view, "providers": [provider]})
     assert "local [openai] takes no key" in text and "MISSING" not in text

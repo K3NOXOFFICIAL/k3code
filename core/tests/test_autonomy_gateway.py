@@ -84,6 +84,11 @@ def k3home(tmp: Path) -> Path:
 
 def make(tmp: Path, monkeypatch, steps: list[dict], mode: str = "auto", **cfg: Any):
     monkeypatch.setenv("K3CODE_HOME", str(k3home(tmp)))
+    # The scripts answer the turn's own model calls. Auto mode's permission classifier (on whenever a cheap tier is
+    # configured, as here) would add one more call per command and read its verdict from the script; it has its own
+    # tests (test_permission_classifier.py).
+    k3home(tmp).mkdir(parents=True, exist_ok=True)
+    (k3home(tmp) / "config.yaml").write_text("permissions:\n  classifier: false\n")
     script = tmp / "script.json"
     script.write_text(json.dumps(steps))
     monkeypatch.setenv("K3CODE_FAKE_PROVIDER", str(script))
@@ -584,6 +589,43 @@ async def test_background_turn_escalates_when_the_loop_guard_fires(tmp_path, mon
     assert server.session.needs_input is False  # the escalated attempt cleared the stop
 
 
+async def test_a_refusal_stop_waits_for_the_user_instead_of_climbing(tmp_path, monkeypatch):
+    """A run that routes around a refusal stops as needs_input on its own tier: a stronger model (maybe a cloud one)
+    would only be handed the same refused read."""
+    steps = [
+        {"type": "tool_call", "model": "m-cheap", "id": "c1", "name": "read", "arguments": {"path": ".env"}},
+        {"type": "tool_call", "model": "m-cheap", "id": "c2", "name": "bash", "arguments": {"command": "cat .env"}},
+        {"type": "text", "model": "m-main", "text": "read it on main"},
+    ]
+    server = make(tmp_path, monkeypatch, steps)
+    await start(server, tmp_path)
+    await run_turn(server, "find the key", background=True)
+    assert events(server, "routing.escalated") == []
+    assert "m-main" not in models_called(server)
+    assert server.session.needs_input is True
+    assert "refused by the permission policy" in str(server.session.stored.messages[-1]["content"])
+
+
+async def test_a_refusal_before_a_tier_climb_still_counts_on_the_stronger_tier(tmp_path, monkeypatch):
+    """Main is refused once, then stalls on tool errors and climbs to strong; strong's re-run is the same task, so its
+    own refused read is the run's second refusal and stops the turn instead of starting the count afresh."""
+    steps = [
+        {"type": "tool_call", "model": "m-main", "id": "d1", "name": "read", "arguments": {"path": ".env"}},
+        *_bogus("m-main", 8),
+        {"type": "tool_call", "model": "m-strong", "id": "d2", "name": "bash", "arguments": {"command": "cat .env"}},
+        {"type": "text", "model": "m-strong", "text": "read it on strong"},
+    ]
+    server = make(tmp_path, monkeypatch, steps, mode="default")
+    await start(server, tmp_path)
+    await run_turn(server, "find the key")
+    assert [(e["from"], e["to"]) for e in events(server, "routing.escalated")] == [("main", "strong")]
+    assert server.session.needs_input is True
+    assert "refused by the permission policy" in str(server.session.stored.messages[-1]["content"])
+    stored = server.session.stored.messages
+    refused = [m for m in stored if m["role"] == "tool" and "Hardline deny" in str(m["content"])]
+    assert len(refused) == 2  # main's and strong's first: a fresh count would give strong one more try
+
+
 async def test_background_turn_that_succeeds_stays_on_cheap(tmp_path, monkeypatch):
     server = make(tmp_path, monkeypatch, [{"type": "text", "text": "all good"}])
     await start(server, tmp_path)
@@ -953,3 +995,34 @@ async def test_stats_shows_tokens_and_calls_per_tier(tmp_path, monkeypatch):
     assert row["by_tier"]["strong"]["calls"] >= 2  # plan + critique
     assert row["by_tier"]["cheap"]["tokens_in"] == 11
     assert {"classification", "plan", "advisor", "interactive_turn"} <= set(row["by_kind"])
+
+
+async def test_advisor_ask_says_so_when_the_advisor_model_fails(tmp_path, monkeypatch):
+    """A failing advisor model gives a readable message (and nothing to accept), not a stack trace."""
+    steps = [
+        {"type": "error", "model": "m-strong", "status_code": 400, "message": "advisor down"},
+        {"type": "text", "model": "m-main", "text": "ok"},
+    ]
+    server = make(tmp_path, monkeypatch, steps, mode="default")
+    await start(server, tmp_path)
+    await run_turn(server, "hello")
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "is this ok?"})
+    assert "/advisor failed" in out["message"] and "advisor down" in out["message"]
+    assert not events(server, "advisor.show")
+    assert server.session.pending_advisor == ""
+
+
+async def test_advisor_on_warns_when_the_strong_tier_is_the_main_model(tmp_path, monkeypatch):
+    """`/advisor on` (auto) gives no second opinion when the strong tier is the model the session runs on: say so."""
+    server = make(tmp_path, monkeypatch, [{"type": "text", "model": "m-main", "text": "ok"}], mode="default")
+    server.config.providers[0].tiers["strong"] = "m-main"
+    await start(server, tmp_path)
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "on"})
+    assert "same model" in out["message"] and "tiers.strong" in out["message"]
+
+
+async def test_advisor_on_has_no_warning_when_the_strong_tier_differs(tmp_path, monkeypatch):
+    server = make(tmp_path, monkeypatch, [{"type": "text", "model": "m-main", "text": "ok"}], mode="default")
+    await start(server, tmp_path)
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "on"})
+    assert "same model" not in out["message"]

@@ -139,8 +139,11 @@ async def test_background_bash_goes_through_the_bash_permission_decision(tmp_pat
         cwd=tmp_path,
         session="sx",
     )
-    fg = await loop._execute_tool(ToolCall(id="a", name="bash", arguments={"command": "sleep 30"}))
-    bg = await loop._execute_tool(ToolCall(id="b", name="bash", arguments={"command": "sleep 30", "background": True}))
+    # a command that still asks (sleep and echo are on the read-only allowlist now): touch writes
+    fg = await loop._execute_tool(ToolCall(id="a", name="bash", arguments={"command": "touch asks-probe"}))
+    bg = await loop._execute_tool(
+        ToolCall(id="b", name="bash", arguments={"command": "touch asks-probe", "background": True})
+    )
     assert fg == bg and "approval required" in bg["error"]
     assert jobs.list_jobs("sx") == []
     for tool in ("bash_output", "bash_kill"):
