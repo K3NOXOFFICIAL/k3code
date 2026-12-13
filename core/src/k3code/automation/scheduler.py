@@ -16,11 +16,14 @@ from k3code.automation.retry_policy import (
 )
 from k3code.automation.runner import Runner, RunResult, WaitOnline
 from k3code.automation.store import AutomationDB, new_id
+from k3code.automation.unattended_perms import mode_badge, resolve_unattended
 
 logger = logging.getLogger("k3code.automation.scheduler")
 
 DEFAULT_GRACE_S = 6 * 3600.0
 POLL_S = 5.0  # re-read the db at least this often (the CLI edits it from another process)
+# A continued session may be mid-turn (the user attached to it): wait this long, holding an LLM slot, then skip the run.
+BUSY_WAIT_S = 300.0
 
 
 class JobScheduler:
@@ -88,8 +91,13 @@ class JobScheduler:
         cwd: str = "",
         model: str = "",
         grace_s: float | None = None,
+        permission_mode: str = "auto",
+        yolo_ok: bool = False,
+        fresh: bool = False,
     ) -> dict[str, Any]:
+        """``fresh``: a new session for every fire; otherwise every fire continues the session of the first one."""
         sched = parse_schedule(schedule) if isinstance(schedule, str) else schedule
+        resolve_unattended(permission_mode, None, yolo_ok)  # the check every fire repeats: refuse it here already
         now = self.clock.now()
         job_id = new_id()
         self.db.insert(
@@ -103,6 +111,9 @@ class JobScheduler:
             next_run_at=sched.next_after(now),
             created_at=now,
             grace_s=grace_s if grace_s is not None else self.grace_s,
+            mode=permission_mode,
+            yolo_ok=int(yolo_ok),
+            fresh=int(fresh),
         )
         self.wake()
         self.on_change()
@@ -228,17 +239,27 @@ class JobScheduler:
         self.db.update("jobs", job_id, run_requested=0, next_run_at=scheduled_for if keep else sched.next_after(now))
         run_id = self.db.insert("job_runs", owner=job_id, started_at=now, scheduled_for=scheduled_for, status="running")
         self.on_change()
+
+        async def fire(session_id: str | None) -> RunResult:
+            return await self.runner.run_prompt(
+                job["prompt"],
+                session_id=session_id,
+                cwd=job["cwd"],
+                model=job["model"],
+                name=f"cron: {job['name']}",
+                mode="auto",
+                kind="cron_job",
+                permission_mode=job["mode"] or "auto",
+                yolo_ok=bool(job["yolo_ok"]),
+                busy_wait_s=BUSY_WAIT_S if session_id else None,
+            )
+
+        continued = None if job["fresh"] else job["session_id"] or None
         try:
             async with self.slot():
-                result = await self.runner.run_prompt(
-                    job["prompt"],
-                    session_id=None,
-                    cwd=job["cwd"],
-                    model=job["model"],
-                    name=f"cron: {job['name']}",
-                    mode="auto",
-                    kind="cron_job",
-                )
+                result = await fire(continued)
+                if continued and result.extra.get("session_gone"):  # deleted since the last fire: start a new one
+                    result = await fire(None)
         except asyncio.CancelledError:
             self.db.update("job_runs", run_id, status="interrupted", finished_at=self.clock.now())
             raise
@@ -249,13 +270,18 @@ class JobScheduler:
     def _record(self, job: dict[str, Any], run_id: int, result: RunResult, sched: Schedule, manual: bool) -> None:
         now = self.clock.now()
         fields: dict[str, Any] = {"run_count": job["run_count"] + 1, "last_status": result.status}
+        if result.session_id and not job["fresh"]:
+            fields["session_id"] = result.session_id  # the next fire continues this session
         natural = sched.next_after(now)
         status, note, quiet = result.status, "", False
         if manual and (job["next_run_at"] or 0) > now:
             nxt = job["next_run_at"]  # manual run leaves the schedule alone
         else:
             nxt = natural
-        if result.status == "failed" and result.failure_kind == "unreachable" and result.api_calls == 0:
+        if result.extra.get("busy"):  # nothing ran: neither a retry nor a quota hold
+            status = fields["last_status"] = "skipped"
+            note = f"{result.error}: skipped, the next run follows the schedule"
+        elif result.status == "failed" and result.failure_kind == "unreachable" and result.api_calls == 0:
             plan = plan_unreachable_retry(job["retry"], now, natural, retry_forever=self._retry_forever_on())
             if plan is not None:
                 fields["retry"] = plan
@@ -321,7 +347,10 @@ def format_jobs(db: AutomationDB, now: float, runs_per_job: int = 3) -> str:
         sched = Schedule.from_dict(j["schedule"]).describe()
         nxt = _ago(j["next_run_at"], now) if j["state"] == "active" else j["state"]
         hold = " [quota hold]" if j["quota_hold_until"] and j["quota_hold_until"] > now else ""
-        lines.append(f"{j['id']}  {j['name']}  [{sched}]  {j['state']}  next: {nxt}  runs: {j['run_count']}{hold}")
+        how = f"{mode_badge(j['mode'])}{', fresh' if j['fresh'] else ''}"
+        lines.append(
+            f"{j['id']}  {j['name']}  [{sched}]  {j['state']}  perms: {how}  next: {nxt}  runs: {j['run_count']}{hold}"
+        )
         for r in db.runs(j["id"], runs_per_job):
             tail = f" — {r['note'] or r['summary'][-60:] or r['error'][:60]}".rstrip(" —")
             lines.append(

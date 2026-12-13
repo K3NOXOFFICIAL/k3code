@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL, schedule TEXT NOT NULL, cwd TEXT NOT NULL DEFAULT '',
     model TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'active', next_run_at REAL, created_at REAL NOT NULL,
     retry TEXT, quota_hold_until REAL, grace_s REAL NOT NULL DEFAULT 21600, last_status TEXT NOT NULL DEFAULT '',
-    run_requested INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL DEFAULT 'auto', run_count INTEGER NOT NULL DEFAULT 0);
+    run_requested INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL DEFAULT 'auto', run_count INTEGER NOT NULL DEFAULT 0,
+    yolo_ok INTEGER NOT NULL DEFAULT 0, session_id TEXT, fresh INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS agent_jobs (
     id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, prompt TEXT NOT NULL, interval TEXT,
     mode TEXT NOT NULL DEFAULT 'interval', forever INTEGER NOT NULL DEFAULT 0, caps TEXT NOT NULL DEFAULT '{}',
@@ -120,6 +121,16 @@ class AutomationDB:
         if "request_key" not in cols:
             self._db.execute("ALTER TABLE agent_jobs ADD COLUMN request_key TEXT NOT NULL DEFAULT ''")
             self._db.execute("ALTER TABLE agent_jobs ADD COLUMN request_params TEXT NOT NULL DEFAULT '{}'")
+        # Cron jobs: ``mode`` (always there, unused before) is the permission mode; ``session_id`` is the session every
+        # fire continues, ``fresh`` a new session per fire as before (what the jobs stored before this keep).
+        cols = {r["name"] for r in self._db.execute("PRAGMA table_info(jobs)")}
+        if "yolo_ok" not in cols:
+            self._db.execute("ALTER TABLE jobs ADD COLUMN yolo_ok INTEGER NOT NULL DEFAULT 0")
+        if "session_id" not in cols:
+            self._db.execute("ALTER TABLE jobs ADD COLUMN session_id TEXT")
+        if "fresh" not in cols:
+            self._db.execute("ALTER TABLE jobs ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0")
+            self._db.execute("UPDATE jobs SET fresh=1")
         # One live job per request key; jobs made without a key (empty) never collide.
         self._db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS agent_jobs_request_key ON agent_jobs(request_key) "

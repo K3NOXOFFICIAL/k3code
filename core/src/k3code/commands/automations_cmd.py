@@ -15,6 +15,7 @@ USAGE = (
     "/automations list | add [<yaml>] | rm|pause|resume|test <id> | suggest [accept|dismiss <n|id>]\n"
     "yaml: {name: tests, trigger: {type: file_change, glob: 'src/**/*.py', debounce: 3}, "
     "action: {type: prompt, prompt: 'run the tests'}, policy: {cooldown_s: 60}}\n"
+    "action.mode: auto (default), accept-edits, ...; yolo (no permission prompts) also needs yolo_ok: true\n"
     f"triggers: {', '.join(TRIGGER_TYPES)}; actions: {', '.join(ACTION_TYPES)}"
 )
 
