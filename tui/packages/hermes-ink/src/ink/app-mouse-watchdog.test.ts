@@ -109,7 +109,10 @@ const flushMicrotasks = async () => {
   await new Promise<void>((resolve) => setImmediate(resolve));
 };
 
-async function mount(mouseTracking: "all" | "off" = "all"): Promise<Harness> {
+async function mount(
+  mouseTracking: "all" | "off" = "all",
+  remote = false,
+): Promise<Harness> {
   const stdout = new FakeStdout();
   const stdin = new FakeStdin();
   const stderr = new FakeStdout();
@@ -120,6 +123,7 @@ async function mount(mouseTracking: "all" | "off" = "all"): Promise<Harness> {
     stderr: stderr as unknown as NodeJS.WriteStream,
     stdin: stdin as unknown as NodeJS.ReadStream,
     stdout: stdout as unknown as NodeJS.WriteStream,
+    remote,
   });
 
   // Production instances are registered by render.ts; direct construction
@@ -247,6 +251,71 @@ describe("App mouse-mode watchdog", () => {
     await vi.advanceTimersByTimeAsync(TICK_MS / 2);
     await h.answer(csi("<64;10;5M"));
     await vi.advanceTimersByTimeAsync(TICK_MS / 2);
+
+    expect(h.stdout.chunks.join("")).not.toContain(DECRQM_1000);
+
+    h.ink.unmount();
+  });
+
+  it("probes once the last mouse event is a full interval old", async () => {
+    const h = await mount("all");
+
+    await h.answer(csi("<64;10;5M"));
+    await h.tickWatchdog();
+
+    expect(h.stdout.chunks.join("")).toContain(DECRQM_1000);
+
+    h.ink.unmount();
+  });
+
+  // Slow-link mode: a probe is a query and a reply on the wire, so it goes out
+  // once per 30 s. The 2 s timer is still armed (a config-driven switch lands
+  // after it), so these tests tick it through the skipped intervals.
+  const REMOTE_PROBE_MS = 30_000;
+
+  it("in remote mode probes once per 30 s, not on every 2 s tick", async () => {
+    const h = await mount("all", true);
+
+    for (let t = TICK_MS; t < REMOTE_PROBE_MS; t += TICK_MS) {
+      await h.tickWatchdog();
+    }
+
+    expect(h.stdout.chunks.join("")).not.toContain(DECRQM_1000);
+
+    await h.tickWatchdog();
+
+    expect(h.stdout.chunks.join("")).toContain(DECRQM_1000);
+
+    h.ink.unmount();
+  });
+
+  it("slows a running watchdog when remote mode is switched on, and speeds it up again when off", async () => {
+    const h = await mount("all");
+
+    h.ink.setRemote(true);
+
+    for (let t = TICK_MS; t < REMOTE_PROBE_MS; t += TICK_MS) {
+      await h.tickWatchdog();
+    }
+
+    expect(h.stdout.chunks.join("")).not.toContain(DECRQM_1000);
+
+    h.ink.setRemote(false);
+    await h.tickWatchdog();
+
+    expect(h.stdout.chunks.join("")).toContain(DECRQM_1000);
+
+    h.ink.unmount();
+  });
+
+  it("in remote mode a mouse event within the last 30 s still skips the probe", async () => {
+    const h = await mount("all", true);
+
+    // The event lands 3 s before the 30 s probe: older than a local interval,
+    // but inside the remote one.
+    await vi.advanceTimersByTimeAsync(REMOTE_PROBE_MS - 3000);
+    await h.answer(csi("<64;10;5M"));
+    await vi.advanceTimersByTimeAsync(3000);
 
     expect(h.stdout.chunks.join("")).not.toContain(DECRQM_1000);
 

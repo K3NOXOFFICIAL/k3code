@@ -292,7 +292,7 @@ This document maps every JSON-RPC method and server→client event in the vendor
 | `K3CODE_TUI_DIM` | `1` uses ANSI dim, `0` uses a dimmed colour instead |
 | `K3CODE_TUI_TRUECOLOR` | `1` keeps truecolor on Apple Terminal |
 | `K3CODE_TUI_DISABLE_MOUSE_CLICKS` | `1` ignores mouse clicks |
-| `K3CODE_TUI_REMOTE` | Slow-link mode for a TUI on a slow terminal link (ssh, a phone client): `1` forces it on, `0` forces it off. It beats `display.remote_mode` (`auto`, `on` or `off`, read from `config.yaml`), which beats the default auto-detection (an SSH session: `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` set) |
+| `K3CODE_TUI_REMOTE` | Slow-link mode for a TUI on a slow terminal link (ssh, a phone client): `1` forces it on, `0` forces it off. It beats `display.remote_mode` (`auto`, `on` or `off`, read from `config.yaml`), which beats the default auto-detection (an SSH session: `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` set). Remote mode draws at most 10 frames a second (local: about 60), batches streamed text every 250 ms, probes the mouse mode every 30 s (local: 2 s), and ticks the spinner, the elapsed clock and the token count once a second (local: 250 ms) |
 | `K3CODE_PTY_HOST` | `dashboard` when a dashboard terminal hosts the TUI |
 | `K3CODE_INK_DEBUG_ERRORS` | Any value prints internal Ink errors to stderr |
 

@@ -30,6 +30,7 @@ import type {
 import {
   FRAME_INTERVAL_MS,
   MAX_COALESCED_BACKPRESSURE_FRAMES,
+  REMOTE_FRAME_INTERVAL_MS,
 } from "./constants.js";
 import * as dom from "./dom.js";
 import { markDirty } from "./dom.js";
@@ -201,6 +202,12 @@ export default class Ink {
   private readonly log: LogUpdate;
   private readonly terminal: Terminal;
   private scheduleRender: (() => void) & {
+    cancel?: () => void;
+  };
+  // The throttle behind scheduleRender. lodash fixes its wait at creation, so a
+  // remote switch swaps this one; scheduleRender stays a stable function
+  // (rootNode.onRender holds on to it).
+  private frameThrottle: (() => void) & {
     cancel?: () => void;
   };
   // Ignore last render after unmounting a tree to prevent empty output before exit
@@ -408,10 +415,9 @@ export default class Ink {
     // a one-keystroke lag. Same event-loop tick, so throughput is unchanged.
     // Test env uses onImmediateRender (direct onRender, no throttle) so
     // existing synchronous lastFrame() tests are unaffected.
-    const deferredRender = (): void => queueMicrotask(this.onRender);
-    this.scheduleRender = throttle(deferredRender, FRAME_INTERVAL_MS, {
-      leading: true,
-      trailing: true,
+    this.frameThrottle = this.makeFrameThrottle();
+    this.scheduleRender = Object.assign(() => this.frameThrottle(), {
+      cancel: () => this.frameThrottle.cancel?.(),
     });
 
     // Ignore last render after unmounting a tree to prevent empty output before exit
@@ -841,7 +847,7 @@ export default class Ink {
       // scheduleRender — lodash throttle's leading edge would re-enter here.
       this.drainTimer = setTimeout(
         () => this.onRender(),
-        FRAME_INTERVAL_MS >> 2,
+        this.frameIntervalMs >> 2,
       );
 
       return;
@@ -1348,7 +1354,7 @@ export default class Ink {
     if (frame.scrollDrainPending) {
       this.drainTimer = setTimeout(
         () => this.onRender(),
-        FRAME_INTERVAL_MS >> 2,
+        this.frameIntervalMs >> 2,
       );
     }
 
@@ -1436,8 +1442,33 @@ export default class Ink {
     return this.remoteMode;
   }
 
+  /** Frame throttle of this instance; the retry ticks derive from it. */
+  get frameIntervalMs(): number {
+    return this.remoteMode ? REMOTE_FRAME_INTERVAL_MS : FRAME_INTERVAL_MS;
+  }
+
   setRemote(remote: boolean): void {
+    if (remote === this.remoteMode) {
+      return;
+    }
+
     this.remoteMode = remote;
+    this.frameThrottle.cancel?.();
+    this.frameThrottle = this.makeFrameThrottle();
+
+    // cancel() drops a pending trailing frame: draw once on the new cadence.
+    if (!this.isUnmounted) {
+      this.scheduleRender();
+    }
+  }
+
+  private makeFrameThrottle(): (() => void) & { cancel?: () => void } {
+    const deferredRender = (): void => queueMicrotask(this.onRender);
+
+    return throttle(deferredRender, this.frameIntervalMs, {
+      leading: true,
+      trailing: true,
+    });
   }
 
   /**

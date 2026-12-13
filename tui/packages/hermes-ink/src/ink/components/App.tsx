@@ -99,6 +99,11 @@ const STDIN_RESUME_GAP_MS = 5000;
 // report SET, so an *active* user toggle is never fought; terminals that
 // don't answer DECRQM at all disable the watchdog permanently.
 const MOUSE_WATCHDOG_INTERVAL_MS = 2000;
+// Slow-link mode (Ink Options.remote): a probe is a query plus a reply on a
+// slow link, so probe once per this interval. The timer keeps ticking every
+// MOUSE_WATCHDOG_INTERVAL_MS (the mode can switch after it is armed, when the
+// config arrives); probeMouseTracking skips the ticks in between.
+const REMOTE_MOUSE_WATCHDOG_INTERVAL_MS = 30_000;
 type Props = {
   readonly children: ReactNode;
   readonly stdin: NodeJS.ReadStream;
@@ -266,6 +271,8 @@ export default class App extends PureComponent<Props, State> {
   mouseWatchdogUnsupported = false;
   // Timestamp of the last parsed mouse event (any kind).
   lastMouseEventTime = 0;
+  // Timestamp of the last probe sent; paces the remote-mode watchdog.
+  lastMouseProbeTime = 0;
 
   // Determines if TTY is supported on the provided stdin
   isRawModeSupported(): boolean {
@@ -460,6 +467,7 @@ export default class App extends PureComponent<Props, State> {
         // the DEC mouse modes with no stdin and no resize to tell us (see
         // MOUSE_WATCHDOG_INTERVAL_MS). Interval, not per-event: the whole
         // point is firing when NO events arrive.
+        this.lastMouseProbeTime = Date.now();
         this.mouseWatchdogTimer = setInterval(
           this.probeMouseTracking,
           MOUSE_WATCHDOG_INTERVAL_MS,
@@ -521,12 +529,22 @@ export default class App extends PureComponent<Props, State> {
       return;
     }
 
-    // A recent mouse event proves tracking is alive — skip the probe so
-    // normal mouse use generates zero query chatter.
-    if (Date.now() - this.lastMouseEventTime < MOUSE_WATCHDOG_INTERVAL_MS) {
+    const now = Date.now();
+    const intervalMs = ink.remote
+      ? REMOTE_MOUSE_WATCHDOG_INTERVAL_MS
+      : MOUSE_WATCHDOG_INTERVAL_MS;
+
+    if (ink.remote && now - this.lastMouseProbeTime < intervalMs) {
       return;
     }
 
+    // A recent mouse event proves tracking is alive — skip the probe so
+    // normal mouse use generates zero query chatter.
+    if (now - this.lastMouseEventTime < intervalMs) {
+      return;
+    }
+
+    this.lastMouseProbeTime = now;
     this.mouseWatchdogProbeInFlight = true;
 
     void Promise.all([
