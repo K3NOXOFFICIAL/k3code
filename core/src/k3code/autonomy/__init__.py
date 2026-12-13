@@ -21,7 +21,7 @@ DEFAULTS: dict[str, Any] = {
     "advisor_modes": ["auto"],
     #: session advisor the main model can consult through the ``advisor`` tool: "auto" (the strong tier, when it is
     #: a different model than the main one), a model key, "strong" (always the strong tier) or "" (off).
-    #: ``/advisor <key>`` sets it per session; ``/advisor <key> --default`` writes this key
+    #: ``/advisor <name>`` sets it for the session and writes this key (``--session``: the session only)
     "advisor": "auto",
     #: advisor consultations per turn, tool calls and automatic ones together (0 = no cap)
     "advisor_max_calls": 5,
@@ -63,7 +63,7 @@ DEFAULTS: dict[str, Any] = {
     "fanout": {
         "enabled": True,
         "panes": False,
-        "max_parallel": 3,
+        "max_parallel": 4,
         "require_tests": True,
         "test_command": "",
         "test_timeout": 600,

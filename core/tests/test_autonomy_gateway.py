@@ -814,7 +814,7 @@ async def test_advisor_is_a_side_message_until_accepted(tmp_path, monkeypatch):
     await start(server, tmp_path)
     await run_turn(server, "hello")
     before = list(server.session.stored.messages)
-    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "is this ok?"})
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "ask is this ok?"})
     assert "Risk: no tests." in out["message"] and out["tag"] == "advisor"
     assert events(server, "advisor.show")[0]["text"] == "Risk: no tests."
     assert server.providers[0].log[-1]["model"] == "m-strong"
@@ -860,8 +860,8 @@ async def test_advisor_set_for_session_gives_the_main_model_an_advisor_tool(tmp_
     server = make(tmp_path, monkeypatch, [*TOOL_ADVICE, ASKS_ADVISOR, finish], mode="default")
     await start(server, tmp_path)
     shown = await call(server, "command.dispatch", {"name": "advisor", "arg": ""})
-    assert shown["message"].startswith("Advisor: auto (strong tier)")  # on by default: a stronger model exists
-    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "strong"})
+    assert shown["message"].startswith("Advisor: auto -> m-strong\n")  # on by default: a stronger model exists
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "strong --session"})
     assert "strong tier" in out["message"] and out["advisor"] == "strong"
     assert server.session.stored.meta["advisor"] == "strong"
     await run_turn(server, "build the thing")
@@ -878,9 +878,10 @@ async def test_advisor_off_removes_the_tool_and_unknown_keys_are_refused(tmp_pat
     server = make(tmp_path, monkeypatch, [{"type": "text", "model": "m-main", "text": "ok"}], mode="default")
     await start(server, tmp_path)
     bad = await call(server, "command.dispatch", {"name": "advisor", "arg": "no-such-model"})
-    assert "advisor" not in server.session.stored.meta and "/advisor on|off|<model-key>" in bad["message"]
-    await call(server, "command.dispatch", {"name": "advisor", "arg": "on"})
-    off = await call(server, "command.dispatch", {"name": "advisor", "arg": "off"})
+    assert "advisor" not in server.session.stored.meta
+    assert bad["message"] == "'no-such-model' can't be used as an advisor. Options: off, auto, strong, default"
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "on --session"})
+    off = await call(server, "command.dispatch", {"name": "advisor", "arg": "off --session"})
     assert "off" in off["message"] and server.session.stored.meta["advisor"] == ""
     await run_turn(server, "hello")
     main = [c for c in server.providers[0].log if c["model"] == "m-main"]
@@ -897,6 +898,157 @@ async def test_advisor_model_key_and_default_persist(tmp_path, monkeypatch):
     assert out.get("advisor") == key and "and the default" in out["message"], out
     assert server.session.stored.meta["advisor"] == key
     assert server.session_advisor(server.session) == key
+
+
+async def test_advisor_without_argument_shows_the_real_model_id_and_the_options(tmp_path, monkeypatch):
+    server = make(tmp_path, monkeypatch, [], mode="default", model_aliases={"m-strong": "opus"})
+    await start(server, tmp_path)
+    lines = (await call(server, "command.dispatch", {"name": "advisor", "arg": ""}))["message"].splitlines()
+    assert lines[0] == "Advisor: auto -> m-strong"
+    assert lines[1].startswith("Options: off, auto, strong, default, opus. ") and len(lines) == 2
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "default --session"})
+    shown = await call(server, "command.dispatch", {"name": "advisor", "arg": ""})
+    assert shown["message"].startswith("Advisor: default -> m-main\n")
+    server.config.providers[0].tiers["strong"] = "m-main"
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "auto --session"})
+    same = await call(server, "command.dispatch", {"name": "advisor", "arg": ""})
+    assert same["message"].startswith("Advisor: auto (no advisor tool: the strong tier is the main model)\n")
+
+
+async def test_advisor_aliases_and_real_model_ids_resolve_to_their_model_key(tmp_path, monkeypatch):
+    server = make(tmp_path, monkeypatch, [], mode="default", model_aliases={"m-big": "bigalias", "m-strong": "opus"})
+    server.config.providers[0].models["big"] = "m-big"
+    await start(server, tmp_path)
+    for name, key in [
+        ("bigalias", "big"),
+        ("m-big", "big"),
+        ("m-main", "default"),
+        ("opus", "strong"),
+        ("m-strong", "strong"),
+        ("big", "big"),
+        ("ON", "auto"),
+        ("none", ""),
+        ("OPUS", "strong"),  # case does not matter for a name that names one model
+        ("BigAlias", "big"),
+        ("BIG", "big"),
+    ]:
+        out = await call(server, "command.dispatch", {"name": "advisor", "arg": f"{name} --session"})
+        assert server.session.stored.meta["advisor"] == key and out.get("advisor") == (key or None), (name, out)
+        assert "this session only" in out["message"]
+    server.config.providers[0].models["Big"] = "m-other"  # now "BIG" could be either key: refused, not guessed
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "BIG --session"})
+    assert out["message"].startswith("'BIG' can't be used as an advisor.")
+
+
+async def test_advisor_refuses_any_other_input_in_one_line_without_a_model_call(tmp_path, monkeypatch):
+    server = make(tmp_path, monkeypatch, [], mode="default")
+    await start(server, tmp_path)
+    options = "Options: off, auto, strong, default"
+    for arg, shown in [
+        ("not-a-model", "not-a-model"),
+        ("two words here", "two words here"),
+        ("is this ok? --default", "is this ok?"),
+        ("strong please", "strong please"),
+        ("x" * 50, "x" * 29 + "…"),
+    ]:
+        out = await call(server, "command.dispatch", {"name": "advisor", "arg": arg})
+        assert out["message"] == f"'{shown}' can't be used as an advisor. {options}", arg
+    assert not [c for p in server.providers for c in p.log]  # no model call: only /advisor ask makes one
+    assert "advisor" not in server.session.stored.meta
+    assert "advisor" not in (k3home(tmp_path) / "config.yaml").read_text()
+
+
+async def test_advisor_choice_is_kept_for_new_sessions_unless_session_only(tmp_path, monkeypatch):
+    from k3code.autonomy import autonomy_cfg
+
+    server = make(tmp_path, monkeypatch, [], mode="default")
+    await start(server, tmp_path)
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "strong"})
+    assert "this session and the default" in out["message"] and "(m-strong)" in out["message"]
+    assert autonomy_cfg(server.config)["advisor"] == "strong"  # what a new session starts with
+    assert "advisor: strong" in (k3home(tmp_path) / "config.yaml").read_text()
+    off = await call(server, "command.dispatch", {"name": "advisor", "arg": "off --session"})
+    assert off["message"] == "Advisor off for this session only."
+    assert server.session.stored.meta["advisor"] == "" and autonomy_cfg(server.config)["advisor"] == "strong"
+
+
+async def test_advisor_default_changes_only_its_own_line_of_the_user_config(tmp_path, monkeypatch):
+    server = make(tmp_path, monkeypatch, [], mode="default")
+    path = k3home(tmp_path) / "config.yaml"
+    mine = "# my settings, hand-written\npermissions:\n  classifier: false   # keep off\ntheme: 'dark'\n"
+    path.write_text(mine)
+    await start(server, tmp_path)
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "strong"})
+    assert path.read_text() == mine + "autonomy:\n  advisor: strong\n"
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "off"})
+    assert path.read_text() == mine + "autonomy:\n  advisor: ''\n"
+
+
+async def test_advisor_tool_failure_is_a_result_not_a_tool_error(tmp_path, monkeypatch):
+    """A failing advisor model must not count towards the tool-error escalation: like the cap, it is a result."""
+    down = {"type": "error", "model": "m-strong", "status_code": 400, "message": "advisor down"}
+    finish = {"type": "text", "model": "m-main", "when": "after_tool", "text": "went on alone"}
+    server = make(tmp_path, monkeypatch, [down, ASKS_ADVISOR, finish], mode="default")
+    await start(server, tmp_path)
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "strong --session"})
+    await run_turn(server, "build the thing")
+    result = next(str(m["content"]) for m in server.session.stored.messages if m.get("role") == "tool")
+    assert result.startswith("advisor unavailable: ") and result.endswith("; continue without it.")
+    assert "advisor down" in result and server.session.stored.messages[-1]["content"] == "went on alone"
+
+
+async def test_advisor_tool_forwards_the_whole_conversation_within_the_budget(tmp_path, monkeypatch):
+    """Under the budget (60% of the advisor model's window) nothing is clipped: the old 1500-char cap per message
+    cut this message's end."""
+    finish = {"type": "text", "model": "m-main", "when": "after_tool", "text": "ok"}
+    server = make(tmp_path, monkeypatch, [*TOOL_ADVICE, ASKS_ADVISOR, finish], mode="default")
+    await start(server, tmp_path)
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "strong --session"})
+    server.session.messages = [
+        {"role": "user", "content": "old task " + "a" * 5000 + " END-OF-OLD-TASK"},
+        {"role": "assistant", "content": "done"},
+    ]
+    await run_turn(server, "build the thing")
+    advice_call = next(c for c in server.providers[0].log if c["model"] == "m-strong")
+    assert "a" * 5000 + " END-OF-OLD-TASK" in advice_call["text"] and "build the thing" in advice_call["text"]
+
+
+async def test_advisor_tool_summarizes_when_even_cut_results_do_not_fit(tmp_path, monkeypatch):
+    steps = [
+        {"type": "text", "model": "m-cheap", "match": "Summarize this coding conversation", "text": "SUMMARY"},
+        *TOOL_ADVICE,
+        ASKS_ADVISOR,
+        {"type": "text", "model": "m-main", "when": "after_tool", "text": "ok"},
+    ]
+    cfg = {"context_windows": {"m-strong": 1000}, "autonomy": {"advisor_compact_chars": 500}}
+    server = make(tmp_path, monkeypatch, steps, mode="default", **cfg)
+    await start(server, tmp_path)
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "strong --session"})
+    server.session.messages = [{"role": "user", "content": f"message {i} " + "x" * 300} for i in range(10)]
+    await run_turn(server, "build the thing")
+    log = [c["model"] for c in server.providers[0].log]
+    assert log.index("m-cheap") < log.index("m-strong")
+    assert "SUMMARY" in next(c["text"] for c in server.providers[0].log if c["model"] == "m-strong")
+
+
+async def test_advisor_tool_budget_fits_the_smallest_window_the_advisor_may_fall_back_to(tmp_path, monkeypatch):
+    """The strong tier falls back to m-small: a conversation sized for m-strong's window alone would overflow it."""
+    steps = [
+        {"type": "text", "model": "m-cheap", "match": "Summarize this coding conversation", "text": "SUMMARY"},
+        *TOOL_ADVICE,
+        ASKS_ADVISOR,
+        {"type": "text", "model": "m-main", "when": "after_tool", "text": "ok"},
+    ]
+    cfg = {"context_windows": {"m-strong": 200_000, "m-small": 1000}, "autonomy": {"advisor_compact_chars": 500}}
+    server = make(tmp_path, monkeypatch, steps, mode="default", **cfg)
+    server.config.providers[0].tiers["strong"] = ["m-strong", "m-small"]
+    await start(server, tmp_path)
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "strong --session"})
+    server.session.messages = [{"role": "user", "content": f"message {i} " + "x" * 300} for i in range(10)]
+    await run_turn(server, "build the thing")
+    log = [c["model"] for c in server.providers[0].log]
+    assert log.index("m-cheap") < log.index("m-strong")
+    assert "SUMMARY" in next(c["text"] for c in server.providers[0].log if c["model"] == "m-strong")
 
 
 async def test_advisor_auto_hooks_follow_config(tmp_path, monkeypatch):
@@ -1006,7 +1158,7 @@ async def test_advisor_ask_says_so_when_the_advisor_model_fails(tmp_path, monkey
     server = make(tmp_path, monkeypatch, steps, mode="default")
     await start(server, tmp_path)
     await run_turn(server, "hello")
-    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "is this ok?"})
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "ask is this ok?"})
     assert "/advisor failed" in out["message"] and "advisor down" in out["message"]
     assert not events(server, "advisor.show")
     assert server.session.pending_advisor == ""

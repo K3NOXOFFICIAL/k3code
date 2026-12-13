@@ -26,7 +26,7 @@ def strong_calls(server) -> int:
 async def test_advisor_tool_returns_limit_result_past_the_cap_and_resets_next_turn(tmp_path, monkeypatch):
     server = make(tmp_path, monkeypatch, [ADVICE, *asks(3)], mode="default", autonomy={"advisor_max_calls": 2})
     await start(server, tmp_path)
-    await call(server, "command.dispatch", {"name": "advisor", "arg": "strong"})
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "strong --session"})
     await run_turn(server, "first turn")
     results = advisor_results(server)
     assert len(results) == 3 and strong_calls(server) == 2
@@ -41,7 +41,7 @@ async def test_advisor_tool_returns_limit_result_past_the_cap_and_resets_next_tu
 async def test_advisor_max_calls_zero_means_no_cap(tmp_path, monkeypatch):
     server = make(tmp_path, monkeypatch, [ADVICE, *asks(4)], mode="default", autonomy={"advisor_max_calls": 0})
     await start(server, tmp_path)
-    await call(server, "command.dispatch", {"name": "advisor", "arg": "strong"})
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "strong --session"})
     await run_turn(server, "ask a lot")
     results = advisor_results(server)
     assert len(results) == 4 and strong_calls(server) == 4

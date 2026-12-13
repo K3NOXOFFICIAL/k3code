@@ -29,6 +29,7 @@ def register_task_tools(
                 isolation=str(arguments.get("isolation") or "none"),
                 depth=depth,
                 parent_child_id=parent_child_id,
+                limited=True,
             )
         except DepthLimit as e:
             return {"error": str(e)}
@@ -55,8 +56,8 @@ def register_task_tools(
             description=(
                 "Delegate a self-contained job to a sub-agent; returns its final answer. Use for parallel "
                 "investigation, isolated work (isolation=worktree) or review. agent_type: explorer (read-only), "
-                "worker, reviewer, planner or a custom name. background=true returns a handle; poll it with "
-                "task_result."
+                "worker, reviewer, planner or a custom name. Several task calls in one reply run at once (up to 4; "
+                "the rest wait their turn). background=true returns a handle; poll it with task_result."
             ),
             parameters={
                 "type": "object",

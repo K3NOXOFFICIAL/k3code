@@ -1734,6 +1734,37 @@ describe("createGatewayEventHandler", () => {
     ).toBe("completed");
   });
 
+  it("keeps a child waiting for a slot queued until subagent.start", () => {
+    const appended: Msg[] = [];
+    const onEvent = createGatewayEventHandler(buildCtx(appended));
+    const status = () =>
+      getTurnState().subagents.find((s) => s.id === "sa-5")?.status;
+
+    onEvent({
+      payload: { goal: "fifth", subagent_id: "sa-5", task_index: 4 },
+      type: "subagent.spawn_requested",
+    } as any);
+    onEvent({
+      payload: {
+        goal: "fifth",
+        status: "queued",
+        subagent_id: "sa-5",
+        task_index: 4,
+        text: "queued: 4 sub-agents running (limit 4)",
+      },
+      type: "subagent.progress",
+    } as any);
+
+    expect(status()).toBe("queued");
+
+    onEvent({
+      payload: { goal: "fifth", subagent_id: "sa-5", task_index: 4 },
+      type: "subagent.start",
+    } as any);
+
+    expect(status()).toBe("running");
+  });
+
   it("nudges toward /agents tree on the first spawn_requested of a turn", () => {
     const appended: Msg[] = [];
     const onEvent = createGatewayEventHandler(buildCtx(appended));

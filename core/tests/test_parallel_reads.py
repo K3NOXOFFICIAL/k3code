@@ -144,3 +144,60 @@ async def test_transcript_is_saved_once_per_tool_batch_not_per_result(tmp_path):
     # system + user + assistant = 3 messages before the batch; the 3 results land together in ONE save (6),
     # never as the intermediate 4 and 5 that one-save-per-result produced
     assert 6 in saves and 4 not in saves and 5 not in saves, saves
+
+
+def register_task(loop: AgentLoop, log: list[str], delay: float = 0.05) -> None:
+    """A stand-in for the sub-agent ``task`` tool (side_effect=True, as the real one)."""
+
+    async def handler(args, cwd=None):
+        log.append(f"start task{args['n']}")
+        await asyncio.sleep(delay)
+        log.append(f"end task{args['n']}")
+        return {"content": f"task{args['n']} ok"}
+
+    params = {"type": "object", "properties": {"n": {"type": "integer"}}}
+    loop.tools.register(ToolSpec(name="task", description="task", parameters=params, side_effect=True), handler)
+
+
+def task_calls(*items: str) -> list[ToolCall]:
+    """``"t"`` is a task call, any other name a call of that tool; ids are c0, c1, ..."""
+    return [
+        ToolCall(id=f"c{i}", name="task", arguments={"n": i})
+        if n == "t"
+        else ToolCall(id=f"c{i}", name=n, arguments={})
+        for i, n in enumerate(items)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_task_calls_of_one_reply_run_together_but_never_with_reads_or_other_side_effects(tmp_path):
+    """Starting sub-agents is the one side-effect call that batches: only with other task calls (a child may change
+    what a read of the same batch would see); every other side-effect tool stays a barrier."""
+    log: list[str] = []
+    loop = make_loop(tmp_path, [task_calls("t", "t", "r", "t", "t", "w", "w2")])
+    register_task(loop, log)
+    register(loop, "r", log, side_effect=False, delay=0.05)
+    register(loop, "w", log, side_effect=True, delay=0.05)
+    register(loop, "w2", log, side_effect=True, delay=0.05)
+    results = await run(loop)
+    assert [m.tool_call_id for m in results] == [f"c{i}" for i in range(7)]
+    assert log.index("start task1") < log.index("end task0")  # the first two overlap
+    assert log.index("start r") > max(log.index("end task0"), log.index("end task1"))
+    assert log.index("start task3") > log.index("end r")
+    assert log.index("start task4") < log.index("end task3")  # the second pair overlaps too
+    assert log[-4:] == ["start w", "end w", "start w2", "end w2"]
+
+
+@pytest.mark.asyncio
+async def test_task_calls_that_would_ask_run_one_after_the_other(tmp_path):
+    log: list[str] = []
+    loop = make_loop(tmp_path, [task_calls("t", "t")], permission_mode="ask")
+    register_task(loop, log)
+    loop.permissions.decide = lambda tool, args, *, headless=False: Decision(action="ask")  # type: ignore[method-assign]
+
+    async def approve(tool, args, decision):
+        return ApprovalResult(choice="once")
+
+    loop.approval_callback = approve
+    await run(loop)
+    assert log == ["start task0", "end task0", "start task1", "end task1"]
