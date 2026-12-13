@@ -149,18 +149,18 @@ With a daemon running, `k3code attach <session-id>` opens the TUI on one of its 
 
 ### Slash commands
 
-Type `/` to browse the live list (completion shows each command's help), or run `k3code slash /help` from a shell. Everything below exists today.
+Type `/` to browse the live list (completion shows each command's help), or run `k3code -p "/help"` from a shell (`k3code slash /help` asks a running daemon instead). Everything below exists today.
 
 | Group | Commands |
 |---|---|
-| **Session and context** | `/clear` · `/compact` · `/resume` · `/rename` · `/fork` · `/branch` · `/stop` · `/exit` · `/add-dir` |
-| **Models and effort** | `/tune` (one popup for the model, the reasoning effort and the ultracode mode; or typed, for example `/tune strong high ultracode`) · `/model` (bare opens the same popup; `/model <key>` switches; `/model chain` shows the fallback chain and its health, and `add`, `remove` and `move` edit it) · `/effort` (bare opens the same popup; `/effort <level>` sets it) · `/output-style` |
+| **Session and context** | `/clear` · `/compact` · `/resume` · `/rename` · `/fork` · `/branch` · `/stop` · `/exit` · `/add-dir` · `/context` (what fills the context window and how close compaction is) |
+| **Models and effort** | `/tune` (one popup for the model, the reasoning effort and the ultracode mode; or typed, for example `/tune strong high ultracode`) · `/model` (bare opens the same popup; `/model <key>` switches; `/model chain` shows the fallback chain and its health, and `add`, `remove` and `move` edit it) · `/provider` (list the providers, or `/provider <name> [--save]` switches) · `/effort` (bare opens the same popup; `/effort <level>` sets it) · `/output-style` |
 | **Planning and agents** | `/goal` · `/loop` · `/bg` · `/agents` (agent view; `/agents tree` shows the spawn tree) · `/preview` (fast sketch of the result, no changes) · `/go` (run the previewed task) · `/scope` · `/ultraplan` · `/ultracode` (`/ultracode <task>` runs it once; bare, `on`, `off` and `status` control the ultracode mode) · `/ultraresearch` · `/advisor` (bare: the advisor and its options; `/advisor <name>` sets and keeps it, `--session` for this session only; `/advisor ask` for a one-shot critique) |
-| **Automation** | `/jobs` (background jobs in the daemon; `create`, `add` or `new`) · `/schedule` (cron) · `/automations` (file, git, webhook, session, network and idle triggers) |
-| **Review and learning** | `/review` · `/proposals` · `/project` (detected stacks and recipe proposals; `/project rescan`) · `/learn` · `/learned` (list what was learned; `/learned forget <id>`; `/learned purge [--all] --yes`) · `/optimizer` · `/self-improve` |
+| **Automation** | `/jobs` (24/7 background jobs in the daemon; `create`, `add` or `new`; see [`docs/jobs.md`](docs/jobs.md)) · `/k3jobs` and `/pause <job\|all>` (list, pause and resume jobs) · `/schedule` (cron) · `/automations` (file, git, webhook, session, network and idle triggers) |
+| **Review and learning** | `/review` · `/proposals` · `/project` (detected stacks and recipe proposals; `/project rescan`) · `/learn` · `/learned` (list what was learned; `/learned forget <id>`; `/learned purge [--all] --yes`) · `/optimizer` · `/self-improve` · `/refine` (optional, runs the separate `gear` tool on a new branch in its own worktree; see [`docs/refine.md`](docs/refine.md)) |
 | **Config and memory** | `/settings` · `/config` · `/update-config` (change settings in plain words) · `/permissions` · `/memory` · `/skills` · `/mcp` · `/export` (the conversation as Markdown, secrets redacted: to the clipboard, or a `.md` file with `/export path.md` or `--file`; `--session ID` for another session; `--force` to replace a file; more than 74 KB is written to a file, not copied) · `/session-export` (alias `/database-export`: settings and sessions as a `.k3bundle`) · `/import` (reads that bundle) · `/artifacts` |
 | **Shell history and clipboard** (needs `k3suite` on `PATH`) | `/hist [query]` (the last 20 shell commands, from `k3suite list cmd`) · `/clip [query]` (the last 10 clipboard entries, from `k3suite list clip`). Credential shapes are masked in the reply; clipboard entries also hide any long token-like run. Only `k3suite list` runs, never the vault, with a 10 s limit |
-| **Operations** | `/doctor` · `/stats` · `/debug` · `/daemon` · `/update` · `/help` |
+| **Operations** | `/doctor` · `/stats` · `/debug` · `/daemon` · `/update` · `/help` · `/vibe` (gamification: `on`, `off`, `level X`, `stats`, `achievements`, `focus`) |
 | **Look and feel** (TUI) | `/pet` (`on`, `off`, `random` or a pet name: blob, cat, crab, duck, ghost, hamster, owl, robot; shown at 100+ columns) · `/indicator` (`ascii` for terminals without Unicode glyphs) · `/theme` · `/statusbar` · `/focus`. These choices are saved to `display` in `~/.k3code/config.yaml`. Set `K3_NO_ANIMATION=1` to stop the spinner, messages and pet from moving. |
 
 ### Permission modes
