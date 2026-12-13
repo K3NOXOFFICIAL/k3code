@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import shutil
 import subprocess
 
@@ -503,3 +505,274 @@ async def test_a_child_follows_its_parents_provider_pick(tmp_path, monkeypatch):
     assert last_tool_result(server) == "the answer is 42"
     child = [c["model"] for p in server.providers for c in p.log if "[agent:worker]" in c["text"]]
     assert child == ["m-b"], child
+
+
+# ── several task calls in one reply: run at once, up to the session's limit ──
+
+
+def blocking_children(monkeypatch, *, hot: bool = False) -> tuple[dict, list, dict]:
+    """Children whose run waits for their own gate (by description); ``FAIL`` in the prompt raises. Returns the gates,
+    the start/end timeline and the running/peak counters. The thermal reading is pinned: this machine may be hot."""
+    from k3code.reliability.governor import Governor
+    from k3code.subagents.runner import SubagentManager
+
+    monkeypatch.setattr(Governor, "thermal_hot", lambda self: hot)
+    gates: dict[str, asyncio.Event] = {}
+    timeline: list[tuple[str, str]] = []
+    count = {"running": 0, "peak": 0}
+
+    async def drive(self, parent, h, atype, prompt, cwd):
+        count["running"] += 1
+        count["peak"] = max(count["peak"], count["running"])
+        timeline.append(("start", h.description))
+        try:
+            # bounded: a failing assertion leaves gates unset, and a child waiting forever would hang the run
+            await asyncio.wait_for(gates.setdefault(h.description, asyncio.Event()).wait(), 10)
+            if "FAIL" in prompt:
+                raise RuntimeError("boom")
+            h.result = f"done {h.description}"
+        finally:
+            count["running"] -= 1
+            timeline.append(("end", h.description))
+
+    monkeypatch.setattr(SubagentManager, "_drive", drive)
+    return gates, timeline, count
+
+
+def fan_steps(names: list[str], prompts: dict[str, str] | None = None) -> list[dict]:
+    """One parent reply with a ``task`` call per name, then a final answer."""
+    prompts = prompts or {}
+    calls = [task_call(prompts.get(n, f"CHILD {n}"), description=n) for n in names]
+    return [*calls, final("all done")]
+
+
+async def until(cond, what: str = "") -> None:
+    for _ in range(500):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"timed out waiting for {what or cond}")
+
+
+def tool_results(server) -> list[str]:
+    return [m["content"] for m in server.session.stored.messages if m["role"] == "tool"]
+
+
+@pytest.mark.parametrize("mode", ["default", "accept-edits", "auto", "yolo"])
+async def test_four_task_calls_of_one_reply_run_at_once_and_the_fifth_waits_queued(tmp_path, monkeypatch, mode):
+    """Several task calls in one reply ran one after another (task has side effects, so it never joined a parallel
+    batch), and nothing bounded how many children a session ran. Now 4 run at once, the 5th waits queued, nobody is
+    asked to start any of them, and the results come back in call order whatever order the children finish in."""
+    gates, timeline, count = blocking_children(monkeypatch)
+    names = ["c1", "c2", "c3", "c4", "c5"]
+    server = make(tmp_path, monkeypatch, fan_steps(names), mode=mode, **NO_GATE)
+    await start(server, tmp_path)
+    await call(server, "prompt.submit", {"text": "PARENT: fan out"})
+    turn = server.session.turn_task
+    await until(lambda: count["running"] == 4, "4 running")
+    await until(lambda: any(e["status"] == "queued" for e in events(server, "subagent.progress")), "queued event")
+    assert [n for _, n in timeline] == ["c1", "c2", "c3", "c4"]
+    (queued,) = [h for h in server.subagents.for_session(server.session.session_id) if h.status == "queued"]
+    assert queued.description == "c5"
+    note = next(e for e in events(server, "subagent.progress") if e["status"] == "queued")
+    assert note["goal"] == "c5" and "4 sub-agents running (limit 4)" in note["text"]
+    assert not [e for e in events(server, "subagent.start") if e["goal"] == "c5"]
+    gates["c3"].set()  # one finishes: the queued one takes its slot
+    await until(lambda: ("start", "c5") in timeline, "c5 started")
+    assert timeline.index(("end", "c3")) < timeline.index(("start", "c5"))
+    assert count["peak"] == 4
+    for n in ["c5", "c4", "c2", "c1"]:
+        gates.setdefault(n, asyncio.Event()).set()
+    await turn
+    assert tool_results(server) == [f"done {n}" for n in names]
+    assert not [f for f in map(json.loads, server._frames) if f.get("method") == "approval"]
+    assert server.subagents._slots == {}
+
+
+async def test_a_hot_machine_runs_one_task_child_at_a_time(tmp_path, monkeypatch):
+    gates, timeline, count = blocking_children(monkeypatch, hot=True)
+    server = make(tmp_path, monkeypatch, [], **NO_GATE)
+    await start(server, tmp_path)
+    mgr = server.subagents
+    names = ["c1", "c2", "c3"]
+    handles = [mgr.spawn(server.session, description=n, prompt="CHILD", limited=True) for n in names]
+    for n in names:
+        await until(lambda n=n: ("start", n) in timeline, n)
+        await asyncio.sleep(0.05)
+        assert count["running"] == 1
+        assert [h.status for h in handles].count("queued") == len(names) - 1 - names.index(n)
+        gates[n].set()
+    for h in handles:
+        await mgr.wait(h)
+    assert count["peak"] == 1 and [h.status for h in handles] == ["completed"] * 3
+
+
+async def test_a_failing_and_an_interrupted_child_do_not_break_their_siblings(tmp_path, monkeypatch):
+    gates, timeline, count = blocking_children(monkeypatch)
+    names = ["ok", "bad", "stopped"]
+    server = make(tmp_path, monkeypatch, fan_steps(names, {"bad": "CHILD FAIL"}), **NO_GATE)
+    await start(server, tmp_path)
+    await call(server, "prompt.submit", {"text": "PARENT: fan out"})
+    turn = server.session.turn_task
+    await until(lambda: count["running"] == 3, "3 running")
+    stopped = next(h for h in server.subagents.handles.values() if h.description == "stopped")
+    assert server.subagents.interrupt(stopped.id)
+    gates["bad"].set()
+    gates["ok"].set()
+    await turn
+    ok, bad, cut = tool_results(server)
+    assert ok == "done ok"
+    assert "failed: boom" in bad
+    assert "was interrupted" in cut
+    assert server.session.stored.messages[-1]["content"] == "all done"
+
+
+async def test_an_interrupted_queued_child_never_starts_and_takes_no_slot(tmp_path, monkeypatch):
+    gates, timeline, count = blocking_children(monkeypatch)
+    names = ["c1", "c2", "c3", "c4", "c5"]
+    server = make(tmp_path, monkeypatch, fan_steps(names), **NO_GATE)
+    await start(server, tmp_path)
+    await call(server, "prompt.submit", {"text": "PARENT: fan out"})
+    turn = server.session.turn_task
+    await until(lambda: count["running"] == 4, "4 running")
+    queued = next(h for h in server.subagents.handles.values() if h.description == "c5")
+    await until(lambda: queued.status == "queued" and queued.task is not None, "c5 queued")
+    assert server.subagents.interrupt(queued.id)
+    await until(lambda: queued.done, "c5 ended")
+    assert queued.status == "interrupted"
+    assert server.subagents._slots == {server.session.session_id: 4}  # the four running keep their slots
+    for n in names[:4]:
+        gates[n].set()
+    await turn
+    assert ("start", "c5") not in timeline
+    assert "was interrupted" in tool_results(server)[4]
+    assert server.subagents._slots == {}
+
+
+async def test_children_of_a_child_do_not_take_the_sessions_slots(tmp_path, monkeypatch):
+    """A parent child waiting on its own child must never wait for a slot its siblings hold: depth 2 is not limited."""
+    gates, timeline, count = blocking_children(monkeypatch)
+    server = make(tmp_path, monkeypatch, [], **NO_GATE)
+    await start(server, tmp_path)
+    mgr, sess = server.subagents, server.session
+    for n in ["c1", "c2", "c3", "c4"]:
+        mgr.spawn(sess, description=n, prompt="CHILD", limited=True)
+    await until(lambda: count["running"] == 4, "4 running")
+    grand = mgr.spawn(sess, description="grand", prompt="CHILD", depth=2, limited=True)
+    await until(lambda: ("start", "grand") in timeline, "depth 2 started")
+    assert count["running"] == 5
+    for g in list(gates.values()):
+        g.set()
+    await mgr.wait(grand)
+    for h in list(mgr.handles.values()):
+        await mgr.wait(h)
+    assert mgr._slots == {}
+
+
+async def test_a_queued_child_is_listed_with_a_wall_clock_start_and_io_heavy_ones_run_two_at_a_time(
+    tmp_path, monkeypatch
+):
+    """A queued child sat at started_at 0 (shown as started in 1970); a child whose label names IO-heavy work (build,
+    install, ...) runs only while fewer than 2 are running."""
+    import time
+
+    gates, timeline, count = blocking_children(monkeypatch)
+    server = make(tmp_path, monkeypatch, [], **NO_GATE)
+    await start(server, tmp_path)
+    mgr, sess = server.subagents, server.session
+    before = time.time()
+    names = ["build a", "build b", "build c"]
+    handles = [mgr.spawn(sess, description=n, prompt="CHILD", limited=True) for n in names]
+    await until(lambda: count["running"] == 2, "2 running")
+    await asyncio.sleep(0.05)
+    assert count["running"] == 2 and handles[2].status == "queued"
+    res = await call(server, "subagent.list", {"session_id": sess.session_id})
+    queued = next(r for r in res["subagents"] if r["status"] == "queued")
+    assert before - 1 <= queued["started_at"] <= time.time() + 1
+    for g in list(gates.values()):
+        g.set()
+    gates.setdefault("build c", asyncio.Event()).set()
+    for h in handles:
+        await mgr.wait(h)
+    assert count["peak"] == 2
+
+
+async def test_a_childs_own_task_calls_run_one_after_the_other(tmp_path, monkeypatch):
+    """Task calls batched in every loop: a child's reply of several task calls started all its children at once, and
+    those take no session slot, so nothing bounded them (not even a hot machine). A child's own run one at a time."""
+    from k3code.subagents.runner import SubagentManager
+
+    real = SubagentManager._drive
+    gates, timeline, count = blocking_children(monkeypatch)
+    blocking = SubagentManager._drive
+
+    async def drive(self, parent, h, atype, prompt, cwd):  # the child runs its real loop, its children block
+        await (blocking if h.depth == 2 else real)(self, parent, h, atype, prompt, cwd)
+
+    monkeypatch.setattr(SubagentManager, "_drive", drive)
+    grand = ["g1", "g2", "g3"]
+    steps = [
+        task_call("CHILD-L1 fan out", description="l1"),
+        final("p done"),
+        *[task_call(f"CHILD-L2 {n}", match="CHILD-L1", description=n) for n in grand],
+        final("l1 done", match="CHILD-L1"),
+    ]
+    server = make(tmp_path, monkeypatch, steps, **NO_GATE)
+    await start(server, tmp_path)
+    await call(server, "prompt.submit", {"text": "PARENT: delegate"})
+    turn = server.session.turn_task
+    for n in grand:
+        await until(lambda n=n: ("start", n) in timeline, n)
+        await asyncio.sleep(0.05)
+        assert count["running"] == 1, timeline
+        gates[n].set()
+    await turn
+    assert count["peak"] == 1
+    assert server.session.stored.messages[-1]["content"] == "p done"
+
+
+async def test_the_configured_fanout_width_caps_task_children_and_is_reported(tmp_path, monkeypatch):
+    """The task cap was a fixed 4 while delegation.status reported autonomy.fanout.max_parallel: with 2 configured,
+    the HUD said 2 and 4 ran."""
+    gates, timeline, count = blocking_children(monkeypatch)
+    cfg = {"autonomy": {**NO_GATE["autonomy"], "fanout": {"max_parallel": 2}}}
+    server = make(tmp_path, monkeypatch, [], **cfg)
+    await start(server, tmp_path)
+    mgr, sess = server.subagents, server.session
+    handles = [mgr.spawn(sess, description=n, prompt="CHILD", limited=True) for n in ["c1", "c2", "c3"]]
+    await until(lambda: count["running"] == 2, "2 running")
+    await asyncio.sleep(0.05)
+    assert count["running"] == 2 and handles[2].status == "queued"
+    assert (await call(server, "delegation.status", {}))["max_concurrent_children"] == 2
+    for n in ["c1", "c2", "c3"]:
+        gates.setdefault(n, asyncio.Event()).set()
+    for h in handles:
+        await mgr.wait(h)
+    assert count["peak"] == 2
+
+
+async def test_a_queued_child_held_by_a_pause_says_so(tmp_path, monkeypatch):
+    """A child queued at the cap and then held by /agents pause still read 'queued: 3 sub-agents running (limit 4)'."""
+    gates, timeline, count = blocking_children(monkeypatch)
+    server = make(tmp_path, monkeypatch, [], **NO_GATE)
+    await start(server, tmp_path)
+    mgr, sess = server.subagents, server.session
+    names = ["c1", "c2", "c3", "c4", "c5"]
+    handles = [mgr.spawn(sess, description=n, prompt="CHILD", limited=True) for n in names]
+
+    def notes() -> list[str]:
+        return [e["text"] for e in events(server, "subagent.progress") if e["goal"] == "c5"]
+
+    await until(lambda: len(notes()) == 1, "queued at the cap")
+    assert notes() == ["queued: 4 sub-agents running (limit 4)"]
+    mgr.paused = True
+    gates["c1"].set()  # a slot frees, but the pause holds the queued child
+    await until(lambda: len(notes()) == 2, "pause announced")
+    assert notes()[1] == "queued: sub-agents are paused (/agents resume)"
+    assert handles[4].status == "queued"
+    mgr.paused = False
+    for n in names[1:]:
+        gates.setdefault(n, asyncio.Event()).set()
+    for h in handles:
+        await mgr.wait(h)
+    assert ("start", "c5") in timeline and len(notes()) == 2

@@ -162,6 +162,71 @@ describe("AgentViewView", () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
+  it("renders Working, Jobs, Completed, Archived in that order, with a stored job session under Jobs", () => {
+    const nowMs = 2_000_000_000_000;
+    const rows = buildViewRows({
+      archived: [
+        {
+          archived_at: nowMs / 1000 - DAY,
+          cwd: "/p",
+          id: "arch",
+          message_count: 2,
+          title: "put away",
+          updated_at: nowMs / 1000 - 2 * DAY,
+        },
+      ],
+      currentCwd: "/p",
+      currentSid: null,
+      nowMs,
+      past: [
+        {
+          cwd: "/p",
+          id: "done",
+          message_count: 3,
+          title: "shipped earlier",
+          updated_at: nowMs / 1000 - DAY,
+        },
+        {
+          cwd: "/p",
+          id: "job",
+          job_name: "nightly-tests",
+          job_state: "active",
+          last_tick_at: nowMs / 1000 - 125,
+          message_count: 5,
+          title: "Session job",
+          updated_at: nowMs / 1000 - 600,
+        },
+      ],
+      sessions: [{ id: "w", status: "working", title: "busy" }],
+      subagents: [],
+    });
+    const out = dump(rows);
+    console.log(
+      `\n--- agent view jobs dump ---\n${out}\n----------------------------`,
+    );
+    const at = (s: string) => out.indexOf(s);
+
+    expect(out).toMatch(/▾ Jobs\s+1/);
+    expect(out).toContain("nightly-tests");
+    expect(out).toContain("active · tick 2m 5s ago");
+    expect(out).not.toContain("Session job");
+    expect(out).toMatch(/▾ Completed\s+1/);
+
+    const order = [
+      "Working",
+      "busy",
+      "Jobs",
+      "nightly-tests",
+      "Completed",
+      "shipped earlier",
+      "Archived",
+      "put away",
+    ].map(at);
+
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
   it("shows a Jobs group with count, job state and last tick age; hidden when empty; collapsible", () => {
     const jobs = [
       row(7, {

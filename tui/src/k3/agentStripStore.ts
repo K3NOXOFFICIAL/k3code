@@ -16,7 +16,8 @@ export interface StripRow {
   title: string;
 }
 
-export const STRIP_MAX_ROWS = 6;
+/** Sub-agent rows under the composer; with the header and the `+N more` / hint line the strip is at most 6 lines. */
+export const STRIP_MAX_ROWS = 4;
 
 /** Background sessions from the `session.active_list` poll (current session excluded). */
 export const $stripSessions = atom<SessionActiveItem[]>([]);

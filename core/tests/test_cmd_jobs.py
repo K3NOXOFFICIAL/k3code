@@ -237,6 +237,23 @@ async def test_agent_rows_carry_the_job_of_a_job_session(tmp_path, monkeypatch):
     await m.close()
 
 
+async def test_stored_session_rows_carry_the_job_until_it_is_removed(tmp_path, monkeypatch):
+    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
+    await jobs(server, "create --name nightly keep going")
+    row = m.get("nightly")
+    m.db.update_agent_job(row["id"], last_tick_at=c.now())
+
+    async def stored():
+        return {r["id"]: r for r in (await call(server, "session.list", {}))["sessions"]}
+
+    mine = (await stored())[row["session_id"]]
+    assert (mine["job_name"], mine["job_state"], mine["last_tick_at"]) == ("nightly", "active", c.now())
+    assert "job_name" not in (await stored())[server.session.session_id]
+    assert "Removed job nightly" in await jobs(server, "rm nightly")
+    assert "job_name" not in (await stored())[row["session_id"]]  # the session itself stays, as history
+    await m.close()
+
+
 async def test_jobs_is_completed_and_listed_under_autonomy_in_the_help(tmp_path, monkeypatch):
     server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
     items = (await call(server, "complete.slash", {"text": "/job"}))["items"]

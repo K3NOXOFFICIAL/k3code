@@ -47,6 +47,10 @@ export interface ViewRow extends Omit<StripRow, "kind"> {
 export type PastSessionRow = SessionListRow & {
   archived_at?: null | number;
   cwd?: null | string;
+  /** The job that owns the stored session, while that job exists (as on a live job row). */
+  job_name?: string;
+  job_state?: string;
+  last_tick_at?: null | number;
   updated_at?: number;
 };
 
@@ -143,26 +147,51 @@ export function buildViewRows({
           (b.h.updated_at ?? b.h.started_at ?? 0) -
             (a.h.updated_at ?? a.h.started_at ?? 0) || a.i - b.i,
       )
-      .map(({ h }) => ({
-        activity: h.preview?.trim() ?? "",
-        current: false,
-        elapsedSeconds: null,
-        group,
-        id: h.id,
-        key: `past:${h.id}`,
-        kind: "past",
-        // When it was last used, not when it was created: a session resumed today is not "3d ago".
-        lastActive: h.updated_at ?? h.started_at ?? null,
-        state: "done",
-        title: h.title?.trim() || h.preview?.trim() || h.id.slice(0, 8),
-      }));
+      .map(({ h }): ViewRow => {
+        const row: ViewRow = {
+          activity: h.preview?.trim() ?? "",
+          current: false,
+          elapsedSeconds: null,
+          group,
+          id: h.id,
+          key: `past:${h.id}`,
+          kind: "past",
+          // When it was last used, not when it was created: a session resumed today is not "3d ago".
+          lastActive: h.updated_at ?? h.started_at ?? null,
+          state: "done",
+          title: h.title?.trim() || h.preview?.trim() || h.id.slice(0, 8),
+        };
+        const jobName = h.job_name?.trim();
 
-  // Earlier sessions close the Completed group, after the live rows; the archived ones follow in their own group.
-  return [
-    ...VIEW_GROUPS.flatMap((g) => liveRows.filter((r) => r.group === g)),
+        // A stored session of a job that still exists is filed with the live jobs (an archived one stays archived).
+        if (group !== "completed" || !jobName) {
+          return row;
+        }
+
+        const jobState = h.job_state?.trim();
+
+        return {
+          ...row,
+          group: "jobs",
+          state: jobState === "failed" ? "failed" : "done",
+          ...(jobState ? { jobState } : {}),
+          lastTickAgeS:
+            h.last_tick_at != null
+              ? Math.max(0, Math.round(nowMs / 1000 - h.last_tick_at))
+              : null,
+          title: jobName,
+        };
+      });
+
+  // Earlier sessions close their group after the live rows (stored job sessions close Jobs, the rest Completed); the
+  // archived ones follow in their own group. Rows stay in group order: the view heads a group at its first row.
+  const all = [
+    ...liveRows,
     ...pastRows(past, "completed"),
     ...pastRows(archived, "archived"),
   ];
+
+  return VIEW_GROUPS.flatMap((g) => all.filter((r) => r.group === g));
 }
 
 export type ViewFocus = "input" | "list";

@@ -331,7 +331,7 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
-    help: "show or hide other sessions below the composer",
+    help: "show or hide the other-sessions line below the composer",
     name: "strip",
     run: (arg, ctx) => {
       const next = flagFromArg(arg, ctx.ui.sessionStrip);

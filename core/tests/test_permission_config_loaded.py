@@ -244,3 +244,47 @@ async def test_a_worktree_sub_agent_applies_the_parents_trusted_project_config(t
     (child,) = built
     assert child.cwd != repo  # it did run in a worktree
     assert child.permissions.decide("bash", {"command": "touch ran"}).action == "deny"
+
+
+# ── starting a sub-agent: no prompt by default, a configured rule still decides ──
+
+
+@pytest.mark.parametrize("mode", list(PermissionMode))
+@pytest.mark.parametrize("tool", ["task", "task_result"])
+def test_starting_or_polling_a_sub_agent_is_allowed_without_a_prompt_in_every_mode(tmp_path, monkeypatch, mode, tool):
+    """The builtin rules allow ``task``/``task_result`` in every mode (plan included: the child inherits plan mode);
+    the child's own calls go through its own checks."""
+    _home(monkeypatch, tmp_path)
+    decision = PermissionState(mode=mode, cwd=tmp_path).decide(tool, {"description": "d", "prompt": "p", "id": "x"})
+    assert decision.action == "allow" and not decision.auto_allowed
+
+
+@pytest.mark.parametrize("mode", ["default", "accept-edits"])
+async def test_a_configured_task_ask_rule_still_prompts_before_a_sub_agent_starts(tmp_path, monkeypatch, mode):
+    from test_autonomy_gateway import k3home, make, run_turn, start
+    from test_subagents import NO_GATE, final, task_call
+
+    steps = [task_call("CHILD-Q run it"), final("ok"), {"type": "text", "match": "CHILD-Q", "text": "q"}]
+    server = make(tmp_path, monkeypatch, steps, mode=mode, **NO_GATE)
+    (k3home(tmp_path) / "config.yaml").write_text("permissions:\n  classifier: false\n  task: ask\n", encoding="utf-8")
+    (tmp_path / "proj").mkdir()
+    await start(server, tmp_path / "proj")
+    seen = await run_turn(server, "PARENT: delegate it")  # the prompt is answered "deny"
+    assert [r["params"]["tool_name"] for r in seen] == ["task"]
+    assert server.subagents.handles == {}
+
+
+@pytest.mark.parametrize("mode", ["default", "auto", "yolo"])
+async def test_a_configured_task_deny_rule_still_refuses_a_sub_agent(tmp_path, monkeypatch, mode):
+    from test_autonomy_gateway import k3home, make, run_turn, start
+    from test_subagents import NO_GATE, final, task_call
+
+    steps = [task_call("CHILD-D run it"), final("ok"), {"type": "text", "match": "CHILD-D", "text": "d"}]
+    server = make(tmp_path, monkeypatch, steps, mode=mode, **NO_GATE)
+    (k3home(tmp_path) / "config.yaml").write_text("permissions:\n  classifier: false\n  task: deny\n", encoding="utf-8")
+    (tmp_path / "proj").mkdir()
+    await start(server, tmp_path / "proj")
+    assert await run_turn(server, "PARENT: delegate it") == []
+    assert server.subagents.handles == {}
+    result = next(m["content"] for m in server.session.stored.messages if m["role"] == "tool")
+    assert "denied" in result.lower()
