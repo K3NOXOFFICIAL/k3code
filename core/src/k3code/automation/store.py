@@ -122,7 +122,7 @@ class AutomationDB:
             self._db.execute("ALTER TABLE agent_jobs ADD COLUMN request_key TEXT NOT NULL DEFAULT ''")
             self._db.execute("ALTER TABLE agent_jobs ADD COLUMN request_params TEXT NOT NULL DEFAULT '{}'")
         # Cron jobs: ``mode`` (always there, unused before) is the permission mode; ``session_id`` is the session every
-        # fire continues, ``fresh`` a new session per fire as before.
+        # fire continues, ``fresh`` a new session per fire as before (what the jobs stored before this keep).
         cols = {r["name"] for r in self._db.execute("PRAGMA table_info(jobs)")}
         if "yolo_ok" not in cols:
             self._db.execute("ALTER TABLE jobs ADD COLUMN yolo_ok INTEGER NOT NULL DEFAULT 0")
@@ -130,6 +130,7 @@ class AutomationDB:
             self._db.execute("ALTER TABLE jobs ADD COLUMN session_id TEXT")
         if "fresh" not in cols:
             self._db.execute("ALTER TABLE jobs ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0")
+            self._db.execute("UPDATE jobs SET fresh=1")
         # One live job per request key; jobs made without a key (empty) never collide.
         self._db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS agent_jobs_request_key ON agent_jobs(request_key) "

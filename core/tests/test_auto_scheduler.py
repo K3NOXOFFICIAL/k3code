@@ -8,7 +8,7 @@ from auto_helpers import FakeRunner, clock, make_db
 from k3code.automation.cronexpr import parse_schedule
 from k3code.automation.retry_policy import classify_failure, plan_unreachable_retry
 from k3code.automation.runner import RunResult
-from k3code.automation.scheduler import JobScheduler, format_jobs
+from k3code.automation.scheduler import BUSY_WAIT_S, JobScheduler, format_jobs
 from k3code.automation.store import AutomationDB
 from k3code.errors import AllProvidersUnreachable
 
@@ -305,18 +305,28 @@ async def test_an_old_store_gains_the_columns_and_its_jobs_keep_working(tmp_path
     )
     con.commit()
     con.close()
-    for _ in range(2):  # the second open finds every column and changes nothing
+    for n in range(2):  # the second open finds every column and changes nothing
         db = AutomationDB(path)
         cols = {r[1] for r in db._db.execute("PRAGMA table_info(jobs)")}
         assert {"yolo_ok", "session_id", "fresh"} <= cols
         row = db.get("jobs", "old1")
-        assert (row["mode"], row["yolo_ok"], row["session_id"], row["fresh"]) == ("auto", 0, None, 0)
+        # an old schedule keeps a new session per run (continuing one sends each run the history of all earlier runs);
+        # the second open does not reset what changed after the first one
+        assert (row["mode"], row["yolo_ok"], row["session_id"], row["fresh"]) == ("auto", 0, None, 1 - n)
+        db.update("jobs", "old1", fresh=0)
         db.close()
-    c, db, r = clock(), AutomationDB(path), FakeRunner([ok("s9")])
+    c, db, r = clock(), AutomationDB(path), FakeRunner([ok("s9"), ok("s10"), ok("s11")])
+    db.update("jobs", "old1", fresh=1)
     s = JobScheduler(db, r, c)
     s.start()
+    new = s.add(prompt="q", schedule="* * * * *", name="new")
     await c.advance(61)
-    assert r.prompts[0]["permission_mode"] == "auto" and db.get("jobs", "old1")["session_id"] == "s9"
+    await c.advance(60)
+    old_fires = [p["session_id"] for p in r.prompts if p["prompt"] == "p"]
+    new_fires = [p["session_id"] for p in r.prompts if p["prompt"] == "q"]
+    assert r.prompts[0]["permission_mode"] == "auto" and len(old_fires) >= 2 and set(old_fires) == {None}
+    assert db.get("jobs", "old1")["session_id"] is None
+    assert new_fires[0] is None and new_fires[1] == db.get("jobs", new["id"])["session_id"] is not None
     await s.close()
     db.close()
 
@@ -337,3 +347,22 @@ def test_cli_schedule_add_takes_yolo_and_fresh(tmp_path, monkeypatch):
     db.close()
     assert (rows["tidy up"]["mode"], rows["tidy up"]["yolo_ok"], rows["tidy up"]["fresh"]) == ("yolo", 1, 1)
     assert (rows["plain"]["mode"], rows["plain"]["yolo_ok"], rows["plain"]["fresh"]) == ("auto", 0, 0)
+
+
+async def test_a_continued_fire_waits_for_a_busy_session_only_so_long_then_is_skipped(tmp_path):
+    """A fire that continues a session the user is mid-turn in held an LLM slot for as long as that turn ran (a turn
+    stopped at a permission prompt: for ever); now it waits ``BUSY_WAIT_S`` and the run is skipped."""
+    busy = RunResult(status="failed", error="session s1 was busy with another turn for 300s", extra={"busy": True})
+    c, db, r, s = mk(tmp_path, [ok("s1"), busy, ok("s1")])
+    job = s.add(prompt="p", schedule="* * * * *", name="j")
+    await c.advance(61)
+    await c.advance(60)
+    assert [p["busy_wait_s"] for p in r.prompts] == [None, BUSY_WAIT_S]  # a new session cannot be busy
+    run = db.runs(job["id"])[0]
+    assert run["status"] == "skipped" and "busy with another turn" in run["note"]
+    row = db.get("jobs", job["id"])
+    assert (row["last_status"], row["session_id"], row["retry"]) == ("skipped", "s1", None)
+    assert row["quota_hold_until"] is None
+    await c.advance(60)
+    assert r.prompts[-1]["session_id"] == "s1" and db.runs(job["id"])[0]["status"] == "completed"
+    await s.close()

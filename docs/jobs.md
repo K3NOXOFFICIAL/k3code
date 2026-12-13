@@ -56,19 +56,26 @@ YOLO: this job runs without permission prompts; hardline rules, secret and prote
 ```
 
 The mode is checked again on every tick. Yolo is never carried over: `k3code jobs import` refuses a spec that asks for
-yolo, and resuming a job keeps the mode it was created with. An automation (`/automations add`) may run a prompt in
-yolo only with `mode: yolo` and `yolo_ok: true` in its action; any other `mode` value that is not a permission mode is
-refused, and the list marks a yolo automation with `[YOLO]`.
+yolo, and resuming a job keeps the mode it was created with. An automation (`/automations add`) whose prompt action
+asks for `mode: yolo` needs `yolo_ok: true` in the action too; any other `mode` value that is not a permission mode is
+refused, and the list marks a yolo automation with `[YOLO]`. The `mode` applies to the new session the action starts;
+an action bound to an existing session (`session: <id>`) runs in that session's own mode.
 
 ## Schedules (`/schedule`)
 
-`/schedule add "<cron or text>" <prompt> [--cwd DIR] [--model KEY] [--name NAME] [--yolo] [--fresh]` (or
+`/schedule add [--yolo] [--fresh] "<cron or text>" <prompt> [--cwd DIR] [--model KEY] [--name NAME]` (or
 `k3code schedule add`) runs a prompt on a cron schedule in the daemon.
+
+- `--yolo` and `--fresh` come before the prompt (before or right after the schedule). One after the prompt
+  (`/schedule add "0 9 * * *" fix the --yolo docs`) is refused, so prompt text never switches yolo on. Put `--` before
+  a prompt that must contain such a word: `/schedule add "0 9 * * *" -- explain --yolo`.
 
 - Every run continues the same session: the first run creates it, and later runs add to its history. If that session
   was deleted, the next run creates a new one and keeps that. The session is never swept while the schedule exists.
-- `--fresh` gives every run a new session, as before. Schedules made by an older version continue one session too
-  from their next run; to keep a new session per run, remove the schedule and add it again with `--fresh`.
+- `--fresh` gives every run a new session, as before. Schedules made by an older version keep a new session per run;
+  to make one continue a session, remove it and add it again without `--fresh`.
+- If the user is mid-turn in the schedule's session when it fires, the run waits up to 5 minutes for that turn, then
+  is skipped (`/schedule list` shows the note); the next run follows the schedule.
 - A long-running session is kept small by the normal per-session compaction (`compact_at_ratio`); schedules add no
   mechanism of their own.
 - Runs of one schedule never overlap: while a run still works, the schedule does not start another one; the next run

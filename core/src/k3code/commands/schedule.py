@@ -1,4 +1,4 @@
-"""/schedule add "<cron | natural language>" <prompt> [--cwd DIR] [--model KEY] [--name NAME] [--yolo] [--fresh]"""
+"""/schedule add [--yolo] [--fresh] "<cron | natural language>" <prompt> [--cwd DIR] [--model KEY] [--name NAME]"""
 
 from __future__ import annotations
 
@@ -9,15 +9,18 @@ from k3code.automation.cronexpr import ScheduleError, parse_schedule
 from k3code.automation.nlcron import nl_to_schedule
 from k3code.automation.unattended_perms import YOLO_WARNING, mode_badge
 from k3code.commands import CommandDef
-from k3code.commands._util import pop_flag, pop_option, reply, split_args
+from k3code.commands._util import reply, split_args
 from k3code.reliability import sandbox
 
 USAGE = (
-    "/schedule add \"<cron expr or text like 'every weekday at 9'>\" <prompt> [--cwd DIR] [--model KEY] [--name NAME]\n"
-    "              [--yolo] [--fresh]   --yolo: no permission prompts; --fresh: a new session every run (default:\n"
-    "              every run continues the session of the first one)\n"
+    "/schedule add [--yolo] [--fresh] \"<cron expr or text like 'every weekday at 9'>\" <prompt>\n"
+    "              [--cwd DIR] [--model KEY] [--name NAME]   --yolo: no permission prompts; --fresh: a new session\n"
+    "              every run (default: every run continues the session of the first one). --yolo and --fresh come\n"
+    "              before the prompt (-- ends the flags: what follows is prompt text)\n"
     "/schedule list | rm <id> | pause <id> | resume <id> | run <id>"
 )
+_SWITCHES = ("--yolo", "--fresh")
+_OPTIONS = ("--cwd", "--model", "--name")
 
 
 class ScheduleCommand(CommandDef):
@@ -41,12 +44,14 @@ class ScheduleCommand(CommandDef):
             return reply(f"{done} {args[1]}." if ok else f"No such job: {args[1]}")
         if sub != "add":
             return reply(f"Usage: {USAGE}")
-        args = args[1:]
-        cwd = pop_option(args, "--cwd")
-        model = pop_option(args, "--model") or ""
-        name = pop_option(args, "--name") or ""
-        yolo = pop_flag(args, "--yolo")
-        fresh = pop_flag(args, "--fresh")
+        try:
+            options, switches, args = parse_add(args[1:])
+        except ValueError as e:
+            return reply(f"/schedule add: {e}")
+        cwd = options.get("--cwd")
+        model = options.get("--model") or ""
+        name = options.get("--name") or ""
+        yolo, fresh = "--yolo" in switches, "--fresh" in switches
         if len(args) < 2:
             return reply(f"Usage: {USAGE}")
         when, prompt = args[0], " ".join(args[1:]).strip()
@@ -75,6 +80,35 @@ class ScheduleCommand(CommandDef):
             fresh=fresh,
         )
         return reply(schedule_added(job, sched.describe(), workdir), job=job["id"])
+
+
+def parse_add(tokens: list[str]) -> tuple[dict[str, str], set[str], list[str]]:
+    """The words after ``/schedule add``: options, switches and the words left (the schedule, then the prompt).
+
+    ``--yolo`` and ``--fresh`` count only before the prompt (before or right after the schedule), so prompt text such as
+    ``fix the --yolo docs`` never switches yolo on: one found later is refused (ValueError). ``--`` ends the flags.
+    ``--cwd``, ``--model`` and ``--name`` are also taken after the prompt, as before."""
+    options: dict[str, str] = {}
+    switches: set[str] = set()
+    words: list[str] = []
+    rest = list(tokens)
+    while rest:
+        tok = rest.pop(0)
+        if tok == "--":
+            return options, switches, words + rest
+        flag, eq, inline = tok.partition("=")
+        if tok in _SWITCHES:
+            if len(words) > 1:
+                raise ValueError(
+                    f"{tok} must come before the prompt: found it after it "
+                    "(put -- before the prompt to keep it as text)"
+                )
+            switches.add(tok)
+        elif flag in _OPTIONS and (eq or rest):
+            options[flag] = inline if eq else rest.pop(0)
+        else:
+            words.append(tok)
+    return options, switches, words
 
 
 def schedule_added(job: dict[str, Any], when: str, workdir: str) -> str:

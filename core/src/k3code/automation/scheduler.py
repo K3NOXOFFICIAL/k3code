@@ -22,6 +22,8 @@ logger = logging.getLogger("k3code.automation.scheduler")
 
 DEFAULT_GRACE_S = 6 * 3600.0
 POLL_S = 5.0  # re-read the db at least this often (the CLI edits it from another process)
+# A continued session may be mid-turn (the user attached to it): wait this long, holding an LLM slot, then skip the run.
+BUSY_WAIT_S = 300.0
 
 
 class JobScheduler:
@@ -249,6 +251,7 @@ class JobScheduler:
                 kind="cron_job",
                 permission_mode=job["mode"] or "auto",
                 yolo_ok=bool(job["yolo_ok"]),
+                busy_wait_s=BUSY_WAIT_S if session_id else None,
             )
 
         continued = None if job["fresh"] else job["session_id"] or None
@@ -275,7 +278,10 @@ class JobScheduler:
             nxt = job["next_run_at"]  # manual run leaves the schedule alone
         else:
             nxt = natural
-        if result.status == "failed" and result.failure_kind == "unreachable" and result.api_calls == 0:
+        if result.extra.get("busy"):  # nothing ran: neither a retry nor a quota hold
+            status = fields["last_status"] = "skipped"
+            note = f"{result.error}: skipped, the next run follows the schedule"
+        elif result.status == "failed" and result.failure_kind == "unreachable" and result.api_calls == 0:
             plan = plan_unreachable_retry(job["retry"], now, natural, retry_forever=self._retry_forever_on())
             if plan is not None:
                 fields["retry"] = plan

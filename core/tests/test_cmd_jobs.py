@@ -322,6 +322,32 @@ def test_cli_jobs_create_forwards_to_the_daemon(tmp_path, monkeypatch):
     assert kw["cwd"] == here
 
 
+def test_cli_jobs_create_keeps_the_double_dash_and_fails_on_a_refusal(tmp_path, monkeypatch):
+    """click dropped a leading ``--``, so ``-- explain --interval`` reached the daemon as a flag after the prompt (and
+    was refused), and a refused create still exited 0."""
+    from click.testing import CliRunner
+
+    from k3code.cli import cli
+    from k3code.commands.jobs import JobsUsageError, parse_create
+
+    seen = []
+
+    async def daemon(command, **kw):  # the daemon's own parser answers
+        seen.append(shlex.split(command))
+        try:
+            return f"Job started: {parse_create(seen[-1][2:]).prompt!r}"
+        except JobsUsageError as e:
+            return f"/jobs create: {e}"
+
+    monkeypatch.setattr("k3code.daemon.slash_via_daemon", daemon)
+    monkeypatch.chdir(tmp_path)
+    ok = CliRunner().invoke(cli, ["jobs", "create", "--", "explain", "--interval"])
+    assert ok.exit_code == 0, ok.output
+    assert seen[0][4:] == ["--", "explain", "--interval"] and "Job started: 'explain --interval'" in ok.output
+    refused = CliRunner().invoke(cli, ["jobs", "create", "fix", "it", "--yolo"])
+    assert refused.exit_code == 1 and "/jobs create: flags must come before the prompt" in refused.output
+
+
 async def test_resume_of_an_imported_job_creates_its_session_first(tmp_path, monkeypatch):
     server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
     m.create(session_id="", name="old", prompt="keep going", interval="5m", imported_notes=["a note"])

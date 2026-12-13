@@ -1859,15 +1859,27 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool) -> None:
         raise click.exceptions.Exit(1)
 
 
-@jobs_group.command("create", context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
+class _VerbatimArgs(click.Command):
+    """Keeps the arguments as typed in ``ctx.meta["verbatim_args"]``: click drops a ``--``, which ends the flags."""
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        ctx.meta["verbatim_args"] = list(args)
+        return super().parse_args(ctx, args)
+
+
+@jobs_group.command(
+    "create", cls=_VerbatimArgs, context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False}
+)
 @click.argument("args", nargs=-1, required=True, type=click.UNPROCESSED)
-def jobs_create(args: tuple[str, ...]) -> None:
+@click.pass_context
+def jobs_create(ctx: click.Context, args: tuple[str, ...]) -> None:
     """Create a job in the running daemon: the flags and prompt of /jobs create (`k3code jobs create --yolo fix it`)."""
     import asyncio
 
     from k3code.daemon import slash_via_daemon
 
-    command = "jobs create " + shlex.join(["--cwd", os.path.realpath("."), *args])  # a --cwd of your own wins
+    typed = ctx.meta["verbatim_args"]  # not ``args``: click dropped a leading ``--`` from it
+    command = "jobs create " + shlex.join(["--cwd", os.path.realpath("."), *typed])  # a --cwd of your own wins
     try:
         out = asyncio.run(slash_via_daemon(command, cwd=os.path.realpath(".")))
     except TimeoutError as e:
@@ -1875,6 +1887,8 @@ def jobs_create(args: tuple[str, ...]) -> None:
     except OSError as e:
         raise click.ClickException(f"cannot reach the daemon ({e}); start it with `k3code daemon`") from e
     click.echo(out)
+    if out.startswith(("/jobs create:", "error:")):  # refused: nothing was created
+        raise click.exceptions.Exit(1)
 
 
 # Keep the guard last: every @cli.command / @cli.group above must be registered before cli() runs.

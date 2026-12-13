@@ -94,7 +94,10 @@ class ServerRunner:
         allow_rules: list[str] | None = None,
         deny_rules: list[str] | None = None,
         yolo_ok: bool = False,
+        busy_wait_s: float | None = None,
     ) -> RunResult:
+        """``busy_wait_s``: how long to wait for a turn that already runs in ``session_id`` (None: as long as it takes);
+        past it the result is a failure marked ``extra["busy"]`` and nothing ran."""
         # a per-job permission request is validated before any session is created or changed (ValueError)
         perm_mode, perm_rules = resolve_unattended(permission_mode, allow_rules, yolo_ok, deny_rules)
         srv = self.server
@@ -134,8 +137,18 @@ class ServerRunner:
         # resumed twice) both passed it and ran concurrently, clobbering each other's background/tool flags.
         async with live.run_lock:
             # turn_in_flight, not streaming: a user turn that is still compacting or starting MCP does not stream yet
+            waited = 0.0
             while live.turn_in_flight:  # the user (or another run) is mid-turn in this session: wait for it
+                if busy_wait_s is not None and waited >= busy_wait_s:
+                    return RunResult(
+                        status="failed",
+                        error=f"session {live.session_id} was busy with another turn for {int(waited)}s",
+                        failure_kind="other",
+                        session_id=live.session_id,
+                        extra={"busy": True},
+                    )
                 await asyncio.sleep(BUSY_POLL_S)
+                waited += BUSY_POLL_S
             apply_unattended(live, perm_mode, perm_rules)
             prev_background = live.background
             live.background = True
