@@ -156,15 +156,16 @@ async def test_mcp_command_shows_the_auth_label_only(bw, tmp_path, monkeypatch):
         "locked": McpServerConfig(url=DEAD_URL, bearer_secret="bw:missing-item"),
     }
     server.mcp.configure(server.config.mcp.servers)
+    server.mcp.clock = lambda: 1000.0  # frozen: "retry in 30 s" must not depend on how fast the stdio fake boots
     try:
+        await server.mcp.ensure_started()  # configure() only registers now: the turn is what launches
         out = (await cmd(server, "/mcp", sid))["output"]
     finally:
         await server.mcp.close()
     assert "fake (stdio): connected, 4 tool(s)\n" in out + "\n"
-    assert (
-        "locked (http): failed, 0 tool(s), auth bw:missing-item  [secret unavailable (bw locked or item missing)]"
-        in out
-    )
+    # a failed server carries its restart delay: that is what keeps a dead server from being relaunched each turn
+    assert "locked (http): failed, retry in 30 s, 0 tool(s)" in out
+    assert "auth bw:missing-item  [secret unavailable (bw locked or item missing)]" in out
 
 
 def test_trust_summary_names_bearer_secret_and_a_change_asks_again(tmp_path: Path):
