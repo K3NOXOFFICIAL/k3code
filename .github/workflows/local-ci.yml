@@ -1,7 +1,7 @@
 # Runs scripts/ci/check.sh --post on the owner's self-hosted runner for the owner's own pull requests, so the
 # required status `local-ci` is set without a person and "Enable auto-merge" can merge. Off until the repository
-# variable LOCAL_CI_RUNNER_ENABLED is `true`. The security model is in docs/RELEASING.md, "The runner workflow and
-# auto-merge".
+# variable LOCAL_CI_RUNNER_ENABLED is `true` (any case). The security model is in docs/RELEASING.md, "The runner
+# workflow and auto-merge".
 #
 # Only local actions are allowed in this repository: every step is plain bash, git and gh. Values from the event go
 # into the scripts through env, never through ${{ }} inside `run:`.
@@ -44,7 +44,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           [ "$GITHUB_EVENT_NAME" = pull_request ] || { echo "not a pull_request event"; exit 1; }
-          [ "$ENABLED" = true ] || { echo "LOCAL_CI_RUNNER_ENABLED is not true"; exit 1; }
+          # The job `if` compares strings without case (`TRUE` passes it), so this check does too.
+          [ "${ENABLED,,}" = true ] || { echo "LOCAL_CI_RUNNER_ENABLED is not true"; exit 1; }
           [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] || { echo "head is not this repository"; exit 1; }
           [ -n "$PR_AUTHOR" ] && [ "$PR_AUTHOR" = "$GITHUB_REPOSITORY_OWNER" ] || { echo "author is not the owner"; exit 1; }
           [ "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER" ] || { echo "actor is not the owner"; exit 1; }
@@ -61,7 +62,8 @@ jobs:
           done
 
       - name: Fresh clone of the pull request head
-        # A new clone every run: nothing a previous branch left (node_modules, .venv, target, hooks, config) is reused.
+        # A new clone every run: nothing a previous branch left in the checkout (node_modules, .venv, target, hooks,
+        # config) is reused. The tools on PATH, the caches and /tmp persist; see docs/RELEASING.md.
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
