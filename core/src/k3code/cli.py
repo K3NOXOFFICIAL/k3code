@@ -1726,23 +1726,32 @@ def schedule_group() -> None:
 @click.option("--cwd", type=click.Path(path_type=Path), default=None, help="Working directory for the run")
 @click.option("--model", default="", help="Model key / tier for the run")
 @click.option("--name", default="", help="Job name")
-def schedule_add(expr: str, prompt: tuple[str, ...], cwd: Path | None, model: str, name: str) -> None:
+@click.option("--yolo", is_flag=True, help="Run without permission prompts (hardline and path guards still apply)")
+@click.option("--fresh", is_flag=True, help="A new session every run (default: every run continues one session)")
+def schedule_add(
+    expr: str, prompt: tuple[str, ...], cwd: Path | None, model: str, name: str, yolo: bool, fresh: bool
+) -> None:
     """Add a job: EXPR is a cron expression, an interval (30m) or `daily 09:00`."""
     from k3code.automation.cronexpr import ScheduleError
+    from k3code.commands.schedule import schedule_added
 
     db, sched = _scheduler_db()
+    workdir = str((cwd or Path.cwd()).expanduser().resolve())
     try:
         job = sched.add(
             prompt=" ".join(prompt),
             schedule=expr,
             name=name,
             model=model,
-            cwd=str((cwd or Path.cwd()).expanduser().resolve()),
+            cwd=workdir,
+            permission_mode="yolo" if yolo else "auto",
+            yolo_ok=yolo,
+            fresh=fresh,
         )
     except ScheduleError as e:
         hint = "For natural language ('every weekday at 9') use /schedule add inside k3code."
         raise click.ClickException(f"{e}\n{hint}") from e
-    click.echo(f"Scheduled {job['id']} “{job['name']}” ({expr}).")
+    click.echo(schedule_added(job, expr, workdir))
     db.close()
 
 
@@ -1798,7 +1807,7 @@ def slash_cmd(command: tuple[str, ...], socket_opt: Path | None) -> None:
 
 @cli.group("jobs")
 def jobs_group() -> None:
-    """Manage /jobs (currently: import old k3jobs specs)."""
+    """Manage /jobs: create one in the daemon, import old k3jobs specs."""
 
 
 @jobs_group.command("import")
@@ -1848,6 +1857,24 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool) -> None:
         click.echo(f"imported {imported}, skipped {skipped}")
     if failed:
         raise click.exceptions.Exit(1)
+
+
+@jobs_group.command("create", context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
+@click.argument("args", nargs=-1, required=True, type=click.UNPROCESSED)
+def jobs_create(args: tuple[str, ...]) -> None:
+    """Create a job in the running daemon: the flags and prompt of /jobs create (`k3code jobs create --yolo fix it`)."""
+    import asyncio
+
+    from k3code.daemon import slash_via_daemon
+
+    command = "jobs create " + shlex.join(["--cwd", os.path.realpath("."), *args])  # a --cwd of your own wins
+    try:
+        out = asyncio.run(slash_via_daemon(command, cwd=os.path.realpath(".")))
+    except TimeoutError as e:
+        raise click.ClickException("the daemon did not answer within 60 s") from e
+    except OSError as e:
+        raise click.ClickException(f"cannot reach the daemon ({e}); start it with `k3code daemon`") from e
+    click.echo(out)
 
 
 # Keep the guard last: every @cli.command / @cli.group above must be registered before cli() runs.

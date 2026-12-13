@@ -17,14 +17,17 @@ from k3code.automation.jobs import (
     GUARD_TICKS,
     MAX_ERROR_STREAK,
 )
+from k3code.automation.unattended_perms import YOLO_WARNING, mode_badge
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, split_args
 
 USAGE = (
-    "/jobs [list] | status <job>\n"
+    "/jobs [list] | create|add|new [flags] <prompt> | status|stop|pause|resume|rm|logs <job> | bg | attach <job>\n"
     "/jobs create [--name N] [--interval 5m|cron] [--forever] [--max-turns N] [--budget-usd X] [--max-tokens N]\n"
-    "             [--budget-per job|day] [--cwd P] [--model M] [--mode auto|accept-edits|yolo] [--yolo-ok]\n"
+    "             [--budget-per job|day] [--cwd P] [--model M] [--mode auto|accept-edits|yolo] [--yolo-ok] [--yolo]\n"
     "             [--allow RULE]... [--deny RULE]... [--request-key K] [--plan] <prompt>\n"
+    "             flags come before the prompt (-- ends them: what follows is prompt text)\n"
+    "             --yolo: no permission prompts at all (same as --mode yolo --yolo-ok)\n"
     "             --request-key K: safe to repeat (same key + same flags = the same job; other flags = an error)\n"
     "             --plan: show what would be created and change nothing\n"
     "/jobs bg [create flags] [<job>]: move this session to the daemon as a job (keeps running after k3code exits);\n"
@@ -53,7 +56,8 @@ _VALUE_FLAGS = (
     "--deny",
     "--request-key",
 )
-_BOOL_FLAGS = ("--forever", "--yolo-ok", "--plan")
+_BOOL_FLAGS = ("--forever", "--yolo", "--yolo-ok", "--plan")
+_CREATE_ALIASES = ("add", "new")
 
 
 class JobsUsageError(ValueError):
@@ -88,8 +92,11 @@ def _number(flag: str, raw: str, kind: type) -> Any:
         raise JobsUsageError(f"{flag} needs {want}, not {raw!r}") from None
 
 
-def _scan_flags(tokens: list[str]) -> tuple[dict[str, list[str]], set[str], list[str]]:
-    """Split ``tokens`` into flag values, bool flags and the prompt words (everything after the flags)."""
+def _scan_flags(tokens: list[str], *, prompt_follows: bool = False) -> tuple[dict[str, list[str]], set[str], list[str]]:
+    """Split ``tokens`` into flag values, bool flags and the prompt words (everything after the flags).
+
+    ``prompt_follows``: the words are a prompt, so a job flag among them (``do it --yolo``) is refused rather than
+    silently sent to the model as text; after ``--`` every word is prompt text."""
     values: dict[str, list[str]] = {}
     switches: set[str] = set()
     i = 0
@@ -99,6 +106,13 @@ def _scan_flags(tokens: list[str]) -> tuple[dict[str, list[str]], set[str], list
             i += 1
             break
         if not tok.startswith("--"):
+            if prompt_follows:
+                late = next((w for w in tokens[i:] if w.partition("=")[0] in _VALUE_FLAGS + _BOOL_FLAGS), None)
+                if late is not None:
+                    raise JobsUsageError(
+                        f"flags must come before the prompt: found {late.partition('=')[0]!r} after it "
+                        "(put -- before the prompt to keep it as text)"
+                    )
             break
         flag, eq, inline = tok.partition("=")
         if flag in _BOOL_FLAGS and not eq:
@@ -121,7 +135,7 @@ def _scan_flags(tokens: list[str]) -> tuple[dict[str, list[str]], set[str], list
 
 def parse_create(tokens: list[str]) -> CreateSpec:
     """The words after ``/jobs create``: flags first, then the prompt. Raises JobsUsageError."""
-    values, switches, words = _scan_flags(tokens)
+    values, switches, words = _scan_flags(tokens, prompt_follows=True)
     prompt = " ".join(words).strip()
     if not prompt:
         raise JobsUsageError("a job needs a prompt: /jobs create [flags] <prompt>")
@@ -150,8 +164,13 @@ def _spec(values: dict[str, list[str]], switches: set[str], prompt: str) -> Crea
     mode = last("--mode") or DEFAULT_MODE
     if mode not in MODES:
         raise JobsUsageError(f"--mode must be one of {', '.join(MODES)}, not {mode!r}")
-    if mode == "yolo" and "--yolo-ok" not in switches:
-        raise JobsUsageError("--mode yolo runs without any approval: add --yolo-ok to confirm it")
+    yolo = "--yolo" in switches  # --mode yolo and the acknowledgement in one flag
+    if yolo and "--mode" in values and mode != "yolo":
+        raise JobsUsageError(f"--yolo and --mode {mode} exclude each other")
+    if yolo:
+        mode = "yolo"
+    elif mode == "yolo" and "--yolo-ok" not in switches:
+        raise JobsUsageError("--mode yolo runs without any approval: add --yolo-ok to confirm it, or use --yolo")
     allow, deny = values.get("--allow", []), values.get("--deny", [])
     if allow and mode == "auto":
         raise JobsUsageError("--allow only works with --mode accept-edits or yolo")
@@ -179,7 +198,7 @@ def _spec(values: dict[str, list[str]], switches: set[str], prompt: str) -> Crea
         mode=mode,
         allow=allow,
         deny=deny,
-        yolo_ok="--yolo-ok" in switches,
+        yolo_ok=yolo or "--yolo-ok" in switches,
         request_key=last("--request-key") or "",
         plan="--plan" in switches,
     )
@@ -210,12 +229,13 @@ def _kind(row: dict[str, Any]) -> str:
 
 
 def _table(rows: list[dict[str, Any]], now: float) -> str:
-    header = ("name", "state", "mode", "ticks", "last tick", "spent")
+    header = ("name", "state", "mode", "perms", "ticks", "last tick", "spent")
     body = [
         (
             r["name"],
             r["state"],
             _kind(r),
+            mode_badge(r["permission_mode"]),
             str(r["ticks"]),
             f"{_age(now - r['last_tick_at'])} ago" if r["last_tick_at"] else "-",
             _spent(r),
@@ -240,7 +260,7 @@ def _detail(row: dict[str, Any], now: float, log: str) -> str:
     lines = [
         f"{row['name']} ({row['id']}): {row['state']}, {_kind(row)}",
         f"  session {row['session_id']}  cwd {row['cwd'] or '-'}  model {row['model'] or '-'}",
-        f"  permissions {row['permission_mode'] or DEFAULT_MODE}"
+        f"  permissions {mode_badge(row['permission_mode'])}  yolo_ok {'yes' if row['yolo_ok'] else 'no'}"
         + (f"  allow {row['allow']}" if row["allow"] else "")
         + (f"  deny {row['deny']}" if row["deny"] else ""),
         f"  {limits}",
@@ -346,6 +366,8 @@ class JobsCommand(CommandDef):
             return await self._bg(ctx, session_id, rest)
         if sub == "adopt":  # internal: the TUI's process hands a released session to the daemon
             return await self._adopt(ctx, rest)
+        if sub in _CREATE_ALIASES:
+            sub = "create"
         if sub not in ("list", "status", "create", "stop", "pause", "resume", "rm", "logs", "ticks", "attach"):
             return reply(f"Unknown /jobs subcommand {sub!r}.\n{USAGE}")
         if sub == "create":
@@ -520,12 +542,14 @@ class JobsCommand(CommandDef):
             ctx.store.save(stored)
             return f"error: {e}"
         lines = [
-            f"Job {row['name']} ({row['id']}) runs in the daemon: {_kind(row)}, permissions {spec.mode}, "
+            f"Job {row['name']} ({row['id']}) runs in the daemon: {_kind(row)}, permissions {mode_badge(spec.mode)}, "
             f"session {session_id[:8]}.",
             f"It keeps going after k3code exits. Come back with /jobs attach {row['name']}; stop it with /jobs stop.",
         ]
         if spec.forever:
             lines.append(_guards(spec))
+        if spec.mode == "yolo":
+            lines.append(YOLO_WARNING)
         return "\n".join(lines + _prereq_warnings())
 
     def _resume_in_daemon(self, eng: Any, ref: str) -> dict[str, Any]:
@@ -600,12 +624,14 @@ class JobsCommand(CommandDef):
             ctx.live.pop(live.session_id, None)
             return reply(f"/jobs create: {e}")
         lines = [
-            f"Job {row['name']} ({row['id']}) started: {_kind(row)}, permissions {spec.mode}, "
+            f"Job {row['name']} ({row['id']}) started: {_kind(row)}, permissions {mode_badge(spec.mode)}, "
             f"session {live.session_id[:8]}.",
             f"Stop it with /jobs stop {row['name']}; follow it with /jobs logs {row['name']}.",
         ]
         if spec.forever:
             lines.append(_guards(spec))
+        if spec.mode == "yolo":
+            lines.append(YOLO_WARNING)
         lines += warnings + _prereq_warnings()
         return reply("\n".join(lines), job=row["id"], session_id=live.session_id)
 
@@ -640,7 +666,7 @@ def _plan_text(plan: dict[str, Any], spec: CreateSpec) -> str:
         limits += f"; budget {' / '.join(parts)} per {budget['per']}"
     lines = [
         f"Plan for {plan['name']}: {'every ' + plan['interval'] if plan['interval'] else 'continuous'}, "
-        f"permissions {plan['permission_mode']}",
+        f"permissions {mode_badge(plan['permission_mode'])}",
         f"  {limits}",
         f"  cwd {plan['cwd'] or '-'}  model {plan['model'] or '-'}",
         f"  prompt: {' '.join(plan['prompt'].split())[:200]}",
@@ -653,6 +679,8 @@ def _plan_text(plan: dict[str, Any], spec: CreateSpec) -> str:
         lines.append(f"  request key {spec.request_key!r}: unused, create would make a new job")
     if spec.forever:
         lines.append("  " + _guards(spec))
+    if spec.mode == "yolo":
+        lines.append("  " + YOLO_WARNING)
     lines.append("Dry run: nothing was created.")
     return "\n".join(lines)
 

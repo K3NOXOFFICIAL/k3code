@@ -322,3 +322,57 @@ async def test_unattended_runs_refuse_to_default_to_the_daemons_home_cwd(tmp_pat
     assert (await runner.run_prompt("hi")).status == "completed"
     await eng.stop()
     await server.close()
+
+
+async def test_schedule_yolo_continues_one_session_and_replaces_a_deleted_one(tmp_path, monkeypatch):
+    server, provider = make_server(tmp_path, monkeypatch, ["cron reply"])
+    clock = FakeClock()
+    eng = await engine_for(server, clock)
+    sid = await new_session(server, tmp_path)
+    out = (await cmd(server, '/schedule add "* * * * *" "say hi" --name hi --yolo', sid))["output"]
+    assert "permissions [YOLO], every run continues one session" in out
+    assert "YOLO: this job runs without permission prompts" in out
+    job = eng.db.rows("jobs")[0]
+    assert (job["mode"], job["yolo_ok"], job["fresh"]) == ("yolo", 1, 0)
+    assert "perms: [YOLO]" in (await cmd(server, "/schedule list", sid))["output"]
+
+    def runs():
+        return [r for r in eng.db.runs(job["id"], 10) if r["status"] == "completed"]
+
+    await clock.advance(61)
+    await until(lambda: len(runs()) == 1)
+    first = eng.db.get("jobs", job["id"])["session_id"]
+    assert first and server.store.get(first).meta["mode"] == "yolo"
+    await clock.advance(60)
+    await until(lambda: len(runs()) == 2)
+    assert eng.db.get("jobs", job["id"])["session_id"] == first and {r["session_id"] for r in runs()} == {first}
+    stored = server.store.get(first)
+    assert sum(1 for m in stored.messages if m["role"] == "user") == 2  # both fires in the one session
+    assert eng.references_session(first)
+    server.live.pop(first, None)
+    server.store.delete(first)
+    await clock.advance(60)
+    await until(lambda: len(runs()) == 3)
+    second = eng.db.get("jobs", job["id"])["session_id"]
+    assert second and second != first and server.store.get(second) is not None
+    await eng.stop()
+
+
+async def test_schedule_default_stays_auto_and_fresh_starts_a_new_session_each_run(tmp_path, monkeypatch):
+    server, provider = make_server(tmp_path, monkeypatch, ["cron reply"])
+    clock = FakeClock()
+    eng = await engine_for(server, clock)
+    sid = await new_session(server, tmp_path)
+    out = (await cmd(server, '/schedule add "* * * * *" "say hi" --name hi --fresh', sid))["output"]
+    assert "permissions auto, a new session every run" in out and "YOLO" not in out
+    job = eng.db.rows("jobs")[0]
+
+    def runs():
+        return [r for r in eng.db.runs(job["id"], 10) if r["status"] == "completed"]
+
+    await clock.advance(61)
+    await until(lambda: len(runs()) == 1)
+    await clock.advance(60)
+    await until(lambda: len(runs()) == 2)
+    assert len({r["session_id"] for r in runs()}) == 2 and eng.db.get("jobs", job["id"])["session_id"] is None
+    await eng.stop()

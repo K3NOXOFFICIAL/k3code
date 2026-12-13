@@ -6,12 +6,36 @@ This page covers the `/jobs` commands and what a job needs from the machine.
 
 ## What `/jobs` does
 
-- `/jobs create [--interval 5m] [--forever] <prompt>` registers a named job in the daemon. Without an interval the next
-  request starts as soon as the last one ends.
-- `/jobs list`, `stop`, `pause`, `resume`, `logs`, `rm` manage jobs.
-- `/jobs bg [--interval 5m] [--forever] [--max-turns N] [--budget-usd X] [--mode ...] [--allow/--deny ...] [--name N]`
-  moves the current session to the daemon, so it keeps working after k3code exits. The flags are the ones `/jobs create`
-  takes; the prompt is "Continue the task you were working on.". The session keeps its id and history and shows in the
+- `/jobs create [flags] <prompt>` registers a named job in the daemon. `/jobs add` and `/jobs new` are the same
+  command. Without an interval the next request starts as soon as the last one ends. Every tick of a job continues the
+  job's one session.
+- From a shell: `k3code jobs create [flags] <prompt>` sends the same command to the running daemon (the job works in the
+  current directory unless `--cwd` says otherwise).
+- Flags come before the prompt. A job flag after the prompt (`/jobs create fix it --yolo`) is refused with
+  `flags must come before the prompt`; it is never sent to the model as text. Put `--` before a prompt that must
+  contain such a word: `/jobs create -- explain --interval`.
+
+  | Flag | Meaning |
+  |---|---|
+  | `--name N` | The job's name (default: a generated one) |
+  | `--interval 5m` or a cron expression | Run on this schedule; without it the job runs continuously |
+  | `--forever` | No tick or turn cap (the loop guard, error backoff and budget still apply) |
+  | `--max-turns N` | Stop after N ticks |
+  | `--budget-usd X`, `--max-tokens N`, `--budget-per job\|day` | Spend cap, for the whole job or per day |
+  | `--cwd P`, `--model M` | Working directory and model (default: those of the current session) |
+  | `--mode auto\|accept-edits` | Permission mode (default `auto`) |
+  | `--yolo` | No permission prompts at all; the same as `--mode yolo --yolo-ok` |
+  | `--allow RULE`, `--deny RULE` | Session rules: `--allow` with accept-edits or yolo, `--deny` with auto |
+  | `--request-key K` | Safe to repeat: the same key with the same flags returns the existing job |
+  | `--plan` | Show what would be created and change nothing |
+
+- `/jobs list` shows every job with its permission mode; a yolo job shows `[YOLO]`. `/jobs status <job>` shows the
+  details, including `yolo_ok`.
+- `/jobs stop`, `pause`, `resume`, `rm`, `logs [-n N]` and `ticks [-n N]` (the recorded ticks, read-only) manage jobs.
+  `/jobs resume` looks at the job first (last tick, held tick, KILL file) and says what it found.
+- `/jobs bg [flags]` moves the current session to the daemon, so it keeps working after k3code exits. The flags are the
+  ones `/jobs create` takes (not `--plan` or `--request-key`);
+  the prompt is "Continue the task you were working on.". The session keeps its id and history and shows in the
   agents view under Jobs. Your terminal process releases the session first and gets a fresh one; only then does the
   daemon start ticking, so the session is never written from two processes. `/jobs bg` waits for a running turn
   (it refuses while one runs, or while a loop is bound to the session). Without a daemon it refuses, changes nothing
@@ -21,6 +45,41 @@ This page covers the `/jobs` commands and what a job needs from the machine.
   Detaching does not stop the job. A prompt you type while a tick runs waits behind the tick and runs after it.
 - Jobs inherit the daemon's guards: restart-storm safe mode (more than 5 daemon starts in 10 minutes pauses background
   work), `/daemon pause`, and the halt file.
+
+## Yolo
+
+`--yolo` (on `/jobs create`, `/jobs bg`, `/schedule add` and `k3code schedule add`) runs the job without any
+permission prompt. `--mode yolo` alone is refused: yolo always needs the explicit flag. The reply says so:
+
+```
+YOLO: this job runs without permission prompts; hardline rules, secret and protected-path guards and the background sandbox still apply
+```
+
+The mode is checked again on every tick. Yolo is never carried over: `k3code jobs import` refuses a spec that asks for
+yolo, and resuming a job keeps the mode it was created with. An automation (`/automations add`) may run a prompt in
+yolo only with `mode: yolo` and `yolo_ok: true` in its action; any other `mode` value that is not a permission mode is
+refused, and the list marks a yolo automation with `[YOLO]`.
+
+## Schedules (`/schedule`)
+
+`/schedule add "<cron or text>" <prompt> [--cwd DIR] [--model KEY] [--name NAME] [--yolo] [--fresh]` (or
+`k3code schedule add`) runs a prompt on a cron schedule in the daemon.
+
+- Every run continues the same session: the first run creates it, and later runs add to its history. If that session
+  was deleted, the next run creates a new one and keeps that. The session is never swept while the schedule exists.
+- `--fresh` gives every run a new session, as before.
+- A long-running session is kept small by the normal per-session compaction (`compact_at_ratio`); schedules add no
+  mechanism of their own.
+- Runs of one schedule never overlap: while a run still works, the schedule does not start another one; the next run
+  follows the schedule after it ends.
+- The default permission mode is `auto`; `--yolo` is described above. `/schedule list` shows the mode (`[YOLO]`) and
+  `fresh`.
+
+## The old k3jobs engine
+
+`/k3jobs` lists, shows, pauses and resumes jobs of the external k3jobs engine; it does not create them. Move an old
+k3jobs spec to `/jobs` with `k3code jobs import <spec.yaml>` (a dry run) and `k3code jobs import --apply <spec.yaml>`
+(stores the job paused; `/jobs resume` creates its session and starts it).
 
 ## What a job needs
 

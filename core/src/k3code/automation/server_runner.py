@@ -112,9 +112,12 @@ class ServerRunner:
             live = srv.live.get(session_id or "")
             if live is None:
                 stored = srv.store.get(session_id or "")
-                if stored is None:
+                if stored is None:  # session_gone: a schedule then starts a new session instead
                     return RunResult(
-                        status="failed", error=f"session {session_id} no longer exists", failure_kind="other"
+                        status="failed",
+                        error=f"session {session_id} no longer exists",
+                        failure_kind="other",
+                        extra={"session_gone": True},
                     )
                 live = srv.live_for(stored)
         else:
