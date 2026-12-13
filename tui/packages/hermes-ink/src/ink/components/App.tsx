@@ -31,6 +31,7 @@ import {
   setTerminalFocused,
 } from "../terminal-focus-state.js";
 import {
+  cursorPosition,
   decrqm,
   oscColor,
   TerminalQuerier,
@@ -424,8 +425,12 @@ export default class App extends PureComponent<Props, State> {
             // detection is blind over SSH, and a "yes" turns on BSU/ESU and
             // the DECSTBM scroll path, which cut the bytes per frame.
             this.querier.send(decrqm(DEC.SYNCHRONIZED_UPDATE)),
+            // Can the terminal acknowledge frames? ESC [ ? 6 n is answered by
+            // any VT220+; no answer here means no pacing, ever (see
+            // frame-pacer.ts), and the blocking writes stay as they are.
+            this.querier.send(cursorPosition()),
             this.querier.flush(),
-          ]).then(([r, bg, fg, sync]) => {
+          ]).then(([r, bg, fg, sync, cpr]) => {
             if (r) {
               setXtversionName(r.name);
               logForDebugging(`XTVERSION: terminal identified as "${r.name}"`);
@@ -439,6 +444,14 @@ export default class App extends PureComponent<Props, State> {
                 ? `DECRQM 2026: status ${sync.status}`
                 : "DECRQM 2026: no reply (terminal ignored query)",
             );
+
+            // tmux and Zellij answer ESC [ ? 6 n themselves: the reply would
+            // measure the multiplexer, not the link, so the gate would be blind.
+            if (cpr && !process.env.TMUX && !process.env.ZELLIJ) {
+              instances
+                .get(this.props.stdout)
+                ?.enablePacing(() => this.querier.send(cursorPosition()));
+            }
 
             const bgHex = bg ? parseOscColor(bg.data) : undefined;
             const fgHex = fg ? parseOscColor(fg.data) : undefined;
