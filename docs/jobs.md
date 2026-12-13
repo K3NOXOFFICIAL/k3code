@@ -61,6 +61,39 @@ asks for `mode: yolo` needs `yolo_ok: true` in the action too; any other `mode` 
 refused, and the list marks a yolo automation with `[YOLO]`. The `mode` applies to the new session the action starts;
 an action bound to an existing session (`session: <id>`) runs in that session's own mode.
 
+## Guarded jobs: containment
+
+A guarded job (an engine cycle imported with its guards; the import and the cycle itself come in later releases) runs
+held to its own private clone, `<jobs.work_root>/<job>/work`, by a containment policy on its session
+(`k3code.permissions.containment.JobContainment`). The policy denies in every permission mode, yolo included. No allow
+rule, hook, classifier verdict or mode switch reaches past it:
+
+- **Hardline overlay.** The engine's worker hardline is ported. bash commands that use `sudo`, `docker`, `systemctl`,
+  `ssh`, `gh`, `git push` or `pkill` are denied. So are commands that name key and env files, list the environment,
+  reach another job's directory, or touch credential paths in the home directory. `/permissions` lists the overlay
+  after the config's own patterns. A reload keeps it.
+- **Path rules.** `write` and `edit` reach only files that are inside the clone and match the job's `allowed_paths`
+  (globs relative to the clone; `*` stays inside one directory, `**` crosses them). They never reach a `.git` path.
+  The check takes the path as written, as the kernel opens it after a `..`, and with symlinks resolved. `read`, `grep`
+  and `glob` run in the daemon too, so they reach only the clone and the policy's read-only mounts. bash runs only
+  from inside the clone.
+- **Tools.** Every tool whose arguments the containment cannot judge is denied: MCP tools, `sudo_run`, and any tool
+  that is not built in. The web tools work only when the job's network flag is on. Sub-agents run in the job's clone,
+  never in a worktree.
+- **Sandbox.** bash sees the clone as its only writable directory. `.git` is read-only, and there is no shared cache.
+  The policy's read-only mounts (tools a gate needs) are shown. The network follows the job's own flag (default off),
+  not `autonomy.unattended_network`. Without a usable sandbox, or with `sandbox.enabled: false`, a guarded job runs no
+  bash at all. On a host where AppArmor blocks bubblewrap, fix that first (see `/doctor`). Do not switch the
+  sandbox off.
+- **Mode.** A guarded job runs in auto (or accept-edits), never yolo. The policy is stored with the session, so a
+  restart, a resume, a compaction, the planning turn and every sub-agent keep it.
+
+`jobs.work_root` defaults to `$XDG_DATA_HOME/k3code-job-work` (`~/.local/share/k3code-job-work`). It is not under
+k3code's install root (`~/.local/share/k3code`), because the edit tools never change a file there without a person.
+What remains: bash can still change any file inside the clone (not only `allowed_paths`), which the cycle's
+after-the-fact check reverts. `write` and `edit` run in the daemon, and they check their path when the call is
+decided, not again when they open the file.
+
 ## Schedules (`/schedule`)
 
 `/schedule add [--yolo] [--fresh] "<cron or text>" <prompt> [--cwd DIR] [--model KEY] [--name NAME]` (or

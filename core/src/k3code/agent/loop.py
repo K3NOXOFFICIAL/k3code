@@ -1157,8 +1157,9 @@ class AgentLoop:
         return keep
 
     def _home_rooted(self) -> bool:
-        """An interactive sandboxed session whose root the sandbox refuses (the home directory or above it)."""
-        if self.background or self.unattended:
+        """An interactive sandboxed session whose root the sandbox refuses (the home directory or above it). Never a
+        guarded job's session: its bash runs in :func:`sandbox.contained_prefix` or not at all."""
+        if self.background or self.unattended or self.permissions.containment is not None:
             return False  # nobody to approve: bash stays refused (fail closed) with a hint
         if not sandbox.should_sandbox(self.permissions.mode, self.background, self.unattended):
             return False
@@ -1167,8 +1168,9 @@ class AgentLoop:
         return sandbox.root_refusal(self.cwd, self.permissions.add_dirs) is not None
 
     def _bwrap_unusable(self) -> bool:
-        """An interactive sandboxed session (auto/yolo) on a host where bwrap is unusable: its bash runs on the host."""
-        if self.background or self.unattended:
+        """An interactive sandboxed session (auto/yolo) on a host where bwrap is unusable: its bash runs on the host.
+        Never a guarded job's session: _sandbox_argv refuses its bash instead."""
+        if self.background or self.unattended or self.permissions.containment is not None:
             return False  # nobody to approve: _sandbox_argv refuses bash instead (fail closed)
         if not sandbox.should_sandbox(self.permissions.mode, self.background, self.unattended):
             return False
@@ -1210,7 +1212,15 @@ class AgentLoop:
 
     def _unattended_refusal(self) -> sandbox.SandboxRefused | None:
         """What :meth:`_sandbox_argv` will raise for this session's bash (bwrap unusable, or a root the sandbox will
-        not bind writable), or None. Only unattended sessions are refused; an interactive one falls back or asks."""
+        not bind writable), or None. Only unattended sessions are refused; an interactive one falls back or asks.
+        A guarded job's session (permissions.containment) is refused whenever its sandbox cannot run, attended or not
+        and with the sandbox switched off too: its bash never runs on the host."""
+        if self.permissions.containment is not None:
+            try:
+                sandbox.contained_prefix(self.permissions.containment)
+            except sandbox.SandboxRefused as e:
+                return e
+            return None
         if not (self.background or self.unattended) or sandbox.disabled():
             return None
         if not sandbox.usable():
@@ -1237,6 +1247,8 @@ class AgentLoop:
     def _contained_argv(self, git_writable: bool | None = None) -> list[str]:
         """bwrap prefix for a call that is allowed only sandboxed (Decision.sandbox_only), in any permission mode.
         ``git_writable``: as :func:`sandbox.build_argv` (None = the user's ``sandbox.git_writable``)."""
+        if self.permissions.containment is not None:
+            return sandbox.contained_prefix(self.permissions.containment)
         unattended = self.background or self.unattended
         network = self.unattended_network if unattended else True
         return sandbox.build_argv(self.cwd, self.permissions.add_dirs, network=network, git_writable=git_writable)
@@ -1247,8 +1259,11 @@ class AgentLoop:
         None = run unsandboxed: interactive auto/yolo sessions when bwrap is unusable (warned once; the session is told
         and auto mode asks first, see _bwrap_unusable). An unattended session (background, goal continuation,
         sub-agent) has no human to see a warning, so it raises :class:`sandbox.SandboxUnavailable` instead: fail
-        closed, nothing runs. ``git_writable``: as :func:`sandbox.build_argv` (None = the user's setting).
+        closed, nothing runs. ``git_writable``: as :func:`sandbox.build_argv` (None = the user's setting). A guarded
+        job's session always gets :func:`sandbox.contained_prefix`, which raises rather than run anything unconfined.
         """
+        if self.permissions.containment is not None:
+            return sandbox.contained_prefix(self.permissions.containment)
         if not sandbox.should_sandbox(self.permissions.mode, self.background, self.unattended):
             return None
         unattended = self.background or self.unattended

@@ -495,6 +495,8 @@ class SubagentManager:
             project_dir=parent.perms.project_dir or parent.perms.cwd,
             # the parent's session denies outrank a config allow there: the child may not run what the parent refuses
             session_rules=[r for r in parent.perms.session_rules if r.action == "deny"],
+            # a guarded job's child is held to the job's clone as the job is (its overlay, path rules and sandbox)
+            containment=parent.perms.containment,
         )
         note = ""
         if h.isolation == "worktree":

@@ -44,6 +44,7 @@ from typing import Any
 from k3code import paths
 from k3code.paths import GATEWAY_ENV_VARS
 from k3code.permissions import PermissionMode
+from k3code.permissions.containment import JobContainment
 from k3code.permissions.engine import sensitive_path, windows_drives
 
 logger = logging.getLogger(__name__)
@@ -876,6 +877,8 @@ def build_argv(
     readonly_home: bool = False,
     cache_dir: Path | None = None,
     git_writable: bool | None = None,
+    shared_cache: bool = True,
+    readonly_mounts: Sequence[str] = (),
 ) -> list[str]:
     """The ``bwrap`` argv *prefix*; append the command (e.g. ``/bin/sh -c "..."``).
 
@@ -900,6 +903,12 @@ def build_argv(
 
     ``cache_dir`` is the host directory shown as ``~/.cache`` (default: ``<k3code home>/sandbox-cache``, created on
     demand). The probes pass a scratch one so that asking whether bwrap works never creates state under the real home.
+    ``shared_cache`` False binds no cache at all (a guarded job, see :func:`contained_prefix`): that one directory is
+    shared by every session and outlives the command, so ``~/.cache`` stays on the empty ``$HOME`` tmpfs.
+
+    ``readonly_mounts``: absolute directories shown read-only at their own path, after the project binds and before
+    the ``$HOME`` secrets are masked again (a guarded job's gate tools). Raises :class:`SandboxRefused` for one that
+    is or contains ``$HOME``, ``~/.ssh`` or the k3code home.
     """
     home = Path(home or Path.home())
     roots = [Path(cwd).resolve(), *(Path(d).resolve() for d in add_dirs)]
@@ -947,7 +956,7 @@ def build_argv(
     # $HOME hidden behind an empty tmpfs, then only the sandbox's own cache and the project are bound back.
     argv += ["--tmpfs", str(home)]
     cache = home / HOME_CACHE
-    own_cache = cache_dir if cache_dir is not None else _sandbox_cache_dir()
+    own_cache = (cache_dir if cache_dir is not None else _sandbox_cache_dir()) if shared_cache else None
     if own_cache is not None:
         argv += ["--bind", str(own_cache), str(cache)]
     for entry in HOME_UV:
@@ -977,6 +986,14 @@ def build_argv(
     extra = configured_home_readonly() if home_readonly is None else list(home_readonly)
     for path in _home_readonly_paths(home, extra, [*roots, cache]):
         argv += ["--ro-bind", str(path), str(path)]
+    for mount in readonly_mounts:
+        real = Path(mount).resolve()
+        if any(real == g.resolve() or real in g.resolve().parents for g in (home, home / ".ssh", paths.home())):
+            raise SandboxRefused(
+                f"refusing to show {mount} in the sandbox: it is or contains $HOME, ~/.ssh or the k3code home"
+            )
+        if real.is_dir():
+            argv += ["--ro-bind", str(real), str(real)]
     # $HOME secrets are masked again after the project binds: a bind above them would re-expose them
     secrets = [home / s for s in HOME_SECRETS] + ([Path(xdg) / "k3code"] if xdg else [])
     for path in dict.fromkeys(str(p) for p in secrets):
@@ -984,6 +1001,41 @@ def build_argv(
             argv += ["--tmpfs", path]
     argv += ["--chdir", str(roots[0])]
     return argv
+
+
+#: Why a guarded job runs no bash while the sandbox is switched off.
+CONTAINED_SANDBOX_OFF = (
+    "a guarded job's bash runs only inside the sandbox, and the sandbox is switched off (sandbox.enabled / "
+    "K3CODE_SANDBOX): its commands are refused, never run on the host"
+)
+
+
+def contained_prefix(containment: JobContainment) -> list[str]:
+    """The bwrap prefix for a guarded job's command (see k3code.permissions.containment): the job's clone is the only
+    writable bind (no added dirs, no shared cache, git metadata read-only), the policy's read-only mounts are shown,
+    and the network follows the job's own flag, not ``autonomy.unattended_network``. Raises :class:`SandboxRefused`
+    when the sandbox is switched off and :class:`SandboxUnavailable` when bwrap is unusable: a job never runs a
+    command unconfined. Callers run this in a thread (:func:`usable` may spawn bwrap)."""
+    if disabled():
+        raise SandboxRefused(CONTAINED_SANDBOX_OFF)
+    if not usable():
+        raise SandboxUnavailable(
+            "bubblewrap is unusable here (user namespaces blocked?): a guarded job's commands are refused; see /doctor"
+        )
+    return contained_argv(containment)
+
+
+def contained_argv(containment: JobContainment, *, home: Path | None = None, bwrap: str | None = None) -> list[str]:
+    """:func:`contained_prefix` without the checks that the sandbox is on and usable."""
+    return build_argv(
+        containment.clone,
+        home=home,
+        bwrap=bwrap,
+        network=containment.network,
+        git_writable=False,
+        shared_cache=False,
+        readonly_mounts=containment.readonly_mounts,
+    )
 
 
 def _sandbox_cache_dir() -> Path | None:

@@ -245,12 +245,15 @@ class SubagentsConfig(BaseModel):
 
 
 class JobsConfig(BaseModel):
-    """/k3jobs and /pause: control the k3jobs 24/7 engine through its ``--json`` CLI."""
+    """/k3jobs and /pause: control the k3jobs 24/7 engine through its ``--json`` CLI. ``work_root`` is for the
+    daemon's own guarded jobs instead (permissions.containment), not for the engine (that is ``root``)."""
 
     bin: str = "~/k3jobs/bin/k3jobs"  # the k3jobs executable, on this machine or on ``ssh_host``
     ssh_host: str = ""  # empty = run ``bin`` on this machine; else ``ssh -o BatchMode=yes <host> <bin> ...``
     root: str = ""  # exported as K3JOBS_ROOT for the call when set (default: k3jobs' own)
     timeout_s: float = 30.0
+    #: where guarded jobs keep their private clones (<work_root>/<job>/work); empty = containment.default_work_root()
+    work_root: str = ""
 
 
 class AutomationConfig(BaseModel):
