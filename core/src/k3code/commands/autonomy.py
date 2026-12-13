@@ -154,12 +154,8 @@ class GoCommand(CommandDef):
 
 
 ADVISOR_USAGE = (
-    "/advisor                     show the session advisor\n"
-    "/advisor on|off|<model-key>  set the session advisor (on = auto: a stronger model, picked for you); "
-    "add --default to keep it\n"
-    "/advisor strong              always use the strong tier, even when it is the main model\n"
-    "/advisor ask [question]      one-shot critique of the conversation\n"
-    "/advisor accept              add the last critique to the conversation"
+    "/advisor <name> sets it and keeps it for new sessions (--session: this session only); "
+    "/advisor ask [question]: one-shot critique; /advisor accept: add it to the conversation"
 )
 
 
@@ -177,21 +173,81 @@ def _advisor_label(key: str) -> str:
     return "off" if not key else "auto" if key == advisor.AUTO else "strong tier" if key == advisor.STRONG else key
 
 
+def _alias_ids(config: Any) -> dict[str, set[str]]:
+    """Alias -> the real model ids it names (``model_aliases`` and every provider block's ``aliases``)."""
+    out: dict[str, set[str]] = {}
+    blocks = [getattr(p, "aliases", None) or {} for p in config.providers]
+    for names in [getattr(config, "model_aliases", None) or {}, *blocks]:
+        for model_id, name in names.items():
+            if name:
+                out.setdefault(str(name), set()).add(model_id)
+    return out
+
+
+def _key_for_id(config: Any, model_id: str, provider: str) -> str:
+    """The one model key whose spec names ``model_id``; ``strong`` for the advisor tier's own model; else ''."""
+    from k3code.commands.tune import _spec_ids
+
+    keys = {k for p in config.providers for k, spec in p.models.items() if model_id in _spec_ids(spec)}
+    if len(keys) == 1:
+        return keys.pop()
+    if not keys and model_id == advisor.advisor_model_id(config, advisor.STRONG, provider):
+        return advisor.STRONG
+    return ""
+
+
+def resolve_advisor(config: Any, name: str, provider: str = "") -> str | None:
+    """What ``/advisor <name>`` stores: "" (off), ``auto``, ``strong`` or a model key; an alias or a real model id
+    resolves to its model key. None: not one of the choices."""
+    from k3code.commands.tune import known_model_keys
+
+    low = name.lower()
+    if low in ("off", "none"):
+        return ""
+    if low in ("on", advisor.AUTO):
+        return advisor.AUTO
+    if low == advisor.STRONG:
+        return advisor.STRONG
+    if name in known_model_keys(config):
+        return name
+    keys = {_key_for_id(config, i, provider) for i in _alias_ids(config).get(name) or {name}}
+    return keys.pop() if len(keys) == 1 and "" not in keys else None
+
+
+def advisor_options(config: Any, provider: str = "") -> list[str]:
+    """The names ``/advisor`` lists: off, auto, strong, the model keys and the aliases that resolve (model ids are
+    accepted too, but not listed)."""
+    from k3code.commands.tune import known_model_keys
+
+    keys = sorted(known_model_keys(config))
+    aliases = sorted(
+        a for a in _alias_ids(config) if a not in keys and resolve_advisor(config, a, provider) is not None
+    )
+    return ["off", advisor.AUTO, advisor.STRONG, *keys, *aliases]
+
+
+#: An input this long is shown cut in the refusal.
+SHOWN_INPUT_CHARS = 30
+
+
+def _refused(config: Any, text: str, provider: str) -> dict[str, Any]:
+    shown = text if len(text) <= SHOWN_INPUT_CHARS else text[: SHOWN_INPUT_CHARS - 1] + "…"
+    return _msg(f"'{shown}' can't be used as an advisor. Options: {', '.join(advisor_options(config, provider))}")
+
+
 class AdvisorCommand(CommandDef):
     def __init__(self) -> None:
         super().__init__(
             name="advisor",
-            help="Session advisor the model can consult: /advisor [<model-key>|on|off|ask [question]|accept] "
-            "[--default]",
+            help="Advisor the model can consult: /advisor [<name>|auto|strong|off] [--session] | ask [question] | "
+            "accept",
         )
 
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
-        from k3code.commands.tune import known_model_keys, unknown_model_message
-
         live = _live(ctx, session_id)
         words = arg.split()
-        make_default = "--default" in words
-        words = [w for w in words if w != "--default"]
+        session_only = "--session" in words
+        words = [w for w in words if w not in ("--default", "--session")]  # --default: the old spelling, a no-op
         head = words[0] if words else ""
         if head == "accept":
             return self._accept(ctx, live)
@@ -199,34 +255,29 @@ class AdvisorCommand(CommandDef):
             return await self._ask(ctx, live, " ".join(words[1:]))
         default = str(autonomy_cfg(ctx.config).get("advisor", "") or "")
         meta = live.stored.meta if live is not None else None
+        pinned = live.stored.provider if live is not None else ""
         if not head:
             cur = advisor.session_advisor(meta, default)
-            label = _advisor_label(cur)
+            line = f"Advisor: {_advisor_label(cur)}"
             if cur == advisor.AUTO:  # say what auto means for this session right now
                 model = (live.stored.model if live is not None else "") or ctx.config.default_model
-                pinned = live.stored.provider if live is not None else ""
                 now = advisor.effective_advisor(ctx.config, meta, model, pinned)
-                label += " (strong tier)" if now else " (off for now: the strong tier is the main model)"
-            return _msg(
-                f"Advisor: {label}{_same_model_note(ctx.config, cur)}\n{ADVISOR_USAGE}",
-                advisor=cur or None,
-            )
-        if head in ("off", "none"):
-            key = ""
-        elif head in ("on", advisor.AUTO):
-            key = advisor.AUTO
-        elif head == advisor.STRONG:
-            key = advisor.STRONG
-        elif head in known_model_keys(ctx.config):
-            key = head
-        elif len(words) == 1 and not make_default:
-            return _msg(f"{unknown_model_message(ctx.config, head)}\n{ADVISOR_USAGE}")
-        else:  # free text: the old one-shot form
-            return await self._ask(ctx, live, " ".join(words))
+                target = advisor.advisor_model_id(ctx.config, advisor.STRONG, pinned)
+                line += f" -> {target}" if now else " (no advisor tool: the strong tier is the main model)"
+            elif cur:
+                line += f" -> {advisor.advisor_model_id(ctx.config, cur, pinned) or '?'}"
+                line += _same_model_note(ctx.config, cur)
+            options = ", ".join(advisor_options(ctx.config, pinned))
+            return _msg(f"{line}\nOptions: {options}. {ADVISOR_USAGE}", advisor=cur or None)
+        key = resolve_advisor(ctx.config, head, pinned) if len(words) == 1 else None
+        if key is None:  # never a model call: the one-shot critique is only /advisor ask
+            return _refused(ctx.config, " ".join(words), pinned)
+        if session_only and live is None:
+            return _msg("No active session: --session needs one.")
         if live is not None:
             live.stored.meta[advisor.META_KEY] = key
             ctx.store.save(live.stored)
-        if make_default or live is None:
+        if not session_only:  # kept for new sessions, as Claude Code keeps it
             from k3code.commands.config_cmd import config_set
             from k3code.paths import user_config_path
 
@@ -234,14 +285,19 @@ class AdvisorCommand(CommandDef):
             from k3code.commands._util import session_cwd
 
             ctx.apply_file_config(session_cwd(ctx, session_id))
-        where = "this session" if live is not None else "the default"
-        if make_default and live is not None:
-            where += " and the default"
+        where = (
+            "this session only"
+            if session_only
+            else "this session and the default"
+            if live is not None
+            else "the default"
+        )
         if not key:
             return _msg(f"Advisor off for {where}.", advisor=None)
+        target = advisor.advisor_model_id(ctx.config, advisor.STRONG if key == advisor.AUTO else key, pinned)
         return _msg(
-            f"Advisor set to {_advisor_label(key)} for {where}: the model can consult it with the `advisor` tool "
-            f"from the next turn.{_same_model_note(ctx.config, key)}",
+            f"Advisor set to {_advisor_label(key)} ({target}) for {where}: the model can consult it with the "
+            f"`advisor` tool from the next turn.{_same_model_note(ctx.config, key)}",
             advisor=key,
         )
 

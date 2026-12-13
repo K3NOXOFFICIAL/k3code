@@ -2825,10 +2825,12 @@ class GatewayServer:
             session.advisor_calls += 1
             question = str(args.get("question") or "").strip()  # none: review the whole conversation
             messages = _serialize_messages(loop.turn_messages) if loop.turn_messages else session.stored.messages
+            model_id = advisor.advisor_model_id(self.config, key, session.stored.provider)
             try:
-                ctx = await advisor.condensed_context(
+                ctx = await advisor.advisor_context(
                     self.model_caller,
                     messages,
+                    budget_tokens=int(context_window(self.config, model_id) * advisor.BUDGET_RATIO),
                     threshold=int(autonomy_cfg(self.config)["advisor_compact_chars"]),
                     session_id=session.session_id,
                 )
@@ -2846,12 +2848,11 @@ class GatewayServer:
                     timeout=180,
                 )
             except Exception as exc:  # noqa: BLE001 - the main model carries on without advice
-                return {"error": f"advisor unavailable: {type(exc).__name__}: {exc}"}
+                # a result, not an error, as at the cap: errors count towards tool_errors and could escalate the turn
+                return {"content": f"advisor unavailable: {type(exc).__name__}: {exc}; continue without it."}
             label = key
             if key == advisor.STRONG:  # name the model that answered, not the tier
-                tier = tier_for(TaskKind.ADVISOR, self.config.task_tiers)
-                chain = tune_cmd._chain_for(self.config, "", session.stored.provider, tier)
-                label = chain[0][1] if chain else "strong tier"
+                label = model_id or "strong tier"
             return {"content": f"Advisor ({label}):\n{text}" if text else "The advisor returned no advice."}
 
         loop.tools.register(advisor.TOOL_SPEC, handler)
