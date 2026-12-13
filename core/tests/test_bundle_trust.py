@@ -1,4 +1,4 @@
-"""/export drops configured key values whatever their shape; /import asks for risky user settings one by one."""
+"""/session-export drops configured key values whatever their shape; /import asks for risky user settings one by one."""
 
 from __future__ import annotations
 

@@ -366,6 +366,82 @@ describe("createSlashHandler", () => {
     process.env.TMUX = tmuxBackup;
   });
 
+  it("puts the clipboard text of a slash.exec reply on the clipboard and does not show it", async () => {
+    const writeClipboardText = vi
+      .spyOn(ClipboardModule, "writeClipboardText")
+      .mockResolvedValue(true);
+    const writeOsc52Clipboard = vi
+      .spyOn(Osc52Module, "writeOsc52Clipboard")
+      .mockReturnValue(true);
+    vi.spyOn(TerminalSetupModule, "isRemoteShellSession").mockReturnValue(
+      false,
+    );
+    const markdown = `# chat\n\n${"line\n".repeat(50)}`;
+    const request = vi.fn(() =>
+      Promise.resolve({ clipboard: markdown, output: markdown }),
+    );
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), gw: { ...buildGateway().gw, request } },
+    });
+
+    expect(createSlashHandler(ctx)("/export")).toBe(true);
+    await vi.waitFor(() => {
+      expect(writeClipboardText).toHaveBeenCalledWith(markdown);
+    });
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(
+        `copied ${markdown.length} characters to the clipboard`,
+      );
+    });
+    expect(writeOsc52Clipboard).not.toHaveBeenCalled();
+    expect(ctx.transcript.page).not.toHaveBeenCalled();
+  });
+
+  it("sends the clipboard text of a slash.exec reply as OSC52 over SSH", async () => {
+    const writeClipboardText = vi
+      .spyOn(ClipboardModule, "writeClipboardText")
+      .mockResolvedValue(true);
+    const writeOsc52Clipboard = vi
+      .spyOn(Osc52Module, "writeOsc52Clipboard")
+      .mockReturnValue(true);
+    vi.spyOn(TerminalSetupModule, "isRemoteShellSession").mockReturnValue(true);
+    const request = vi.fn(() =>
+      Promise.resolve({ clipboard: "# chat", output: "# chat" }),
+    );
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), gw: { ...buildGateway().gw, request } },
+    });
+
+    createSlashHandler(ctx)("/export");
+    await vi.waitFor(() => {
+      expect(writeOsc52Clipboard).toHaveBeenCalledWith("# chat");
+    });
+    expect(writeClipboardText).not.toHaveBeenCalled();
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(
+      "sent 6 characters as an OSC52 copy sequence (terminal support required)",
+    );
+  });
+
+  it("shows the output of a slash.exec reply that has no clipboard text", async () => {
+    const writeClipboardText = vi
+      .spyOn(ClipboardModule, "writeClipboardText")
+      .mockResolvedValue(true);
+    const request = vi.fn(() =>
+      Promise.resolve({ output: "Wrote the conversation to /tmp/x.md." }),
+    );
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), gw: { ...buildGateway().gw, request } },
+    });
+
+    createSlashHandler(ctx)("/export /tmp/x.md");
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(
+        "Wrote the conversation to /tmp/x.md.",
+      );
+    });
+    expect(writeClipboardText).not.toHaveBeenCalled();
+  });
+
   it("applies /reasoning hide to the thinking section immediately", async () => {
     patchUiState({
       sections: { thinking: "expanded" },
