@@ -2478,7 +2478,10 @@ class GatewayServer:
             reliability.retry_config.retry_forever = True
             reliability.retry_config.max_wait = None  # forever ignores any bound (incl. --max-wait)
         # a hung or slow server does not hold up the turn: its tools join a later one (mcp.turn_wait_s)
-        await self.mcp.ensure_started(wait=self.config.mcp.turn_wait_s)
+        for name, notice in await self.mcp.ensure_started(wait=self.config.mcp.turn_wait_s):
+            # one warning per failed server and back-off period: the turn goes on without that server's tools
+            payload = {"text": notice, "level": "warn", "kind": "ttl", "ttl_ms": 10000, "key": f"k3.mcp.{name}"}
+            session.emit("notification.show", payload, importance="essential")
         approval = await self._approval_callback_for(session)
 
         # M4a: which tier runs this turn; cheap/fast tiers escalate when the attempt stalls.

@@ -156,6 +156,7 @@ async def test_mcp_command_shows_the_auth_label_only(bw, tmp_path, monkeypatch):
         "locked": McpServerConfig(url=DEAD_URL, bearer_secret="bw:missing-item"),
     }
     server.mcp.configure(server.config.mcp.servers)
+    server.mcp.clock = lambda: 1000.0  # frozen: "retry in 30 s" must not depend on how fast the stdio fake boots
     try:
         await server.mcp.ensure_started()  # configure() only registers now: the turn is what launches
         out = (await cmd(server, "/mcp", sid))["output"]

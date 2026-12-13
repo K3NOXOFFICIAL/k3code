@@ -47,8 +47,11 @@ async def spawn(tmp_path, monkeypatch, agent_type: str, description: str = "chil
     async def nothing(*_, **__):
         return None
 
+    async def no_notices(*_, **__):
+        return []  # no server failed: the turn has no MCP notice to show
+
     # one connected MCP tool: the parent's prompt lists it
-    server.mcp = SimpleNamespace(tools=lambda: [tool], ensure_started=nothing, close=nothing)
+    server.mcp = SimpleNamespace(tools=lambda: [tool], ensure_started=no_notices, close=nothing)
     built = []
     real_build = runner.SubagentManager.build_loop
 

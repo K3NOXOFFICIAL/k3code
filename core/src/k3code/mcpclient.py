@@ -417,18 +417,6 @@ class McpManager:
         await self._await_ready(runners, wait)
         return self._take_notices(runners)
 
-    async def notice_for_turn(self, session: Any) -> int:
-        """Show one warning for each server that failed since the last notice, at most one per back-off period: the
-        turn already started, so this only tells the user which tools are missing and when they come back."""
-        shown = 0
-        for name, notice in self._take_notices(list(self._runners.values())):
-            session.emit(
-                "notification.show",
-                {"text": notice, "level": "warn", "kind": "ttl", "ttl_ms": 10000, "key": f"k3.mcp.{name}"},
-            )
-            shown += 1
-        return shown
-
     def _launch(self, name: str, cfg: McpServerConfig, failures: int = 0) -> _Runner:
         runner = _Runner(name, cfg, self.clock, failures)
         if not cfg.enabled:
