@@ -1788,6 +1788,11 @@ def slash_cmd(command: tuple[str, ...], socket_opt: Path | None) -> None:
         out = asyncio.run(slash_via_daemon(" ".join(command), cwd=str(Path.cwd()), sock=socket_opt))
     except TimeoutError as e:
         raise click.ClickException("the daemon did not answer within 60 s") from e
+    except (FileNotFoundError, ConnectionRefusedError) as e:  # no socket, or a stale one
+        raise click.ClickException(
+            "the daemon is not running; start it with `k3code daemon`, or run one command without it: "
+            f'`k3code -p "{" ".join(command)}"`'
+        ) from e
     except OSError as e:
         raise click.ClickException(f"cannot reach the daemon ({e}); start it with `k3code daemon`") from e
     click.echo(out)
