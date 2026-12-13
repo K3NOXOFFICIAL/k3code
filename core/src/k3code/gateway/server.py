@@ -1366,10 +1366,16 @@ class GatewayServer:
 
     def _job_fields(self, s: LiveSession) -> dict[str, Any]:
         """``job_name``, ``job_state``, ``last_tick_at`` for the agents view when ``s`` is a job session."""
-        if s.stored.meta.get("origin") != "job" or self.automation is None:
+        if s.stored.meta.get("origin") != "job":
+            return {}
+        return self._job_fields_of(s.session_id)
+
+    def _job_fields_of(self, session_id: str) -> dict[str, Any]:
+        """The same fields for any session a job owns, live or stored; none once the job is removed."""
+        if self.automation is None:
             return {}
         db = self.automation.agent_jobs.db
-        job = next(iter(db.rows("agent_jobs", "session_id=?", (s.session_id,))), None)
+        job = next(iter(db.rows("agent_jobs", "session_id=?", (session_id,))), None)
         if job is None:
             return {}
         return {"job_name": job["name"], "job_state": job["state"], "last_tick_at": job["last_tick_at"]}
@@ -4211,6 +4217,8 @@ async def _session_list(server: GatewayServer, params: dict[str, Any]) -> dict[s
                 "status": state,
                 "state": state,
                 "cwd": _norm_cwd(s.cwd),
+                # the agents view files a stored job session under Jobs while its job exists
+                **server._job_fields_of(s.session_id),
             }
         )
     return {"sessions": rows, "total": total, "offset": offset}

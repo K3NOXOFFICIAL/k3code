@@ -49,7 +49,7 @@ export interface SettingsSnapshot {
   permissionModes: string[];
   /** Provider block names (settings.get providers[].name). */
   providers: string[];
-  /** Other sessions in the strip below the composer (display.tui_session_strip). */
+  /** The other-sessions line in the strip below the composer (display.tui_session_strip). */
   sessionStrip: boolean;
   /** The sandbox is on (settings.get `sandbox_enabled`); absent = on. */
   sandbox?: boolean;
@@ -232,7 +232,7 @@ export function buildSettingsItems(s: SettingsSnapshot): SettingItem[] {
       onoff(s.sessionStrip),
       ONOFF,
       (v) => `/strip ${v}`,
-      "Other sessions below the composer; one that needs input always shows",
+      "Other-sessions line below the sub-agents; one that needs input always shows",
       "bool",
     ),
     item(
