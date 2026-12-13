@@ -928,10 +928,16 @@ async def test_advisor_aliases_and_real_model_ids_resolve_to_their_model_key(tmp
         ("big", "big"),
         ("ON", "auto"),
         ("none", ""),
+        ("OPUS", "strong"),  # case does not matter for a name that names one model
+        ("BigAlias", "big"),
+        ("BIG", "big"),
     ]:
         out = await call(server, "command.dispatch", {"name": "advisor", "arg": f"{name} --session"})
         assert server.session.stored.meta["advisor"] == key and out.get("advisor") == (key or None), (name, out)
         assert "this session only" in out["message"]
+    server.config.providers[0].models["Big"] = "m-other"  # now "BIG" could be either key: refused, not guessed
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "BIG --session"})
+    assert out["message"].startswith("'BIG' can't be used as an advisor.")
 
 
 async def test_advisor_refuses_any_other_input_in_one_line_without_a_model_call(tmp_path, monkeypatch):
@@ -964,6 +970,18 @@ async def test_advisor_choice_is_kept_for_new_sessions_unless_session_only(tmp_p
     off = await call(server, "command.dispatch", {"name": "advisor", "arg": "off --session"})
     assert off["message"] == "Advisor off for this session only."
     assert server.session.stored.meta["advisor"] == "" and autonomy_cfg(server.config)["advisor"] == "strong"
+
+
+async def test_advisor_default_changes_only_its_own_line_of_the_user_config(tmp_path, monkeypatch):
+    server = make(tmp_path, monkeypatch, [], mode="default")
+    path = k3home(tmp_path) / "config.yaml"
+    mine = "# my settings, hand-written\npermissions:\n  classifier: false   # keep off\ntheme: 'dark'\n"
+    path.write_text(mine)
+    await start(server, tmp_path)
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "strong"})
+    assert path.read_text() == mine + "autonomy:\n  advisor: strong\n"
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "off"})
+    assert path.read_text() == mine + "autonomy:\n  advisor: ''\n"
 
 
 async def test_advisor_tool_failure_is_a_result_not_a_tool_error(tmp_path, monkeypatch):
@@ -1004,6 +1022,26 @@ async def test_advisor_tool_summarizes_when_even_cut_results_do_not_fit(tmp_path
     ]
     cfg = {"context_windows": {"m-strong": 1000}, "autonomy": {"advisor_compact_chars": 500}}
     server = make(tmp_path, monkeypatch, steps, mode="default", **cfg)
+    await start(server, tmp_path)
+    await call(server, "command.dispatch", {"name": "advisor", "arg": "strong --session"})
+    server.session.messages = [{"role": "user", "content": f"message {i} " + "x" * 300} for i in range(10)]
+    await run_turn(server, "build the thing")
+    log = [c["model"] for c in server.providers[0].log]
+    assert log.index("m-cheap") < log.index("m-strong")
+    assert "SUMMARY" in next(c["text"] for c in server.providers[0].log if c["model"] == "m-strong")
+
+
+async def test_advisor_tool_budget_fits_the_smallest_window_the_advisor_may_fall_back_to(tmp_path, monkeypatch):
+    """The strong tier falls back to m-small: a conversation sized for m-strong's window alone would overflow it."""
+    steps = [
+        {"type": "text", "model": "m-cheap", "match": "Summarize this coding conversation", "text": "SUMMARY"},
+        *TOOL_ADVICE,
+        ASKS_ADVISOR,
+        {"type": "text", "model": "m-main", "when": "after_tool", "text": "ok"},
+    ]
+    cfg = {"context_windows": {"m-strong": 200_000, "m-small": 1000}, "autonomy": {"advisor_compact_chars": 500}}
+    server = make(tmp_path, monkeypatch, steps, mode="default", **cfg)
+    server.config.providers[0].tiers["strong"] = ["m-strong", "m-small"]
     await start(server, tmp_path)
     await call(server, "command.dispatch", {"name": "advisor", "arg": "strong --session"})
     server.session.messages = [{"role": "user", "content": f"message {i} " + "x" * 300} for i in range(10)]

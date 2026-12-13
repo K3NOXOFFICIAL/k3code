@@ -208,6 +208,19 @@ def resolve_advisor(config: Any, name: str, provider: str = "") -> str | None:
         return advisor.AUTO
     if low == advisor.STRONG:
         return advisor.STRONG
+    exact = _model_key(config, name, provider)
+    if exact is not None:
+        return exact
+    # any case, as for the words above: a key or alias that differs only in case, when all such name one model key
+    near = {n for n in (*known_model_keys(config), *_alias_ids(config)) if n.lower() == low}
+    keys = {_model_key(config, n, provider) for n in near}
+    return keys.pop() if len(keys) == 1 and None not in keys else None
+
+
+def _model_key(config: Any, name: str, provider: str) -> str | None:
+    """The model key (or ``strong``) ``name``, a model key, alias or real model id matched exactly, names; else None."""
+    from k3code.commands.tune import known_model_keys
+
     if name in known_model_keys(config):
         return name
     keys = {_key_for_id(config, i, provider) for i in _alias_ids(config).get(name) or {name}}
@@ -278,10 +291,10 @@ class AdvisorCommand(CommandDef):
             live.stored.meta[advisor.META_KEY] = key
             ctx.store.save(live.stored)
         if not session_only:  # kept for new sessions, as Claude Code keeps it
-            from k3code.commands.config_cmd import config_set
+            from k3code import confio
             from k3code.paths import user_config_path
 
-            config_set(user_config_path(), "autonomy.advisor", key or '""')
+            confio.set_in_place(user_config_path(), "autonomy.advisor", key)  # the rest of the file stays as written
             from k3code.commands._util import session_cwd
 
             ctx.apply_file_config(session_cwd(ctx, session_id))

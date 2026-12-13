@@ -2830,7 +2830,9 @@ class GatewayServer:
                 ctx = await advisor.advisor_context(
                     self.model_caller,
                     messages,
-                    budget_tokens=int(context_window(self.config, model_id) * advisor.BUDGET_RATIO),
+                    budget_tokens=int(
+                        advisor.advisor_window(self.config, key, session.stored.provider) * advisor.BUDGET_RATIO
+                    ),
                     threshold=int(autonomy_cfg(self.config)["advisor_compact_chars"]),
                     session_id=session.session_id,
                 )

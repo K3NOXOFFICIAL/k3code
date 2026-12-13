@@ -10,6 +10,7 @@ import json
 import re
 from typing import Any
 
+from k3code.context_budget import context_window
 from k3code.providers.types import Message, ToolSpec
 from k3code.routing.tiers import TaskKind, Tier, active_provider, tier_model_specs
 
@@ -111,17 +112,27 @@ def effective_advisor(config: Any, meta: dict[str, Any] | None, model_key: str, 
     return ""
 
 
-def advisor_model_id(config: Any, key: str, provider: str = "") -> str:
-    """The real model id the advisor ``key`` (:data:`STRONG` or a model key) asks first; '' when none."""
+def _advisor_ids(config: Any, key: str, provider: str) -> list[str]:
+    """The real model ids the advisor ``key`` (:data:`STRONG` or a model key) asks, in fallback order."""
     from k3code.commands import tune  # local: tune imports routing, which imports this package
     from k3code.routing.tiers import tier_for
 
     if key == STRONG:
         tier = tier_for(TaskKind.ADVISOR, getattr(config, "task_tiers", None))
-        chain = tune._chain_for(config, "", provider, tier)
-    else:
-        chain = tune._chain_for(config, key, provider)
-    return chain[0][1] if chain else ""
+        return [m for _, m in tune._chain_for(config, "", provider, tier)]
+    return [m for _, m in tune._chain_for(config, key, provider)]
+
+
+def advisor_model_id(config: Any, key: str, provider: str = "") -> str:
+    """The real model id the advisor ``key`` (:data:`STRONG` or a model key) asks first; '' when none."""
+    ids = _advisor_ids(config, key, provider)
+    return ids[0] if ids else ""
+
+
+def advisor_window(config: Any, key: str, provider: str = "") -> int:
+    """The smallest context window among the models the advisor ``key`` may fall back to (as
+    :func:`~k3code.context_budget.router_window` for a turn), so what it is sent fits whichever one answers."""
+    return min(context_window(config, m) for m in _advisor_ids(config, key, provider) or [""])
 
 
 #: The advisor tool forwards the conversation whole while it fits this share of the advisor model's context window
