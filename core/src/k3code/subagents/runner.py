@@ -302,24 +302,36 @@ class SubagentManager:
 
     # ── slots ──
 
+    def task_limit(self) -> int:
+        """``task`` children of one session that may run at once on a cool machine: ``autonomy.fanout.max_parallel``,
+        at most MAX_PARALLEL_TASKS (delegation.status reports it)."""
+        return max(1, min(int(autonomy_cfg(self.server.config)["fanout"]["max_parallel"]), MAX_PARALLEL_TASKS))
+
     def _cap(self, parent: Any, h: Handle) -> int:
         """``task`` children of the session that may run now; read on every check, so a thermal flip applies."""
         from k3code.autonomy.fanout import IO_HEAVY_RE  # late: fanout imports this module
 
         rel = getattr(parent, "reliability", None)
         gov = rel.governor if rel is not None and rel.governor is not None else Governor()
-        return gov.agent_cap(MAX_PARALLEL_TASKS, io_heavy=bool(IO_HEAVY_RE.search(h.description)))
+        return gov.agent_cap(self.task_limit(), io_heavy=bool(IO_HEAVY_RE.search(h.description)))
 
     async def _take_slot(self, parent: Any, h: Handle) -> None:
         """Wait, ``queued``, until the session runs fewer ``task`` children than the cap (and no pause holds)."""
-        announced = False
+        told = ""  # the reason last announced: a new one (the cap, a pause) is announced again
         while True:
             running, cap = self._slots.get(h.parent_sid, 0), self._cap(parent, h)
-            if running < cap and not self.paused and not getattr(self.server, "halted", False):
+            paused = self.paused or getattr(self.server, "halted", False)
+            if running < cap and not paused:
                 break
-            if not announced:
-                announced = True
-                self._emit(parent, "subagent.progress", h, text=f"queued: {running} sub-agents running (limit {cap})")
+            reason = "paused" if paused else "cap"
+            if reason != told:
+                told = reason
+                text = (
+                    "queued: sub-agents are paused (/agents resume)"
+                    if paused
+                    else f"queued: {running} sub-agents running (limit {cap})"
+                )
+                self._emit(parent, "subagent.progress", h, text=text)
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._slot_freed.wait(), SLOT_RECHECK_SECONDS)
         self._slots[h.parent_sid] = self._slots.get(h.parent_sid, 0) + 1
@@ -512,6 +524,7 @@ class SubagentManager:
             tool_output_chars=tool_output_chars(server.config),
             context_window=router_window(server.config, router, server._active_model(parent)),
         )
+        loop.parallel_tasks = False  # its children (depth 2) take no slot: one at a time, as before
         from k3code.extratools import register_skill_tool
 
         parent_approval = getattr(parent, "_approval_cb", None)

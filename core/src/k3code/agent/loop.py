@@ -210,6 +210,9 @@ class AgentLoop:
         self._denied: dict[str, str] = {}  # see run()
         #: set by the gateway on the loop that re-runs a stalled task one tier up: it keeps the run-level guard counts
         self.continues_run = False
+        #: several `task` calls of one reply run at once (see _parallel_ok); off in a sub-agent's loop: its own
+        #: children take no session slot, so they run one after another
+        self.parallel_tasks = True
         self._guard_stop: GuardOutcome | None = None
         self.system_prompt = system_prompt
         #: Model calls one run() may make; 0 (the default) = no cap: a task runs until the model answers without a
@@ -605,7 +608,7 @@ class AgentLoop:
         if tc.name in ("bash", EXIT_PLAN_TOOL) or tc.name == INVALID_TOOL_CALL:
             return False
         found = self.tools.get(tc.name)
-        return found is not None and (not found[0].side_effect or tc.name == TASK_TOOL)
+        return found is not None and (not found[0].side_effect or (tc.name == TASK_TOOL and self.parallel_tasks))
 
     def _batches(self, tool_calls: list[ToolCall]) -> list[list[ToolCall]]:
         """Split the calls of one reply into batches: runs of consecutive parallel-safe calls, and singletons."""

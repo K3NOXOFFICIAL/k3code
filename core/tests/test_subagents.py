@@ -695,3 +695,84 @@ async def test_a_queued_child_is_listed_with_a_wall_clock_start_and_io_heavy_one
     for h in handles:
         await mgr.wait(h)
     assert count["peak"] == 2
+
+
+async def test_a_childs_own_task_calls_run_one_after_the_other(tmp_path, monkeypatch):
+    """Task calls batched in every loop: a child's reply of several task calls started all its children at once, and
+    those take no session slot, so nothing bounded them (not even a hot machine). A child's own run one at a time."""
+    from k3code.subagents.runner import SubagentManager
+
+    real = SubagentManager._drive
+    gates, timeline, count = blocking_children(monkeypatch)
+    blocking = SubagentManager._drive
+
+    async def drive(self, parent, h, atype, prompt, cwd):  # the child runs its real loop, its children block
+        await (blocking if h.depth == 2 else real)(self, parent, h, atype, prompt, cwd)
+
+    monkeypatch.setattr(SubagentManager, "_drive", drive)
+    grand = ["g1", "g2", "g3"]
+    steps = [
+        task_call("CHILD-L1 fan out", description="l1"),
+        final("p done"),
+        *[task_call(f"CHILD-L2 {n}", match="CHILD-L1", description=n) for n in grand],
+        final("l1 done", match="CHILD-L1"),
+    ]
+    server = make(tmp_path, monkeypatch, steps, **NO_GATE)
+    await start(server, tmp_path)
+    await call(server, "prompt.submit", {"text": "PARENT: delegate"})
+    turn = server.session.turn_task
+    for n in grand:
+        await until(lambda n=n: ("start", n) in timeline, n)
+        await asyncio.sleep(0.05)
+        assert count["running"] == 1, timeline
+        gates[n].set()
+    await turn
+    assert count["peak"] == 1
+    assert server.session.stored.messages[-1]["content"] == "p done"
+
+
+async def test_the_configured_fanout_width_caps_task_children_and_is_reported(tmp_path, monkeypatch):
+    """The task cap was a fixed 4 while delegation.status reported autonomy.fanout.max_parallel: with 2 configured,
+    the HUD said 2 and 4 ran."""
+    gates, timeline, count = blocking_children(monkeypatch)
+    cfg = {"autonomy": {**NO_GATE["autonomy"], "fanout": {"max_parallel": 2}}}
+    server = make(tmp_path, monkeypatch, [], **cfg)
+    await start(server, tmp_path)
+    mgr, sess = server.subagents, server.session
+    handles = [mgr.spawn(sess, description=n, prompt="CHILD", limited=True) for n in ["c1", "c2", "c3"]]
+    await until(lambda: count["running"] == 2, "2 running")
+    await asyncio.sleep(0.05)
+    assert count["running"] == 2 and handles[2].status == "queued"
+    assert (await call(server, "delegation.status", {}))["max_concurrent_children"] == 2
+    for n in ["c1", "c2", "c3"]:
+        gates.setdefault(n, asyncio.Event()).set()
+    for h in handles:
+        await mgr.wait(h)
+    assert count["peak"] == 2
+
+
+async def test_a_queued_child_held_by_a_pause_says_so(tmp_path, monkeypatch):
+    """A child queued at the cap and then held by /agents pause still read 'queued: 3 sub-agents running (limit 4)'."""
+    gates, timeline, count = blocking_children(monkeypatch)
+    server = make(tmp_path, monkeypatch, [], **NO_GATE)
+    await start(server, tmp_path)
+    mgr, sess = server.subagents, server.session
+    names = ["c1", "c2", "c3", "c4", "c5"]
+    handles = [mgr.spawn(sess, description=n, prompt="CHILD", limited=True) for n in names]
+
+    def notes() -> list[str]:
+        return [e["text"] for e in events(server, "subagent.progress") if e["goal"] == "c5"]
+
+    await until(lambda: len(notes()) == 1, "queued at the cap")
+    assert notes() == ["queued: 4 sub-agents running (limit 4)"]
+    mgr.paused = True
+    gates["c1"].set()  # a slot frees, but the pause holds the queued child
+    await until(lambda: len(notes()) == 2, "pause announced")
+    assert notes()[1] == "queued: sub-agents are paused (/agents resume)"
+    assert handles[4].status == "queued"
+    mgr.paused = False
+    for n in names[1:]:
+        gates.setdefault(n, asyncio.Event()).set()
+    for h in handles:
+        await mgr.wait(h)
+    assert ("start", "c5") in timeline and len(notes()) == 2

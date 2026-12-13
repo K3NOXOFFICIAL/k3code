@@ -6018,13 +6018,13 @@ async def _gamify_snapshot(server: GatewayServer, params: dict[str, Any]) -> dic
 
 
 async def _delegation_status(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
-    from k3code.autonomy import autonomy_cfg
     from k3code.subagents.runner import MAX_DEPTH
 
     return {
         "paused": server.subagents.paused,
         "max_spawn_depth": MAX_DEPTH,
-        "max_concurrent_children": int(autonomy_cfg(server.config)["fanout"]["max_parallel"]),
+        # the limit the session's `task` children run under (fan-out's own cap is bounded the same way)
+        "max_concurrent_children": server.subagents.task_limit(),
     }
 
 
