@@ -1,6 +1,6 @@
 import { PassThrough } from "node:stream";
 
-import { renderSync } from "@k3code/ink";
+import { renderSync, stringWidth } from "@k3code/ink";
 import React from "react";
 import stripAnsi from "strip-ansi";
 import { describe, expect, it } from "vitest";
@@ -40,15 +40,16 @@ const dump = (
   subagents: SubagentProgress[],
   others?: OtherSessionCounts,
   showSessions?: boolean,
+  cols = 100,
 ) => {
-  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 24 });
+  const stdout = Object.assign(new PassThrough(), { columns: cols, rows: 24 });
   const frames: string[] = [];
 
   stdout.on("data", (c) => frames.push(c.toString()));
 
   const view = renderSync(
     <AgentStripView
-      cols={100}
+      cols={cols}
       others={others}
       rows={buildSubagentRows(subagents, NOW)}
       showSessions={showSessions}
@@ -122,7 +123,7 @@ describe("AgentStripView", () => {
 
     expect(lines).toHaveLength(6);
     expect(lines.at(-1)).toBe(
-      "  +5 more · 3 other sessions · 1 needs input · ← agent view",
+      "  1 needs input · +5 more · 3 other sessions · ← agent view",
     );
   });
 
@@ -133,7 +134,7 @@ describe("AgentStripView", () => {
 
   it("other sessions are one hint line, never rows; alone when no sub-agent runs", () => {
     expect(dump([], { input: 2, total: 5 })).toBe(
-      "  5 other sessions · 2 need input · ← agent view",
+      "  2 need input · 5 other sessions · ← agent view",
     );
     expect(dump([], { input: 0, total: 1 })).toBe(
       "  1 other session · ← agent view",
@@ -166,6 +167,57 @@ describe("AgentStripView", () => {
     expect(out.split("\n")[0]).toMatch(/sub-agents \(1\)/);
     expect(out).toContain("task 1 · running 1m 6s · +2 nested");
     expect(out).not.toContain("task 2");
+  });
+
+  it("keeps a finished parent while a child it started in the background still runs", () => {
+    const parent = agent(1, {
+      durationSeconds: 30,
+      startedAt: NOW - 200_000,
+      status: "completed",
+    });
+    const child = agent(2, { depth: 1, parentId: "a1" });
+    const rows = buildSubagentRows([parent, child], NOW);
+
+    expect(rows.map((r) => [r.title, r.state, r.nested])).toEqual([
+      ["task 1", "done", 1],
+    ]);
+    expect(dump([parent, child]).split("\n")[0]).toMatch(/sub-agents \(1\)/);
+    // once the child ends too (run time unknown, so it never expires itself) the parent leaves
+    expect(
+      buildSubagentRows(
+        [parent, { ...child, startedAt: undefined, status: "completed" }],
+        NOW,
+      ),
+    ).toEqual([]);
+  });
+
+  it("measures titles in terminal cells: a wide title leaves room for the state, stats and activity", () => {
+    const out = dump(
+      [
+        agent(1, {
+          goal: "调查支付模块中不稳定的集成测试并写出详细报告关于所有失败的原因和修复方法",
+          toolCount: 3,
+        }),
+      ],
+      undefined,
+      undefined,
+      80,
+    );
+    const row = out.split("\n")[1] ?? "";
+
+    expect(row).toContain("· running 1m 6s · 3 tools · doing step 1");
+    expect(stringWidth(row)).toBeLessThanOrEqual(80);
+  });
+
+  it("puts the needs-input count first, so a narrow terminal cuts the rest of the hint line", () => {
+    const out = dump(
+      Array.from({ length: 9 }, (_, i) => agent(i)),
+      { input: 2, total: 4 },
+      undefined,
+      40,
+    );
+
+    expect(out.split("\n").at(-1)).toMatch(/^ {2}2 need input · \+5 more/);
   });
 
   it("reads a missing or unknown status as running", () => {

@@ -1,4 +1,4 @@
-import { Box, Text } from "@k3code/ink";
+import { Box, stringWidth, Text } from "@k3code/ink";
 import { useStore } from "@nanostores/react";
 import { useEffect, useMemo, useState } from "react";
 
@@ -233,30 +233,40 @@ export function buildSubagentRows(
     done: 3,
   };
 
+  const live = (a: SubagentProgress) =>
+    subState(a.status) === "running" || subState(a.status) === "queued";
+
   return buildSubagentTree(subagents)
-    .filter((node) => keep(node.item))
-    .map((node): SubagentStripRow => {
+    .flatMap((node): SubagentStripRow[] => {
       const a = node.item;
       const state = subState(a.status);
       const kids = new Set(descendantIds(node));
+      const below = subagents.filter((s) => kids.has(s.id));
 
-      return {
-        activity:
-          a.notes.at(-1) ||
-          a.tools.at(-1) ||
-          (state === "queued" ? "waiting for a slot" : "starting…"),
-        elapsedSeconds: agentElapsed(
-          a,
-          state === "running" || state === "queued",
-          nowMs,
-        ),
-        key: `agent:${a.id}`,
-        nested: subagents.filter((s) => kids.has(s.id) && keep(s)).length,
-        state,
-        title: a.goal || "agent",
-        tokens: tokensOf(a),
-        toolCount: a.toolCount,
-      };
+      // A child started in the background outlives its parent and has no row of its own: the parent stays while it runs.
+      if (!keep(a) && !below.some(live)) {
+        return [];
+      }
+
+      return [
+        {
+          activity:
+            a.notes.at(-1) ||
+            a.tools.at(-1) ||
+            (state === "queued" ? "waiting for a slot" : "starting…"),
+          elapsedSeconds: agentElapsed(
+            a,
+            state === "running" || state === "queued",
+            nowMs,
+          ),
+          key: `agent:${a.id}`,
+          nested: below.filter(keep).length,
+          state,
+          title: a.goal || "agent",
+          tokens: tokensOf(a),
+          toolCount: a.toolCount,
+        },
+      ];
     })
     .map((r, i) => ({ i, r }))
     .sort((a, b) => rank[a.r.state] - rank[b.r.state] || a.i - b.i)
@@ -293,6 +303,31 @@ export interface AgentStripViewProps {
 const plural = (n: number, one: string, many: string) =>
   `${n} ${n === 1 ? one : many}`;
 
+/** compactPreview in terminal cells: a wide (CJK) character takes two, so a cut by `.length` overflowed the row. */
+const fitCells = (s: string, max: number) => {
+  const one = compactPreview(s, s.length);
+
+  if (stringWidth(one) <= max) {
+    return one;
+  }
+
+  let out = "";
+  let w = 0;
+
+  for (const ch of one) {
+    const cw = stringWidth(ch);
+
+    if (w + cw > max - 1) {
+      break;
+    }
+
+    out += ch;
+    w += cw;
+  }
+
+  return out + "…";
+};
+
 const rowText = (row: SubagentStripRow, cols: number) => {
   const elapsed =
     row.elapsedSeconds == null ? "" : ` ${fmtDuration(row.elapsedSeconds)}`;
@@ -306,11 +341,9 @@ const rowText = (row: SubagentStripRow, cols: number) => {
     .join("");
   const head = `  ${SUB_GLYPH[row.state]} `;
   const tail = ` · ${row.state}${elapsed}${stats}`;
-  const titleW = Math.max(
-    8,
-    Math.floor((cols - head.length - tail.length) * 0.5),
-  );
-  const actW = Math.max(0, cols - head.length - tail.length - titleW - 3);
+  const fixed = stringWidth(head) + stringWidth(tail);
+  const titleW = Math.max(8, Math.floor((cols - fixed) * 0.5));
+  const actW = Math.max(0, cols - fixed - titleW - 3);
 
   return { actW, head, tail, titleW };
 };
@@ -344,6 +377,7 @@ export function AgentStripView({
   ]
     .filter(Boolean)
     .join(" · ");
+  const needsInput = hint && others.input > 0;
 
   return (
     <Box flexDirection="column" flexShrink={0} width={cols}>
@@ -356,28 +390,29 @@ export function AgentStripView({
         return (
           <Text key={row.key} wrap="truncate-end">
             <Text color={subColor(row.state, t)}>{head}</Text>
-            <Text color={t.color.text}>
-              {compactPreview(row.title, titleW)}
-            </Text>
+            <Text color={t.color.text}>{fitCells(row.title, titleW)}</Text>
             <Text color={t.color.muted}>{tail}</Text>
             {row.state === "running" && actW >= 8 ? (
               <Text
                 color={t.color.muted}
-              >{` · ${compactPreview(row.activity, actW)}`}</Text>
+              >{` · ${fitCells(row.activity, actW)}`}</Text>
             ) : null}
           </Text>
         );
       })}
       {footer || hint ? (
+        // the needs-input count goes first: a narrow terminal cuts the end of this line
         <Text color={t.color.muted} wrap="truncate-end">
-          {`  ${footer}`}
-          {hint && others.input > 0 ? (
-            <Text color={t.color.warn}>{`${footer ? " · " : ""}${
-              others.input === 1
+          {"  "}
+          {needsInput ? (
+            <Text color={t.color.warn}>
+              {others.input === 1
                 ? "1 needs input"
-                : `${others.input} need input`
-            }`}</Text>
+                : `${others.input} need input`}
+            </Text>
           ) : null}
+          {needsInput && footer ? " · " : ""}
+          {footer}
           {hint ? " · ← agent view" : ""}
         </Text>
       ) : null}
