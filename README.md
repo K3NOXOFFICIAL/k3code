@@ -155,7 +155,7 @@ Type `/` to browse the live list (completion shows each command's help), or run 
 |---|---|
 | **Session and context** | `/clear` · `/compact` · `/resume` · `/rename` · `/fork` · `/branch` · `/stop` · `/exit` · `/add-dir` |
 | **Models and effort** | `/tune` (one popup for the model, the reasoning effort and the ultracode mode; or typed, for example `/tune strong high ultracode`) · `/model` (bare opens the same popup; `/model <key>` switches; `/model chain` shows the fallback chain and its health, and `add`, `remove` and `move` edit it) · `/effort` (bare opens the same popup; `/effort <level>` sets it) · `/output-style` |
-| **Planning and agents** | `/goal` · `/loop` · `/bg` · `/agents` (agent view; `/agents tree` shows the spawn tree) · `/preview` (fast sketch of the result, no changes) · `/go` (run the previewed task) · `/scope` · `/ultraplan` · `/ultracode` (`/ultracode <task>` runs it once; bare, `on`, `off` and `status` control the ultracode mode) · `/ultraresearch` · `/advisor` |
+| **Planning and agents** | `/goal` · `/loop` · `/bg` · `/agents` (agent view; `/agents tree` shows the spawn tree) · `/preview` (fast sketch of the result, no changes) · `/go` (run the previewed task) · `/scope` · `/ultraplan` · `/ultracode` (`/ultracode <task>` runs it once; bare, `on`, `off` and `status` control the ultracode mode) · `/ultraresearch` · `/advisor` (bare: the advisor and its options; `/advisor <name>` sets and keeps it, `--session` for this session only; `/advisor ask` for a one-shot critique) |
 | **Automation** | `/jobs` (background jobs in the daemon; `create`, `add` or `new`) · `/schedule` (cron) · `/automations` (file, git, webhook, session, network and idle triggers) |
 | **Review and learning** | `/review` · `/proposals` · `/project` (detected stacks and recipe proposals; `/project rescan`) · `/learn` · `/learned` (list what was learned; `/learned forget <id>`; `/learned purge [--all] --yes`) · `/optimizer` · `/self-improve` |
 | **Config and memory** | `/settings` · `/config` · `/update-config` (change settings in plain words) · `/permissions` · `/memory` · `/skills` · `/mcp` · `/export` · `/import` · `/artifacts` |
@@ -405,8 +405,9 @@ autonomy:
   advisor_on_plan: true             # strong-tier critique of an approved plan, for a large/huge or high-risk one only
   advisor_on_goal: true             # strong-tier review before a /goal is declared done
   proposals: true                   # one proposer pass after a finished task (none on the plan)
-  advisor_compact_chars: 24000      # transcript size past which the advisor, goal review and planner get the old
-                                    #   part summarized on the cheap tier instead of verbatim
+  advisor_compact_chars: 24000      # transcript size past which /advisor ask, goal review and planner get the old
+                                    #   part summarized on the cheap tier instead of verbatim (the advisor tool gets
+                                    #   the whole conversation while it fits 60% of the advisor model's window)
   escalate_main: true               # a turn that stalls on the main tier continues on the strong tier (default)
   auto_continue: auto               # auto (default): in auto/yolo mode a prompt runs as an implicit goal until the
                                     #   judge says done; true/false force it on/off in every mode

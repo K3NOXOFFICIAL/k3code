@@ -134,10 +134,13 @@ def write_yaml(path: Path, data: dict[str, Any], *, backup: bool = True, keep_tr
     ``keep_trust=False`` for content someone else wrote (an imported bundle): a project config written that way is
     left untrusted until the user approves it with `k3code trust`.
     """
+    return _write_text(path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True), backup, keep_trust)
+
+
+def _write_text(path: Path, text: str, backup: bool = True, keep_trust: bool = True) -> Path | None:
     # the user config's directory is $K3CODE_HOME (0700, issue #163: onboarding creates it here); a project's
     # .k3code/ is part of the repository and keeps the umask's mode
     ensure_state_dir(path.parent)
-    text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
     bak: Path | None = None
     with locked(path):
         if backup and path.is_file():
@@ -152,6 +155,55 @@ def write_yaml(path: Path, data: dict[str, Any], *, backup: bool = True, keep_tr
         else:
             atomic_write_text(path, text)
     return bak
+
+
+def set_in_place(path: Path, key: str, value: Any) -> Path | None:
+    """Set ``key`` (``section.name``) to the scalar ``value`` by changing only that line of ``path`` (or adding it), so
+    the user's comments and layout stay as written; :func:`write_yaml` rewrites the whole file. A layout the line edit
+    does not cover (flow style, a deeper key) is rewritten whole. Validated first; returns the backup."""
+    with locked(path):
+        data = read_yaml(path)
+        set_path(data, key, value)
+        validate(data)
+        old = path.read_text(encoding="utf-8") if path.is_file() else ""
+        text = _line_edited(old, key, value)
+        if text is None or _loads(text) != data:  # the edit must read back as exactly the new config
+            return write_yaml(path, data)
+        return _write_text(path, text)
+
+
+def _loads(text: str) -> Any:
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+
+
+def _line_edited(text: str, key: str, value: Any) -> str | None:
+    """``text`` with ``section.name``'s line set to ``value`` (a section is appended when missing); None when the key
+    or the file's layout is not one this edit covers."""
+    section, _, name = key.partition(".")
+    line = yaml.safe_dump({name: value}, allow_unicode=True).rstrip("\n")
+    if not name or "." in name or "\n" in line:
+        return None
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, s in enumerate(lines) if re.match(rf"{re.escape(section)}:\s*(#.*)?$", s)), None)
+    if start is None:
+        if any(re.match(rf"{re.escape(section)}\s*:", s) for s in lines):  # e.g. ``section: {...}``
+            return None
+        sep = "\n" if text and not text.endswith("\n") else ""
+        return f"{text}{sep}{section}:\n  {line}\n"
+    end = start + 1
+    while end < len(lines) and (not lines[end].strip() or lines[end][0] in " \t#"):
+        end += 1
+    children = [s for s in lines[start + 1 : end] if s.strip() and not s.lstrip().startswith("#")]
+    indent = children[0][: len(children[0]) - len(children[0].lstrip(" "))] if children else "  "
+    for i in range(start + 1, end):
+        if m := re.match(rf"{indent}{re.escape(name)}:(?:[ \t]+[^#\n]*?)?([ \t]+#.*)?\n?$", lines[i]):
+            lines[i] = f"{indent}{line}{m.group(1) or ''}\n"
+            return "".join(lines)
+    lines.insert(start + 1, f"{indent}{line}\n")
+    return "".join(lines)
 
 
 def validate(data: dict[str, Any]) -> None:

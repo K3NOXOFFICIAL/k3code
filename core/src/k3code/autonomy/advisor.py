@@ -1,7 +1,8 @@
 """``/advisor``: a stronger model the session's main model consults, kept out of the main context.
 
-Two paths share one call: the session advisor (``/advisor <model-key>``) gives the main model an ``advisor`` tool
-for plans, reviews and when it is stuck (Claude Code's advisor mode); ``/advisor ask`` is a one-shot critique."""
+Two paths share one call: the session advisor (``/advisor <name>``: a model key, alias or model id, ``auto``,
+``strong`` or ``off``) gives the main model an ``advisor`` tool for plans, reviews and when it is stuck (Claude Code's
+advisor mode); ``/advisor ask`` is a one-shot critique."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import json
 import re
 from typing import Any
 
+from k3code.context_budget import context_window
 from k3code.providers.types import Message, ToolSpec
 from k3code.routing.tiers import TaskKind, Tier, active_provider, tier_model_specs
 
@@ -110,31 +112,111 @@ def effective_advisor(config: Any, meta: dict[str, Any] | None, model_key: str, 
     return ""
 
 
-def transcript_text(messages: list[Message] | list[dict[str, Any]], *, per_message: int = 1500) -> str:
-    """Conversation as text for the compaction summarizer (#171): assistant tool calls are included, so files
-    edited and commands run are not lost (before, only message text was seen)."""
+def _advisor_ids(config: Any, key: str, provider: str) -> list[str]:
+    """The real model ids the advisor ``key`` (:data:`STRONG` or a model key) asks, in fallback order."""
+    from k3code.commands import tune  # local: tune imports routing, which imports this package
+    from k3code.routing.tiers import tier_for
+
+    if key == STRONG:
+        tier = tier_for(TaskKind.ADVISOR, getattr(config, "task_tiers", None))
+        return [m for _, m in tune._chain_for(config, "", provider, tier)]
+    return [m for _, m in tune._chain_for(config, key, provider)]
+
+
+def advisor_model_id(config: Any, key: str, provider: str = "") -> str:
+    """The real model id the advisor ``key`` (:data:`STRONG` or a model key) asks first; '' when none."""
+    ids = _advisor_ids(config, key, provider)
+    return ids[0] if ids else ""
+
+
+def advisor_window(config: Any, key: str, provider: str = "") -> int:
+    """The smallest context window among the models the advisor ``key`` may fall back to (as
+    :func:`~k3code.context_budget.router_window` for a turn), so what it is sent fits whichever one answers."""
+    return min(context_window(config, m) for m in _advisor_ids(config, key, provider) or [""])
+
+
+#: The advisor tool forwards the conversation whole while it fits this share of the advisor model's context window
+#: (Claude Code forwards it all); past it the oldest tool results are cut first, then the old part is summarized.
+BUDGET_RATIO = 0.6
+#: One tool result (or one call's arguments) the advisor tool forwards is cut to this, so one huge output cannot eat
+#: the budget; the oldest results are cut to SHORT_RESULT_CHARS when the conversation does not fit.
+RESULT_CAP_CHARS = 20_000
+SHORT_RESULT_CHARS = 300
+
+
+def _clip(text: str, limit: int | None, mark: bool) -> str:
+    if limit is None or len(text) <= limit:
+        return text
+    return text[:limit] + (f" [... {len(text) - limit} chars cut]" if mark else "")
+
+
+def _role(m: Message | dict[str, Any]) -> Any:
+    return m.get("role") if isinstance(m, dict) else m.role
+
+
+def _message_lines(
+    m: Message | dict[str, Any], per_message: int | None, per_arg: int | None, mark: bool = False
+) -> list[str]:
+    """One message as transcript lines (None: no cap); the system prompt gives none."""
+    if isinstance(m, dict):
+        role, content, calls = m.get("role"), m.get("content") or "", m.get("tool_calls") or []
+        call_items = [(c.get("name", "?"), c.get("arguments", {})) for c in calls if isinstance(c, dict)]
+        tool_name = m.get("name")
+    else:
+        role, content = m.role, m.content or ""
+        call_items = [(c.name, c.arguments) for c in (m.tool_calls or [])]
+        tool_name = getattr(m, "name", None) or ""
+    if role == "system" and not call_items:
+        return []
     lines: list[str] = []
-    for m in messages:
-        if isinstance(m, dict):
-            role, content, calls = m.get("role"), m.get("content") or "", m.get("tool_calls") or []
-            call_items = [
-                (c.get("name", "?"), json.dumps(c.get("arguments", {}))[:200]) for c in calls if isinstance(c, dict)
-            ]
-        else:
-            role, content = m.role, m.content or ""
-            call_items = [(c.name, json.dumps(c.arguments)[:200]) for c in (m.tool_calls or [])]
-        if role == "system" and not call_items:
-            continue
-        if content:
-            lines.append(f"{role}: {str(content)[:per_message]}")
-        for name, args in call_items:
-            lines.append(f"assistant called: {name}({args})")
-        if role == "tool" and not content and not call_items:
-            continue
-        if role == "tool" and content:
-            tool_name = getattr(m, "name", None) or (m.get("name") if isinstance(m, dict) else "")
-            lines[-1] = f"tool {tool_name}: {lines[-1]}"
-    return "\n".join(lines)
+    if content:
+        lines.append(f"{role}: {_clip(str(content), per_message, mark)}")
+    lines += [f"assistant called: {name}({_clip(json.dumps(args), per_arg, mark)})" for name, args in call_items]
+    if role == "tool" and content:
+        lines[-1] = f"tool {tool_name}: {lines[-1]}"
+    return lines
+
+
+def transcript_text(
+    messages: list[Message] | list[dict[str, Any]], *, per_message: int | None = 1500, per_arg: int | None = 200
+) -> str:
+    """Conversation as text for the compaction summarizer (#171): assistant tool calls are included, so files
+    edited and commands run are not lost (before, only message text was seen). None: no cap."""
+    return "\n".join(line for m in messages for line in _message_lines(m, per_message, per_arg))
+
+
+def budgeted_transcript(messages: list[Message] | list[dict[str, Any]], budget_tokens: int) -> str | None:
+    """The conversation for the advisor tool, as Claude Code forwards it: every message in full (the system prompt
+    dropped), each tool result and call capped at :data:`RESULT_CAP_CHARS`. Past ``budget_tokens`` (estimated as
+    utf-8 bytes / 4) the oldest tool results are cut to :data:`SHORT_RESULT_CHARS` first; None when it still does
+    not fit (the caller then summarizes)."""
+
+    def render(m: Message | dict[str, Any], cap: int) -> str:
+        return "\n".join(_message_lines(m, cap if _role(m) == "tool" else None, RESULT_CAP_CHARS, mark=True))
+
+    parts = [render(m, RESULT_CAP_CHARS) for m in messages]
+    size = sum(len(p.encode("utf-8")) + 1 for p in parts)
+    for i, m in enumerate(messages):
+        if size // 4 <= budget_tokens:
+            break
+        if _role(m) == "tool":
+            short = render(m, SHORT_RESULT_CHARS)
+            size -= len(parts[i].encode("utf-8")) - len(short.encode("utf-8"))
+            parts[i] = short
+    if size // 4 > budget_tokens:
+        return None
+    return "\n".join(p for p in parts if p)
+
+
+async def advisor_context(
+    caller: Any, messages: list[Any], *, budget_tokens: int, threshold: int, session_id: str = ""
+) -> str:
+    """What the advisor tool forwards: :func:`budgeted_transcript`, else (too large even with the oldest tool results
+    cut) :func:`condensed_context` past ``threshold`` chars."""
+    text = budgeted_transcript(messages, budget_tokens)
+    if text is not None:
+        return text
+    return await condensed_context(caller, messages, threshold=threshold, session_id=session_id)
 
 
 async def condensed_context(caller: Any, messages: list[Any], *, threshold: int, session_id: str = "") -> str:
