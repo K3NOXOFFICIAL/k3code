@@ -254,6 +254,10 @@ class JobsConfig(BaseModel):
     ssh_host: str = ""  # empty = run ``bin`` on this machine; else ``ssh -o BatchMode=yes <host> <bin> ...``
     root: str = ""  # exported as K3JOBS_ROOT for the call when set (default: k3jobs' own)
     timeout_s: float = 30.0
+    #: where imported engine jobs get their private clones (``<work_root>/<name>/work``); "" = <data dir>/job-work
+    work_root: str = ""
+    #: source dirs an imported engine job may never clone (a live deployment, your main checkout), with subdirs
+    deny_workdirs: list[str] = []
 
 
 class AutomationConfig(BaseModel):

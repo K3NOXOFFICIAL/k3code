@@ -1858,26 +1858,83 @@ def jobs_group() -> None:
     default=True,
     help="Show the mapped rows (default); --apply stores them as paused jobs (never started)",
 )
-def jobs_import(paths: tuple[Path, ...], dry_run: bool) -> None:
-    """Read old k3jobs YAML specs and show the /jobs rows they map to; --apply stores them paused."""
+@click.option(
+    "--dialect",
+    type=click.Choice(["auto", "prompt", "engine"]),
+    default="auto",
+    help="Spec dialect: prompt (prompt/cwd) or engine (goal/tasks/gate/...); auto detects it per spec",
+)
+@click.option(
+    "--accept",
+    "accept",
+    multiple=True,
+    metavar="[NAME:]GUARD",
+    help="Accept a downgrade the report refuses (only host-exec): for every spec, or NAME:host-exec for one",
+)
+def jobs_import(paths: tuple[Path, ...], dry_run: bool, dialect: str, accept: tuple[str, ...]) -> None:
+    """Read old k3jobs YAML specs and show the /jobs rows they map to; --apply stores them paused.
+
+    An engine spec (goal/tasks/precheck/gate/...) becomes a guarded job: the report rates every guard, a spec with a
+    guard that cannot be represented is refused (unless --accept lets it through) and never stored. A guarded job is
+    stored paused and does not start in this build."""
     import json
 
     from k3code.automation.clock import SystemClock
     from k3code.automation.jobs import JobManager
-    from k3code.automation.jobs_import import SpecError, apply_spec, parse_k3jobs_spec, to_job_row
+    from k3code.automation.jobs_import import (
+        ENGINE_DIALECT,
+        SpecError,
+        apply_engine_spec,
+        apply_spec,
+        default_work_root,
+        detect_dialect,
+        engine_report,
+        existing_job_names,
+        load_spec_data,
+        parse_accept,
+        parse_engine_spec,
+        parse_k3jobs_spec,
+        to_job_row,
+    )
     from k3code.automation.store import AutomationDB
+    from k3code.config import load_config
     from k3code.daemon import k3_home
 
+    try:
+        accepted = parse_accept(accept)
+    except ValueError as e:
+        raise click.BadParameter(str(e), param_hint="--accept") from e
     manager = None
+    taken: set[str] = set()
     if dry_run:
         click.echo("Dry run: no jobs are stored.")
+        taken = existing_job_names(k3_home() / "automation.db")
     else:
         # CRUD only, like `k3code schedule`: the daemon ticks jobs, and these are stored paused
         manager = JobManager(AutomationDB(k3_home() / "automation.db"), None, SystemClock())  # type: ignore[arg-type]
+    work_root: Path | None = None
+    deny_workdirs: list[Path] = []
     failed = False
-    imported = skipped = 0
+    imported = skipped = refused = 0
     for path in paths:
         try:
+            kind = dialect if dialect != "auto" else detect_dialect(load_spec_data(path)[0])
+            if kind == ENGINE_DIALECT:
+                if work_root is None:
+                    jobs_config = load_config().jobs
+                    configured = jobs_config.work_root
+                    work_root = Path(configured).expanduser() if configured else default_work_root()
+                    deny_workdirs = [Path(d) for d in jobs_config.deny_workdirs]
+                engine = parse_engine_spec(path, work_root=work_root, accept=accepted, deny_workdirs=deny_workdirs)
+                click.echo(f"{path}:")
+                click.echo("\n".join(engine_report(engine, name_taken=engine.name in taken)))
+                if engine.refusals:
+                    failed, refused = True, refused + 1
+                elif manager is not None:
+                    done, message = apply_engine_spec(manager, engine)
+                    click.echo(f"  {message}")
+                    imported, skipped = imported + done, skipped + (not done)
+                continue
             spec = parse_k3jobs_spec(path)
             if manager is not None:
                 done, message = apply_spec(manager, spec)
@@ -1885,16 +1942,22 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool) -> None:
             failed = True
             click.echo(f"{path}: error: {e}")
             continue
+        except Exception as e:  # one unreadable spec never stops the batch
+            failed = True
+            click.echo(f"{path}: error: {type(e).__name__}: {e}")
+            continue
         click.echo(f"{path}:")
         if manager is None:
             click.echo(json.dumps(to_job_row(spec), indent=2))
+            if spec.name in taken:
+                click.echo(f"  --apply skips it: a job named {spec.name} already exists")
         else:
             click.echo(f"  {message}")
             imported, skipped = imported + done, skipped + (not done)
         for warning in spec.warnings:
             click.echo(f"  warning: {warning}")
     if manager is not None:
-        click.echo(f"imported {imported}, skipped {skipped}")
+        click.echo(f"imported {imported}, skipped {skipped}" + (f", refused {refused}" if refused else ""))
     if failed:
         raise click.exceptions.Exit(1)
 

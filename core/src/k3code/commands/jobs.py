@@ -16,7 +16,9 @@ from k3code.automation.jobs import (
     DEFAULT_TICK_LIST,
     GUARD_TICKS,
     MAX_ERROR_STREAK,
+    guards_refusal,
 )
+from k3code.automation.jobs_import import guard_lines
 from k3code.automation.unattended_perms import YOLO_WARNING, mode_badge
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, split_args
@@ -267,6 +269,9 @@ def _detail(row: dict[str, Any], now: float, log: str) -> str:
         f"  ticks {row['ticks']}  last tick {last}  spent {_spent(row)}  error streak {row['error_streak']}",
         f"  prompt: {' '.join(row['prompt'].split())[:200]}",
     ]
+    if row.get("description"):
+        lines.insert(1, f"  {row['description']}")
+    lines += guard_lines(row)
     if row["stop_reason"]:
         lines.append(f"  reason: {row['stop_reason']}")
     if row["last_result"]:
@@ -393,6 +398,8 @@ class JobsCommand(CommandDef):
             return reply(f"No job matches {rest[0]!r}. List them with /jobs.")
         except ValueError as e:
             return reply(str(e))
+        if sub == "resume" and (why := guards_refusal(row)) is not None:  # before a session is made for it
+            return reply(why, job=row["id"], state=row["state"])
         if sub == "resume" and row["state"] == "paused" and not row["session_id"]:  # an imported job
             origin = ctx.sessions.get(session_id) if session_id else None
             if origin is None:
@@ -421,7 +428,10 @@ class JobsCommand(CommandDef):
     def _resume(self, jobs: Any, job_id: str) -> dict[str, Any]:
         """Look at the job (last tick, held, KILL file), retry it only when that allows it, and say what was found."""
         found = jobs.inspect(job_id)
-        done = jobs.resume(job_id)
+        try:
+            done = jobs.resume(job_id)
+        except ValueError as e:
+            return reply(str(e), job=job_id)
         name = done["name"]
         head = f"Job {name} ({job_id}) is now {done['state']}."
         if found["state"] == "paused" and done["state"] == "paused" and found["kill_pending"]:
