@@ -369,12 +369,14 @@ class SubagentManager:
         _ctx_session.set(parent)  # router/reliability events reach the parent's clients
         cwd = Path(parent.perms.cwd)
         slot = False
+        h.started_at = time.monotonic()
+        h.started_wall = time.time()  # a queued child is listed too: never as started at 0 (1970)
         try:
             if limited:
                 await self._take_slot(parent, h)
                 slot = True
-            h.started_at = time.monotonic()
-            h.started_wall = time.time()
+                h.started_at = time.monotonic()  # its run starts now
+                h.started_wall = time.time()
             h.status = "running"
             if h.isolation == "worktree":
                 if h.worktree is None:
@@ -407,7 +409,6 @@ class SubagentManager:
             if slot:
                 self._free_slot(h.parent_sid)
             h.finished_at = time.monotonic()
-            h.started_at = h.started_at or h.finished_at  # cancelled while queued: it never ran
             dur = h.finished_at - h.started_at
             self._emit(
                 parent,

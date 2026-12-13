@@ -667,3 +667,31 @@ async def test_children_of_a_child_do_not_take_the_sessions_slots(tmp_path, monk
     for h in list(mgr.handles.values()):
         await mgr.wait(h)
     assert mgr._slots == {}
+
+
+async def test_a_queued_child_is_listed_with_a_wall_clock_start_and_io_heavy_ones_run_two_at_a_time(
+    tmp_path, monkeypatch
+):
+    """A queued child sat at started_at 0 (shown as started in 1970); a child whose label names IO-heavy work (build,
+    install, ...) runs only while fewer than 2 are running."""
+    import time
+
+    gates, timeline, count = blocking_children(monkeypatch)
+    server = make(tmp_path, monkeypatch, [], **NO_GATE)
+    await start(server, tmp_path)
+    mgr, sess = server.subagents, server.session
+    before = time.time()
+    names = ["build a", "build b", "build c"]
+    handles = [mgr.spawn(sess, description=n, prompt="CHILD", limited=True) for n in names]
+    await until(lambda: count["running"] == 2, "2 running")
+    await asyncio.sleep(0.05)
+    assert count["running"] == 2 and handles[2].status == "queued"
+    res = await call(server, "subagent.list", {"session_id": sess.session_id})
+    queued = next(r for r in res["subagents"] if r["status"] == "queued")
+    assert before - 1 <= queued["started_at"] <= time.time() + 1
+    for g in list(gates.values()):
+        g.set()
+    gates.setdefault("build c", asyncio.Event()).set()
+    for h in handles:
+        await mgr.wait(h)
+    assert count["peak"] == 2
