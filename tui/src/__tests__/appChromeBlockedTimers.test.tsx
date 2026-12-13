@@ -1163,7 +1163,10 @@ describe("useInputHandlers: the agent strip is read-only, ↑/↓ stay with the 
       },
     );
 
-    await waitFor(() => expect(layout.output()).toContain("◐ bg job"));
+    // Another session shows as the strip's hint line, not as a row.
+    await waitFor(() =>
+      expect(layout.output()).toContain("1 other session · ← agent view"),
+    );
 
     layout.clear();
     await pressThenSentinel(layout, hits, DOWN);

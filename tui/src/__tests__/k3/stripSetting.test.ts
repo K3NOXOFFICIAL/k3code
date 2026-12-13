@@ -2,47 +2,30 @@ import { describe, expect, it, vi } from "vitest";
 
 import { findSlashCommand } from "../../app/slash/registry.js";
 import { $uiState, patchUiState } from "../../app/uiStore.js";
-import { buildStripRows } from "../../k3/agentStrip.js";
-import type { SubagentProgress } from "../../types.js";
+import { countOtherSessions } from "../../k3/agentStrip.js";
+import type { SessionActiveItem } from "../../gatewayTypes.js";
 
-const sub: SubagentProgress = {
-  depth: 0,
-  goal: "sub goal",
-  id: "s1",
-  index: 0,
-  notes: ["note"],
-  parentId: null,
-  startedAt: 1000,
-  status: "running",
-  taskCount: 1,
-  thinking: [],
-  toolCount: 0,
-  tools: [],
-};
-
-const sessions = [
+const sessions: SessionActiveItem[] = [
+  { current: true, id: "cur", status: "working" },
   { id: "a", status: "working", title: "A" },
   { id: "b", status: "waiting", title: "B" },
+  { id: "c", status: "needs_input", title: "C" },
+  { id: "sa-1", origin: "subagent", status: "running", title: "child" },
 ];
 
 describe("session strip setting", () => {
-  it("shows other sessions while the setting is on", () => {
-    const rows = buildStripRows([sub], sessions, 5000, null, true);
-
-    expect(rows.map((r) => r.title)).toEqual(["B", "A", "sub goal"]);
-  });
-
-  it("off hides other sessions but keeps one that needs input and the in-turn sub-agents", () => {
-    const rows = buildStripRows([sub], sessions, 5000, null, false);
-
-    expect(rows.map((r) => [r.title, r.kind, r.state])).toEqual([
-      ["B", "session", "input"],
-      ["sub goal", "agent", "working"],
-    ]);
-  });
-
-  it("off leaves nothing when no session needs input and no sub-agent runs", () => {
-    expect(buildStripRows([], [sessions[0]!], 5000, null, false)).toEqual([]);
+  // What the setting shows or hides is pinned on the rendered strip in agentStrip.test.tsx: off hides only the hint
+  // line, the sub-agent rows always show, and a session that needs input still counts.
+  it("counts other sessions for the hint line: not this one, not sub-agent children; needs-input apart", () => {
+    expect(countOtherSessions(sessions, null)).toEqual({ input: 2, total: 3 });
+    // the TUI's own session is skipped by id too, when the row carries no current mark
+    expect(
+      countOtherSessions(
+        sessions.map((s) => ({ ...s, current: undefined })),
+        "cur",
+      ),
+    ).toEqual({ input: 2, total: 3 });
+    expect(countOtherSessions([], "cur")).toEqual({ input: 0, total: 0 });
   });
 
   it("/strip off and on set the flag and save display.tui_session_strip", () => {

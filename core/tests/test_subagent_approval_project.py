@@ -8,6 +8,7 @@ project: the rule the user approved while looking at the old project's command l
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import yaml
@@ -26,11 +27,18 @@ def _allow_patterns(project: Path) -> list[str]:
     return [pattern for pattern, action in bash.items() if action == "allow"]
 
 
-async def _child_in(server, tmp_path: Path, project: Path):
+async def _child_in(server, tmp_path: Path, project: Path, description: str = "d"):
     """A background-style child spawned in ``project``, wired the way ``_drive`` does it."""
     session = server.session
     session._approval_cb = await server._approval_callback_for(session)  # what _drive shares with each child
-    handle = Handle(id="c1", description="d", agent_type="general", tier="main", depth=1, parent_sid=session.session_id)
+    handle = Handle(
+        id=f"c-{description}",
+        description=description,
+        agent_type="general",
+        tier="main",
+        depth=1,
+        parent_sid=session.session_id,
+    )
     return SubagentManager(server).build_loop(session, handle, AgentType(name="general", tools=["bash"]), project, None)
 
 
@@ -102,3 +110,49 @@ async def test_a_session_turns_own_always_still_follows_the_session_directory(tm
     await approve("bash", args, session.perms.decide("bash", args))
     assert any("make deploy" in p for p in _allow_patterns(project_b))
     assert _allow_patterns(project_a) == []
+
+
+async def test_two_children_asking_at_once_get_one_labelled_prompt_after_the_other(tmp_path, monkeypatch):
+    """Children of one reply run in parallel and may ask together: the session shows one prompt at a time (the
+    others wait) and each prompt names the sub-agent that asks."""
+    server = make(tmp_path, monkeypatch, [], mode="default")
+    project = tmp_path / "a"
+    project.mkdir()
+    await start(server, project)
+    alpha = await _child_in(server, tmp_path, project, "alpha job")
+    beta = await _child_in(server, tmp_path, project, "beta job")
+    shown: list[str] = []
+    open_now = {"n": 0, "peak": 0}
+
+    async def answer_after_a_while(method, params, session_id=None):
+        open_now["n"] += 1
+        open_now["peak"] = max(open_now["peak"], open_now["n"])
+        shown.append(params["description"])
+        await asyncio.sleep(0.05)
+        open_now["n"] -= 1
+        return {"choice": "once"}
+
+    monkeypatch.setattr(server, "_ask_client", answer_after_a_while)
+    a_args, b_args = {"command": "make deploy"}, {"command": "make release"}
+    results = await asyncio.gather(
+        alpha.approval_callback("bash", a_args, alpha.permissions.decide("bash", a_args)),
+        beta.approval_callback("bash", b_args, beta.permissions.decide("bash", b_args)),
+    )
+    assert [r.choice for r in results] == ["once", "once"]
+    assert open_now["peak"] == 1
+    assert sorted(d.split(":")[0] for d in shown) == ["sub-agent 'alpha job' asks", "sub-agent 'beta job' asks"]
+
+
+async def test_a_child_cancelled_while_its_prompt_waits_is_a_deny(tmp_path, monkeypatch):
+    server = make(tmp_path, monkeypatch, [], mode="default")
+    project = tmp_path / "a"
+    project.mkdir()
+    await start(server, project)
+    child = await _child_in(server, tmp_path, project, "late")
+    args = {"command": "make deploy"}
+    async with server.session.approval_lock:  # another prompt is open
+        waiting = asyncio.ensure_future(child.approval_callback("bash", args, child.permissions.decide("bash", args)))
+        await asyncio.sleep(0.01)
+        waiting.cancel()
+        result = await waiting
+    assert result.choice == "deny" and "cancelled" in result.reason

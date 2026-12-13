@@ -63,7 +63,7 @@ DEFAULTS: dict[str, Any] = {
     "fanout": {
         "enabled": True,
         "panes": False,
-        "max_parallel": 3,
+        "max_parallel": 4,
         "require_tests": True,
         "test_command": "",
         "test_timeout": 600,

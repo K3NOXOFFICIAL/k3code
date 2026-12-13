@@ -343,3 +343,18 @@ def test_agent_cap_drops_to_one_when_thermal_hot(tmp_path: Path) -> None:
     assert g.agent_cap(3) == 3  # stale reading is ignored
     state.write_text(json.dumps({"hot": False, "ts": time.time()}))
     assert g.agent_cap(3) == 3
+
+
+def test_default_agent_cap_is_four_two_for_io_heavy_and_one_when_hot(tmp_path: Path) -> None:
+    """A session runs up to 4 sub-agents at once by default (was 3); IO-heavy work 2; a hot machine 1."""
+    import json
+    import time
+
+    state = tmp_path / "thermal.json"
+    g = Governor(GovernorConfig(psi_path=str(tmp_path / "psi"), home=tmp_path / "k3home", thermal_path=str(state)))
+    assert g.agent_cap(4) == 4 and g.agent_cap(9) == 4
+    assert g.agent_cap(4, io_heavy=True) == 2
+    state.write_text(json.dumps({"hot": True, "ts": time.time()}))
+    assert g.agent_cap(4) == 1 and g.agent_cap(4, io_heavy=True) == 1
+    small = Governor(GovernorConfig(thermal_path=str(state.with_name("none")), max_parallel_agents=2))
+    assert small.agent_cap(4) == 2  # a lower configured cap still wins

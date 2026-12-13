@@ -624,7 +624,7 @@ def build_config(data: dict[str, Any]) -> dict[str, Any]:
         "tiers": {"main": "default", "strong": "strong", "cheap": "cheap", "fast": "fast", "background": "cheap"},
         "autonomy": {
             "plan_first": bool(usage.get("plan_first", False)),
-            "fanout": {"max_parallel": int(usage.get("fanout_cap", 3))},
+            "fanout": {"max_parallel": int(usage.get("fanout_cap", 4))},
         },
         "panes": {"keymap": theme.get("keymap", "k3")},
     }

@@ -8,7 +8,8 @@ import { applyAgentSnapshot, mergeAgentRoster } from "../../app/agentRoster.js";
 import { resetTurnState } from "../../app/turnStore.js";
 import { patchUiState, resetUiState } from "../../app/uiStore.js";
 import type { SubagentListResponse } from "../../gatewayTypes.js";
-import { AgentStrip, buildStripRows } from "../../k3/agentStrip.js";
+import { AgentStrip, buildSubagentRows } from "../../k3/agentStrip.js";
+import { $stripSessions } from "../../k3/agentStripStore.js";
 
 // #170 idle repaint: once a turn ends its own sub-agent events are cleared, and
 // the strip knows last turn's children only from the gateway's `subagent.list`
@@ -40,13 +41,13 @@ describe("finished sub-agents known only from the snapshot", () => {
 
     expect(roster[0]?.durationSeconds).toBe(30);
     // ended 9.5 minutes ago: past the linger
-    expect(buildStripRows(roster, [], NOW)).toEqual([]);
+    expect(buildSubagentRows(roster, NOW)).toEqual([]);
     // ended 30 s ago: still lingering, timed by its own duration
     const recent = mergeAgentRoster(
       [],
       snapshot({ duration_seconds: 9 * 60 + 30 }),
     );
-    const [row] = buildStripRows(recent, [], NOW);
+    const [row] = buildSubagentRows(recent, NOW);
 
     expect(row?.state).toBe("done");
     expect(row?.elapsedSeconds).toBe(570);
@@ -55,16 +56,16 @@ describe("finished sub-agents known only from the snapshot", () => {
   it("show no running clock when no end time is known (older gateway)", () => {
     for (const status of ["completed", "failed", "interrupted"]) {
       const roster = mergeAgentRoster([], snapshot({ status }));
-      const [row] = buildStripRows(roster, [], NOW);
+      const [row] = buildSubagentRows(roster, NOW);
 
-      expect(row?.state).not.toBe("working");
+      expect(row?.state).not.toBe("running");
       expect(row?.elapsedSeconds).toBeNull();
     }
 
     // a running child stays, timed from its start
     const running = mergeAgentRoster([], snapshot({ status: "running" }));
 
-    expect(buildStripRows(running, [], NOW)[0]?.elapsedSeconds).toBe(600);
+    expect(buildSubagentRows(running, NOW)[0]?.elapsedSeconds).toBe(600);
   });
 });
 
@@ -84,6 +85,7 @@ describe("idle strip", () => {
     }
 
     applyAgentSnapshot(null);
+    $stripSessions.set([]);
     resetUiState();
     vi.useRealTimers();
   });
@@ -134,5 +136,48 @@ describe("idle strip", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(out.text).toBe("");
     expect(first).not.toContain("earlier helper");
+  });
+
+  it("lists this session's sub-agents and never another session as a row: those are one hint line", async () => {
+    $stripSessions.set([
+      { current: true, id: "s1", status: "working", title: "this one" },
+      { id: "bg-1", status: "working", title: "background refactor" },
+      { id: "bg-2", status: "needs_input", title: "asks a question" },
+    ]);
+    applyAgentSnapshot("s1", snapshot({ status: "running" }));
+    const out = mount();
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(out.text).toContain("sub-agents (1)");
+    expect(out.text).toContain("earlier helper");
+    expect(out.text).toContain("2 other sessions");
+    expect(out.text).toContain("1 needs input");
+    expect(out.text).not.toContain("background refactor");
+    expect(out.text).not.toContain("asks a question");
+    expect(out.text).not.toContain("this one");
+  });
+
+  it("/strip off drops the hint line but keeps the sub-agent rows", async () => {
+    patchUiState({ sessionStrip: false });
+    $stripSessions.set([{ id: "bg-1", status: "working", title: "bg" }]);
+    applyAgentSnapshot("s1", snapshot({ status: "running" }));
+    const out = mount();
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(out.text).toContain("earlier helper");
+    expect(out.text).not.toContain("other session");
+  });
+
+  it("shows only the hint line when no sub-agent runs, and writes no frame while idle", async () => {
+    $stripSessions.set([{ id: "bg-1", status: "working", title: "bg" }]);
+    const out = mount();
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(out.text).toContain("1 other session · ← agent view");
+    expect(out.text).not.toContain("sub-agents");
+    out.text = "";
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(out.text).toBe("");
   });
 });

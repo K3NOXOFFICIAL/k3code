@@ -139,7 +139,7 @@ class GovernorConfig:
     psi_path: str = "/proc/pressure"  # overridable in tests
     max_io_heavy: int = 2
     max_total: int = 4
-    max_parallel_agents: int = 3  # sub-agent fan-out width; IO-heavy work is capped at max_io_heavy
+    max_parallel_agents: int = 4  # sub-agent fan-out width; IO-heavy work is capped at max_io_heavy
     per_provider_streams: int = 4
     min_free_bytes: int = 2 * 1024 * 1024 * 1024  # 2 GB
     # Thermal state written by k3hub from k3power ({"hot": bool, "ts": epoch}); missing or stale means unknown.

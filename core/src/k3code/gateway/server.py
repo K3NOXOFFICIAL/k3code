@@ -260,6 +260,8 @@ class LiveSession:
         #: AgentLoops on one conversation) and unattended runs' set-up/tear-down (see ServerRunner.run_prompt).
         self.turn_lock = asyncio.Lock()
         self.run_lock = asyncio.Lock()
+        #: One tool approval prompt at a time: sub-agents running in parallel ask together, the others wait their turn.
+        self.approval_lock = asyncio.Lock()
         #: Prompts submitted while a turn was running; each runs as its own turn when the current one ends.
         self.pending_prompts: list[str] = []
         #: session.steer messages for the running turn: the live AgentLoop takes them before its next model call;
@@ -1366,10 +1368,16 @@ class GatewayServer:
 
     def _job_fields(self, s: LiveSession) -> dict[str, Any]:
         """``job_name``, ``job_state``, ``last_tick_at`` for the agents view when ``s`` is a job session."""
-        if s.stored.meta.get("origin") != "job" or self.automation is None:
+        if s.stored.meta.get("origin") != "job":
+            return {}
+        return self._job_fields_of(s.session_id)
+
+    def _job_fields_of(self, session_id: str) -> dict[str, Any]:
+        """The same fields for any session a job owns, live or stored; none once the job is removed."""
+        if self.automation is None:
             return {}
         db = self.automation.agent_jobs.db
-        job = next(iter(db.rows("agent_jobs", "session_id=?", (s.session_id,))), None)
+        job = next(iter(db.rows("agent_jobs", "session_id=?", (session_id,))), None)
         if job is None:
             return {}
         return {"job_name": job["name"], "job_state": job["state"], "last_tick_at": job["last_tick_at"]}
@@ -3135,7 +3143,12 @@ class GatewayServer:
 
     async def _approval_callback_for(self, session: LiveSession) -> Any:
         async def approve(
-            tool_name: str, arguments: dict[str, Any], decision: Any = None, *, perms: Any = None
+            tool_name: str,
+            arguments: dict[str, Any],
+            decision: Any = None,
+            *,
+            perms: Any = None,
+            subagent: str | None = None,
         ) -> ApprovalResult:
             # a background sub-agent asks through its parent's callback while the parent may have moved on to another
             # project: ``perms`` is the asking loop's own state, so the preview and an "always" rule use its project
@@ -3153,38 +3166,50 @@ class GatewayServer:
             )
             preview = await _change_preview(tool_name, arguments, where.cwd)
             listed = {"session": _listed_rules(rules, "session"), "always": _listed_rules(rules, "project")}
-            rid = _record_ask(session, tool_name, arguments, decision, pattern, listed).rid
+            rid = ""
             try:
-                result = await self._ask_client(
-                    "approval",
-                    {
-                        "request_id": next_request_id("approval"),
-                        "command": _command_for_tool(tool_name, arguments),
-                        # what an edit/write would change (a unified diff); clients that predate it ignore it
-                        **({"preview": preview} if preview else {}),
-                        "description": decision.message
-                        or arguments.get("description")
-                        or arguments.get("path")
-                        or arguments.get("pattern")
-                        or "",
-                        # a root command (sudo_run) is confirmed one at a time: no session or permanent rule
-                        "choices": ["once", "deny"]
-                        if tool_name == sudo_run.NAME
-                        else ["once", "session", "always", "deny"],
-                        # where "always" may store its rule; the reply's ``scope`` picks one (default "project")
-                        "scopes": ["project", "user"],
-                        "allow_permanent": tool_name != sudo_run.NAME,
-                        "allow_session": tool_name != sudo_run.NAME,
-                        "tool_name": tool_name,
-                        "pattern": pattern,
-                        # the rules each choice adds, as /permissions lists them: "always" on `touch a.txt` stores
-                        # `allow bash touch * [project]`, and the prompt must say so before it is stored
-                        "rules": listed,
-                    },
-                    session.session_id,
-                )
+                # one prompt at a time per session: parallel sub-agents asking together wait their turn here
+                async with session.approval_lock:
+                    rid = _record_ask(session, tool_name, arguments, decision, pattern, listed).rid
+                    result = await self._ask_client(
+                        "approval",
+                        {
+                            "request_id": next_request_id("approval"),
+                            "command": _command_for_tool(tool_name, arguments),
+                            # what an edit/write would change (a unified diff); clients that predate it ignore it
+                            **({"preview": preview} if preview else {}),
+                            # a sub-agent's prompt names the child that asks: several run (and ask) at once
+                            "description": ": ".join(
+                                x
+                                for x in (
+                                    f"sub-agent '{subagent}' asks" if subagent else "",
+                                    decision.message
+                                    or arguments.get("description")
+                                    or arguments.get("path")
+                                    or arguments.get("pattern")
+                                    or "",
+                                )
+                                if x
+                            ),
+                            # a root command (sudo_run) is confirmed one at a time: no session or permanent rule
+                            "choices": ["once", "deny"]
+                            if tool_name == sudo_run.NAME
+                            else ["once", "session", "always", "deny"],
+                            # where "always" may store its rule; the reply's ``scope`` picks one (default "project")
+                            "scopes": ["project", "user"],
+                            "allow_permanent": tool_name != sudo_run.NAME,
+                            "allow_session": tool_name != sudo_run.NAME,
+                            "tool_name": tool_name,
+                            "pattern": pattern,
+                            # the rules each choice adds, as /permissions lists them: "always" on `touch a.txt` stores
+                            # `allow bash touch * [project]`, and the prompt must say so before it is stored
+                            "rules": listed,
+                        },
+                        session.session_id,
+                    )
             except (asyncio.CancelledError, RuntimeError):
-                _resolve_ask(session, rid, "deny", "approval request cancelled")
+                if rid:
+                    _resolve_ask(session, rid, "deny", "approval request cancelled")
                 return ApprovalResult("deny", "approval request cancelled")
             choice = str(result.get("choice", "deny")).lower()
             if choice not in ("once", "session", "always"):
@@ -4214,6 +4239,8 @@ async def _session_list(server: GatewayServer, params: dict[str, Any]) -> dict[s
                 "status": state,
                 "state": state,
                 "cwd": _norm_cwd(s.cwd),
+                # the agents view files a stored job session under Jobs while its job exists
+                **server._job_fields_of(s.session_id),
             }
         )
     return {"sessions": rows, "total": total, "offset": offset}
@@ -6002,13 +6029,13 @@ async def _gamify_snapshot(server: GatewayServer, params: dict[str, Any]) -> dic
 
 
 async def _delegation_status(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
-    from k3code.autonomy import autonomy_cfg
     from k3code.subagents.runner import MAX_DEPTH
 
     return {
         "paused": server.subagents.paused,
         "max_spawn_depth": MAX_DEPTH,
-        "max_concurrent_children": int(autonomy_cfg(server.config)["fanout"]["max_parallel"]),
+        # the limit the session's `task` children run under (fan-out's own cap is bounded the same way)
+        "max_concurrent_children": server.subagents.task_limit(),
     }
 
 

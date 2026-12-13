@@ -111,6 +111,8 @@ DeniedCallback = Callable[[str, dict[str, Any], Decision], None]
 
 #: Valid tool names listed in an "Unknown tool" error.
 _UNKNOWN_TOOL_LIST = 30
+#: Starts a sub-agent (subagents.tools): several in one reply run together, see _parallel_ok.
+TASK_TOOL = "task"
 #: The note after a call refused for its shape (unknown tool, invalid block or arguments), not for an execution error.
 RETRY_HINT = "The previous tool call was malformed: {error} Fix the call and retry once; do not repeat the same call."
 
@@ -208,6 +210,9 @@ class AgentLoop:
         self._denied: dict[str, str] = {}  # see run()
         #: set by the gateway on the loop that re-runs a stalled task one tier up: it keeps the run-level guard counts
         self.continues_run = False
+        #: several `task` calls of one reply run at once (see _parallel_ok); off in a sub-agent's loop: its own
+        #: children take no session slot, so they run one after another
+        self.parallel_tasks = True
         self._guard_stop: GuardOutcome | None = None
         self.system_prompt = system_prompt
         #: Model calls one run() may make; 0 (the default) = no cap: a task runs until the model answers without a
@@ -503,7 +508,7 @@ class AgentLoop:
                 return
 
             # Execute the tool calls and yield their results in the model's order. Consecutive read-only calls run
-            # together (see _batches); every other call runs alone.
+            # together, and so do consecutive `task` calls (see _batches); every other call runs alone.
             retry_hinted = False  # one note per turn, whatever number of calls were malformed
             reply = object()  # tells the outcome hook which calls the model asked for before it saw any result
             for batch in self._batches(tool_calls):
@@ -596,11 +601,14 @@ class AgentLoop:
     # is a plain allow (no approval prompt can overlap another). Everything else is a barrier that runs alone, in order.
     # Results are appended, journaled and observed in call order after the batch finishes, and each call carries the
     # step number it would have had when run alone.
+    # `task` (start a sub-agent) is the one side-effect tool that batches, and only with other `task` calls: the model
+    # fans out several sub-agents in one reply and they run at once, as many as the session's limit allows (see
+    # subagents.runner.MAX_PARALLEL_TASKS); a child's own approval prompts are shown one at a time by the gateway.
     def _parallel_ok(self, tc: ToolCall) -> bool:
         if tc.name in ("bash", EXIT_PLAN_TOOL) or tc.name == INVALID_TOOL_CALL:
             return False
         found = self.tools.get(tc.name)
-        return found is not None and not found[0].side_effect
+        return found is not None and (not found[0].side_effect or (tc.name == TASK_TOOL and self.parallel_tasks))
 
     def _batches(self, tool_calls: list[ToolCall]) -> list[list[ToolCall]]:
         """Split the calls of one reply into batches: runs of consecutive parallel-safe calls, and singletons."""
@@ -616,6 +624,8 @@ class AgentLoop:
 
         for tc in tool_calls:
             if self._parallel_ok(tc):
+                if run and (run[0].name == TASK_TOOL) != (tc.name == TASK_TOOL):
+                    flush()  # a sub-agent may change what a read of the same batch would see
                 run.append(tc)
             else:
                 flush()
