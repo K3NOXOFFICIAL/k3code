@@ -2,6 +2,8 @@ import asyncio
 import json
 import subprocess
 
+import pytest
+
 from auto_helpers import FakeRunner, clock, make_db
 from k3code.automation.automations import AutomationError, AutomationManager, render
 from k3code.automation.runner import RunResult
@@ -440,3 +442,38 @@ async def test_webhook_server_answers_a_handler_rejection():
     assert status == 429 and headers["retry-after"] == "7"
     assert body == {"ok": False, "error": "cooldown", "reason": "wait", "retry_after": 7}
     await srv.stop()
+
+
+async def test_a_yolo_action_needs_an_explicit_acknowledgement(tmp_path):
+    c, db, r, m = mgr_for(tmp_path)
+    trig = {"type": "net_state"}
+    for action, message in (
+        ({"type": "prompt", "prompt": "p", "mode": "yolo"}, "yolo_ok: true"),
+        ({"type": "prompt", "prompt": "p", "mode": "yolo", "yolo_ok": "yes"}, "yolo_ok: true"),
+        ({"type": "prompt", "prompt": "p", "mode": "wild"}, "action.mode must be one of"),
+    ):
+        with pytest.raises(AutomationError, match=message):
+            m.add(name="x", trigger=trig, action=action)
+    assert db.rows("automations") == []
+    for mode in (None, "auto", "accept-edits"):  # as before
+        m.add(name=f"m-{mode}", trigger=trig, action={"type": "prompt", "prompt": "p", "mode": mode})
+    wild = m.add(name="wild", trigger=trig, action={"type": "prompt", "prompt": "p", "mode": "yolo", "yolo_ok": True})
+    assert "[YOLO]" in m.describe(wild) and not any("YOLO" in m.describe(row) for row in db.rows("automations")[:3])
+    await m.test("wild")
+    assert r.prompts[-1]["mode"] == "yolo"
+    await m.stop()
+
+
+async def test_a_stored_yolo_action_without_acknowledgement_never_runs(tmp_path):
+    c, db, r, m = mgr_for(tmp_path)
+    db.insert(
+        "automations",
+        id="old1",
+        name="old",
+        trigger={"type": "net_state"},
+        action={"type": "prompt", "prompt": "p", "mode": "yolo"},
+        created_at=c.now(),
+    )
+    out = await m.test("old1")
+    assert r.prompts == [] and "yolo_ok" in out
+    await m.stop()

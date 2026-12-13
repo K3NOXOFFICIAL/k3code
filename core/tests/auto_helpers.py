@@ -37,6 +37,7 @@ class FakeRunner:
         allow_rules=None,
         deny_rules=None,
         yolo_ok=False,
+        busy_wait_s=None,
     ):
         i = len(self.prompts)
         self.prompts.append(
@@ -52,6 +53,7 @@ class FakeRunner:
                 "allow_rules": allow_rules,
                 "deny_rules": deny_rules,
                 "yolo_ok": yolo_ok,
+                "busy_wait_s": busy_wait_s,
             }
         )
         if tick is not None and i < len(self.pace) and self.pace[i] is not None:

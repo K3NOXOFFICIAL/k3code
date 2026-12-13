@@ -167,3 +167,24 @@ async def test_engine_prune_deletes_finished_unattended_sessions_only(tmp_path, 
     # and the session to continue is never an unattended one
     assert server.store.most_recent().session_id == mine.session_id
     await server.close()
+
+
+async def test_prune_and_the_sweep_keep_the_session_a_schedule_continues(tmp_path, monkeypatch):
+    from k3code.automation.engine import AutomationEngine
+
+    server, _ = make_server(tmp_path, monkeypatch, ["ok"])
+    eng = AutomationEngine(server)
+    server.automation = eng
+    kept = server.store.create(title="cron: daily", model="m", cwd=str(tmp_path))
+    kept.meta["origin"] = "automation"
+    server.store.save(kept)
+    eng.db.insert(
+        "jobs", id="daily", name="daily", prompt="p", schedule="* * * * *", created_at=0.0, session_id=kept.session_id
+    )
+    assert eng.references_session(kept.session_id) and not eng.references_session("other")
+    for _ in range(201):  # past keep_per_owner and older than 30 days: these runs are pruned, the session is not
+        eng.db.insert("job_runs", owner="daily", started_at=0.0, status="completed", session_id=kept.session_id)
+    assert eng.prune() == 0 and server.store.get(kept.session_id) is not None
+    eng.db.update("jobs", "daily", state="paused")  # a paused schedule can be resumed: still referenced
+    assert eng.references_session(kept.session_id)
+    await server.close()

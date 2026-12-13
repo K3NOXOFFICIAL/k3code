@@ -152,7 +152,12 @@ class AutomationEngine:
         live = getattr(self.server, "live", {})
         for sid in dict.fromkeys(sids):
             stored = store.get(sid) if store is not None else None
-            if stored is not None and sid not in live and stored.meta.get("origin") == "automation":
+            if (
+                stored is not None
+                and sid not in live
+                and stored.meta.get("origin") == "automation"
+                and not self.references_session(sid)  # a schedule's runs all share the session its next fire needs
+            ):
                 removed += bool(store.delete(sid))
         if sids:
             logger.info("pruned %d old run(s), %d unattended session(s)", len(sids), removed)
@@ -203,11 +208,14 @@ class AutomationEngine:
         )
 
     def references_session(self, session_id: str) -> bool:
-        """Any loop that can still run, or any automation in any state (a paused one can be resumed), points at
-        ``session_id``. Wider than :meth:`bound_to`: the stored-session sweep must not delete a row a resume needs."""
+        """Any loop that can still run, any schedule (``/schedule``) whose fires continue it, or any automation in any
+        state (a paused one can be resumed), points at ``session_id``. Wider than :meth:`bound_to`: the stored-session
+        sweep must not delete a row a resume needs."""
         if any(
             r["session_id"] == session_id for r in self.db.rows("loops", "state NOT IN ('stopped', 'done', 'failed')")
         ):
+            return True
+        if self.db.rows("jobs", "session_id=?", (session_id,)):
             return True
         return any(
             (row["action"] or {}).get("session") == session_id or (row["trigger"] or {}).get("session") == session_id
