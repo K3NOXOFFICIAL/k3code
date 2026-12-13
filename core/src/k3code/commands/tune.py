@@ -13,6 +13,7 @@ from typing import Any
 
 from k3code import chain_config
 from k3code.commands import CommandDef
+from k3code.context_budget import context_window, window_override
 from k3code.providers.effort import LEVELS as EFFORT_LEVELS
 from k3code.providers.effort import takes_effort
 from k3code.routing.tiers import Tier, active_provider, tier_model_specs
@@ -46,10 +47,19 @@ class TuneRequest:
     provider: str | None = None  #: a provider block name: the session's turns try it first (what /provider sets)
     scope: str = "session"
     reason: str = ""  # free text after ``/model <key>``, kept with the model_switch record
+    alias: tuple[str, str] | None = None  #: (real model id, display name); "" as the name removes the alias
+    context_window: tuple[str, int] | None = None  #: (real model id, tokens); 0 removes the override
 
     @property
     def empty(self) -> bool:
-        return self.model is None and self.effort is None and self.ultra_mode is None and self.provider is None
+        return (
+            self.model is None
+            and self.effort is None
+            and self.ultra_mode is None
+            and self.provider is None
+            and self.alias is None
+            and self.context_window is None
+        )
 
 
 @dataclass
@@ -74,6 +84,54 @@ def provider_name(config: Any, value: str) -> str:
     if name is None:
         raise TuneError(f"Unknown provider: {value} (valid: {', '.join(names) or 'none configured'})")
     return name
+
+
+def _spec_ids(spec: str | list[str]) -> list[str]:
+    return [spec] if isinstance(spec, str) else list(spec)
+
+
+def model_ids(config: Any) -> set[str]:
+    """Every real model id a provider block names (models and tiers): what an alias may be given to."""
+    return {
+        m
+        for p in config.providers
+        for specs in (p.models, getattr(p, "tiers", {}) or {})
+        for spec in specs.values()
+        for m in _spec_ids(spec)
+        if m
+    }
+
+
+def alias_for(config: Any, model_id: str, provider: str = "") -> str:
+    """The display name of ``model_id``: ``model_aliases`` first, then the ``aliases`` of ``provider`` (else of any
+    block); '' when it has none. Display only: requests always send the real id."""
+    if name := (getattr(config, "model_aliases", None) or {}).get(model_id):
+        return str(name)
+    blocks = sorted(config.providers, key=lambda p: p.name != provider)
+    return next((str(p.aliases[model_id]) for p in blocks if (getattr(p, "aliases", None) or {}).get(model_id)), "")
+
+
+def model_label(config: Any, model_id: str, provider: str = "") -> str:
+    """What a model is shown as: its alias, else the real id."""
+    return alias_for(config, model_id, provider) or model_id
+
+
+def _check_alias(config: Any, model_id: str, name: str) -> None:
+    ids = model_ids(config)
+    if model_id not in ids:
+        raise TuneError(f"Unknown model id: {model_id}")
+    if not name:
+        return
+    taken = {m: alias_for(config, m) for m in ids if m != model_id}
+    if name in taken or name in taken.values():
+        raise TuneError(f"Alias {name} collides with another model id or alias")
+
+
+def _check_context_window(config: Any, model_id: str, tokens: int) -> None:
+    if model_id not in model_ids(config):
+        raise TuneError(f"Unknown model id: {model_id}")
+    if tokens < 0:
+        raise TuneError(f"context_window tokens must be 0 (reset) or more, not {tokens}")
 
 
 def normalize_effort(value: str, *, legacy: bool = False) -> str:
@@ -142,6 +200,21 @@ def parse_tune(config: Any, arg: str) -> TuneRequest:
 def request_from_params(params: dict[str, Any]) -> TuneRequest:
     """The ``tune.set`` params as a request (types checked; values are validated by :func:`apply_tune`)."""
     values: dict[str, str | None] = {}
+    alias = params.get("alias")
+    if alias is not None:
+        if (
+            not isinstance(alias, dict)
+            or not isinstance(alias.get("model_id"), str)
+            or not isinstance(alias.get("name"), str)
+        ):
+            raise TuneError("alias needs {model_id: str, name: str}")
+        alias = (alias["model_id"], alias["name"].strip())
+    window = params.get("context_window")
+    if window is not None:
+        tokens = window.get("tokens") if isinstance(window, dict) else None
+        if not isinstance(window, dict) or not isinstance(window.get("model_id"), str) or type(tokens) is not int:
+            raise TuneError("context_window needs {model_id: str, tokens: int}")
+        window = (window["model_id"], tokens)
     for field in ("model", "effort", "ultra_mode", "provider", "scope"):
         value = params.get(field)
         if value is not None and not isinstance(value, str):
@@ -156,6 +229,8 @@ def request_from_params(params: dict[str, Any]) -> TuneRequest:
         ultra_mode=values["ultra_mode"],
         provider=values["provider"],
         scope=scope,
+        alias=alias,
+        context_window=window,
     )
 
 
@@ -163,7 +238,7 @@ def current_model(config: Any, live: Any) -> str:
     return (live.stored.model if live is not None else "") or config.default_model
 
 
-def _chain_for(config: Any, key: str, provider: str = "") -> list[tuple[Any, str]]:
+def _chain_for(config: Any, key: str, provider: str = "", tier: Tier = Tier.MAIN) -> list[tuple[Any, str]]:
     """(provider, model id) pairs a turn on ``key`` sends to, in chain order.
 
     Exactly the specs the routers are built from (``TierRouters``, ``GatewayServer._active_model``): every provider
@@ -171,7 +246,7 @@ def _chain_for(config: Any, key: str, provider: str = "") -> list[tuple[Any, str
     model the turn goes to first even when only a later provider defines the key. ``provider`` (the session's /provider
     pick, else ``default_provider``) moves that block to the front, as the routers do.
     """
-    specs = tier_model_specs(config, Tier.MAIN, key=key)  # one per provider
+    specs = tier_model_specs(config, tier, key=key)  # one per provider; non-main tiers ignore ``key``
     first = active_provider(config, provider)
     blocks = sorted(zip(config.providers, specs, strict=True), key=lambda ps: ps[0].name != first)
     return [(p, model) for p, spec in blocks for model in ([spec] if isinstance(spec, str) else spec) if model]
@@ -187,10 +262,19 @@ def _pinned(live: Any) -> str:
     return live.stored.provider if live is not None else ""
 
 
+def model_text(config: Any, key: str, provider: str = "") -> str:
+    """A model key as shown to the user: the label (alias or real id) first, the real id and the key secondary."""
+    model_id = _label(config, key, provider)
+    if not model_id:
+        return key
+    alias = alias_for(config, model_id, active_provider(config, provider))
+    if alias:
+        return f"{alias} ({model_id}, key {key})"
+    return model_id if model_id == key else f"{model_id} (key {key})"
+
+
 def state_line(config: Any, live: Any) -> str:
-    key = current_model(config, live)
-    label = _label(config, key, _pinned(live))
-    model = f"{key} ({label})" if label and label != key else key
+    model = model_text(config, current_model(config, live), _pinned(live))
     if live is None:
         return f"Model: {model} · Effort and ultracode need an active session"
     effort = live.reasoning_effort or "default"
@@ -212,6 +296,10 @@ def apply_tune(ctx: Any, live: Any, req: TuneRequest) -> TuneOutcome:
     if (req.effort is not None or req.ultra_mode is not None) and live is None:
         raise TuneError("No active session.")
     provider = provider_name(config, req.provider) if req.provider is not None else None
+    if req.alias is not None:
+        _check_alias(config, *req.alias)
+    if req.context_window is not None:
+        _check_context_window(config, *req.context_window)
 
     saved = ""
     wrote = False
@@ -236,6 +324,32 @@ def apply_tune(ctx: Any, live: Any, req: TuneRequest) -> TuneOutcome:
 
     changed: list[str] = []
     lines: list[str] = []
+    if req.alias is not None:  # saved first: a write that fails raises before anything else changed
+        model_id, name = req.alias
+        try:
+            wrote_a, _ = chain_config.set_model_alias(model_id, name)
+        except chain_config.ChainEditError as e:
+            raise TuneError(f"Could not save the alias: {e}") from e
+        aliases = {k: v for k, v in (config.model_aliases or {}).items() if k != model_id}
+        config.model_aliases = {**aliases, model_id: name} if name else aliases
+        if wrote_a:
+            changed.append("alias")
+        lines.append(f"{model_id} shown as: {name}" if name else f"Alias of {model_id} removed")
+    if req.context_window is not None:  # saved before the session changes, like the alias
+        model_id, tokens = req.context_window
+        try:
+            wrote_w, _ = chain_config.set_context_window(model_id, tokens)
+        except chain_config.ChainEditError as e:
+            raise TuneError(f"Could not save the context window: {e}") from e
+        windows = {k: v for k, v in (config.context_windows or {}).items() if k != model_id}
+        config.context_windows = {**windows, model_id: tokens} if tokens else windows
+        if wrote_w:
+            changed.append("context_window")
+        lines.append(
+            f"{model_id} context window: {tokens} tokens"
+            if tokens
+            else f"Context window of {model_id} reset to {context_window(config, model_id)} tokens"
+        )
     session_changed = False
     if req.model is not None:
         key = req.model
@@ -327,9 +441,18 @@ def _model_rows(config: Any, current: str, provider: str = "") -> list[dict[str,
     for key in keys:
         pairs = _chain_for(config, key, provider)
         takes = [takes_effort(model, p.kind) for p, model in pairs]
+        model_id = pairs[0][1] if pairs else key
+        alias = alias_for(config, model_id, pairs[0][0].name if pairs else "")
         rows.append(
             {
                 "key": key,
+                "id": model_id,
+                "alias": alias,
+                "label": alias or model_id,
+                "context_window": {
+                    "value": context_window(config, model_id),
+                    "custom": window_override(config, model_id) is not None,
+                },
                 "providers": list(dict.fromkeys(p.name for p, _ in pairs)),
                 "resolved": list(dict.fromkeys(model for _, model in pairs)),
                 "description": next((p.descriptions[key] for p in config.providers if p.descriptions.get(key)), ""),
@@ -338,6 +461,24 @@ def _model_rows(config: Any, current: str, provider: str = "") -> list[dict[str,
                 "effort": _takes(takes),
             }
         )
+    return rows
+
+
+def _provider_rows(config: Any, active: str) -> list[dict[str, Any]]:
+    rows = []
+    for p in config.providers:
+        keyed = p.kind != "claude-cli" and bool(p.api_key_env)  # claude-cli and keyless endpoints take no key
+        row: dict[str, Any] = {
+            "name": p.name,
+            "current": p.name == active,
+            "authenticated": bool(p.api_key) if keyed else True,
+            "models": len(p.models),
+        }
+        if keyed:
+            row["key_env"] = p.api_key_env  # the variable's name only, never its value
+            if not p.api_key:
+                row["warning"] = f"paste {p.api_key_env} to activate"
+        rows.append(row)
     return rows
 
 
@@ -350,6 +491,8 @@ def snapshot(ctx: Any, live: Any) -> dict[str, Any]:
         "default_model": config.default_model,
         "has_session": live is not None,
         "models": _model_rows(config, current_model(config, live), _pinned(live)),
+        "providers": _provider_rows(config, active_provider(config, _pinned(live))),
+        "provider": active_provider(config, _pinned(live)),
         "efforts": list(EFFORT_LEVELS),
         "effort": live.reasoning_effort if live is not None else None,
         "ultra_modes": list(ULTRA_MODES),

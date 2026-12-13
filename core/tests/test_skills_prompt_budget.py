@@ -1,5 +1,6 @@
 """The skills section stays small however many skills are installed: names are capped, the rest are found by query."""
 
+from k3code import skills
 from k3code.prompting import tokens_of
 from k3code.skills import PROMPT_LIMIT, search, skills_prompt
 
@@ -16,7 +17,8 @@ def _install(root, n):
         (d / "SKILL.md").write_text(f"---\nname: skill-{i:03d}\ndescription: {desc}\n---\nBody {i}\n")
 
 
-def test_skills_section_stays_under_budget_with_many_skills(tmp_path):
+def test_skills_section_stays_under_budget_with_many_skills(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     roots = tmp_path / "skills"
     _install(roots, N_SKILLS)
 

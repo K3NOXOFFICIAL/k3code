@@ -4,7 +4,12 @@ import { useRef, useState } from "react";
 import { isMac } from "../lib/platform.js";
 import { visibleControls } from "../lib/text.js";
 import type { Theme } from "../theme.js";
-import type { ApprovalReq, ClarifyReq, ConfirmReq } from "../types.js";
+import type {
+  ApprovalReq,
+  ApprovalScope,
+  ClarifyReq,
+  ConfirmReq,
+} from "../types.js";
 
 import { chipRowProps } from "./overlayPrimitives.js";
 import { TextInput } from "./textInput.js";
@@ -19,6 +24,10 @@ const LABELS = {
   once: "Allow once",
   session: "Allow this session",
 } as const;
+const SCOPE_LABELS: Record<ApprovalScope, string> = {
+  project: "project (default)",
+  user: "user (all projects)",
+};
 const CMD_PREVIEW_LINES = 10;
 /** Rows of an edit/write diff shown at once; `[` and `]` page through the rest. */
 export const DIFF_VIEW_LINES = 16;
@@ -193,18 +202,67 @@ export function approvalAction(
   return { kind: "noop" };
 }
 
+type ApprovalScopeAction =
+  | { kind: "back" }
+  | { kind: "choose"; scope: ApprovalScope }
+  | { kind: "move"; delta: -1 | 1 }
+  | { kind: "noop" };
+
+/**
+ * Key-dispatch for the second step of "Always allow": where the rule is
+ * stored. Esc goes back to the four options (it does not deny), a digit
+ * picks a scope, Enter the highlighted one, ↑/↓ move. Anything else is
+ * ignored. Pure, for tests.
+ */
+export function approvalScopeAction(
+  ch: string,
+  key: ApprovalKey,
+  sel: number,
+  scopes: readonly ApprovalScope[],
+): ApprovalScopeAction {
+  if (key.escape) {
+    return { kind: "back" };
+  }
+
+  const n = !key.isPasted && /^\d$/.test(ch) ? Number(ch) : NaN;
+
+  if (n >= 1 && n <= scopes.length) {
+    return { kind: "choose", scope: scopes[n - 1]! };
+  }
+
+  if (key.return) {
+    return { kind: "choose", scope: scopes[sel]! };
+  }
+
+  if (key.upArrow || key.downArrow) {
+    const next = sel + (key.upArrow ? -1 : 1);
+
+    if (next >= 0 && next < scopes.length) {
+      return { kind: "move", delta: key.upArrow ? -1 : 1 };
+    }
+  }
+
+  return { kind: "noop" };
+}
+
 export function ApprovalPrompt({
   cols = 80,
   onChoice,
   req,
   t,
 }: ApprovalPromptProps) {
-  const [view, setView] = useState({ disarmed: false, sel: 0 });
+  // scopeSel: the highlighted row of the "Always allow" scope step; null = step one.
+  const [view, setView] = useState<{
+    disarmed: boolean;
+    scopeSel: null | number;
+    sel: number;
+  }>({ disarmed: false, scopeSel: null, sel: 0 });
   // Ink handles all keys of one stdin read in one batch, before a re-render,
   // so the handler reads and writes this ref: "x" then Enter in one read must
   // see the prompt already disarmed, ↓ then Enter the moved selection.
   const live = useRef(view);
-  const { disarmed, sel } = view;
+  const { disarmed, scopeSel, sel } = view;
+  const scopes = req.scopes?.length === 2 ? req.scopes : null;
   const [diffTop, setDiffTop] = useState(0);
   const opts = approvalOptions(req);
   const diff = req.preview
@@ -213,16 +271,51 @@ export function ApprovalPrompt({
 
   useInput((ch, key, event) => {
     const cur = live.current;
+    const isPasted = Boolean(event.keypress.isPasted);
+
+    if (scopes && cur.scopeSel !== null) {
+      const step = approvalScopeAction(
+        ch,
+        { ...key, isPasted },
+        cur.scopeSel,
+        scopes,
+      );
+
+      if (step.kind === "choose") {
+        onChoice("always", step.scope);
+
+        return;
+      }
+
+      if (step.kind === "noop") {
+        return;
+      }
+
+      live.current = {
+        ...cur,
+        scopeSel: step.kind === "back" ? null : cur.scopeSel + step.delta,
+      };
+      setView(live.current);
+
+      return;
+    }
 
     const action = approvalAction(
       ch,
-      { ...key, isPasted: Boolean(event.keypress.isPasted) },
+      { ...key, isPasted },
       cur.sel,
       opts,
       cur.disarmed,
       // the condition that shows the `[ / ] scroll` footer below
       Boolean(diff && diff.total > DIFF_VIEW_LINES),
     );
+
+    if (action.kind === "choose" && action.choice === "always" && scopes) {
+      live.current = { ...cur, scopeSel: 0 };
+      setView(live.current);
+
+      return;
+    }
 
     if (action.kind === "choose") {
       onChoice(action.choice);
@@ -247,7 +340,7 @@ export function ApprovalPrompt({
 
     live.current =
       action.kind === "move"
-        ? { disarmed: false, sel: cur.sel + action.delta }
+        ? { ...cur, disarmed: false, sel: cur.sel + action.delta }
         : { ...cur, disarmed: action.kind === "disarm" };
     setView(live.current);
   });
@@ -341,16 +434,30 @@ export function ApprovalPrompt({
 
       <Text />
 
-      {opts.map((o, i) => (
-        <Text key={o}>
-          <Text color={t.color.muted} {...chipRowProps(t, sel === i)}>
-            {sel === i ? "▸ " : "  "}
-            {i + 1}. {approvalLabel(req, o)}
-          </Text>
-        </Text>
-      ))}
+      {scopes && scopeSel !== null
+        ? scopes.map((s, i) => (
+            <Text key={s}>
+              <Text color={t.color.muted} {...chipRowProps(t, scopeSel === i)}>
+                {scopeSel === i ? "▸ " : "  "}
+                {i + 1}. {SCOPE_LABELS[s]}
+              </Text>
+            </Text>
+          ))
+        : opts.map((o, i) => (
+            <Text key={o}>
+              <Text color={t.color.muted} {...chipRowProps(t, sel === i)}>
+                {sel === i ? "▸ " : "  "}
+                {i + 1}. {approvalLabel(req, o)}
+              </Text>
+            </Text>
+          ))}
 
-      {disarmed ? (
+      {scopes && scopeSel !== null ? (
+        <Text color={t.color.muted}>
+          Always allow where? · ↑/↓ select · Enter confirm · 1-2 quick pick ·
+          Esc back
+        </Text>
+      ) : disarmed ? (
         <Text color={t.color.warn}>
           typed text ignored · ↑/↓ to choose again · Esc/Ctrl+C deny
         </Text>
@@ -557,7 +664,7 @@ export function ConfirmPrompt({
 
 interface ApprovalPromptProps {
   cols?: number;
-  onChoice: (s: string) => void;
+  onChoice: (s: string, scope?: ApprovalScope) => void;
   req: ApprovalReq;
   t: Theme;
 }

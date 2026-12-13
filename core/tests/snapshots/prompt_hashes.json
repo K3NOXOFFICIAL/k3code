@@ -4,12 +4,12 @@
     "hash": "8959e10f807c3b35"
   },
   "headless": {
-    "chars": 4809,
-    "hash": "bb472abadd4a0d27"
+    "chars": 5014,
+    "hash": "548d526ba29baf3b"
   },
   "interactive": {
-    "chars": 4809,
-    "hash": "bb472abadd4a0d27"
+    "chars": 5014,
+    "hash": "548d526ba29baf3b"
   },
   "plan": {
     "chars": 5077,
@@ -28,7 +28,7 @@
     "hash": "b5a661a7eb7a5b16"
   },
   "subagent:worker": {
-    "chars": 5143,
-    "hash": "5327e74f42c4b2e5"
+    "chars": 5348,
+    "hash": "d6eaf5ca06c21e76"
   }
 }

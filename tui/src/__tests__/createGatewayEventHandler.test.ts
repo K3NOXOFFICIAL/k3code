@@ -2192,7 +2192,11 @@ describe("createGatewayEventHandler", () => {
   });
 
   it("shows which command wants root in the sudo password prompt", () => {
-    serverRequest("sudo", { command: "apt-get install -y ripgrep" }, "sudo-cmd");
+    serverRequest(
+      "sudo",
+      { command: "apt-get install -y ripgrep" },
+      "sudo-cmd",
+    );
     expect(getOverlayState().sudo).toEqual({
       command: "apt-get install -y ripgrep",
       requestId: "sudo-cmd",

@@ -146,7 +146,10 @@ async def _sweep_empty_sessions(server: Any) -> None:
     try:
         pruned = server.prune_retention()
         logger.info(
-            "retention: pruned %d usage row(s), %d journal file(s)", pruned["usage_rows"], pruned["journal_files"]
+            "retention: pruned %d usage row(s), %d journal file(s), %d compaction archive(s)",
+            pruned["usage_rows"],
+            pruned["journal_files"],
+            pruned.get("compaction_dirs", 0),
         )
     except Exception:
         logger.exception("retention pruning failed")

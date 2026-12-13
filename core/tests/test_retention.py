@@ -54,6 +54,64 @@ async def test_session_delete_removes_its_journal_and_pastes(tmp_path, monkeypat
     assert all(p.exists() for p in kept_files)
 
 
+def _archive(home, sid: str, age_days: float = 0.0, size: int = 10) -> Path:
+    """A compaction archive directory as ``compaction.archive_dir`` lays it out, its files aged ``age_days``."""
+    results = home / "compaction" / sid / "results"
+    results.mkdir(parents=True)
+    stamp = time.time() - age_days * DAY
+    for path in (results / "c1.txt", results.parent / "1-4.jsonl"):
+        path.write_text("x" * size)
+        os.utime(path, (stamp, stamp))
+    os.utime(results, (stamp, stamp))
+    os.utime(results.parent, (stamp, stamp))
+    return results.parent
+
+
+async def test_session_delete_removes_its_compaction_archive(tmp_path, monkeypatch):
+    server = await _server(tmp_path, monkeypatch)
+    home = k3home(tmp_path)
+    doomed = server.store.create(title="old work")
+    kept = server.store.create(title="other")
+    doomed_dir, kept_dir = _archive(home, doomed.session_id), _archive(home, kept.session_id)
+    await call(server, "session.delete", {"session_id": doomed.session_id})
+    assert not doomed_dir.exists() and kept_dir.exists()
+
+
+async def test_removing_session_files_never_follows_a_compaction_symlink(tmp_path, monkeypatch):
+    server = await _server(tmp_path, monkeypatch)
+    home = k3home(tmp_path)
+    precious = tmp_path / "precious"
+    precious.mkdir()
+    (precious / "data.txt").write_text("user data")
+    (home / "compaction").mkdir(parents=True, exist_ok=True)
+    (home / "compaction" / "linked").symlink_to(precious, target_is_directory=True)
+    server.remove_session_files("linked")
+    server.remove_session_files("..")
+    assert (precious / "data.txt").exists() and (home / "compaction" / "linked").is_symlink()
+
+
+async def test_retention_prunes_old_compaction_archives_but_not_live_or_recent_ones(tmp_path, monkeypatch):
+    server = await _server(tmp_path, monkeypatch)
+    home = k3home(tmp_path)
+    old = _archive(home, "closedold", age_days=31)
+    recent = _archive(home, "closednew", age_days=5)
+    live = _archive(home, server.session.session_id, age_days=40)
+    pruned = server.prune_retention()
+    assert pruned["compaction_dirs"] == 1
+    assert not old.exists() and recent.exists() and live.exists()
+
+
+async def test_retention_caps_the_compaction_archives_by_size_oldest_first(tmp_path, monkeypatch):
+    mb = 1024 * 1024
+    server = await _server(tmp_path, monkeypatch, retention={"compaction_mb": 3})
+    home = k3home(tmp_path)
+    oldest = _archive(home, "a", age_days=3, size=mb)  # 2 MB per archive (two files)
+    middle = _archive(home, "b", age_days=2, size=mb)
+    newest = _archive(home, "c", age_days=1, size=mb)
+    assert server.prune_retention()["compaction_dirs"] == 2
+    assert not oldest.exists() and not middle.exists() and newest.exists()
+
+
 async def test_session_delete_never_turns_a_given_id_into_a_path(tmp_path, monkeypatch):
     """`..` made the pastes directory $K3CODE_HOME itself, and the removal took every file in it."""
     server = await _server(tmp_path, monkeypatch)
@@ -104,7 +162,7 @@ async def test_daemon_start_prunes_old_journals_of_closed_sessions_and_old_usage
     server.learning.log.record("approval", subject="last year", choice="allow", ts=now - 400 * DAY)
     server.learning.log.record("approval", subject="this year", choice="allow", ts=now - 100 * DAY)
     pruned = server.prune_retention()
-    assert pruned == {"usage_rows": 1, "journal_files": 2, "decisions": 1, "checkpoints": 0}
+    assert pruned == {"usage_rows": 1, "journal_files": 2, "decisions": 1, "compaction_dirs": 0, "checkpoints": 0}
     assert not any(p.exists() for p in old_closed)
     assert all(p.exists() for p in new_closed + old_live) and (home / "journal" / "notes.txt").exists()
     assert [r["detail"] for r in server.usage.rows() if r["kind"] == "tool"] == ["recent"]
@@ -116,7 +174,13 @@ async def test_retention_knobs_come_from_the_config(tmp_path, monkeypatch):
     home = k3home(tmp_path)
     four_days = _journal(home, "closed", age_days=4)
     server.usage.record("tool", detail="eleven days", ts=time.time() - 11 * DAY)
-    assert server.prune_retention() == {"usage_rows": 1, "journal_files": 2, "decisions": 0, "checkpoints": 0}
+    assert server.prune_retention() == {
+        "usage_rows": 1,
+        "journal_files": 2,
+        "decisions": 0,
+        "compaction_dirs": 0,
+        "checkpoints": 0,
+    }
     assert not any(p.exists() for p in four_days)
 
 

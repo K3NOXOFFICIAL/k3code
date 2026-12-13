@@ -47,6 +47,7 @@ def _rows(*sessions, config=None):
         live={s.session_id: s for s in sessions},
         subagents=SimpleNamespace(handles={}),
         config=config or _config(),
+        _job_fields=lambda _s: {},  # no job sessions here (the PR's agents-view Jobs fields)
     )
     return GatewayServer._active_rows(fake, None)
 

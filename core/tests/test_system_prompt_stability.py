@@ -93,6 +93,7 @@ async def started(tmp_path: Path, monkeypatch):
 
 
 async def test_volatile_sections_stay_frozen_until_the_users_own_commands_refresh_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills_mod, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     server, live = await started(tmp_path, monkeypatch)
     try:
         first = prompt_of(server, live)
@@ -155,6 +156,7 @@ async def test_volatile_sections_stay_frozen_until_the_users_own_commands_refres
 
 
 async def test_reload_reads_style_skills_and_mcp_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills_mod, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     server, live = await started(tmp_path, monkeypatch)
     try:
         first = prompt_of(server, live)

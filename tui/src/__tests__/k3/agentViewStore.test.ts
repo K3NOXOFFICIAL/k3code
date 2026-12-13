@@ -1125,6 +1125,94 @@ describe("visibleWindow", () => {
   });
 });
 
+describe("Jobs category", () => {
+  const nowSec = NOW / 1000;
+  const jobSessions: SessionActiveItem[] = [
+    { id: "w1", status: "working", title: "W1" },
+    {
+      id: "j1",
+      job_name: "nightly-tests",
+      job_state: "active",
+      last_tick_at: nowSec - 125,
+      origin: "job",
+      status: "idle",
+      title: "Session j1",
+    },
+    {
+      id: "j2",
+      job_state: "failed",
+      origin: "job",
+      status: "failed",
+      title: "Broken job",
+    },
+    { id: "d1", origin: "user", status: "idle", title: "D1" },
+  ];
+
+  it("puts sessions whose origin is job in their own group between Working and Completed", () => {
+    const rows = build({ sessions: jobSessions });
+
+    expect(rows.map((r) => [r.id, r.group])).toEqual([
+      ["w1", "working"],
+      ["j2", "jobs"],
+      ["j1", "jobs"],
+      ["d1", "completed"],
+    ]);
+  });
+
+  it("carries the job name, state and last tick age, falling back to the session title", () => {
+    const jobRows = build({ sessions: jobSessions }).filter(
+      (r) => r.group === "jobs",
+    );
+    const j1 = jobRows.find((r) => r.id === "j1");
+    const j2 = jobRows.find((r) => r.id === "j2");
+
+    expect(j1).toMatchObject({
+      jobState: "active",
+      lastTickAgeS: 125,
+      title: "nightly-tests",
+    });
+    expect(j2).toMatchObject({
+      jobState: "failed",
+      state: "failed",
+      title: "Broken job",
+    });
+    expect(j2?.lastTickAgeS).toBeNull();
+  });
+
+  it("collapses like the other groups: the header stays, the rows go; c on a job row toggles jobs", () => {
+    const rows = build({ sessions: jobSessions });
+    const lines = buildLines(rows, ["jobs"]);
+
+    expect(
+      lines.filter((l) => l.type === "header").map((l) => l.group),
+    ).toEqual(["working", "jobs", "completed"]);
+    expect(lines.filter((l) => l.type === "row").map((l) => l.row.id)).toEqual([
+      "w1",
+      "d1",
+    ]);
+
+    // c collapses through the view state (Main's keyboard collapse), not an effect
+    const r = reduceViewKey(
+      { ...IDLE_VIEW_NAV, index: rows.findIndex((x) => x.id === "j1") },
+      rows,
+      { ch: "c" },
+      5,
+    );
+
+    expect(r.effect).toBeNull();
+    expect(r.nav.collapsedGroups).toContain("jobs");
+    expect(r.nav.header).toBe("jobs");
+  });
+
+  it("has no Jobs group while no session is a job", () => {
+    const rows = build({ sessions: [{ id: "w1", status: "working" }] });
+
+    expect(
+      buildLines(rows).some((l) => l.type === "header" && l.group === "jobs"),
+    ).toBe(false);
+  });
+});
+
 describe("reduceViewKey: the archive proposal banner", () => {
   const suggest = (nav: ViewNav, key: ViewKey, suggesting = true) =>
     reduceViewKey(nav, ROWS, key, 2, suggesting);

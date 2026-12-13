@@ -10,6 +10,11 @@ import type { SlashHandlerContext } from "./interfaces.js";
 import { scoreSlashMenuItem } from "./slash/fuzzyScore.js";
 import { findSlashCommand } from "./slash/registry.js";
 import type { SlashRunCtx } from "./slash/types.js";
+import {
+  gatewayIsDaemonProxy,
+  parseSessionFollow,
+  type SessionFollow,
+} from "./sessionFollow.js";
 import { getUiState } from "./uiStore.js";
 import {
   describeSlashExecError,
@@ -126,7 +131,40 @@ export function createSlashHandler(
       }
     }
 
+    // `/jobs bg` and `/jobs attach` reply with the text plus a session to move to. The reply lands in the session
+    // we end up on (the switch resets the transcript), and only a stale() check ran before this point.
+    const followSession = ({
+      attachSessionId,
+      newSessionId,
+      text,
+    }: SessionFollow): void => {
+      const target =
+        newSessionId ?? (gatewayIsDaemonProxy() ? attachSessionId : undefined);
+
+      if (!target) {
+        sys(text);
+
+        // A gateway that is not the daemon proxy cannot attach: resuming there would load the session
+        // a second time. The CLI does the attach (read-write) in its own process.
+        if (attachSessionId) {
+          sys(`k3code attach ${attachSessionId}`);
+        }
+
+        return;
+      }
+
+      void Promise.resolve(ctx.session.resumeById(target)).then(() =>
+        sys(text),
+      );
+    };
+
     const handleDispatch = (raw: unknown): void => {
+      const follow = parseSessionFollow(raw);
+
+      if (follow) {
+        return followSession(follow);
+      }
+
       const d = parseCommandDispatch(raw);
 
       if (!d) {
@@ -201,7 +239,7 @@ export function createSlashHandler(
           return;
         }
 
-        if (parseCommandDispatch(r)) {
+        if (parseSessionFollow(r) || parseCommandDispatch(r)) {
           return handleDispatch(r);
         }
 

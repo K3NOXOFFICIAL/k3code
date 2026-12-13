@@ -21,6 +21,7 @@ from k3code.setup.state import env_file_path, read_env_file, set_env_var
 from k3code.setup.steps import (
     Ctx,
     _entry_from,
+    config_mcp_servers,
     key_env_at,
     key_env_for,
     offer_project_recipes,
@@ -318,6 +319,10 @@ def run_fast(p: Prompter, *, do_probe: bool = True) -> None:
         "tiers": {"models": {entry["name"]: tiers} if tiers else {}},
     }
     path = write_config(data, only="providers")  # keeps the rest of an existing config untouched
+    if config_mcp_servers() is None:  # the tier 1 MCP servers, as the full wizard's tools step seeds them
+        from k3code.toolset import default_seed
+
+        write_config({"tools": {"servers": default_seed()}}, only="tools")
     p.say(f"Wrote {path}: provider {entry['name']} ({entry['kind']}), default model {model or '(not set yet)'}.")
     if kept := _keep_other_providers(path, before, entry):
         p.say(f"  kept as fallback (after {entry['name']}): {', '.join(kept)}")

@@ -1,4 +1,4 @@
-"""The twelve setup steps. Each takes a :class:`Ctx` and returns a JSON-serialisable dict (never secrets)."""
+"""The fourteen setup steps. Each takes a :class:`Ctx` and returns a JSON-serialisable dict (never secrets)."""
 
 from __future__ import annotations
 
@@ -444,16 +444,16 @@ def step_integrations(c: Ctx) -> dict[str, Any]:
             parts = s["command"].split()
             s["command"], s["args"] = parts[0], parts[1:]
         out["mcp"][name] = s
-    if (
-        "k3suite" not in out["mcp"]
-        and shutil.which("k3suite")
-        and c.p.confirm(
+    if "k3suite" not in out["mcp"] and shutil.which("k3suite"):
+        # a re-run keeps an earlier yes as the default, so the entry is not silently dropped
+        old = (config_mcp_servers() or {}).get("k3suite")
+        if c.p.confirm(
             "integrations.k3suite",
-            "Register `k3suite mcp` as an MCP server (read-only shell history, clipboard and shortcuts; no vault)?",
-            False,
-        )
-    ):
-        out["mcp"]["k3suite"] = {"command": "k3suite", "args": ["mcp"]}
+            "Register `k3suite mcp` as an MCP server (read-only shell history, clipboard and shortcuts; no vault)? "
+            "The `mcp` subcommand may still be rolling out: until it exists the entry is harmless.",
+            old is not None,
+        ):
+            out["mcp"]["k3suite"] = {"command": "k3suite", "args": ["mcp"]}
     out["mem0_url"] = c.p.text("integrations.mem0_url", "mem0 URL (blank = none)", "")
     roots = c.p.raw("integrations.skills_roots")
     out["skills_roots"] = (
@@ -468,6 +468,79 @@ def step_integrations(c: Ctx) -> dict[str, Any]:
                 ok, ms, detail = probe.probe_url(url)
                 c.say(f"  {label}: {'OK' if ok else 'FAIL'} {ms:.0f} ms ({detail})")
     return out
+
+
+def config_mcp_servers() -> dict[str, Any] | None:
+    """``mcp.servers`` of config.yaml as it is now; None when the key is absent."""
+    from k3code import confio
+    from k3code.paths import user_config_path
+
+    mcp = confio.read_yaml(user_config_path()).get("mcp")
+    if not isinstance(mcp, dict) or "servers" not in mcp:
+        return None
+    return dict(mcp.get("servers") or {})
+
+
+def _offered_tools() -> list[Any]:
+    """The tier 2 entries that become an ``mcp.servers`` entry (mem0 and searxng are integrations settings)."""
+    from k3code.toolset import wizard_entries
+
+    return [e for e in wizard_entries() if e.kind == "mcp" and (e.url or e.command or e.ask.startswith("mcp.servers."))]
+
+
+#: stdio entries with a dual-use variant: the flag goes in front of the entry's args only after a separate yes
+_STEALTH_FLAG = {"obscura": "--stealth"}
+
+
+def _stdio_server(c: Ctx, e: Any, old: dict[str, Any]) -> dict[str, Any]:
+    """A stdio entry's server: its command and args, plus the stealth flag when that gets its own explicit yes.
+    The binary is not looked for here: a missing one only makes the server unavailable at runtime."""
+    args = list(e.args)
+    flag = _STEALTH_FLAG.get(e.id)
+    if flag and c.p.confirm(f"tools.{e.id}_stealth", f"Use the {flag} variant of {e.id} (dual-use)?", False):
+        args = [flag, *args]
+    return {**old, "command": e.command, "args": args}
+
+
+def step_tools(c: Ctx) -> dict[str, Any]:
+    """The toolset's MCP servers: the tier 1 seed when config.yaml has no ``mcp.servers`` yet, then the tier 2 ones
+    the user turns on. Only toolset ids are owned here; the user's own servers belong to the integrations step."""
+    from k3code.setup.prompter import AnswersError
+    from k3code.toolset import default_seed, load_toolset, looks_like_secret
+
+    ids = {e.id for e in load_toolset() if e.kind == "mcp"}
+    existing = config_mcp_servers()
+    servers = default_seed() if existing is None else {k: v for k, v in existing.items() if k in ids}
+    if existing is None:
+        c.say(f"  default MCP servers: {', '.join(servers)}")
+    for e in _offered_tools():
+        old = servers.pop(e.id, None)
+        if e.note and c.p.interactive:
+            c.say(f"  {e.id}: {e.note}")
+        if not c.p.confirm(f"tools.{e.id}", f"Add {e.id} ({e.description})?", old is not None):
+            continue
+        old = old if isinstance(old, dict) else {}
+        if e.command:
+            servers[e.id] = _stdio_server(c, e, old)
+            continue
+        url = e.url or c.p.text(f"tools.{e.id}_url", f"{e.id} URL", str(old.get("url", "")))
+        env = c.p.text(
+            f"tools.{e.id}_env", "Env var that holds its token (the NAME)", old.get("bearer_env", e.bearer_env)
+        )
+        problem = ""
+        if not url.startswith(("http://", "https://")):
+            problem = f"tools.{e.id}_url: {url!r} is not an http(s) URL"
+        elif not _ENV_NAME.match(env) or looks_like_secret(
+            env
+        ):  # the token itself never goes into config.yaml, only the variable's name
+            problem = f"tools.{e.id}_env: {env!r} is not an env var NAME"
+        if problem and not c.p.interactive:
+            raise AnswersError(problem)
+        if problem:
+            c.say(f"  {e.id} not added: {problem}")
+            continue
+        servers[e.id] = {**old, "url": url, "bearer_env": env}
+    return {"servers": servers}
 
 
 def step_theme(c: Ctx) -> dict[str, Any]:
@@ -591,6 +664,7 @@ OWNS: dict[str, tuple[str, ...]] = {
     "tiers": ("providers",),  # the tier keys of ``models`` of the entries already in config.yaml, nothing else
     "permissions": ("permission_mode", "permissions.hardline"),
     "integrations": ("mcp.servers", "skills.roots", "mem0.url"),  # research.searxng_url is handled in write_config
+    "tools": ("mcp.servers",),  # the toolset ids of it; integrations owns the rest (both merged in write_config)
     "theme": ("display.theme", "display.focus_mode", "panes.keymap"),
 }
 
@@ -667,6 +741,27 @@ def _drop_path(d: dict[str, Any], dotted: str) -> None:
             del d[head]
 
 
+def _mcp_servers(data: dict[str, Any], existing: dict[str, Any], only: str | None) -> dict[str, Any]:
+    """``mcp.servers``: the toolset ids from the tools step, the user's own servers from the integrations step. A
+    single-step run takes the half it does not own from config.yaml (the saved answers of the other may be stale)."""
+    from k3code.toolset import load_toolset
+
+    ids = {e.id for e in load_toolset() if e.kind == "mcp"}
+    old = _get_path(existing, "mcp.servers")
+    old = dict(old) if isinstance(old, dict) else {}
+    tools = (data.get("tools") or {}).get("servers") if only in (None, "tools") and "tools" in data else None
+    integ = (
+        (data.get("integrations") or {}).get("mcp")
+        if only in (None, "integrations") and "integrations" in data
+        else None
+    )
+    if tools is None:
+        tools = {k: v for k, v in old.items() if k in ids}
+    if integ is None:
+        integ = {k: v for k, v in old.items() if k not in ids}
+    return {**tools, **integ}
+
+
 def write_config(data: dict[str, Any], only: str | None = None) -> Path:
     """Write ``config.yaml`` from the step data, merged into what is there. Only the keys the steps own (``OWNS``)
     are written, each one inside its section, so the rest of the file (display settings, autonomy keys, permission
@@ -679,13 +774,19 @@ def write_config(data: dict[str, Any], only: str | None = None) -> Path:
     existing = confio.read_yaml(path)
     merged = copy.deepcopy(existing)
     for key in tuple(k for ks in OWNS.values() for k in ks) if only is None else OWNS.get(only, ()):
-        if key == "providers":
+        if key in ("providers", "mcp.servers"):
             continue
         value = _get_path(cfg, key)
         if value is not _MISSING:
             _set_path(merged, key, value)
         elif only is not None:  # owned but now empty (e.g. all MCP servers removed): cleared, its section's rest stays
             _drop_path(merged, key)
+    if only in (None, "tools", "integrations"):
+        servers = _mcp_servers(data, existing, only)
+        if servers:
+            _set_path(merged, "mcp.servers", servers)
+        elif only is not None:  # owned but now empty (e.g. all MCP servers removed): cleared, its section's rest stays
+            _drop_path(merged, "mcp.servers")
     if only in (None, "tiers"):
         merged.setdefault("tiers", cfg["tiers"])  # the tier map is not asked about: a customised one stays
     old_chain = [p for p in existing.get("providers") or [] if isinstance(p, dict)]
@@ -874,6 +975,7 @@ STEPS: list[Step] = [
     Step("tiers", step_tiers, "Model tiers and degradation"),
     Step("permissions", step_permissions, "Permissions"),
     Step("integrations", step_integrations, "Integrations"),
+    Step("tools", step_tools, "Tools (MCP servers)"),
     Step("theme", step_theme, "Theme and UI"),
     Step("service", step_service, "24/7 service"),
     Step("tour", step_tour, "Keymap tour"),

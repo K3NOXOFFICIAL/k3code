@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from k3code.automation.automations import AutomationManager
 from k3code.automation.clock import Clock, SystemClock
+from k3code.automation.jobs import JobManager
 from k3code.automation.loops import LoopManager
 from k3code.automation.runner import Runner, WaitOnline
 from k3code.automation.scheduler import JobScheduler
@@ -50,6 +51,14 @@ class AutomationEngine:
         cfg = server.config.automation
         self.governor = Governor(GovernorConfig(max_total=max(1, cfg.max_concurrent), home=home))
         self.loops = LoopManager(self.db, self.runner, self.clock, wait_online=self._online, on_change=self.changed)
+        self.agent_jobs = JobManager(
+            self.db,
+            self.runner,
+            self.clock,
+            wait_online=self._online,
+            on_change=self.changed,
+            on_tick=self._gamify_tick,
+        )
 
         def _jobs_retry_forever(srv=self.server) -> bool:
             fn = getattr(srv, "_retry_forever_on", None)
@@ -125,6 +134,7 @@ class AutomationEngine:
         self.prune()
         self._maintenance = asyncio.get_running_loop().create_task(self._maintenance_loop(), name="automation-prune")
         n = self.loops.resume_all()
+        self.agent_jobs.resume_all()
         self.jobs.start()
         await self.automations.start()
         logger.info("automation engine started (%d loops resumed, %d jobs)", n, self.jobs.active_count())
@@ -163,6 +173,7 @@ class AutomationEngine:
                 await self._maintenance
             self._maintenance = None
         await self.loops.close()
+        await self.agent_jobs.close()
         await self.jobs.close()
         await self.automations.stop()
         if self._rel is not None:
@@ -202,6 +213,11 @@ class AutomationEngine:
             (row["action"] or {}).get("session") == session_id or (row["trigger"] or {}).get("session") == session_id
             for row in self.db.rows("automations")
         )
+
+    def _gamify_tick(self, job_id: str, ok: bool) -> None:
+        game = getattr(self.server, "gamify", None)  # a test double has none
+        if game is not None:
+            game.job_tick(job_id, ok)
 
     def changed(self) -> None:
         """Push the ``⟳`` badge counts and the refreshed strip to attached clients."""

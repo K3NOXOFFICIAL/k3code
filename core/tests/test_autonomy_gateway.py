@@ -860,8 +860,8 @@ async def test_advisor_set_for_session_gives_the_main_model_an_advisor_tool(tmp_
     server = make(tmp_path, monkeypatch, [*TOOL_ADVICE, ASKS_ADVISOR, finish], mode="default")
     await start(server, tmp_path)
     shown = await call(server, "command.dispatch", {"name": "advisor", "arg": ""})
-    assert shown["message"].startswith("Advisor: off")
-    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "on"})
+    assert shown["message"].startswith("Advisor: auto (strong tier)")  # on by default: a stronger model exists
+    out = await call(server, "command.dispatch", {"name": "advisor", "arg": "strong"})
     assert "strong tier" in out["message"] and out["advisor"] == "strong"
     assert server.session.stored.meta["advisor"] == "strong"
     await run_turn(server, "build the thing")
@@ -878,7 +878,7 @@ async def test_advisor_off_removes_the_tool_and_unknown_keys_are_refused(tmp_pat
     server = make(tmp_path, monkeypatch, [{"type": "text", "model": "m-main", "text": "ok"}], mode="default")
     await start(server, tmp_path)
     bad = await call(server, "command.dispatch", {"name": "advisor", "arg": "no-such-model"})
-    assert "advisor" not in server.session.stored.meta and "/advisor <model-key>" in bad["message"]
+    assert "advisor" not in server.session.stored.meta and "/advisor on|off|<model-key>" in bad["message"]
     await call(server, "command.dispatch", {"name": "advisor", "arg": "on"})
     off = await call(server, "command.dispatch", {"name": "advisor", "arg": "off"})
     assert "off" in off["message"] and server.session.stored.meta["advisor"] == ""
@@ -1013,7 +1013,7 @@ async def test_advisor_ask_says_so_when_the_advisor_model_fails(tmp_path, monkey
 
 
 async def test_advisor_on_warns_when_the_strong_tier_is_the_main_model(tmp_path, monkeypatch):
-    """`/advisor on` consults the strong tier; when that is the very model the session runs on, say so."""
+    """`/advisor on` (auto) gives no second opinion when the strong tier is the model the session runs on: say so."""
     server = make(tmp_path, monkeypatch, [{"type": "text", "model": "m-main", "text": "ok"}], mode="default")
     server.config.providers[0].tiers["strong"] = "m-main"
     await start(server, tmp_path)

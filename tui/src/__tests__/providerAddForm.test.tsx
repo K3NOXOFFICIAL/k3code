@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { patchOverlayState, resetOverlayState } from "../app/overlayStore.js";
 import { FloatBox } from "../components/appChrome.js";
 import { ProviderPicker } from "../components/providerPicker.js";
+import { ADD_PROVIDER_SLUG } from "../domain/providers.js";
 import type { GatewayClient } from "../gatewayClient.js";
 import { DEFAULT_THEME } from "../theme.js";
 
@@ -158,6 +159,7 @@ function deferred<T>() {
 function mount(
   opts: {
     add?: (params: Params) => Promise<unknown>;
+    edit?: string;
     probe?: () => Promise<unknown>;
     warning?: string;
   } = {},
@@ -239,6 +241,7 @@ function mount(
   const instance = renderSync(
     <FloatBox color={DEFAULT_THEME.color.border}>
       <ProviderPicker
+        edit={opts.edit}
         gw={{ request } as unknown as GatewayClient}
         onCancel={onCancel}
         onNotice={onNotice}
@@ -420,6 +423,17 @@ describe("ProviderAddForm (in the /provider popup)", () => {
     // masked in every frame painted, whole or in part
     expect(t.all()).not.toContain(KEY);
     expect(t.all()).not.toContain("TOPSECRET");
+  });
+
+  it("opens straight on the form when asked for the add row (the /tune popup's + add provider)", async () => {
+    const t = mount({ edit: ADD_PROVIDER_SLUG });
+
+    await waitFor(() => expect(t.last()).toContain("Add provider · kind"));
+    await t.press(ESC, "Select provider");
+
+    expect(t.onCancel).not.toHaveBeenCalled();
+    expect(t.calls("provider.add")).toEqual([]);
+    t.stop();
   });
 
   it("Esc steps back one step at a time and leaves the form from the first step without writing", async () => {

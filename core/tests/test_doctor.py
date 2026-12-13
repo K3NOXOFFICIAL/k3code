@@ -702,6 +702,35 @@ def test_readme_names_every_setup_step():
     assert f"The full wizard has {len(STEP_NAMES)} steps: {names}." in readme
 
 
+def test_jobs_check_warns_with_the_fixes_and_never_fails(monkeypatch):
+    from k3code import doctor, service
+
+    monkeypatch.setattr(service, "jobs_prereq_warnings", lambda user=None, probe_daemon=True: [])
+    assert doctor.check_jobs().status == doctor.OK
+    monkeypatch.setattr(
+        service,
+        "jobs_prereq_warnings",
+        lambda user=None, probe_daemon=True: [
+            "the k3code daemon is not running (jobs run inside it): k3code service install",
+            "WARNING: lingering is off. Run: loginctl enable-linger keno",
+        ],
+    )
+    chk = doctor.check_jobs()
+    assert chk.status == doctor.WARN  # a warning, not a failure: the doctor run keeps its exit code
+    assert "k3code service install" in chk.detail and "loginctl enable-linger keno" in chk.detail
+
+
+async def test_run_checks_includes_the_jobs_check_and_does_not_probe_the_daemon_without_probes(monkeypatch, tmp_path):
+    from k3code import doctor, service
+
+    seen = []
+    monkeypatch.setattr(
+        service, "jobs_prereq_warnings", lambda user=None, probe_daemon=True: seen.append(probe_daemon) or ["x"]
+    )
+    checks = {c.name: c for c in await doctor.run_checks(probe=False, network=False, home=tmp_path)}
+    assert checks["jobs"].status == doctor.WARN and seen == [False]
+
+
 def _k3d_install(tmp_path, monkeypatch, version: str, ref: str | None = None):
     """versions/<version> made current in a data dir of the test's own, without bin/k3d."""
     data = tmp_path / "data"

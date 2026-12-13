@@ -1,6 +1,7 @@
 import type { UsageModelData } from "@k3code/shared/billing";
 import type {
   ConnectionRequestPayload,
+  GamifyEventPayload,
   GatewayEvent,
   GatewayEventName,
   InflightTurn,
@@ -184,15 +185,36 @@ export interface SystemBatteryResponse {
 
 /** One model KEY of `tune.get` (keys repeat across providers in the fallback chain). */
 export interface TuneModelRow {
+  /** The model's context window in tokens; `custom` when the user overrode it. */
+  context_window?: { custom: boolean; value: number };
   current?: boolean;
   default?: boolean;
   description?: string;
   /** Whether the model takes an effort level; null/absent when unknown. */
   effort?: boolean | null;
+  /** The real model id the key requests over the API. */
+  id?: string;
+  /** The user's display name for `id`; "" when none is set. */
+  alias?: string;
+  /** What to show: `alias` when set, else `id`. */
+  label?: string;
+  /** What `tune.set` takes as `model`. */
   key: string;
   providers?: string[];
   /** The real model ids the key maps to, in chain order. */
   resolved?: string[];
+}
+
+/** One provider block of `tune.get`. */
+export interface TuneProviderRow {
+  authenticated?: boolean;
+  current?: boolean;
+  /** The env var a pasted API key is saved under; absent when the block takes no key. */
+  key_env?: string;
+  /** How many models the block lists. */
+  models?: number;
+  name: string;
+  warning?: string;
 }
 
 /** `tune.get` — everything the tune popup shows. */
@@ -206,6 +228,9 @@ export interface TuneGetResponse {
   /** The session's model key (the configured default without a session). */
   model?: string;
   models?: TuneModelRow[];
+  /** The active provider block's name. */
+  provider?: string;
+  providers?: TuneProviderRow[];
   ultra_mode?: string;
   ultra_modes?: string[];
   wake_words?: string[];
@@ -217,8 +242,13 @@ export interface TuneGetResponse {
  * makes the model the persisted default for new sessions.
  */
 export interface TuneSetParams {
+  /** Rename a model for display (`name` "" removes the alias); requests keep the real id. */
+  alias?: { model_id: string; name: string };
+  /** Override a model's context window (`tokens` 0 resets it to the catalog value). */
+  context_window?: { model_id: string; tokens: number };
   effort?: string;
   model?: string;
+  provider?: string;
   scope: "default" | "session";
   session_id?: string;
   ultra_mode?: string;
@@ -228,6 +258,137 @@ export interface TuneSetParams {
 export interface TuneSetResponse extends TuneGetResponse {
   changed?: string[];
   ok?: boolean;
+}
+
+// ── Gamification ─────────────────────────────────────────────────────
+
+/** The `gamify.event` toast payload (canonical shape in `@k3code/shared`). */
+export type { GamifyEventPayload };
+
+/** `gamify.snapshot` result: level, XP, streak, quick wins and the focus timer (core `gamify.engine.summary`). */
+export interface GamifySnapshotResponse {
+  achievements?: {
+    desc: string;
+    id: string;
+    title: string;
+    unlocked_at: null | number;
+  }[];
+  focus?: null | {
+    elapsed_min: number;
+    minutes: number;
+    next_checkin_in_s: number;
+  };
+  level: "full" | "gentle" | "off";
+  level_num: number;
+  micro?: { id: string; title: string }[];
+  reduce_motion: boolean;
+  streak?: {
+    best: number;
+    days: number;
+    last_day: null | string;
+    paused: boolean;
+  };
+  xp: number;
+  xp_for_next?: number;
+  xp_into_level?: number;
+}
+
+// ── Permissions + MCP hub ────────────────────────────────────────────
+
+export type PermAction = "allow" | "ask" | "deny";
+export type PermScope = "project" | "session" | "user";
+
+/** One rule in `permissions.snapshot`; `source` builtin rules are read-only. */
+export interface PermRule {
+  action: PermAction;
+  editable?: boolean;
+  id: string;
+  pattern: string;
+  scope?: string;
+  source: string;
+  tool: string;
+}
+
+/** One recent ask or deny the session recorded (newest last). */
+export interface AskRecord {
+  choice?: null | string;
+  command?: string;
+  pattern?: string;
+  reason?: string;
+  rid: string;
+  status: "allowed" | "denied" | "pending";
+  tool: string;
+  ts?: number;
+}
+
+/** One MCP server as `permissions.snapshot` / `mcp.list` report it. */
+export interface McpRow {
+  enabled: boolean;
+  error?: string;
+  name: string;
+  source?: string;
+  status?: string;
+  tool_rules?: PermRule[];
+  tools?: number | string[];
+}
+
+/** `permissions.snapshot` — everything the permissions hub shows. */
+export interface PermissionsSnapshotResponse {
+  mcp?: McpRow[];
+  mode?: string;
+  modes?: string[];
+  recent?: AskRecord[];
+  rules?: PermRule[];
+}
+
+export interface PermissionsSetParams {
+  action: PermAction;
+  pattern: string;
+  replace_id?: string;
+  scope: PermScope;
+  session_id?: string;
+  tool: string;
+}
+
+export interface PermissionsRemoveParams {
+  id: string;
+  session_id?: string;
+}
+
+export interface PermissionsRetryParams {
+  action?: PermAction;
+  /** Without it a side-effecting retry only answers with a preview. */
+  confirm?: boolean;
+  rid: string;
+  scope?: PermScope;
+  session_id?: string;
+}
+
+/** What a confirmed retry would run. */
+export interface PermissionsRetryPreview {
+  arguments?: null | Record<string, unknown>;
+  command?: null | string;
+  pattern?: null | string;
+  tool: string;
+}
+
+export interface PermissionsRetryResponse {
+  needs_confirm?: boolean;
+  preview?: PermissionsRetryPreview;
+  queued?: boolean;
+  reason?: string;
+  rule?: unknown;
+  scope?: PermScope;
+}
+
+export interface McpSetParams {
+  enabled: boolean;
+  name: string;
+  session_id?: string;
+}
+
+export interface McpReloadParams {
+  session_id?: string;
 }
 
 // ── Session lifecycle ────────────────────────────────────────────────
@@ -252,10 +413,16 @@ export type LiveSessionStatus =
 export interface SessionActiveItem {
   current?: boolean;
   id: string;
+  /** Job name, when `origin` is "job". */
+  job_name?: string;
+  /** Job lifecycle (active, paused, failed), when `origin` is "job". */
+  job_state?: string;
   last_active?: number;
+  /** Epoch s of the job's last tick, when `origin` is "job". */
+  last_tick_at?: number;
   message_count?: number;
   model?: string;
-  /** "subagent" for fan-out / task() children (they also arrive through the in-turn roster), else who started it. */
+  /** "subagent" for fan-out / task() children (they also arrive through the in-turn roster), else who started it ("job" = a session moved to the background as a job). */
   origin?: string;
   preview?: string;
   session_key?: string;

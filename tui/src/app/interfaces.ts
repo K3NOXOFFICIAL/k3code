@@ -8,6 +8,7 @@ import type {
 } from "react";
 
 import type { PasteEvent } from "../components/textInput.js";
+import type { HubSection } from "../domain/permissionsHub.js";
 import type { GatewayClient } from "../gatewayClient.js";
 import type { SessionCloseResponse, TuneSetParams } from "../gatewayTypes.js";
 import type { QueueItem } from "../hooks/useQueue.js";
@@ -151,9 +152,10 @@ export interface OverlayState {
   providerPicker: boolean;
   /** The provider block `/provider edit <name>` opened the popup on, straight into its edit form ("" = the list). */
   providerEdit: string;
-  /** /permissions popup: mode + effective rules (bare /permissions). */
-  permissionsPicker: boolean;
-  tunePicker: boolean;
+  /** Permissions hub (bare /permissions); a section opens it there (bare /mcp: "mcp"). */
+  permissionsHub: boolean | HubSection;
+  /** /tune popup; "provider" opens it on the provider section (bare /provider). */
+  tunePicker: boolean | "provider";
 }
 
 export interface PagerState {
@@ -418,7 +420,7 @@ export interface SlashHandlerContext {
     newLiveSession: (msg?: string, title?: string) => void;
     newSession: (msg?: string, title?: string) => void;
     resetVisibleHistory: (info?: null | SessionInfo) => void;
-    resumeById: (id: string) => void;
+    resumeById: (id: string) => Promise<unknown> | void;
     setSessionStartedAt: StateSetter<number>;
   };
   slashFlightRef: MutableRefObject<number>;
@@ -440,7 +442,7 @@ export interface SlashHandlerContext {
 }
 
 export interface AppLayoutActions {
-  answerApproval: (choice: string) => void;
+  answerApproval: (choice: string, scope?: "project" | "user") => void;
   answerClarify: (answer: string) => void;
   answerClarifyBatch: (result: ClarifyBatchResult | null) => void;
   answerSecret: (value: string) => void;
@@ -462,14 +464,14 @@ export interface AppLayoutActions {
     opts?: { dropSid?: string; keepAgentView?: boolean },
   ) => void;
   onModelSelect: (value: string) => void;
+  /** The /tune popup's "+ add provider" (or `e` on a provider block): closes it and opens the /provider popup's form. */
+  onAddProvider: (edit?: string) => void;
   /** The /provider popup's Enter: closes it and switches the session's provider. */
   onProviderSelect: (slug: string, saveDefault: boolean) => void;
   /** The /provider add form's outcome when the popup was closed (Ctrl+C) while it saved: a system line. */
   onProviderNotice: (text: string) => void;
   /** The /tune popup's Enter / `s`: closes it and sends the one `tune.set`. */
   onSettingsApply: (command: string) => void;
-  /** The /permissions popup: closes it and dispatches the slash string. */
-  onPermissionsApply: (command: string) => void;
   onTuneApply: (params: TuneSetParams) => void;
   /** `dropSid`: the session being left, closed once attached elsewhere if it is disposable (agent view). */
   resumeById: (id: string, dropSid?: string) => void;
@@ -529,7 +531,7 @@ export interface AppOverlaysProps {
   cols: number;
   compIdx: number;
   completions: CompletionItem[];
-  onApprovalChoice: (choice: string) => void;
+  onApprovalChoice: (choice: string, scope?: "project" | "user") => void;
   onClarifyAnswer: (value: string) => void;
   /** Batch clarify (`questions[]`): submit the whole set in one frame; null = cancel. */
   onClarifyBatch: (result: ClarifyBatchResult | null) => void;
@@ -537,10 +539,10 @@ export interface AppOverlaysProps {
   onActiveSessionClose: (
     sessionId: string,
   ) => Promise<null | SessionCloseResponse>;
+  onAddProvider: (edit?: string) => void;
   onModelSelect: (value: string) => void;
   onNewLiveSession: () => void;
   onNewPromptSession: (prompt: string, modelArg?: string) => void;
-  onPermissionsApply: (command: string) => void;
   onProviderSelect: (slug: string, saveDefault: boolean) => void;
   onProviderNotice?: (text: string) => void;
   onResumeSelect: (sessionId: string) => void;

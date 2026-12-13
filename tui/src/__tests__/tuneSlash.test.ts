@@ -97,12 +97,12 @@ describe("/tune, /model and /effort", () => {
     },
   );
 
-  it("bare /provider opens its own popup, not the tune popup (#421)", () => {
+  it("bare /provider opens the tune popup on its provider section", () => {
     const ctx = buildCtx();
 
     expect(run(ctx, "/provider")).toBe(true);
-    expect(getOverlayState().providerPicker).toBe(true);
-    expect(getOverlayState().tunePicker).toBe(false);
+    expect(getOverlayState().tunePicker).toBe("provider");
+    expect(getOverlayState().providerPicker).toBe(false);
     expect(getOverlayState().modelPicker).toBe(false);
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled();
     expect(ctx.gateway.rpc).not.toHaveBeenCalled();
@@ -151,7 +151,7 @@ describe("/tune, /model and /effort", () => {
     );
   });
 
-  it("/provider with args goes to the gateway; bare opens its own popup (#421)", async () => {
+  it("/provider with args goes to the gateway; bare opens the tune popup on Provider", async () => {
     expect(findSlashCommand("provider")?.usage).toBe(
       "/provider [<name> [--save] | edit <name>]",
     );
@@ -161,8 +161,8 @@ describe("/tune, /model and /effort", () => {
 
     run(ctx, "/provider");
 
-    expect(getOverlayState().providerPicker).toBe(true);
-    expect(getOverlayState().tunePicker).toBe(false);
+    expect(getOverlayState().tunePicker).toBe("provider");
+    expect(getOverlayState().providerPicker).toBe(false);
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled();
     resetOverlayState();
 
@@ -236,7 +236,7 @@ describe("/tune, /model and /effort", () => {
 
     run(ctx, "/permissions");
 
-    expect(getOverlayState().permissionsPicker).toBe(true);
+    expect(getOverlayState().permissionsHub).toBe(true);
     expect(getOverlayState().settingsPanel).toBe(false);
     expect(getOverlayState().tunePicker).toBe(false);
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled();
@@ -248,6 +248,70 @@ describe("/tune, /model and /effort", () => {
       command: "permissions mode plan",
       session_id: "sid-abc",
     });
+  });
+
+  it("bare /mcp opens the permissions hub on its MCP section, asking nothing", () => {
+    const ctx = buildCtx();
+
+    run(ctx, "/mcp");
+
+    expect(getOverlayState().permissionsHub).toBe("mcp");
+    expect(ctx.gateway.gw.request).not.toHaveBeenCalled();
+  });
+
+  it("typed /mcp list and /mcp enable x keep their gateway slash.exec route", async () => {
+    patchUiState({ sid: "sid-abc" });
+    const ctx = buildCtx(() =>
+      Promise.resolve({ output: "srv1 on\nsrv2 off\nsrv3 on" }),
+    );
+
+    run(ctx, "/mcp list");
+    run(ctx, "/mcp enable x");
+
+    expect(ctx.gateway.gw.request).toHaveBeenCalledWith("slash.exec", {
+      command: "mcp list",
+      session_id: "sid-abc",
+    });
+    expect(ctx.gateway.gw.request).toHaveBeenCalledWith("slash.exec", {
+      command: "mcp enable x",
+      session_id: "sid-abc",
+    });
+    expect(getOverlayState().permissionsHub).toBe(false);
+    await vi.waitFor(() =>
+      expect(ctx.transcript.page).toHaveBeenCalledWith(
+        "srv1 on\nsrv2 off\nsrv3 on",
+        "Mcp",
+      ),
+    );
+  });
+
+  it("typed /mcp falls back to command.dispatch when slash.exec does not own it", async () => {
+    patchUiState({ sid: "sid-abc" });
+    const ctx = buildCtx((method) =>
+      method === "slash.exec"
+        ? Promise.reject(
+            Object.assign(
+              new Error("skill command: use command.dispatch for /mcp"),
+              {
+                code: 4018,
+              },
+            ),
+          )
+        : Promise.resolve({ output: "enabled x", type: "exec" }),
+    );
+
+    run(ctx, "/mcp enable x");
+
+    await vi.waitFor(() =>
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith("command.dispatch", {
+        arg: "enable x",
+        name: "mcp",
+        session_id: "sid-abc",
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(ctx.transcript.sys).toHaveBeenCalledWith("enabled x"),
+    );
   });
 
   it("shows the gateway's error instead of swallowing it", async () => {

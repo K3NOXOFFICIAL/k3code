@@ -874,6 +874,28 @@ def test_presetup_shows_the_doctor_subset_and_ignores_its_status(tmp_path: Path)
     assert "browser: stub" in r.stderr
 
 
+def test_with_tools_runs_the_tools_step_when_a_config_exists(tmp_path: Path) -> None:
+    (tmp_path / ".k3code").mkdir()
+    (tmp_path / ".k3code" / "config.yaml").write_text("{}\n")
+    r = run(tmp_path, INSTALL, "--from-source", "--minimal", "--with-tools")
+    assert r.returncode == 0, r.stderr
+    call = re.search(r"stub-setup: (.*)", r.stderr)
+    assert call is not None, r.stderr
+    args = call.group(1).split()
+    assert args[:4] == ["setup", "--step", "tools", "--non-interactive"]
+    assert args[4] == "--answers"
+    assert args[6:] == ["--no-probe"]
+    assert not Path(args[5]).exists()  # the answers file goes with the install's cleanup
+
+
+def test_with_tools_leaves_a_first_install_to_onboarding(tmp_path: Path) -> None:
+    r = run(tmp_path, INSTALL, "--from-source", "--minimal", "--with-tools")
+    assert r.returncode == 0, r.stderr
+    assert "stub-setup:" not in r.stderr
+    assert "first run's onboarding" in r.stderr
+    assert not (tmp_path / ".k3code" / "config.yaml").exists()
+
+
 CHROMIUM_MARKER = Path("presetup") / "chromium-1.63.0"
 
 

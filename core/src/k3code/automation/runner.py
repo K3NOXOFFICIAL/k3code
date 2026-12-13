@@ -53,6 +53,10 @@ class Runner(Protocol):
         mode: str = "auto",
         kind: str = "background_turn",
         tick: TickContext | None = None,
+        permission_mode: str | None = None,
+        allow_rules: list[str] | None = None,
+        deny_rules: list[str] | None = None,
+        yolo_ok: bool = False,
     ) -> RunResult: ...
 
     async def judge(self, system: str, user: str, kind: str = "goal_judge") -> str:

@@ -8,12 +8,13 @@ import type { SubagentProgress } from "../types.js";
 import { buildStripRows, sessionRow } from "./agentStrip.js";
 import type { StripRow, StripState } from "./agentStripStore.js";
 
-export type ViewGroup = "archived" | "completed" | "input" | "working";
+export type ViewGroup = "archived" | "completed" | "input" | "jobs" | "working";
 
 /** Archived comes last: it is put-away history, below everything the user may still act on. */
 export const VIEW_GROUPS: readonly ViewGroup[] = [
   "input",
   "working",
+  "jobs",
   "completed",
   "archived",
 ];
@@ -22,14 +23,19 @@ export const VIEW_GROUP_LABEL: Record<ViewGroup, string> = {
   archived: "Archived",
   completed: "Completed",
   input: "Needs input",
+  jobs: "Jobs",
   working: "Working",
 };
 
 export interface ViewRow extends Omit<StripRow, "kind"> {
   current: boolean;
   group: ViewGroup;
+  /** Job lifecycle (active, paused, failed) when the gateway row carries it; only on rows in the Jobs group. */
+  jobState?: string;
   kind: "agent" | "past" | "session";
   lastActive?: null | number;
+  /** Seconds since the job's last tick; null/absent when the row has none. */
+  lastTickAgeS?: null | number;
   model?: string;
 }
 
@@ -79,6 +85,26 @@ export function buildViewRows({
     // The view's own reading; the inline strip keeps showing such sessions as completed.
     const state: StripState =
       s && noTurnYet(s.status, s.message_count) ? "idle" : r.state;
+
+    // A session moved to the background as a job lives in its own group whatever its turn state is.
+    if (s?.origin === "job") {
+      const jobState = s.job_state?.trim();
+
+      return {
+        ...r,
+        current,
+        group: "jobs",
+        state: jobState === "failed" ? "failed" : state,
+        lastActive: s.last_active ?? null,
+        ...(jobState ? { jobState } : {}),
+        lastTickAgeS:
+          s.last_tick_at != null
+            ? Math.max(0, Math.round(nowMs / 1000 - s.last_tick_at))
+            : null,
+        ...(s.model ? { model: s.model } : {}),
+        title: s.job_name?.trim() || r.title,
+      };
+    }
 
     return {
       ...r,

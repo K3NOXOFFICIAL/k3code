@@ -4,6 +4,7 @@ import { useStore } from "@nanostores/react";
 import { useEffect, useMemo, useState } from "react";
 import { $overlayState, tuneLocked } from "../app/overlayStore.js";
 import {
+  ADD_PROVIDER_SLUG,
   isAddProviderRow,
   initialProviderIdx,
   pickerNeedsKey,
@@ -51,8 +52,12 @@ export function ProviderPicker({
   const [loading, setLoading] = useState(true);
   const [idx, setIdx] = useState(0);
   const [saveDefault, setSaveDefault] = useState(false);
-  const [stage, setStage] = useState<Stage>(edit ? "edit" : "list");
-  const [editName, setEditName] = useState(edit ?? "");
+  // `edit` = ADD_PROVIDER_SLUG opens the add form at once (the /tune popup's "+ add provider")
+  const addFirst = edit === ADD_PROVIDER_SLUG;
+  const [stage, setStage] = useState<Stage>(
+    addFirst ? "add" : edit ? "edit" : "list",
+  );
+  const [editName, setEditName] = useState(addFirst ? "" : (edit ?? ""));
   const [keyInput, setKeyInput] = useState("");
   const [keySaving, setKeySaving] = useState(false);
   const [keyError, setKeyError] = useState("");

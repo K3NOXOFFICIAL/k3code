@@ -114,8 +114,12 @@ export interface ApprovalReq {
   requestId: string;
   /** The rules "session"/"always" add, as /permissions lists them (`allow bash touch * [project]`); [] = none. */
   rules?: Partial<Record<"always" | "session", string[]>>;
+  /** Where "always" may store its rule, project first; absent on older gateways (no scope step). */
+  scopes?: ApprovalScope[];
   smartDenied?: boolean;
 }
+
+export type ApprovalScope = "project" | "user";
 
 export interface ConfirmReq {
   cancelLabel?: string;

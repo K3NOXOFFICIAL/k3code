@@ -245,3 +245,21 @@ async def test_a_failed_apply_leaves_the_card_pending_and_unlogged(tmp_path, mon
     assert [r["choice"] for r in DecisionLog(tmp_path.parent / f"{tmp_path.name}-k3home").query("proposal")] == [
         "accept"
     ]
+
+
+async def test_session_review_applies_the_critic_gate_only_when_enabled(tmp_path, monkeypatch):
+    from learn_helpers import FakeCaller
+
+    server, _ = make_server(tmp_path, ["ok"], monkeypatch)
+    hub = server.learning
+    reject = '{"verdict": "reject", "reason": "vague"}'
+    server.config.learning = {"critic_gate": True}
+    server.model_caller = FakeCaller(_skills_reply("lint-fix"), reject)
+    await hub.turn_finished(_review_session(tmp_path, []), "done")
+    assert [p for p in hub.store.all() if p.kind == "skill"] == []
+    assert len(server.model_caller.calls) == 2  # the review, then the critic
+    server.config.learning = {}  # off by default: no second call
+    server.model_caller = FakeCaller(_skills_reply("lint-fix"), reject)
+    await hub.turn_finished(_review_session(tmp_path, []), "done")
+    assert len(server.model_caller.calls) == 1
+    assert len([p for p in hub.store.all() if p.kind == "skill"]) == 1

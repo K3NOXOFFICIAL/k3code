@@ -55,7 +55,8 @@ class McpCommand(CommandDef):
                 }
             )
             err = f"  [{st.error}]" if st.error else ""
-            lines.append(f"{st.name} ({st.transport}): {st.status}, {len(st.tools)} tool(s){err}")
+            auth = f", auth {st.auth}" if st.auth else ""  # the ref label only, never the value
+            lines.append(f"{st.name} ({st.transport}): {st.status}, {len(st.tools)} tool(s){auth}{err}")
         _, available = mcpjson.split(cwd)
         for name in available:
             rows.append({"name": name, "transport": "", "status": "available", "tools": 0, "error": ""})

@@ -37,8 +37,16 @@ ELIDE_KEEP_CALLS = 6
 ELIDE_MIN_CHARS = 2000
 
 
+def window_override(config: Any, model_id: str) -> int | None:
+    """The user's ``context_windows.<model_id>`` (``tune.set context_window``), or None when unset."""
+    tokens = (getattr(config, "context_windows", None) or {}).get(model_id)
+    return int(tokens) if tokens else None
+
+
 def _explicit_window(config: Any, model_id: str) -> int | None:
-    """The ``models.<model_id>.context_window`` from config, or None when unset."""
+    """The user's override, else the ``models.<model_id>.context_window`` from config, or None when unset."""
+    if (override := window_override(config, model_id)) is not None:
+        return override
     entry = (getattr(config, "models", None) or {}).get(model_id) or {}
     if isinstance(entry, dict) and entry.get("context_window"):
         return int(entry["context_window"])
@@ -46,8 +54,8 @@ def _explicit_window(config: Any, model_id: str) -> int | None:
 
 
 def context_window(config: Any, model_id: str) -> int:
-    """Tokens the model ``model_id`` takes: an explicit ``models.<id>.context_window`` entry, else the family
-    window, else FALLBACK_WINDOW."""
+    """Tokens the model ``model_id`` takes: the user's ``context_windows.<id>``, else an explicit
+    ``models.<id>.context_window`` entry, else the family window, else FALLBACK_WINDOW."""
     return _explicit_window(config, model_id) or family_window(model_id) or FALLBACK_WINDOW
 
 

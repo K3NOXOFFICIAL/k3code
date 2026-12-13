@@ -26,6 +26,7 @@ import { WHEEL_SCROLL_STEP } from "../config/limits.js";
 import { RESIZE_COALESCE_MS } from "../config/timing.js";
 import { hasLeadGap, prevRenderedMsg } from "../domain/blockLayout.js";
 import { SECTION_NAMES, sectionMode } from "../domain/details.js";
+import { ADD_PROVIDER_SLUG } from "../domain/providers.js";
 import {
   composeTabTitle,
   fmtProjectCwdBranch,
@@ -95,7 +96,11 @@ import {
   type TranscriptRow,
 } from "./interfaces.js";
 import { markTurnStart } from "./outputTokensStore.js";
-import { $overlayState, patchOverlayState } from "./overlayStore.js";
+import {
+  $overlayState,
+  openProviderPicker,
+  patchOverlayState,
+} from "./overlayStore.js";
 import { $goodVibesTick } from "./petFlashStore.js";
 import { applyProcessSnapshot, type ProcessEntry } from "./processRoster.js";
 import { scrollWithSelectionBy } from "./scroll.js";
@@ -1383,12 +1388,15 @@ export function useMainApp(gw: GatewayClient) {
   );
 
   const answerApproval = useCallback(
-    (choice: string) => {
+    (choice: string, scope?: "project" | "user") => {
       if (!overlay.approval) {
         return;
       }
 
-      respondWith(overlay.approval.requestId, { choice }, () => {
+      // Older gateways send no scopes and get the reply they always got.
+      const reply = scope ? { choice, scope } : { choice };
+
+      respondWith(overlay.approval.requestId, reply, () => {
         patchOverlayState({ approval: null });
         patchTurnState({
           outcome: choice === "deny" ? "denied" : `approved (${choice})`,
@@ -1452,6 +1460,13 @@ export function useMainApp(gw: GatewayClient) {
     slashRef.current(`/provider ${slug}${saveDefault ? " --save" : ""}`);
   }, []);
 
+  // /tune popup: the "+ add provider" item closes it and opens the /provider popup's add form; `e` on a provider
+  // block opens that block's edit form instead.
+  const onAddProvider = useCallback((edit?: string) => {
+    patchOverlayState({ tunePicker: false });
+    openProviderPicker(edit || ADD_PROVIDER_SLUG);
+  }, []);
+
   // /tune popup: Enter / `s`. One tune.set carries the model, effort and ultracode changes; the gateway answers with
   // what changed and pushes a session.info, which updates the status line.
   const onTuneApply = useCallback(
@@ -1467,12 +1482,6 @@ export function useMainApp(gw: GatewayClient) {
   );
 
   const onSettingsApply = useCallback((command: string) => {
-    slashRef.current(command);
-  }, []);
-  // /permissions popup: closes it and dispatches the slash string the row
-  // emitted (`/permissions mode X`, `/permissions allow|ask|deny ...`, `/permissions rm ...`).
-  const onPermissionsApply = useCallback((command: string) => {
-    patchOverlayState({ permissionsPicker: false });
     slashRef.current(command);
   }, []);
 
@@ -1622,8 +1631,8 @@ export function useMainApp(gw: GatewayClient) {
       newLiveSession: (msg?: string, title?: string, dropSid?: string) =>
         session.newLiveSession(msg, title, dropSid),
       newPromptSession,
+      onAddProvider,
       onModelSelect,
-      onPermissionsApply,
       onProviderNotice: sys,
       onProviderSelect,
       onSettingsApply,
@@ -1650,8 +1659,8 @@ export function useMainApp(gw: GatewayClient) {
       clearSelection,
       closeLiveSession,
       newPromptSession,
+      onAddProvider,
       onModelSelect,
-      onPermissionsApply,
       onProviderSelect,
       onSettingsApply,
       onTuneApply,

@@ -32,7 +32,7 @@ from k3code.routing.tiers import DEFAULT_POLICY, Escalation, TaskKind, Tier, nex
 
 def test_policy_covers_every_kind_with_spec_defaults():
     assert set(DEFAULT_POLICY) == set(TaskKind)
-    for kind in ("background_turn", "loop_tick", "cron_job", "title", "compaction", "goal_judge"):
+    for kind in ("background_turn", "loop_tick", "job_tick", "cron_job", "title", "compaction", "goal_judge"):
         assert tier_for(kind) is Tier.CHEAP
     for kind in ("plan", "review", "advisor"):
         assert tier_for(kind) is Tier.STRONG

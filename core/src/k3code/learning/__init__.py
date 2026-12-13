@@ -13,6 +13,7 @@ DEFAULTS: dict[str, Any] = {
     "review_min_turns": 6,  # session length (user turns) that triggers a background review
     "stale_days": 30,
     "skill_cards_per_week": 3,  # new skill-save cards a project gets per week from session reviews
+    "critic_gate": False,  # a skill card must also pass a cheap-tier critic (learning.critic): one call per card
     "auto_gotchas": True,  # a recurring tool failure whose retry worked is learned as a gotcha without a card
     # enabled: gate-approved candidates are applied by themselves as A/B experiments; off, they are only proposed
     # (the weekly analysis runs either way). experiment_max_days: an experiment still active after that long is rolled

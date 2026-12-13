@@ -74,6 +74,7 @@ const COUNT_LABEL: Record<ViewGroup, string> = {
   archived: "archived",
   completed: "completed",
   input: "need input",
+  jobs: "jobs",
   working: "working",
 };
 
@@ -128,12 +129,25 @@ const CURRENT_TAG = " (this session)";
 const CONFIRM_TAG = "  stop? y/n";
 const MODEL_MAX = 24;
 
-const stateText = (row: ViewRow) =>
+const baseStateText = (row: ViewRow) =>
   row.kind === "past"
     ? relativeSessionAge(row.lastActive ?? undefined) || "earlier"
     : row.elapsedSeconds == null
       ? LABEL[row.state]
       : `${LABEL[row.state]} ${fmtDuration(row.elapsedSeconds)}`;
+
+/** A job row reads "active · tick 2m 5s ago": its own state, then how long since the last tick. */
+const stateText = (row: ViewRow) =>
+  row.group !== "jobs"
+    ? baseStateText(row)
+    : [
+        row.jobState ?? baseStateText(row),
+        row.lastTickAgeS != null
+          ? `tick ${fmtDuration(row.lastTickAgeS)} ago`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
 
 export interface AgentViewViewProps {
   cols: number;

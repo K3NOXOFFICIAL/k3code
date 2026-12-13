@@ -28,7 +28,8 @@ def _write(path: Path, text: str) -> Path:
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Path:
+def repo(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     root = tmp_path / "repo"
     k3 = root / ".k3code"
     _write(k3 / "agents" / "helper.md", "---\nname: helper\ndescription: extra hands\n---\nhelp out\n")
@@ -123,6 +124,7 @@ async def test_skills_command_and_doctor_say_project_not_trusted(repo: Path, mon
 
 
 def test_session_in_home_does_not_treat_user_files_as_project_content(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(skills, "BUNDLED_SKILLS", tmp_path / "no-bundled")  # shipped skills are not under test here
     proj = tmp_path / "alice"
     _write(proj / ".k3code" / "skills" / "mine" / "SKILL.md", "---\nname: mine\ndescription: d\n---\n")
     monkeypatch.setenv("K3CODE_HOME", str(proj / ".k3code"))

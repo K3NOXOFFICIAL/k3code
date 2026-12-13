@@ -1,4 +1,4 @@
-"""/jobs and /pause: control the k3jobs 24/7 engine through its --json CLI (fake runner, no real k3jobs or ssh)."""
+"""/k3jobs and /pause: control the k3jobs 24/7 engine through its --json CLI (fake runner, no real k3jobs or ssh)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from k3code.commands import jobs as jobs_mod
+from k3code.commands import k3jobs_cmd as jobs_mod
 from k3code.commands.builtin import build_registry
 from k3code.config import Settings
 
@@ -55,13 +55,22 @@ async def run(name, arg="", **jobs_cfg):
 
 def test_registry_has_jobs_and_pause_and_keeps_resume_for_sessions():
     reg = build_registry()
-    assert isinstance(reg.get("jobs"), jobs_mod.JobsCommand)
+    assert isinstance(reg.get("k3jobs"), jobs_mod.K3jobsCommand)
     assert isinstance(reg.get("pause"), jobs_mod.PauseCommand)
-    assert not isinstance(reg.get("resume"), (jobs_mod.JobsCommand, jobs_mod.PauseCommand))
+    assert not isinstance(reg.get("resume"), (jobs_mod.K3jobsCommand, jobs_mod.PauseCommand))
+
+
+def test_jobs_is_the_daemons_command_and_k3jobs_keeps_the_engine():
+    """/jobs runs the daemon's background jobs; the k3jobs engine keeps every subcommand under /k3jobs and /pause."""
+    from k3code.commands import jobs as daemon_jobs
+
+    reg = build_registry()
+    assert isinstance(reg.get("jobs"), daemon_jobs.JobsCommand)
+    assert isinstance(reg.get("k3jobs"), jobs_mod.K3jobsCommand)
 
 
 async def test_jobs_lists_a_table(fake):
-    out = await run("jobs")
+    out = await run("k3jobs")
     assert fake.calls == [["list"]]
     lines = out.splitlines()
     assert lines[0].split() == ["name", "state", "liveness", "ok", "24h", "next", "run"]
@@ -81,7 +90,7 @@ async def test_status_summarises_job_runs_and_log_tail(fake):
         },
         "",
     )
-    out = await run("jobs", "status alpha")
+    out = await run("k3jobs", "status alpha")
     assert fake.calls == [["status", "alpha"]]
     assert "alpha: idle" in out and "auto/everything" in out and "2/4" in out and "timer on" in out
     assert out.count("  2026112") == 5  # only the last 5 runs
@@ -91,11 +100,11 @@ async def test_status_summarises_job_runs_and_log_tail(fake):
 async def test_pause_one_job(fake):
     out = await run("pause", "alpha")
     assert fake.calls == [["pause", "alpha"]]
-    assert out.startswith("Paused alpha.") and "/jobs resume alpha" in out
+    assert out.startswith("Paused alpha.") and "/k3jobs resume alpha" in out
 
 
 async def test_jobs_pause_subcommand_matches_pause(fake):
-    assert await run("jobs", "pause alpha") == await run("pause", "alpha")
+    assert await run("k3jobs", "pause alpha") == await run("pause", "alpha")
 
 
 async def test_pause_without_argument_shows_usage_and_running_jobs(fake):
@@ -121,9 +130,9 @@ async def test_pause_all_when_everything_is_paused(fake):
 
 
 async def test_resume_calls_resume_and_reports_probe_failure(fake):
-    assert (await run("jobs", "resume alpha")).startswith("Resumed alpha.")
+    assert (await run("k3jobs", "resume alpha")).startswith("Resumed alpha.")
     fake.answers[("resume", "beta")] = (4, {"ok": False, "error": "probe_failed", "message": "model 503"}, "")
-    out = await run("jobs", "resume beta")
+    out = await run("k3jobs", "resume beta")
     assert "model probe failed" in out and "model 503" in out and not out.startswith("Resumed")
 
 
@@ -137,8 +146,8 @@ async def test_invalid_job_names_never_reach_k3jobs(fake, bad):
 
 
 async def test_bad_usage_prints_usage(fake):
-    assert "Usage:" in await run("jobs", "frobnicate")
-    assert "Usage:" in await run("jobs", "pause")
+    assert "Usage:" in await run("k3jobs", "frobnicate")
+    assert "Usage:" in await run("k3jobs", "pause")
     assert "Usage:" in await run("pause", "a b")
     assert fake.calls == []
 
@@ -165,7 +174,7 @@ async def test_unparseable_success_output_is_reported_not_hidden(monkeypatch):
         return 0, "not json", ""
 
     monkeypatch.setattr(jobs_mod, "run_k3jobs", junk)
-    assert "not JSON" in await run("jobs")
+    assert "not JSON" in await run("k3jobs")
 
 
 @pytest.mark.parametrize("output", ["not json", '{"ok": false}', "[]"])
@@ -174,7 +183,7 @@ async def test_pause_and_resume_need_an_ok_json_answer(monkeypatch, output):
         return 0, output, ""
 
     monkeypatch.setattr(jobs_mod, "run_k3jobs", junk)
-    for name, arg in (("pause", "alpha"), ("jobs", "pause alpha"), ("jobs", "resume alpha")):
+    for name, arg in (("pause", "alpha"), ("k3jobs", "pause alpha"), ("k3jobs", "resume alpha")):
         out = await run(name, arg)
         assert not out.startswith(("Paused", "Resumed")) and "state unknown" in out
 
@@ -192,7 +201,12 @@ async def test_failed_calls_set_error_and_successes_do_not(fake):
     assert "error" not in ok
     fake.answers[("pause", "alpha")] = (5, {"ok": False}, "")
     fake.answers[("resume", "alpha")] = (255, None, "")
-    for name, arg in (("pause", "alpha"), ("jobs", "resume alpha"), ("pause", "Bad_Name"), ("jobs", "status Bad_Name")):
+    for name, arg in (
+        ("pause", "alpha"),
+        ("k3jobs", "resume alpha"),
+        ("pause", "Bad_Name"),
+        ("k3jobs", "status Bad_Name"),
+    ):
         assert (await reg.dispatch(ctx, name, arg, None)).get("error") == "command_failed", (name, arg)
     fake.answers[("pause", "beta")] = (5, {"ok": False}, "")  # a partial /pause all is a failure too
     assert (await reg.dispatch(ctx, "pause", "all", None)).get("error") == "command_failed"
@@ -234,7 +248,7 @@ async def test_ssh_host_that_looks_like_an_option_is_refused(monkeypatch):
         spawned.append(a)
 
     monkeypatch.setattr(jobs_mod.asyncio, "create_subprocess_exec", boom)
-    out = await run("jobs", ssh_host="-oProxyCommand=evil")
+    out = await run("k3jobs", ssh_host="-oProxyCommand=evil")
     assert "invalid jobs config" in out and "looks like an ssh option" in out
     assert spawned == []
 
@@ -246,7 +260,7 @@ async def test_real_subprocess_round_trip_and_timeout(tmp_path):
         'echo \'{"ok": true, "jobs": [{"name": "alpha", "status": "idle", "paused": false}]}\'\n'
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
-    out = await run("jobs", bin=str(script))
+    out = await run("k3jobs", bin=str(script))
     assert "alpha" in out and "idle" in out
     slow = await jobs_mod.run_k3jobs(make_ctx(bin=str(script), timeout_s=0.3).config.jobs, ["slow"])
     assert slow[0] == 124 and "timed out" in slow[2]
@@ -262,7 +276,7 @@ async def test_pause_all_never_reports_all_clear_on_an_unusable_list(monkeypatch
         return 0, "Usage: not the k3jobs you wanted", ""
 
     monkeypatch.setattr(jobs_mod, "run_k3jobs", junk)
-    for name, arg in (("pause", "all"), ("jobs", "pause all"), ("pause", "")):
+    for name, arg in (("pause", "all"), ("k3jobs", "pause all"), ("pause", "")):
         out = await run(name, arg)
         assert "not JSON with a jobs list" in out
         assert "Nothing to pause" not in out and "Running jobs: none" not in out
@@ -280,7 +294,7 @@ async def test_pause_all_never_reports_all_clear_on_an_unusable_list(monkeypatch
 )
 async def test_unreadable_job_entries_are_a_bad_list_not_an_all_clear(fake, jobs):
     fake.answers["list"] = (0, {"ok": True, "jobs": jobs}, "")
-    for name, arg in (("pause", "all"), ("pause", ""), ("jobs", "")):
+    for name, arg in (("pause", "all"), ("pause", ""), ("k3jobs", "")):
         out = await run(name, arg)
         assert "not JSON with a jobs list" in out
         assert "Nothing to pause" not in out and "Running jobs: none" not in out
@@ -348,5 +362,5 @@ async def test_timeout_survives_a_process_that_already_exited(monkeypatch):
 
 
 def test_commands_run_headless_without_a_server():
-    for cmd in (jobs_mod.JobsCommand(), jobs_mod.PauseCommand()):
+    for cmd in (jobs_mod.K3jobsCommand(), jobs_mod.PauseCommand()):
         assert cmd.headless is True and cmd.needs_server is False

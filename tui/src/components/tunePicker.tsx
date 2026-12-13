@@ -6,10 +6,12 @@ import { $overlayState, tuneLocked } from "../app/overlayStore.js";
 import {
   initTuneState,
   normalizeTuneSnapshot,
+  refreshTuneState,
   tuneKey,
   tuneLayout,
   type TuneLayout,
   tuneScreen,
+  type TuneFocus,
   type TuneState,
   type TuneTone,
 } from "../domain/tune.js";
@@ -64,7 +66,9 @@ export function TuneView({ layout, locked = false, state, t }: TuneViewProps) {
  */
 export function TunePicker({
   gw,
+  initialFocus,
   maxWidth,
+  onAddProvider,
   onApply,
   onCancel,
   sessionId,
@@ -96,7 +100,7 @@ export function TunePicker({
           return setErr("invalid response: tune.get");
         }
 
-        live.current = initTuneState(snap);
+        live.current = initTuneState(snap, { focus: initialFocus });
         setState(live.current);
       })
       .catch((e: unknown) => current && setErr(rpcErrorMessage(e)));
@@ -104,7 +108,37 @@ export function TunePicker({
     return () => {
       current = false;
     };
-  }, [gw, sessionId]);
+  }, [gw, initialFocus, sessionId]);
+
+  // A rename or a saved key keeps the popup open: errors land in its note line (until the next key).
+  const notify = (notice: string) => {
+    if (live.current) {
+      live.current = { ...live.current, notice };
+      setState(live.current);
+    }
+  };
+
+  // After a rename or a saved key: a fresh tune.get, with the popup's place kept.
+  const reload = () =>
+    gw
+      .request<TuneGetResponse>(
+        "tune.get",
+        sessionId ? { session_id: sessionId } : {},
+      )
+      .then((raw) => {
+        const snap = normalizeTuneSnapshot(asRpcResult(raw));
+
+        if (!snap) {
+          return notify("invalid response: tune.get");
+        }
+
+        if (live.current) {
+          live.current = refreshTuneState(live.current, snap);
+          setState(live.current);
+        }
+      });
+
+  const fail = (e: unknown) => notify(rpcErrorMessage(e));
 
   useInput((ch, key) => {
     if (locked) {
@@ -132,6 +166,26 @@ export function TunePicker({
       onCancel();
     } else if (step.action.type === "apply") {
       onApply(step.action.params);
+    } else if (step.action.type === "alias" || step.action.type === "context") {
+      gw.request("tune.set", { ...step.action.params })
+        .then(reload)
+        .catch(fail);
+    } else if (step.action.type === "saveKey") {
+      gw.request<{ provider?: unknown }>("model.save_key", {
+        slug: step.action.provider,
+        api_key: step.action.apiKey,
+        ...(sessionId ? { session_id: sessionId } : {}),
+      })
+        .then((raw) =>
+          asRpcResult<{ provider?: unknown }>(raw)?.provider
+            ? reload()
+            : notify("failed to save key"),
+        )
+        .catch(fail);
+    } else if (step.action.type === "addProvider") {
+      onAddProvider();
+    } else if (step.action.type === "editProvider") {
+      onAddProvider(step.action.name);
     }
   });
 
@@ -141,6 +195,7 @@ export function TunePicker({
         ? tuneLayout({
             cols: stdout?.columns ?? 80,
             maxWidth,
+            providers: state.providers.length > 0,
             rows: stdout?.rows ?? 24,
             stops: state.stops,
             total: state.rows.length,
@@ -175,7 +230,11 @@ interface TuneViewProps {
 
 interface TunePickerProps {
   gw: GatewayClient;
+  /** Where the cursor starts; "provider" for bare /provider. */
+  initialFocus?: TuneFocus;
   maxWidth?: number;
+  /** The "+ add provider" item (no name), or `e` on a provider block (its name): the caller opens that form. */
+  onAddProvider: (edit?: string) => void;
   onApply: (params: TuneSetParams) => void;
   onCancel: () => void;
   sessionId: null | string;

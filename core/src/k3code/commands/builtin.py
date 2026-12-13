@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from k3code import chain_config, checkpoints
+from k3code import chain_config, checkpoints, compaction
 from k3code.commands import CommandDef, CommandRegistry, tune
 from k3code.commands.autonomy import AdvisorCommand, GoCommand, PreviewCommand, ProposalsCommand, ScopeCommand
 from k3code.commands.daemon import DaemonCommand
@@ -14,6 +14,7 @@ from k3code.commands.doctor import DoctorCommand
 from k3code.commands.stats import StatsCommand
 from k3code.commands.tune import TuneCommand
 from k3code.commands.update_cmd import UpdateCommand
+from k3code.commands.vibe import VibeCommand
 from k3code.providers.effort import LEVELS as EFFORT_LEVELS
 from k3code.routing.tiers import active_provider
 from k3code.session_ai import compact_messages
@@ -77,7 +78,8 @@ class _ModelCommand(CommandDef):
         live = ctx.sessions.get(session_id) if session_id else None
         if not arg:
             current = (live.stored.model if live is not None else "") or ctx.config.default_model
-            return {"type": "message", "message": f"Current model key: {current}"}
+            shown = tune.model_text(ctx.config, current, live.stored.provider if live is not None else "")
+            return {"type": "message", "message": f"Current model: {shown}"}
         key, _, rest = arg.partition(" ")
         # like config.set model: a known key, set on the session (the next turn routes on stored.model); it used to
         # change only config.default_model, which a session with its own model never read, and took any typo
@@ -248,7 +250,11 @@ class _CompactCommand(CommandDef):
         await ctx.fire_hook(live, "PreCompact", {"trigger": "manual", "custom_instructions": arg.strip()})
         try:
             messages, folded = await compact_messages(
-                ctx.model_caller, list(live.messages), session_id=live.session_id, focus=arg.strip()
+                ctx.model_caller,
+                list(live.messages),
+                session_id=live.session_id,
+                archive_dir=compaction.archive_dir(live.session_id),
+                focus=arg.strip(),
             )
         except Exception as e:  # noqa: BLE001 - e.g. every provider rate-limited
             return {"type": "message", "message": f"Compact failed: {e}"}
@@ -363,7 +369,8 @@ def build_registry() -> CommandRegistry:
     from k3code.commands.fork import ForkCommand
     from k3code.commands.goal import GoalCommand
     from k3code.commands.import_ import ImportCommand
-    from k3code.commands.jobs import JobsCommand, PauseCommand
+    from k3code.commands.jobs import JobsCommand
+    from k3code.commands.k3jobs_cmd import K3jobsCommand, PauseCommand
     from k3code.commands.k3suite_cmd import ClipCommand, HistCommand
     from k3code.commands.learned_cmd import LearnedCommand
     from k3code.commands.learning_cmd import (
@@ -378,6 +385,7 @@ def build_registry() -> CommandRegistry:
     from k3code.commands.memory_cmd import MemoryCommand
     from k3code.commands.output_style import OutputStyleCommand
     from k3code.commands.project_cmd import ProjectCommand
+    from k3code.commands.refine import RefineCommand
     from k3code.commands.research_cmd import UltraResearchCommand
     from k3code.commands.review import ReviewCommand
     from k3code.commands.schedule import ScheduleCommand
@@ -403,8 +411,9 @@ def build_registry() -> CommandRegistry:
         ReviewCommand(),
         GoalCommand(),
         LoopCommand(),
-        ScheduleCommand(),
         JobsCommand(),
+        ScheduleCommand(),
+        K3jobsCommand(),
         PauseCommand(),
         AutomationsCommand(),
         ArtifactsCommand(),
@@ -420,6 +429,7 @@ def build_registry() -> CommandRegistry:
         SelfImproveCommand(),
         LearnCommand(),
         LearnedCommand(),
+        RefineCommand(),
     ):
         reg.register(extra)
     for cmd in (
@@ -439,6 +449,7 @@ def build_registry() -> CommandRegistry:
         UpdateCommand(),
         StatsCommand(),
         DebugCommand(),
+        VibeCommand(),
         DaemonCommand(),
         ScopeCommand(),
         ProposalsCommand(),

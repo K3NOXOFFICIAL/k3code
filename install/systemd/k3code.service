@@ -2,6 +2,9 @@
 Description=k3code daemon (keeps coding-agent sessions running 24/7)
 # No After/Wants=network-online.target: the user manager has no such target; the daemon's netwatch waits for the
 # network itself.
+# Start limit = the daemon's restart-storm guard (more than 5 starts in 10 minutes turn on safe mode, which pauses
+# background work and jobs): systemd allows one start more (6 in 600 s) before it gives up, so safe mode is already on
+# when it does. Restart=always below keeps restarting until then.
 StartLimitIntervalSec=600
 StartLimitBurst=6
 OnFailure=k3code-recover.service

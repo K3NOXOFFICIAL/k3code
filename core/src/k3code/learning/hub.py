@@ -13,6 +13,7 @@ from typing import Any
 from k3code.autonomy.proposals import Proposal, ProposalStore, dedup_key
 from k3code.config import Settings, load_config
 from k3code.learning import (
+    critic,
     curator,
     distiller,
     gotchas,
@@ -556,6 +557,11 @@ class LearningHub:
         except Exception:  # noqa: BLE001
             logger.warning("turn outcome discard failed", exc_info=True)
 
+    def review_gate(self, session_id: str) -> critic.Gate | None:
+        if not self.cfg.get("critic_gate"):
+            return None
+        return critic.Gate(critic.model_critic(self.server.model_caller, session_id=session_id))
+
     async def turn_finished(self, session: Any, status: str) -> None:
         if not self.enabled:
             return
@@ -582,6 +588,7 @@ class LearningHub:
                 project=project,
                 ranker=self.ranker(project),
                 max_skill_cards=int(self.cfg["skill_cards_per_week"]),
+                gate=self.review_gate(session.session_id),
             )
             self.emit(session, r["proposals"])
         # Once per session and experiment (this ran on every turn), and never for background/cron/loop runs.

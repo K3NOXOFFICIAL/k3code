@@ -155,7 +155,9 @@ class GoCommand(CommandDef):
 
 ADVISOR_USAGE = (
     "/advisor                     show the session advisor\n"
-    "/advisor <model-key>|on|off  set the session advisor (on = strong tier); add --default to keep it\n"
+    "/advisor on|off|<model-key>  set the session advisor (on = auto: a stronger model, picked for you); "
+    "add --default to keep it\n"
+    "/advisor strong              always use the strong tier, even when it is the main model\n"
     "/advisor ask [question]      one-shot critique of the conversation\n"
     "/advisor accept              add the last critique to the conversation"
 )
@@ -168,11 +170,11 @@ SAME_MODEL_NOTE = (
 
 
 def _same_model_note(config: Any, key: str) -> str:
-    return SAME_MODEL_NOTE if key == advisor.STRONG and advisor.strong_is_main(config) else ""
+    return SAME_MODEL_NOTE if key in (advisor.STRONG, advisor.AUTO) and advisor.strong_is_main(config) else ""
 
 
 def _advisor_label(key: str) -> str:
-    return "off" if not key else "strong tier" if key == advisor.STRONG else key
+    return "off" if not key else "auto" if key == advisor.AUTO else "strong tier" if key == advisor.STRONG else key
 
 
 class AdvisorCommand(CommandDef):
@@ -199,13 +201,21 @@ class AdvisorCommand(CommandDef):
         meta = live.stored.meta if live is not None else None
         if not head:
             cur = advisor.session_advisor(meta, default)
+            label = _advisor_label(cur)
+            if cur == advisor.AUTO:  # say what auto means for this session right now
+                model = (live.stored.model if live is not None else "") or ctx.config.default_model
+                pinned = live.stored.provider if live is not None else ""
+                now = advisor.effective_advisor(ctx.config, meta, model, pinned)
+                label += " (strong tier)" if now else " (off for now: the strong tier is the main model)"
             return _msg(
-                f"Advisor: {_advisor_label(cur)}{_same_model_note(ctx.config, cur)}\n{ADVISOR_USAGE}",
+                f"Advisor: {label}{_same_model_note(ctx.config, cur)}\n{ADVISOR_USAGE}",
                 advisor=cur or None,
             )
         if head in ("off", "none"):
             key = ""
-        elif head in ("on", advisor.STRONG):
+        elif head in ("on", advisor.AUTO):
+            key = advisor.AUTO
+        elif head == advisor.STRONG:
             key = advisor.STRONG
         elif head in known_model_keys(ctx.config):
             key = head
@@ -261,7 +271,9 @@ class AdvisorCommand(CommandDef):
             threshold=int(cfg["advisor_compact_chars"]),
             session_id=live.session_id,
         )
-        key = advisor.session_advisor(live.stored.meta, str(cfg.get("advisor", "") or ""))
+        key = advisor.effective_advisor(
+            ctx.config, live.stored.meta, live.stored.model or ctx.config.default_model, live.stored.provider
+        )
         router = None
         if key and key != advisor.STRONG and hasattr(ctx, "_router_for"):
             router = ctx._router_for(key)

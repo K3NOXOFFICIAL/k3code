@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from k3code import checkpoints, context_budget
+from k3code import checkpoints, compaction, context_budget
 from k3code.paths import home as k3code_home
 from k3code.permissions import EXIT_PLAN_TOOL, Decision, PermissionMode
 from k3code.permissions.engine import home_read_only
@@ -105,6 +105,9 @@ ApprovalCallback = Callable[[str, dict[str, Any], Decision], Awaitable[ApprovalR
 PlanCallback = Callable[[str], Awaitable[str | None]]
 #: Told about every side effect the mode auto-allowed: (tool, arguments, decision).
 AutoAllowCallback = Callable[[str, dict[str, Any], Decision], None]
+#: Told about every call refused without a prompt (deny rule, hardline, an ask nobody is there to answer):
+#: (tool, arguments, decision).
+DeniedCallback = Callable[[str, dict[str, Any], Decision], None]
 
 #: Valid tool names listed in an "Unknown tool" error.
 _UNKNOWN_TOOL_LIST = 30
@@ -136,6 +139,7 @@ class AgentLoop:
         session: str = "default",
         plan_callback: PlanCallback | None = None,
         on_auto_allow: AutoAllowCallback | None = None,
+        on_denied: DeniedCallback | None = None,
         permissions: PermissionState | None = None,
         background: bool = False,
         unattended: bool = False,
@@ -215,6 +219,7 @@ class AgentLoop:
         self.permissions = permissions or PermissionState(mode=PermissionMode(permission_mode), cwd=self.cwd)
         self.plan_callback = plan_callback
         self.on_auto_allow = on_auto_allow
+        self.on_denied = on_denied
         self.headless = headless
         #: Background/cron/loop sessions run bash sandboxed (like auto/yolo mode).
         self.background = background
@@ -349,7 +354,7 @@ class AgentLoop:
                     result = self.reliability.interrupted_for(tc) or await self._execute_tool(tc)
                     tool_msg = Message(
                         role="tool",
-                        content=format_tool_result(result),
+                        content=self._stored_result(tc, result),
                         tool_call_id=tc.id,
                         name=tc.name,
                     )
@@ -521,7 +526,7 @@ class AgentLoop:
                 for tc, result in zip(batch, results, strict=True):
                     tool_msg = Message(
                         role="tool",
-                        content=format_tool_result(result),
+                        content=self._stored_result(tc, result),
                         tool_call_id=tc.id,
                         name=tc.name,
                     )
@@ -667,6 +672,13 @@ class AgentLoop:
         self._denied[tool_call.id] = reason or "denied"
         self._audit(tool_call.name, args, "deny", source, reason)
 
+    def _stored_result(self, tool_call: ToolCall, result: dict[str, Any]) -> Any:
+        """What the transcript keeps of a result: a very large one is written whole under $K3CODE_HOME and replaced by
+        its head+tail and the file's path (``compaction.offload_tool_result``)."""
+        return compaction.offload_tool_result(
+            self.session_id or "", tool_call.id, tool_call.name, format_tool_result(result)
+        )
+
     async def _execute_tool(self, tool_call: ToolCall, *, step: int | None = None) -> dict[str, Any]:
         """Execute a single tool call with permission checking."""
         if tool_call.name == INVALID_TOOL_CALL:
@@ -710,10 +722,14 @@ class AgentLoop:
         else:
             decision = self._decide(tool_call.name, args)
         if decision.action == "deny":  # hardline and deny rules: no hook can turn these into an allow
+            if self.on_denied is not None:
+                self.on_denied(tool_call.name, args, decision)
             error = decision.message or f"Permission denied: {tool_call.name}"
             self._audit_deny(tool_call, args, _source(decision), error)
             return {"error": error}
         if decision.always_ask and (self.background or self.unattended):  # nobody is there to confirm it
+            if self.on_denied is not None:
+                self.on_denied(tool_call.name, args, decision)
             error = f"Permission denied (unattended run): {decision.message}"
             self._audit_deny(tool_call, args, _source(decision), error)
             return {"error": error}

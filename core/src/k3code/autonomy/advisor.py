@@ -42,9 +42,10 @@ META_KEY = "advisor"
 TOOL_SPEC = ToolSpec(
     name="advisor",
     description=(
-        "Consult your advisor, a stronger model, with a question. It sees the conversation so far. Use it before "
-        "committing to a large or risky plan, when you are stuck after a couple of failed attempts, or to review a "
-        "risky change before you finish. Calls are slow and costly: ask sparingly, with one precise question."
+        "Consult your advisor, a stronger model. It sees the whole conversation so far, so you can call it with no "
+        "arguments for a general review, or pass one precise question. Use it before committing to a large or risky "
+        "plan, when you are stuck after a couple of failed attempts, to decide between approaches, and to review a "
+        "risky change before you finish. Calls are slow and costly: use it sparingly."
     ),
     parameters={
         "type": "object",
@@ -55,21 +56,24 @@ TOOL_SPEC = ToolSpec(
                 "description": "Optional facts the advisor cannot see in the conversation (file excerpts, errors).",
             },
         },
-        "required": ["question"],
     },
     side_effect=False,
 )
 PROMPT_NOTE = (
-    "You have an advisor: a stronger model reachable through the `advisor` tool. Consult it before a large or risky "
-    "plan, when you are stuck, and before finishing a risky change; otherwise work on your own. It cannot run tools, "
-    "so give it the facts it needs."
+    "You have an advisor: a stronger model reachable through the `advisor` tool. It sees the whole conversation, so "
+    "call it with no arguments or with one precise question. Consult it before you commit to a large or risky plan "
+    "(after a first look at the code, before you write), when you are stuck after a couple of failed attempts, when "
+    "you must decide between approaches, and once before you declare a risky change done. Make your result durable "
+    "first (write the file, commit) so a slow call cannot lose it. Give its advice serious weight; if you have "
+    "primary evidence that contradicts it, say so in a second call instead of silently switching. Otherwise work on "
+    "your own. It cannot run tools, so put the facts it needs into the question."
 )
 
 
 def strong_is_main(config: Any, provider: str = "") -> bool:
-    """The strong tier resolves to the model the session runs on: ``/advisor on`` then asks the same model. Judged on
-    the provider block turns try first (``provider``, else ``default_provider``, else the first block), since other
-    blocks only matter when that one fails."""
+    """The strong tier resolves to the model the session runs on: ``/advisor strong`` then asks the same model, and
+    ``auto`` (``/advisor on``) turns itself off. Judged on the provider block turns try first (``provider``, else
+    ``default_provider``, else the first block), since other blocks only matter when that one fails."""
     name = active_provider(config, provider)
     names = [p.name for p in config.providers]
     strong = dict(zip(names, tier_model_specs(config, Tier.STRONG), strict=True))
@@ -82,6 +86,28 @@ def session_advisor(meta: dict[str, Any] | None, default: str = "") -> str:
     if meta and META_KEY in meta:
         return str(meta.get(META_KEY) or "")
     return str(default or "")
+
+
+#: Config / session value for "the advisor picks itself": the strong tier, when it is not the main model.
+AUTO = "auto"
+
+
+def effective_advisor(config: Any, meta: dict[str, Any] | None, model_key: str, provider: str = "") -> str:
+    """The advisor to use now: "" (off), :data:`STRONG` or a model key; ``auto`` becomes the advisor tier when its
+    first model differs from the main model's, else "" (a model consulting itself adds nothing)."""
+    from k3code.autonomy import autonomy_cfg  # local: this module is imported by the package
+    from k3code.commands import tune  # local: tune imports routing, which imports this package
+    from k3code.routing.tiers import tier_for
+
+    raw = session_advisor(meta, str(autonomy_cfg(config).get("advisor", AUTO) or ""))
+    if raw != AUTO:
+        return raw
+    tier = tier_for(TaskKind.ADVISOR, getattr(config, "task_tiers", None))
+    advisor_chain = tune._chain_for(config, model_key, provider, tier)
+    main_chain = tune._chain_for(config, model_key, provider)
+    if advisor_chain and main_chain and advisor_chain[0][1] != main_chain[0][1]:
+        return STRONG
+    return ""
 
 
 def transcript_text(messages: list[Message] | list[dict[str, Any]], *, per_message: int = 1500) -> str:

@@ -444,21 +444,26 @@ def check_linger() -> Check:
     import getpass
 
     user = getpass.getuser()
-    if shutil.which("loginctl") is None:
-        return Check("linger", OK, "loginctl not found; cannot tell")
-    try:
-        r = subprocess.run(
-            ["loginctl", "show-user", user, "-p", "Linger"], capture_output=True, text=True, check=False, timeout=5
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return Check("linger", OK, "loginctl did not answer; cannot tell")
-    value = r.stdout.strip().partition("=")[2]
-    if r.returncode != 0 or not value:
-        return Check("linger", OK, "loginctl could not report lingering; cannot tell")
-    if value == "yes":
+    value = service.linger_enabled(user)
+    if value is None:
+        return Check("linger", OK, "loginctl cannot tell; no warning")
+    if value:
         return Check("linger", OK, "lingering enabled; the daemon survives logout")
     return Check(
-        "linger", WARN, "daemon stops at logout (lingering is off)", f"loginctl enable-linger {user} (needs sudo)"
+        "linger", WARN, "daemon stops at logout (lingering is off)", f"{service.linger_command(user)} (needs sudo)"
+    )
+
+
+def check_jobs(probe: bool = True) -> Check:
+    """Background jobs run inside the daemon and outlast the login only with lingering: a warning, never a failure."""
+    problems = service.jobs_prereq_warnings(probe_daemon=probe)
+    if not problems:
+        return Check("jobs", OK, "daemon running and lingering not known to be off; background jobs can run")
+    return Check(
+        "jobs",
+        WARN,
+        "; ".join(problems),
+        "k3code service install (daemon); loginctl enable-linger $USER (needs sudo; run it yourself)",
     )
 
 
@@ -1008,6 +1013,7 @@ async def run_checks(
         check_daemon_version(daemon_check.data.get("version")),
         check_systemd(),
         check_linger(),
+        await asyncio.to_thread(check_jobs, probe),
         check_env_file(),
         check_install_links(),
         check_tui(),

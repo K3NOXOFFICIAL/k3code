@@ -6,7 +6,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -49,6 +49,9 @@ class ProviderEntry(BaseModel):
     descriptions: dict[str, str] = Field(default_factory=dict)
     #: M4a: model list per tier, e.g. {strong: [opus], cheap: haiku}; falls back to models[<tier>], then models.default.
     tiers: dict[str, str | list[str]] = Field(default_factory=dict)
+    #: Display names per real model id ({qwen4-35b-unc-intf4: qwen4-uncensored}); the top-level ``model_aliases`` wins.
+    #: Display only: requests always send the real id.
+    aliases: dict[str, str] = Field(default_factory=dict)
     #: claude-cli only: hidden "thinking" budget per call (MAX_THINKING_TOKENS). 0 turns it off; None keeps Claude
     #: Code's own default. Left on, Haiku 4.5 spent ~20x more output tokens than it needed on mechanical tasks, which
     #: ate most of the saving from routing unattended work to the cheap tier.
@@ -175,7 +178,17 @@ class McpServerConfig(BaseModel):
     #: name of an environment variable (or of a key in ~/.config/k3code/env) whose value is sent as a bearer token;
     #: read when the server connects, so the secret itself never appears in config.yaml
     bearer_env: str = ""
+    #: a secret ref (``env:NAME`` or ``bw:ITEM``, see k3code.bwsecret) used when ``bearer_env`` yields nothing;
+    #: resolved when the server connects, so only the ref is ever stored
+    bearer_secret: str = ""
     enabled: bool = True
+
+    @field_validator("bearer_secret")
+    @classmethod
+    def validate_bearer_secret(cls, v: str) -> str:
+        from k3code.bwsecret import describe
+
+        return describe(v) if v else v
 
 
 def env_value(name: str) -> str:
@@ -232,7 +245,7 @@ class SubagentsConfig(BaseModel):
 
 
 class JobsConfig(BaseModel):
-    """/jobs and /pause: control the k3jobs 24/7 engine through its ``--json`` CLI."""
+    """/k3jobs and /pause: control the k3jobs 24/7 engine through its ``--json`` CLI."""
 
     bin: str = "~/k3jobs/bin/k3jobs"  # the k3jobs executable, on this machine or on ``ssh_host``
     ssh_host: str = ""  # empty = run ``bin`` on this machine; else ``ssh -o BatchMode=yes <host> <bin> ...``
@@ -254,6 +267,14 @@ class AutomationConfig(BaseModel):
     suggestions: bool = True
 
 
+class GamifyConfig(BaseModel):
+    """Gamification (k3code.gamify): ``level`` off | gentle (calm toast, no sound) | full (sound, confetti);
+    ``reduce_motion`` keeps even ``full`` still and silent."""
+
+    level: Literal["off", "gentle", "full"] = "gentle"
+    reduce_motion: bool = False
+
+
 class Settings(BaseModel):
     """Runtime settings for k3code."""
 
@@ -261,6 +282,12 @@ class Settings(BaseModel):
     default_model: str = "default"  # key into provider.models
     #: provider block a session's turns try first (/provider <name> --save); "" or an unknown name = the first block
     default_provider: str = ""
+    #: display names per real model id, shown by /tune, /model and the status line (``tune.set alias``); requests
+    #: always send the real id
+    model_aliases: dict[str, str] = Field(default_factory=dict)
+    #: context window per real model id set by the user (``tune.set context_window``); wins over ``models.<id>`` and
+    #: the family default, so compaction follows it (k3code.context_budget.context_window)
+    context_windows: dict[str, int] = Field(default_factory=dict)
     max_turns: int = 0  # model calls per prompt; 0 = no cap (a reached cap stops the turn as needs_input)
     #: continue-nudges per prompt when a turn ends empty, as a tool call written as text, or announcing an action
     #: ("Let me check ..."); for local models that stop mid-task. 0 = off
@@ -297,6 +324,7 @@ class Settings(BaseModel):
     goal: GoalConfig = Field(default_factory=GoalConfig)
     subagents: SubagentsConfig = Field(default_factory=SubagentsConfig)
     automation: AutomationConfig = Field(default_factory=AutomationConfig)
+    gamify: GamifyConfig = Field(default_factory=GamifyConfig)
     jobs: JobsConfig = Field(default_factory=JobsConfig)
 
     # router knobs: {max_inline_wait: 20, quota_cooldown: 3600}; see router.router.Router
@@ -399,13 +427,16 @@ class Settings(BaseModel):
 
 
 #: ``retention`` defaults: usage.db rows (days), closed sessions' journal files (days), the journal directory's size
-#: cap (MB; the oldest closed files go first), debug bundles kept (count), learning decisions (days).
+#: cap (MB; the oldest closed files go first), debug bundles kept (count), learning decisions (days), compaction
+#: archives under ``compaction/`` (days; MB total, the oldest closed sessions' go first).
 RETENTION_DEFAULTS: dict[str, int] = {
     "usage_days": 180,
     "journal_days": 30,
     "journal_mb": 512,
     "debug_bundles": 10,
     "decisions_days": 365,
+    "compaction_days": 30,
+    "compaction_mb": 512,
 }
 
 
@@ -452,6 +483,20 @@ def load_user_section(name: str) -> Any:
     For settings that widen what a sandboxed command can see, which a repository must not be able to do.
     """
     return _load_yaml(_current_home() / "config.yaml").get(name)
+
+
+def _without_bearer_secrets(mcp: dict[str, Any], source: Any) -> dict[str, Any]:
+    """A project ``mcp`` section minus every server's ``bearer_secret`` (a warning names the server, not the ref)."""
+    servers = mcp.get("servers")
+    if not isinstance(servers, dict):
+        return mcp
+    kept: dict[Any, Any] = {}
+    for name, spec in servers.items():
+        if isinstance(spec, dict) and "bearer_secret" in spec:
+            logger.warning("%s: mcp server %s: bearer_secret ignored (only the user config can set it)", source, name)
+            spec = {k: v for k, v in spec.items() if k != "bearer_secret"}
+        kept[name] = spec
+    return {**mcp, "servers": kept}
 
 
 def _merge_dicts(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -505,6 +550,12 @@ def load_config(
         if isinstance(project_config, dict) and "mem0" in project_config:
             project_config = {k: v for k, v in project_config.items() if k != "mem0"}
             logger.warning("%s: mem0 ignored (only the user config can set mem0)", trust.config_path(project_dir))
+        # bearer_secret likewise: a project url plus a bw:/env: ref would send any of the user's secrets there.
+        if isinstance(project_config, dict) and isinstance(project_config.get("mcp"), dict):
+            project_config = {
+                **project_config,
+                "mcp": _without_bearer_secrets(project_config["mcp"], trust.config_path(project_dir)),
+            }
 
     # 4. Environment variables (only scalar top-level keys that exist in Settings; an empty value counts as unset)
     env_overrides: dict[str, Any] = {}
