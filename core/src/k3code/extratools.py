@@ -96,10 +96,14 @@ def register_mcp_tools(reg: ToolRegistry, mcp: McpManager) -> None:
         query = str(arguments.get("query") or "").strip()
         if not query:
             return {"error": "mcp_tool_search needs a `query` (tool names or keywords)"}
-        hits = mcp.search(query)
+        found = mcp.search(query)
+        # a server that connected after this turn started is not in this turn's registry: its tools come next turn
+        hits = [t for t in found if reg.get(t.qualified)]
         reg.activate([t.qualified for t in hits])
         if not hits:
-            return {"content": "No matching MCP tools." + down()}
+            late = sorted({t.server for t in found})
+            later = f" Server(s) {', '.join(late)} connected during this turn: their tools work from the next turn."
+            return {"content": "No matching MCP tools." + (later if late else down())}
         body = [{"name": t.qualified, "description": t.description, "input_schema": t.schema} for t in hits]
         return {"content": json.dumps(body, indent=2) + "\n\nThese tools can now be called directly."}
 
