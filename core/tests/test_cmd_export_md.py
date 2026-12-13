@@ -187,6 +187,20 @@ async def test_secrets_never_reach_the_clipboard_payload_or_the_file(tmp_path, m
     await server.close()
 
 
+async def test_a_secret_where_the_tool_call_line_is_cut_is_hidden_before_the_cut(tmp_path, monkeypatch):
+    """The line keeps 120 characters of a call's arguments: cut first, a token would lose the shape that gives it
+    away and its first characters would stay in the text."""
+    server, sid, _ = await make(tmp_path, monkeypatch, messages=[{"role": "user", "content": "run it"}])
+    args = {"command": "echo " + "a" * 90 + " " + GH}
+    seed(server, sid, [{"role": "assistant", "tool_calls": [{"id": "c", "name": "bash", "arguments": args}]}])
+    assert GH[:10] in json.dumps(args)[: export_mod.TOOL_SUMMARY_CHARS]  # the cut would have kept this much of it
+    for line in ("/export", "/export --file"):
+        res = await cmd(server, line, sid)
+        blob = res["output"] + (Path(res["path"]).read_text() if "path" in res else "")
+        assert "> tool: bash" in blob and GH[:10] not in blob
+    await server.close()
+
+
 async def test_session_exports_another_session_and_unknown_ones_are_named(tmp_path, monkeypatch):
     server, sid, proj = await make(tmp_path, monkeypatch)
     other = await new_session(server, proj)
