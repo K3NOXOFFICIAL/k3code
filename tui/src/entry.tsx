@@ -80,10 +80,22 @@ const dumpNotice = (snap: MemorySnapshot, dump: HeapDumpResult | null) =>
 
 let consecutiveDeadStreamErrors = 0;
 
+// Set once @k3code/ink has loaded (below); a signal before that has no frame in flight.
+let stopOutputPacing: () => Promise<void> = async () => {};
+let exitSignal: NodeJS.Signals | undefined;
+
 setupGracefulExit({
   cleanups: [
-    () => {
+    async () => {
+      // Remote mode writes non-blocking: wait for the frame in flight, then
+      // restore, so the reset lands behind it and cannot fail with EAGAIN.
+      await stopOutputPacing().catch(() => {});
       resetTerminalModes();
+
+      // After the reset: it leaves the alt screen, where this line would be lost.
+      if (exitSignal) {
+        process.stderr.write(`k3code-tui lifecycle: received ${exitSignal}\n`);
+      }
 
       return gw.kill("graceful-exit-cleanup");
     },
@@ -134,8 +146,8 @@ setupGracefulExit({
     recordParentLifecycle(
       `graceful-exit received signal=${signal} → killing gateway`,
     );
-    resetTerminalModes();
-    process.stderr.write(`k3code-tui lifecycle: received ${signal}\n`);
+    // The cleanup resets the terminal once the frame in flight is out, then says so.
+    exitSignal = signal;
   },
   // The dashboard chat tab has no in-page restart path after the PTY child
   // exits. Ignore SIGINT there so Ctrl+C cannot kill the embedded TUI if raw
@@ -189,6 +201,8 @@ const [ink, { App }, { logFrameEvent }, { trackFrame }] = await Promise.all([
   import("./lib/perfPane.js"),
   import("./lib/fpsStore.js"),
 ]);
+
+stopOutputPacing = () => ink.stopOutputPacing();
 
 // Both consumers are undefined when their env flags are off; only attach
 // onFrame when at least one is on so ink skips timing in the default case.

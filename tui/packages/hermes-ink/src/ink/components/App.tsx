@@ -448,9 +448,12 @@ export default class App extends PureComponent<Props, State> {
             // tmux and Zellij answer ESC [ ? 6 n themselves: the reply would
             // measure the multiplexer, not the link, so the gate would be blind.
             if (cpr && !process.env.TMUX && !process.env.ZELLIJ) {
-              instances
-                .get(this.props.stdout)
-                ?.enablePacing(() => this.querier.send(cursorPosition()));
+              // The startup flush() above came back, so the terminal answers
+              // DA1: the sentinel is how a lost reply gets settled.
+              instances.get(this.props.stdout)?.enablePacing(
+                () => this.querier.send(cursorPosition()),
+                () => void this.querier.flush(),
+              );
             }
 
             const bgHex = bg ? parseOscColor(bg.data) : undefined;

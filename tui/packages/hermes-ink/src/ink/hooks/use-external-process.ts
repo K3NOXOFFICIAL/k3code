@@ -13,6 +13,8 @@ export async function withInkSuspended(run: RunExternalProcess): Promise<void> {
     return;
   }
 
+  // The reply to a probe still in flight would reach the program run below.
+  await ink.settleOutput();
   ink.enterAlternateScreen();
 
   try {

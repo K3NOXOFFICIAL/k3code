@@ -17,6 +17,12 @@
 /** A frame whose reply has not come back this long is written anyway. */
 export const FRAME_PACER_MAX_STALL_MS = 2000;
 
+/**
+ * How long leaving the terminal (a handoff, an exit) waits for the frame in
+ * flight: one frame drains in about a second at 4 KB/s, the slowest link paced.
+ */
+export const FRAME_PACER_SETTLE_MS = 1500;
+
 /** Consecutive stalls after which pacing turns itself off for the session. */
 const MAX_CONSECUTIVE_STALLS = 2;
 // ESC [ ? 6 n: counted in the bytes in flight next to the frame it follows.
@@ -59,6 +65,13 @@ export type FramePacerOptions = {
   now?: () => number;
   /** Switch the stdout handle between blocking and non-blocking writes. */
   setBlocking?: (blocking: boolean) => void;
+  /**
+   * Send a DA1 sentinel (TerminalQuerier.flush). Replies match probes first in
+   * first out, so one lost reply would leave every later reply settling the
+   * probe before its own. The terminal answers the sentinel after every
+   * earlier probe: the querier settles the lost ones as `undefined`.
+   */
+  resync?: () => void;
   /** The gate opened: a renderer that was waiting on it can try again. */
   onGateOpen?: () => void;
   /** Pacing turned itself off (stall or ignored probe); blocking is restored. */
@@ -72,6 +85,7 @@ export class FramePacer {
   private readonly probe: () => Promise<unknown>;
   private readonly now: () => number;
   private readonly setBlocking: ((blocking: boolean) => void) | undefined;
+  private readonly resync: (() => void) | undefined;
   private readonly onGateOpen: (() => void) | undefined;
   private readonly onDisable: (() => void) | undefined;
   private readonly log: ((message: string) => void) | undefined;
@@ -79,6 +93,9 @@ export class FramePacer {
   private readonly echoBypass: boolean;
 
   private seq = 0;
+  // Probes up to this one were given up on at a forced open and a sentinel
+  // followed: if the querier settles one as undefined, its reply was lost.
+  private resyncedSeq = 0;
   private waiting = false;
   private sentAt = 0;
   private openAt = 0;
@@ -92,11 +109,13 @@ export class FramePacer {
   private nonBlocking = false;
   private stopped = false;
   private gateTimer: ReturnType<typeof setTimeout> | null = null;
+  private settleWaiters: Array<() => void> = [];
 
   constructor(options: FramePacerOptions) {
     this.probe = options.probe;
     this.now = options.now ?? Date.now;
     this.setBlocking = options.setBlocking;
+    this.resync = options.resync;
     this.onGateOpen = options.onGateOpen;
     this.onDisable = options.onDisable;
     this.log = options.log;
@@ -158,6 +177,11 @@ export class FramePacer {
         this.disable(
           `no cursor position reply in ${this.maxStallMs} ms, twice in a row; pacing off`,
         );
+      } else {
+        // The reply may be lost, not late: the sentinel goes out before the
+        // frame that follows and its probe (see FramePacerOptions.resync).
+        this.resyncedSeq = this.seq;
+        this.resync?.();
       }
 
       return true;
@@ -199,12 +223,14 @@ export class FramePacer {
 
     void this.probe().then(
       (reply) => {
-        if (reply === undefined) {
+        if (reply !== undefined) {
+          this.ack(seq);
+        } else if (seq === this.seq && seq > this.resyncedSeq) {
+          // Only the latest probe counts. An older one, or one a resync gave
+          // up on, was a lost reply: the sentinel did its job.
           this.disable(
             "the terminal ignored the cursor position probe; pacing off",
           );
-        } else {
-          this.ack(seq);
         }
       },
       () => this.disable("the cursor position probe failed; pacing off"),
@@ -230,6 +256,7 @@ export class FramePacer {
     const ackMs = Math.max(1, t - this.sentAt);
 
     this.waiting = false;
+    this.releaseSettled();
 
     if (!this.contaminated) {
       this.srtt =
@@ -255,11 +282,34 @@ export class FramePacer {
     this.wake(this.openAt - t);
   }
 
+  /**
+   * Resolves when no frame is in flight: at once with the gate open, else when
+   * the reply comes back, the pacer stops, or `timeoutMs` has passed. The
+   * terminal's answer to a probe is what proves the bytes before it were read.
+   */
+  settled(timeoutMs: number): Promise<void> {
+    if (!this.waiting) {
+      return Promise.resolve();
+    }
+
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        this.settleWaiters = this.settleWaiters.filter((w) => w !== done);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+
+      this.settleWaiters.push(done);
+    });
+  }
+
   /** Restore blocking writes and stop. Safe to call twice, and from exit paths. */
   shutdown(): void {
     this.stopped = true;
     this.waiting = false;
     this.inFlightBytes = 0;
+    this.releaseSettled();
 
     if (this.gateTimer !== null) {
       clearTimeout(this.gateTimer);
@@ -274,6 +324,12 @@ export class FramePacer {
       } catch {
         // The handle is gone: nothing left to restore.
       }
+    }
+  }
+
+  private releaseSettled(): void {
+    for (const done of [...this.settleWaiters]) {
+      done();
     }
   }
 

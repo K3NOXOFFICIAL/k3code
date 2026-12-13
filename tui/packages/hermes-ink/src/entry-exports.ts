@@ -33,6 +33,7 @@ export { useTerminalTitle } from "./ink/hooks/use-terminal-title.js";
 export type { TerminalTitlePair } from "./ink/hooks/use-terminal-title.js";
 export { useTerminalViewport } from "./ink/hooks/use-terminal-viewport.js";
 export { default as measureElement } from "./ink/measure-element.js";
+export { stopOutputPacing } from "./ink/stop-output-pacing.js";
 export {
   scrollFastPathStats,
   type ScrollFastPathStats,

@@ -7,7 +7,7 @@ import App from "./components/App.js";
 import Text from "./components/Text.js";
 import { FRAME_PACER_MAX_STALL_MS } from "./frame-pacer.js";
 import Ink from "./ink.js";
-import { PROBE, replayScreen, SlowTty } from "./pacing-harness.js";
+import { PROBE, replayScreen, SENTINEL, SlowTty } from "./pacing-harness.js";
 import { cursorPosition, TerminalQuerier } from "./terminal-querier.js";
 
 const debugLog = vi.hoisted(() => vi.fn());
@@ -33,6 +33,8 @@ type RunOptions = {
   replyMs?: number;
   /** The terminal answers this many probes, then goes silent. */
   answerProbes?: number;
+  /** The reply to this probe (1-based) is lost; every other query, DA1 included, is answered. */
+  dropReply?: number;
   /** See SlowTty.callbackAtOnce. */
   callbackAtOnce?: boolean;
 };
@@ -49,9 +51,25 @@ const setup = (o: RunOptions) => {
   stdout.callbackAtOnce = o.callbackAtOnce ?? false;
   const querier = new TerminalQuerier(stdout as unknown as NodeJS.WriteStream);
   let answered = 0;
+  let probes = 0;
 
   stdout.onDelivered = (text) => {
+    if (text === SENTINEL && o.dropReply !== undefined) {
+      setTimeout(
+        () => querier.onResponse({ type: "da1", params: [] }),
+        o.replyMs ?? 20,
+      );
+
+      return;
+    }
+
     if (text !== PROBE || o.replyMs === Infinity) {
+      return;
+    }
+
+    probes += 1;
+
+    if (probes === o.dropReply) {
       return;
     }
 
@@ -76,7 +94,11 @@ const setup = (o: RunOptions) => {
   });
 
   if (o.pace) {
-    ink.enablePacing(() => querier.send(cursorPosition()));
+    // As App.tsx wires it: the probe, and the DA1 sentinel that resyncs.
+    ink.enablePacing(
+      () => querier.send(cursorPosition()),
+      () => void querier.flush(),
+    );
   }
 
   return { ink, stdout };
@@ -279,6 +301,37 @@ describe("Ink ack-gated writer (remote mode)", () => {
     draw(ink, "first");
     draw(ink, "second");
     expect(stdout.frameWrites.length).toBe(n + 1);
+
+    ink.unmount();
+  });
+
+  it("recovers from one lost reply: a single stall, then the link's pace, pacing still on", async () => {
+    // The querier matches replies first-in first-out. Without a resync the lost
+    // reply to probe 3 leaves every later reply settling the probe before its
+    // own, so the gate waits out maxStallMs for the rest of the session.
+    const { ink, stdout } = setup({
+      rateBps: 1e9,
+      remote: true,
+      pace: true,
+      dropReply: 3,
+    });
+
+    for (let i = 0; i < 400; i++) {
+      draw(ink, frameText(i));
+      await vi.advanceTimersByTimeAsync(TICK_MS);
+    }
+
+    const times = stdout.frameWrites.map((w) => w.at);
+    const gaps = times.slice(1).map((t, i) => t - times[i]!);
+    const stalled = gaps.filter((g) => g >= FRAME_PACER_MAX_STALL_MS);
+
+    expect(stalled.length).toBe(1);
+
+    // About 13 s were drawn; the 2 s stall leaves 10 s of frames 100-500 ms apart.
+    expect(times.length).toBeGreaterThan(25);
+    expect(stdout.writes.filter((w) => w.text === SENTINEL).length).toBe(1);
+    expect(stdout._handle.setBlocking.mock.calls).toEqual([[false]]);
+    expect(debugLog).not.toHaveBeenCalled();
 
     ink.unmount();
   });

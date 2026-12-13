@@ -171,6 +171,61 @@ describe("FramePacer", () => {
     expect(onDisable).toHaveBeenCalledTimes(1);
   });
 
+  it("asks the host for a resync at a forced open, and a sentinel's undefined for the lost probe is not a skipped probe", async () => {
+    const resync = vi.fn();
+    const { pacer, probes, onDisable } = make({ resync });
+
+    pacer.onFrameWritten(300);
+    await at(1999);
+    expect(pacer.gateOpen()).toBe(false);
+    expect(resync).not.toHaveBeenCalled();
+
+    await at(2000);
+    expect(pacer.gateOpen()).toBe(true);
+    expect(resync).toHaveBeenCalledTimes(1);
+
+    // The sentinel came back first: probe 1's reply was lost, and the terminal
+    // answers probe 2 as usual.
+    pacer.onFrameWritten(300);
+    probes[0]!.reply(undefined);
+    await at(2010);
+    expect(pacer.active).toBe(true);
+    expect(onDisable).not.toHaveBeenCalled();
+    expect(pacer.gateOpen()).toBe(false);
+
+    probes[1]!.reply();
+    await at(2031);
+    expect(pacer.gateOpen()).toBe(true);
+    expect(resync).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the verdict for the latest probe: undefined for it turns pacing off after a resync too", async () => {
+    const { pacer, probes, onDisable } = make({ resync: vi.fn() });
+
+    pacer.onFrameWritten(300);
+    await at(2000);
+    expect(pacer.gateOpen()).toBe(true);
+    pacer.onFrameWritten(300);
+    probes[1]!.reply(undefined);
+    await at(2010);
+    expect(pacer.active).toBe(false);
+    expect(onDisable).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not resync on the stall that turns pacing off", async () => {
+    const resync = vi.fn();
+    const { pacer } = make({ resync });
+
+    pacer.onFrameWritten(300);
+    await at(2000);
+    expect(pacer.gateOpen()).toBe(true);
+    pacer.onFrameWritten(300);
+    await at(4000);
+    expect(pacer.gateOpen()).toBe(true);
+    expect(pacer.active).toBe(false);
+    expect(resync).toHaveBeenCalledTimes(1);
+  });
+
   it("shutdown restores blocking once, and is safe twice", () => {
     const { pacer, setBlocking } = make();
 

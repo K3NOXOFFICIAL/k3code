@@ -6,6 +6,8 @@ import { Parser } from "./termio/parser.js";
 
 /** ESC [ ? 6 n, as the TerminalQuerier writes it. */
 export const PROBE = "\x1b[?6n";
+/** ESC [ c (DA1), the sentinel TerminalQuerier.flush() writes. */
+export const SENTINEL = "\x1b[c";
 
 /**
  * A TTY on a slow link, in fake time. write() takes the chunk into a queue that
@@ -66,9 +68,9 @@ export class SlowTty extends EventEmitter {
     return true;
   }
 
-  /** Frames only (no probe writes). */
+  /** Frames only (no probe or sentinel writes). */
   get frameWrites(): Array<{ at: number; bytes: number }> {
-    return this.writes.filter((w) => w.text !== PROBE);
+    return this.writes.filter((w) => w.text !== PROBE && w.text !== SENTINEL);
   }
 }
 

@@ -33,7 +33,7 @@ import {
   REMOTE_FRAME_INTERVAL_MS,
 } from "./constants.js";
 import * as dom from "./dom.js";
-import { FramePacer } from "./frame-pacer.js";
+import { FRAME_PACER_SETTLE_MS, FramePacer } from "./frame-pacer.js";
 import { markDirty } from "./dom.js";
 import { KeyboardEvent } from "./events/keyboard-event.js";
 import { FocusManager } from "./focus.js";
@@ -238,6 +238,7 @@ export default class Ink {
   // never again after it stalled. Null: the pre-existing write path.
   private pacer: FramePacer | null = null;
   private pacingProbe: (() => Promise<unknown>) | null = null;
+  private pacingResync: (() => void) | undefined;
   private pacingFailed = false;
   private unsubscribePacerExit: (() => void) | null = null;
   // A key was dispatched since the last frame: its echo is what waits on the gate.
@@ -1501,10 +1502,12 @@ export default class Ink {
   /**
    * The terminal answered ESC [ ? 6 n at startup, so it can acknowledge frames.
    * `probe` sends one probe and resolves with its reply (undefined: ignored).
+   * `resync` sends a DA1 sentinel, to settle a probe whose reply was lost.
    * Pacing starts now if remote mode is on, or when it is switched on later.
    */
-  enablePacing(probe: () => Promise<unknown>): void {
+  enablePacing(probe: () => Promise<unknown>, resync?: () => void): void {
     this.pacingProbe = probe;
+    this.pacingResync = resync;
     this.updatePacing();
   }
 
@@ -1538,6 +1541,7 @@ export default class Ink {
 
     const pacer = new FramePacer({
       probe: this.pacingProbe!,
+      resync: this.pacingResync,
       setBlocking:
         typeof handle?.setBlocking === "function"
           ? (blocking) => handle.setBlocking?.(blocking)
@@ -1564,6 +1568,27 @@ export default class Ink {
     this.unsubscribePacerExit = onExit(() => pacer.shutdown(), {
       alwaysLast: false,
     });
+  }
+
+  /**
+   * Wait (bounded) for the frame in flight and its reply, so what is written
+   * next lands behind it and the reply is not read by whatever owns the
+   * terminal next. Resolves at once when pacing is off or the gate is open.
+   */
+  settleOutput(timeoutMs: number = FRAME_PACER_SETTLE_MS): Promise<void> {
+    return this.pacer?.settled(timeoutMs) ?? Promise.resolve();
+  }
+
+  /**
+   * Settle, then back to blocking writes: for a terminal restore written from
+   * outside Ink (signal exit), which would otherwise jump ahead of the queued
+   * frame, or fail with EAGAIN on a full pty.
+   */
+  async stopOutputPacing(
+    timeoutMs: number = FRAME_PACER_SETTLE_MS,
+  ): Promise<void> {
+    await this.settleOutput(timeoutMs);
+    this.stopPacing();
   }
 
   /** Back to blocking writes and the old backpressure guard. Idempotent. */

@@ -178,6 +178,10 @@ declare module "@k3code/ink" {
     run: RunExternalProcess,
   ) => Promise<void>;
   export function withInkSuspended(run: RunExternalProcess): Promise<void>;
+  export function stopOutputPacing(
+    stdout?: NodeJS.WriteStream,
+    timeoutMs?: number,
+  ): Promise<void>;
   export function useInput(
     handler: InputHandler,
     options?: { readonly isActive?: boolean },
