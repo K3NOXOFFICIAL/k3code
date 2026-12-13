@@ -297,7 +297,8 @@ def cmds() -> str:
 @flow(
     "resume_export",
     "/resume + export -> import round trip into a second home",
-    "TUI creates a session; `k3code export --all` from home A; `k3code import --yes` into home B; /resume in TUI on B",
+    "TUI creates a session; `k3code session-export --all` from home A; `k3code import --yes` into home B; "
+    "/resume in TUI on B",
 )
 def resume_export() -> str:
     t, home, cwd = mk("rexp", [{"type": "text", "text": "stored-reply"}])
@@ -316,7 +317,7 @@ def resume_export() -> str:
     py = core_python()
     env = dict(os.environ, K3CODE_HOME=str(home))
     bundle = TMP / "rt.k3bundle"
-    rc, out = run([py, "-m", "k3code.cli", "export", "--all", str(bundle)], env=env, cwd=cwd, timeout=60)
+    rc, out = run([py, "-m", "k3code.cli", "session-export", "--all", str(bundle)], env=env, cwd=cwd, timeout=60)
     need(rc == 0 and bundle.exists(), f"export failed: {out}")
     home_b = TMP / "rexp-b-home"
     write_home(home_b, [{"type": "text", "text": "x"}])

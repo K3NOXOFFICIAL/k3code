@@ -1306,25 +1306,32 @@ def stats_cmd(by: str, days: int | None, as_json: bool) -> None:
     click.echo(json.dumps(rows, indent=2) if as_json else format_stats(rows, by))
 
 
-@cli.command("export")
-@click.argument("path", required=False, type=click.Path(path_type=Path))
-@click.option("--all", "all_sessions", is_flag=True, help="Export every session")
-@click.option("--session", "session_id", help="Export one session by id")
-@click.option("--settings-only", is_flag=True)
-@click.option("--session-only", is_flag=True)
-def export_cmd(
+def _session_export_options(fn: Any) -> Any:
+    for opt in reversed(
+        (
+            click.argument("path", required=False, type=click.Path(path_type=Path)),
+            click.option("--all", "all_sessions", is_flag=True, help="Export every session"),
+            click.option("--session", "session_id", help="Export one session by id"),
+            click.option("--settings-only", is_flag=True),
+            click.option("--session-only", is_flag=True),
+        )
+    ):
+        fn = opt(fn)
+    return fn
+
+
+def _session_export(
     path: Path | None, all_sessions: bool, session_id: str | None, settings_only: bool, session_only: bool
 ) -> None:
-    """Write a .k3bundle (settings with secrets redacted + sessions)."""
     from k3code.bundle import BundleError
-    from k3code.commands.export import run_export
+    from k3code.commands.session_export import run_session_export
     from k3code.gateway.sessions import SessionStore
     from k3code.paths import home
 
     store = SessionStore(home() / "sessions.db")
     try:
         recent = store.most_recent()
-        out, manifest = run_export(
+        out, manifest = run_session_export(
             store,
             Path.cwd(),
             path=str(path) if path else None,
@@ -1342,6 +1349,34 @@ def export_cmd(
     click.echo(
         f"Exported {len(c['sessions'])} session(s), {len(c['settings'])} settings file(s) to {out} (secrets redacted)."
     )
+
+
+@cli.command("session-export")
+@_session_export_options
+def session_export_cmd(
+    path: Path | None, all_sessions: bool, session_id: str | None, settings_only: bool, session_only: bool
+) -> None:
+    """Write a .k3bundle (settings with secrets redacted + sessions)."""
+    _session_export(path, all_sessions, session_id, settings_only, session_only)
+
+
+@cli.command("database-export")
+@_session_export_options
+def database_export_cmd(
+    path: Path | None, all_sessions: bool, session_id: str | None, settings_only: bool, session_only: bool
+) -> None:
+    """Same as session-export."""
+    _session_export(path, all_sessions, session_id, settings_only, session_only)
+
+
+@cli.command("export")
+@_session_export_options
+def export_cmd(
+    path: Path | None, all_sessions: bool, session_id: str | None, settings_only: bool, session_only: bool
+) -> None:
+    """Deprecated name of session-export (kept so scripts keep working)."""
+    click.echo("k3code export moved to k3code session-export; this name will go away.", err=True)
+    _session_export(path, all_sessions, session_id, settings_only, session_only)
 
 
 @cli.command("import")

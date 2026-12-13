@@ -17,10 +17,12 @@ import {
   settleOutput,
 } from "../app/outputTokensStore.js";
 import { $petEnabled, $petName, $petParty } from "../app/petStore.js";
+import { patchUiState, resetUiState } from "../app/uiStore.js";
 import { PET_NAMES, PETS } from "../content/pets.js";
 import { WORKING_MESSAGES } from "../content/workingMessages.js";
 import { PetCorner, TerminalPet } from "../components/terminalPet.js";
 import { ESC_INTERRUPT_HINT, WorkingLine } from "../components/workingLine.js";
+import { REMOTE_ANIMATION_TICK_MS } from "../lib/animation.js";
 import { PET_DONE_HOLD_MS, PET_TICK_MS } from "../lib/terminalPet.js";
 import { WORKING_ROTATE_MS, WORKING_TICK_MS } from "../lib/workingLine.js";
 import { DEFAULT_THEME } from "../theme.js";
@@ -412,6 +414,57 @@ describe("animated timers", () => {
 
       view.unmount();
     }
+  });
+});
+
+describe("WorkingLine in slow-link mode (K3CODE_TUI_REMOTE)", () => {
+  const saved = process.env.K3_NO_ANIMATION;
+
+  beforeEach(() => {
+    delete process.env.K3_NO_ANIMATION;
+    vi.useFakeTimers();
+    patchUiState({ remote: true });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetUiState();
+
+    if (saved === undefined) {
+      delete process.env.K3_NO_ANIMATION;
+    } else {
+      process.env.K3_NO_ANIMATION = saved;
+    }
+  });
+
+  it("ticks the glyph, the clock and the message once a second, never faster", () => {
+    const { delays, view } = mountWithIntervals(
+      <WorkingLine busy startedAt={Date.now()} t={DEFAULT_THEME} />,
+    );
+
+    expect(delays).toContain(REMOTE_ANIMATION_TICK_MS);
+    expect(Math.min(...delays)).toBeGreaterThanOrEqual(1000);
+
+    view.unmount();
+  });
+
+  it("shows the streamed-token count as of the last tick, not per chunk", async () => {
+    $sessionOutputTokens.set(0);
+    markTurnStart();
+    const view = mount(
+      <WorkingLine busy startedAt={Date.now()} t={DEFAULT_THEME} />,
+    );
+
+    addStreamedText("x".repeat(400));
+    await settle();
+    expect(view.output()).not.toContain("↓ 100 tokens");
+
+    vi.advanceTimersByTime(REMOTE_ANIMATION_TICK_MS);
+    await settle();
+    expect(view.output()).toContain("↓ 100 tokens");
+
+    view.unmount();
+    $turnTokenBaseline.set(0);
   });
 });
 

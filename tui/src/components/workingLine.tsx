@@ -9,7 +9,8 @@ import {
   $turnTokenBaseline,
   liveTurnOutputTokens,
 } from "../app/outputTokensStore.js";
-import { isReducedMotion } from "../lib/animation.js";
+import { $uiState } from "../app/uiStore.js";
+import { animationTickMs, isReducedMotion } from "../lib/animation.js";
 import {
   advanceRotation,
   formatWorkingLine,
@@ -60,6 +61,13 @@ export function WorkingLine({
 
 const random = () => Math.random();
 
+const readLiveTokens = () =>
+  liveTurnOutputTokens(
+    $sessionOutputTokens.get(),
+    $turnTokenBaseline.get(),
+    $streamedOutputChars.get(),
+  );
+
 function ActiveWorkingLine({
   ascii = false,
   effort,
@@ -72,6 +80,10 @@ function ActiveWorkingLine({
   const [tick, setTick] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [rotation, setRotation] = useState(() => startRotation(random));
+  // Slow-link mode: the token count changes only on the tick, not per streamed chunk
+  // (a new count is a new frame). `tickTokens` is the count as of the last tick.
+  const { remote } = useStore($uiState);
+  const [tickTokens, setTickTokens] = useState(readLiveTokens);
   const sessionTokens = useStore($sessionOutputTokens);
   // Session total when the turn started; set by the app, so an overlay that
   // unmounts this row mid-turn does not reset the count.
@@ -89,16 +101,20 @@ function ActiveWorkingLine({
 
         setNow(clock);
 
+        if (remote) {
+          setTickTokens(readLiveTokens());
+        }
+
         if (!reduced) {
           setTick((n) => n + 1);
           setRotation((prev) => advanceRotation(prev, clock - origin, random));
         }
       },
-      reduced ? 1000 : WORKING_TICK_MS,
+      reduced ? 1000 : animationTickMs(WORKING_TICK_MS, remote),
     );
 
     return () => clearInterval(id);
-  }, [reduced, origin]);
+  }, [reduced, origin, remote]);
 
   const elapsedMs = Math.max(0, now - origin);
 
@@ -108,11 +124,9 @@ function ActiveWorkingLine({
     elapsedMs,
     glyph: workingGlyph(tick, reduced, ascii),
     message: workingMessage(rotation.index),
-    outputTokens: liveTurnOutputTokens(
-      sessionTokens,
-      tokenBaseline,
-      pendingChars,
-    ),
+    outputTokens: remote
+      ? tickTokens
+      : liveTurnOutputTokens(sessionTokens, tokenBaseline, pendingChars),
   });
 
   const working = (

@@ -2,6 +2,15 @@ export const STREAM_BATCH_MS = 16;
 export const STREAM_IDLE_BATCH_MS = 16;
 export const STREAM_SCROLL_BATCH_MS = 96;
 export const STREAM_TYPING_BATCH_MS = 80;
+
+// Slow-link mode (K3CODE_TUI_REMOTE): every streaming batch above is at least
+// this long. Streamed text redraws ~4 times a second instead of ~60, which a
+// 4-16 KB/s link can drain.
+export const REMOTE_STREAM_BATCH_MS = 250;
+
+/** The batch window to use: `localMs` here, at least REMOTE_STREAM_BATCH_MS in slow-link mode. */
+export const streamBatchMs = (localMs: number, remote: boolean): number =>
+  remote ? Math.max(localMs, REMOTE_STREAM_BATCH_MS) : localMs;
 export const TYPING_IDLE_MS = 250;
 export const REASONING_PULSE_MS = 700;
 

@@ -9,6 +9,7 @@ import { setRpcErrorLogSink } from "./app/userMessages.js";
 import {
   DASHBOARD_TUI_MODE,
   NATIVE_MODE,
+  REMOTE_MODE,
   TERMUX_TUI_MODE,
 } from "./config/env.js";
 import { GatewayClient } from "./gatewayClient.js";
@@ -79,10 +80,22 @@ const dumpNotice = (snap: MemorySnapshot, dump: HeapDumpResult | null) =>
 
 let consecutiveDeadStreamErrors = 0;
 
+// Set once @k3code/ink has loaded (below); a signal before that has no frame in flight.
+let stopOutputPacing: () => Promise<void> = async () => {};
+let exitSignal: NodeJS.Signals | undefined;
+
 setupGracefulExit({
   cleanups: [
-    () => {
+    async () => {
+      // Remote mode writes non-blocking: wait for the frame in flight, then
+      // restore, so the reset lands behind it and cannot fail with EAGAIN.
+      await stopOutputPacing().catch(() => {});
       resetTerminalModes();
+
+      // After the reset: it leaves the alt screen, where this line would be lost.
+      if (exitSignal) {
+        process.stderr.write(`k3code-tui lifecycle: received ${exitSignal}\n`);
+      }
 
       return gw.kill("graceful-exit-cleanup");
     },
@@ -133,8 +146,8 @@ setupGracefulExit({
     recordParentLifecycle(
       `graceful-exit received signal=${signal} → killing gateway`,
     );
-    resetTerminalModes();
-    process.stderr.write(`k3code-tui lifecycle: received ${signal}\n`);
+    // The cleanup resets the terminal once the frame in flight is out, then says so.
+    exitSignal = signal;
   },
   // The dashboard chat tab has no in-page restart path after the PTY child
   // exits. Ignore SIGINT there so Ctrl+C cannot kill the embedded TUI if raw
@@ -189,6 +202,8 @@ const [ink, { App }, { logFrameEvent }, { trackFrame }] = await Promise.all([
   import("./lib/fpsStore.js"),
 ]);
 
+stopOutputPacing = () => ink.stopOutputPacing();
+
 // Both consumers are undefined when their env flags are off; only attach
 // onFrame when at least one is on so ink skips timing in the default case.
 const onFrame =
@@ -202,6 +217,8 @@ const onFrame =
 ink.render(<App gw={gw} />, {
   exitOnCtrlC: false,
   onFrame,
+  // Boot value; display.remote_mode from config.yaml re-resolves it (app.tsx).
+  remote: REMOTE_MODE,
   // Open URLs in the user's default browser when a link cell is clicked.
   // The TUI's mouse tracking captures click events before Terminal.app's
   // own URL detection can fire, so without this hook clicks on `<Link>`

@@ -1,4 +1,4 @@
-import { useContext, useEffect } from "react";
+import { useContext, useEffect, useRef } from "react";
 import stripAnsi from "strip-ansi";
 
 import { OSC, osc } from "../termio/osc.js";
@@ -24,11 +24,25 @@ export function useTerminalTitle(
   title: string | TerminalTitlePair | null,
 ): void {
   const writeRaw = useContext(TerminalWriteContext);
+  const lastWritten = useRef<string | null>(null);
 
   useEffect(() => {
     if (title === null || !writeRaw) {
       return;
     }
+
+    // A caller that builds `{ tab, window }` inline hands a fresh object every
+    // render, so this effect re-runs on every keystroke. The terminal already
+    // shows that title: writing it again only costs bytes (and on a slow link,
+    // time), so never write the same sequence twice in a row.
+    const write = (seq: string) => {
+      if (seq === lastWritten.current) {
+        return;
+      }
+
+      lastWritten.current = seq;
+      writeRaw(seq);
+    };
 
     if (process.platform === "win32") {
       const clean = stripAnsi(
@@ -40,7 +54,7 @@ export function useTerminalTitle(
     }
 
     if (typeof title === "string") {
-      writeRaw(osc(OSC.SET_TITLE_AND_ICON, stripAnsi(title)));
+      write(osc(OSC.SET_TITLE_AND_ICON, stripAnsi(title)));
 
       return;
     }
@@ -51,11 +65,11 @@ export function useTerminalTitle(
     const window = stripAnsi(title.window ?? "");
 
     if (tab && window) {
-      writeRaw(osc(OSC.SET_ICON, tab) + osc(OSC.SET_TITLE, window));
+      write(osc(OSC.SET_ICON, tab) + osc(OSC.SET_TITLE, window));
     } else if (window) {
-      writeRaw(osc(OSC.SET_TITLE_AND_ICON, window));
+      write(osc(OSC.SET_TITLE_AND_ICON, window));
     } else if (tab) {
-      writeRaw(osc(OSC.SET_TITLE_AND_ICON, tab));
+      write(osc(OSC.SET_TITLE_AND_ICON, tab));
     }
   }, [title, writeRaw]);
 }

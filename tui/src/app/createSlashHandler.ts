@@ -1,6 +1,7 @@
 import { parseCommandDispatch, parseSlashCommand } from "@k3code/shared/slash";
 
 import type { SlashExecResponse } from "../gatewayTypes.js";
+import { copyToClipboard } from "../lib/copyToClipboard.js";
 import { rpcErrorMessage } from "../lib/rpc.js";
 import { launchWidget } from "../sdk/host.js";
 import { getWidgetApp } from "../sdk/registry.js";
@@ -236,6 +237,30 @@ export function createSlashHandler(
     })
       .then((r) => {
         if (stale()) {
+          return;
+        }
+
+        // `/export` hands the Markdown over for the clipboard: the TUI's own copy path, which reaches the user's
+        // clipboard over SSH too. The text is not shown (it can be long): only what was done.
+        if (r?.clipboard) {
+          const copied = r.clipboard;
+
+          void copyToClipboard(copied)
+            .then((route) => {
+              if (!stale()) {
+                sys(
+                  route === "native"
+                    ? `copied ${copied.length} characters to the clipboard`
+                    : `sent ${copied.length} characters as an OSC52 copy sequence (terminal support required)`,
+                );
+              }
+            })
+            .catch((error: unknown) => {
+              if (!stale()) {
+                sys(`copy failed: ${String(error)}`);
+              }
+            });
+
           return;
         }
 

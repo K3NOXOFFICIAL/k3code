@@ -1,5 +1,6 @@
-"""K3NOX-585: /export of a project whose ``.k3code/config.yaml`` is hostile (alias bomb, deep nesting, huge, a FIFO,
-a symlink out of the project) ends fast in a one-line refusal or a normal export and reads nothing outside it."""
+"""K3NOX-585: /session-export of a project whose ``.k3code/config.yaml`` is hostile (alias bomb, deep nesting, huge,
+a FIFO, a symlink out of the project) ends fast in a one-line refusal or a normal export and reads nothing outside
+it."""
 
 from __future__ import annotations
 

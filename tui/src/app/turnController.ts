@@ -10,6 +10,7 @@ import {
   STREAM_IDLE_BATCH_MS,
   STREAM_SCROLL_BATCH_MS,
   STREAM_TYPING_BATCH_MS,
+  streamBatchMs,
 } from "../config/timing.js";
 import type { SessionInterruptResponse } from "../gatewayTypes.js";
 import {
@@ -1153,13 +1154,16 @@ class TurnController {
       return;
     }
 
-    this.reasoningTimer = setTimeout(() => {
-      this.reasoningTimer = null;
-      patchTurnState({
-        reasoning: this.reasoningText,
-        reasoningTokens: estimateTokensRough(this.reasoningText),
-      });
-    }, STREAM_BATCH_MS);
+    this.reasoningTimer = setTimeout(
+      () => {
+        this.reasoningTimer = null;
+        patchTurnState({
+          reasoning: this.reasoningText,
+          reasoningTokens: estimateTokensRough(this.reasoningText),
+        });
+      },
+      streamBatchMs(STREAM_BATCH_MS, getUiState().remote),
+    );
   }
 
   scheduleStreaming() {
@@ -1167,12 +1171,15 @@ class TurnController {
       return;
     }
 
-    this.streamTimer = setTimeout(() => {
-      this.streamTimer = null;
-      const raw = this.bufRef.trimStart();
-      const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw;
-      patchTurnState({ streaming: boundedLiveRenderText(visible) });
-    }, this.streamDelay);
+    this.streamTimer = setTimeout(
+      () => {
+        this.streamTimer = null;
+        const raw = this.bufRef.trimStart();
+        const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw;
+        patchTurnState({ streaming: boundedLiveRenderText(visible) });
+      },
+      streamBatchMs(this.streamDelay, getUiState().remote),
+    );
   }
 
   hydrateStreamingText(text: string) {

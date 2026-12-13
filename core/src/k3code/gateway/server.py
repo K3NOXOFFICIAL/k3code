@@ -5965,7 +5965,21 @@ async def _skills_reload(server: GatewayServer, params: dict[str, Any]) -> dict[
 HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "Session",
-        ("clear", "compact", "rename", "resume", "fork", "branch", "export", "import", "add-dir", "stop", "bg", "exit"),
+        (
+            "clear",
+            "compact",
+            "rename",
+            "resume",
+            "fork",
+            "branch",
+            "export",
+            "session-export",
+            "import",
+            "add-dir",
+            "stop",
+            "bg",
+            "exit",
+        ),
     ),
     (
         "Model and settings",

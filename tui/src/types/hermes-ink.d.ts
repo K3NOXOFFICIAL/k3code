@@ -80,6 +80,7 @@ declare module "@k3code/ink" {
     readonly patchConsole?: boolean;
     readonly onFrame?: (event: FrameEvent) => void;
     readonly onHyperlinkClick?: (url: string) => void;
+    readonly remote?: boolean;
   };
 
   export type Instance = {
@@ -162,6 +163,10 @@ declare module "@k3code/ink" {
   export function evictInkCaches(level?: EvictLevel): InkCacheSizes;
 
   export function forceRedraw(stdout?: NodeJS.WriteStream): boolean;
+  export function setRemoteMode(
+    remote: boolean,
+    stdout?: NodeJS.WriteStream,
+  ): boolean;
   export function render(
     node: React.ReactNode,
     options?: NodeJS.WriteStream | RenderOptions,
@@ -173,6 +178,10 @@ declare module "@k3code/ink" {
     run: RunExternalProcess,
   ) => Promise<void>;
   export function withInkSuspended(run: RunExternalProcess): Promise<void>;
+  export function stopOutputPacing(
+    stdout?: NodeJS.WriteStream,
+    timeoutMs?: number,
+  ): Promise<void>;
   export function useInput(
     handler: InputHandler,
     options?: { readonly isActive?: boolean },
