@@ -4,15 +4,28 @@ The old engine (~/k3jobs on k3server) ran one `k3code -p` worker per job from a 
 spec and maps it onto the row shape of the new /jobs store. Anything that has no direct equivalent (per-job guards,
 path rules, gates, git work branch, KILL file ...) becomes a note in `JobSpec.warnings`: it is never applied or
 dropped silently.
+
+Two dialects. The ``prompt`` dialect (``prompt``/``cwd``) maps onto a plain job (``parse_k3jobs_spec``). The
+``engine`` dialect (``goal``/``tasks``/``precheck``/``gate``/``allowed_paths``/``workdir``/``branch_base`` ..., what
+the engine's job.yaml files hold) maps onto a guarded job (``parse_engine_spec``): every guard is rated EXACT,
+APPROXIMATE or NOT REPRESENTABLE, a guard that cannot be represented refuses the spec unless it is accepted, and the
+guards are stored with the row. Such a job is inert in this build: it is never started (``jobs.guards_refusal``).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from collections.abc import Collection, Iterable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
+
+from k3code.automation.cronexpr import ScheduleError, parse_schedule
+from k3code.automation.jobs import GUARDS_UNAVAILABLE
+from k3code.paths import data_dir
+from k3code.paths import home as k3code_home
 
 if TYPE_CHECKING:
     from k3code.automation.jobs import JobManager
@@ -199,3 +212,497 @@ def apply_spec(jobs: JobManager, spec: JobSpec) -> tuple[bool, str]:
     row.pop("mode")  # derived from the interval by create
     created = jobs.create(session_id="", imported_notes=notes, **row)
     return True, f"imported {spec.name} ({created['id']}): paused, session is created on /jobs resume"
+
+
+# ── engine dialect: one guarded, inert job per spec ──────────────────
+
+PROMPT_DIALECT, ENGINE_DIALECT = "prompt", "engine"
+EXACT, APPROXIMATE, NOT_REPRESENTABLE = "EXACT", "APPROXIMATE", "NOT REPRESENTABLE"
+CONVERT, WARN, REFUSE = "convert", "convert with warning", "refuse"
+ACCEPTABLE = ("host-exec",)  # downgrades an `--accept` may let through in this build (network never is)
+SESSION_POLICY = "fresh"  # imported engine jobs: a new session per cycle, as the engine ran them
+DESCRIPTION_MAX = 300
+DEFAULT_CYCLE_TIMEOUT_S = 1500  # the engine's defaults (cyclelib parse_duration / max cycles)
+DEFAULT_MAX_CYCLES = 48
+CYCLE_TIMEOUT_RANGE_S = (30, 86400)
+
+# A spec without ``prompt`` but with one of these is an engine spec.
+_ENGINE_MARKERS = frozenset({"workdir", "goal", "gate", "allowed_paths", "branch_base"})
+_ENGINE_KEYS = frozenset(
+    {
+        *("name", "description", "workdir", "branch_base", "goal", "tasks", "precheck", "gate", "models"),
+        *("interval", "cycle_timeout", "max_cycles_per_day", "allowed_paths", "idle_backoff", "provider"),
+    }
+)
+# Never taken from an engine spec: an imported job runs in auto mode with yolo off, whatever the spec says.
+_IGNORED_ENGINE_KEYS = frozenset({"permission", "permission_mode", "yolo", "yolo_ok", "allow", "deny"})
+_REFUSED_PROVIDERS = frozenset({"claude-cli", "pool", "free", "pool/free"})
+# A source workdir here (or the user's home itself, or k3code's own home) is never cloned for a job.
+_SYSTEM_DIRS = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/root", "/proc", "/sys", "/dev", "/var")
+
+# A precheck/gate word that reaches outside the clone: an absolute path, ~, $HOME or a parent dir.
+_OUTSIDE = re.compile(
+    r"""(?:^|(?<=[\s=:'"(;&|]))(/[^\s'";&|)]+|~[^\s'";&|)]*|\$\{?HOME\}?[^\s'";&|)]*|\.\.(?=/|\s|$))"""
+)
+# A precheck/gate that handles a credential (an upper-case variable named like a key, token or password).
+_CREDENTIAL = re.compile(r"\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Z0-9_]*)\b")
+# Network use anywhere in the spec's text (heuristic): URLs, network tools, package installs, remote file services.
+# Not the agent's own web search: that runs in the daemon, not in the job's sandbox.
+_NETWORK = re.compile(
+    r"(?i)\b(?:https?|ftp|s3|ssh)://|\b(?:curl|wget|ssh|scp|sftp|rsync|rclone|ncat|telnet)\b"
+    r"|\bgit\s+(?:clone|fetch|pull|push|ls-remote)\b|\b(?:pip3?|npm|pnpm|yarn|uv)\s+(?:install|add|sync)\b"
+    r"|\b(?:nextcloud|owncloud|webdav|caldav|carddav)\b"
+)
+_DURATION = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([smhd]?)", re.IGNORECASE)
+_UNIT_S = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+@dataclass(frozen=True)
+class GuardRating:
+    """One row of the import report: how one spec field maps, and what the importer does with it."""
+
+    guard: str
+    fidelity: str  # EXACT | APPROXIMATE | NOT REPRESENTABLE
+    action: str  # convert | convert with warning | refuse
+    detail: str = ""
+    accept: str = ""  # the --accept value that lets a refusal through ("" = nothing can)
+    accepted: bool = False  # a refusal let through by --accept
+
+
+@dataclass(frozen=True)
+class EngineSpec:
+    name: str
+    prompt: str
+    interval: str | None
+    model: str
+    description: str
+    guards: dict[str, Any]
+    ratings: tuple[GuardRating, ...]
+    warnings: tuple[str, ...] = ()
+    snippets: tuple[str, ...] = field(default=())
+
+    @property
+    def refusals(self) -> tuple[GuardRating, ...]:
+        return tuple(r for r in self.ratings if r.action == REFUSE)
+
+    def verdict(self) -> str:
+        if not self.refusals:
+            return "OK: stored paused on --apply (it does not start: " + GUARDS_UNAVAILABLE + ")"
+        reasons = []
+        for r in self.refusals:
+            how = (
+                f"accept with --accept {r.accept} or --accept {self.name}:{r.accept}"
+                if r.accept
+                else "no --accept for this"
+            )
+            reasons.append(f"{r.guard}: {r.detail} ({how})")
+        return "REFUSED, not stored: " + "; ".join(reasons)
+
+
+def detect_dialect(data: dict[str, Any]) -> str:
+    """``engine`` for a spec without ``prompt`` that has an engine field, else ``prompt`` (whose parser then says
+    what is missing)."""
+    if "prompt" not in data and _ENGINE_MARKERS & data.keys():
+        return ENGINE_DIALECT
+    return PROMPT_DIALECT
+
+
+def load_spec_data(text_or_path: str | Path) -> tuple[dict[str, Any], str | None]:
+    """The spec as a mapping and its file stem. Raises SpecError for bad YAML or a non-mapping."""
+    text, stem = _read(text_or_path)
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise SpecError(f"invalid YAML: {e}") from e
+    if not isinstance(data, dict):
+        raise SpecError("spec must be a YAML mapping")
+    return data, stem
+
+
+def parse_accept(values: Iterable[str]) -> dict[str, set[str]]:
+    """``--accept`` values (repeatable, comma separated): ``GUARD`` for every spec of the run, ``NAME:GUARD`` for the
+    spec named NAME only. Returns {name or "*": {guard, ...}}. Raises ValueError for a guard that cannot be accepted."""
+    out: dict[str, set[str]] = {}
+    for value in values:
+        for item in filter(None, (v.strip() for v in value.split(","))):
+            name, _, guard = item.rpartition(":")
+            if guard not in ACCEPTABLE:
+                raise ValueError(f"--accept {item!r}: only {', '.join(ACCEPTABLE)} can be accepted in this build")
+            out.setdefault(name or "*", set()).add(guard)
+    return out
+
+
+def accepted_for(name: str, accept: dict[str, set[str]]) -> set[str]:
+    return accept.get("*", set()) | accept.get(name, set())
+
+
+def default_work_root() -> Path:
+    """``jobs.work_root`` when it is not set: ``<data dir>/job-work`` (for example ~/.local/share/k3code/job-work)."""
+    return data_dir() / "job-work"
+
+
+def parse_engine_spec(
+    text_or_path: str | Path, *, accept: dict[str, set[str]] | None = None, work_root: Path | None = None
+) -> EngineSpec:
+    """Parse one engine-dialect spec, rate every guard and build the guarded row. ``accept`` is ``parse_accept``'s
+    result: the downgrades accepted for every spec ("*") or by job name. Raises SpecError when it cannot be read at
+    all; a spec whose guards cannot be represented comes back with refusals (see ``EngineSpec.refusals``)."""
+    data, stem = load_spec_data(text_or_path)
+    raw_name = data.get("name") or stem
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise SpecError("missing name (and no file name to fall back on)")
+    name = raw_name.strip()
+    allowed_downgrades = accepted_for(name, accept or {})
+    goal = data.get("goal")
+    if not isinstance(goal, str) or not goal.strip():
+        raise SpecError("missing goal (an engine spec needs one; a prompt-dialect spec needs a prompt)")
+    warnings: list[str] = []
+    for key in data:
+        if key in _IGNORED_ENGINE_KEYS:
+            warnings.append(f"{key}: ignored; an imported job runs in auto mode with yolo_ok off")
+        elif key == "paused":
+            warnings.append("paused: every imported job is stored paused")
+        elif key not in _ENGINE_KEYS:
+            warnings.append(f"unknown key {key!r} ignored")
+    interval = _interval(data.get("interval"), warnings)
+    if interval:
+        try:
+            parse_schedule(interval)
+        except ScheduleError as e:
+            raise SpecError(f"interval {interval!r}: {e}") from e
+    tasks = _string_list(data.get("tasks"), "tasks", warnings)
+    allowed = _string_list(data.get("allowed_paths"), "allowed_paths", warnings)
+    models = _string_list(data.get("models"), "models", warnings)
+    description = " ".join(str(data.get("description") or "").split())
+    timeout_s, timeout_note = _cycle_timeout(data.get("cycle_timeout"))
+    max_cycles, cycles_note = _max_cycles(data.get("max_cycles_per_day"))
+    texts = {
+        "goal": goal,
+        "tasks": "\n".join(tasks),
+        "description": description,
+        "precheck": str(data.get("precheck") or ""),
+        "gate": str(data.get("gate") or ""),
+    }
+    ratings = [
+        GuardRating("name", EXACT, CONVERT, "agent_jobs.name"),
+        _rate_workdir(data.get("workdir"), name),
+        GuardRating(
+            "branch_base",
+            EXACT,
+            CONVERT,
+            f"clone -b {data['branch_base']}, work branch k3jobs/{name}"
+            if data.get("branch_base")
+            else f"the repository's default branch, work branch k3jobs/{name}",
+        ),
+    ]
+    if description:
+        cut = len(description) > DESCRIPTION_MAX
+        ratings.append(
+            GuardRating(
+                "description",
+                APPROXIMATE if cut else EXACT,
+                WARN if cut else CONVERT,
+                f"cut to {DESCRIPTION_MAX} characters" if cut else "description column",
+            )
+        )
+        description = description[:DESCRIPTION_MAX]
+    ratings += [
+        GuardRating("goal", EXACT, CONVERT, "rendered into the prompt"),
+        GuardRating(
+            "tasks",
+            APPROXIMATE,
+            WARN,
+            f"{len(tasks)} task(s) rendered into the prompt text only; the TASKS.md queue and discover mode come later"
+            if tasks
+            else "none: the engine's discover mode comes later; the prompt asks for a read-only audit",
+        ),
+    ]
+    for key in ("precheck", "gate"):
+        if data.get(key):
+            ratings.append(_rate_command(key, str(data[key]), allowed_downgrades))
+    ratings += [
+        _rate_models(models),
+        GuardRating(
+            "interval",
+            EXACT if interval else APPROXIMATE,
+            CONVERT if interval else WARN,
+            f"{interval}, counted from the end of each tick" if interval else "none: the job runs continuously",
+        ),
+        GuardRating("cycle_timeout", NOT_REPRESENTABLE, CONVERT, timeout_note),
+        GuardRating("max_cycles_per_day", NOT_REPRESENTABLE, CONVERT, cycles_note),
+        GuardRating(
+            "allowed_paths",
+            APPROXIMATE,
+            CONVERT,
+            f"{len(allowed)} glob(s): path rules for the file tools (coarse) and an exact check after each cycle; "
+            "bash writes are confined only where bwrap works on the daemon host",
+        ),
+    ]
+    if data.get("idle_backoff") is not None:
+        ratings.append(GuardRating("idle_backoff", EXACT, CONVERT, "stored; applied once idle backoff lands"))
+    if data.get("provider"):
+        ratings.append(_rate_provider(str(data["provider"])))
+    ratings.append(_rate_network(texts))
+    host_exec = any(r.accepted and r.accept == "host-exec" for r in ratings)
+    guards = {
+        "dialect": ENGINE_DIALECT,
+        "source": str(text_or_path) if isinstance(text_or_path, Path) or stem else "",
+        "workdir": str(data.get("workdir") or ""),
+        "branch_base": str(data.get("branch_base") or ""),
+        "goal": goal,
+        "tasks": list(tasks),
+        "precheck": texts["precheck"] or None,
+        "gate": texts["gate"] or None,
+        "allowed_paths": list(allowed),
+        "models": list(models),
+        "cycle_timeout_s": timeout_s,
+        "max_cycles_per_day": max_cycles,
+        "idle_backoff": data.get("idle_backoff"),
+        "network": False,
+        "host_exec": host_exec,
+        "accepted": sorted({r.accept for r in ratings if r.accepted}),
+        "fidelity": [{"guard": r.guard, "fidelity": r.fidelity, "action": r.action} for r in ratings],
+    }
+    root = work_root or default_work_root()
+    snippets = [f"jobs.work_root: {root} (private clone {root / name / 'work'}, made when cycles land)"]
+    if models:
+        snippets.append(
+            f"provider models key, add it by hand to the gateway provider's models (never written for you): "
+            f"job-{name}: [{', '.join(models)}]"
+        )
+    return EngineSpec(
+        name=name,
+        prompt=render_prompt(goal, tasks, allowed),
+        interval=interval,
+        model=models[0] if models else "",
+        description=description,
+        guards=guards,
+        ratings=tuple(ratings),
+        warnings=tuple(warnings),
+        snippets=tuple(snippets),
+    )
+
+
+def render_prompt(goal: str, tasks: Sequence[str], allowed: Sequence[str]) -> str:
+    """The job's prompt: the engine's cycle prompt (cyclelib ``build_prompt``) with the spec's goal, allowed paths
+    and tasks, fixed at import (the per-cycle task queue comes later)."""
+    paths = "\n".join(f"  - {_clean(p)}" for p in allowed) or "  (none: nothing may be changed)"
+    parts = [
+        "You are an autonomous maintenance agent working on one repository.",
+        "",
+        "GOAL: " + _clean(goal),
+        "",
+        "RULES:",
+        "- Edit files only inside the repository (your current directory). File tools are confined to it.",
+        "- You may change only files matching these allowed paths; any other change is reverted:",
+        paths,
+        "- Never run sudo, systemctl, docker, ssh, git commit or git push.",
+        "- Do not touch TASKS.md or any file outside the repository.",
+        "- Keep the change small and finish in one session.",
+        "",
+    ]
+    if len(tasks) == 1:
+        parts += ["YOUR TASK:", _clean(tasks[0])]
+    elif tasks:
+        parts += ["YOUR TASKS (take the first one that is not done yet):", *(f"- {_clean(t)}" for t in tasks)]
+    else:
+        parts += [
+            "No task is queued: audit the repository against the goal by READING code only and change no files. "
+            "REPLY with up to 5 lines, each starting with '- [ ] ' followed by one small, concrete task."
+        ]
+    return "\n".join(parts) + "\n"
+
+
+def engine_report(spec: EngineSpec) -> list[str]:
+    """The dry-run block of one engine spec: the row, one line per guard, the config snippets and the verdict."""
+    tasks = len(spec.guards["tasks"])
+    lines = [
+        f"  engine spec {spec.name}: {spec.interval or 'continuous'}, model {spec.model or '(daemon default)'}, "
+        f"permission auto, yolo_ok 0, session {SESSION_POLICY}, stored paused",
+        f"  prompt: goal + {tasks} task(s), {len(spec.prompt)} characters",
+        f"  {'guard':<19} {'fidelity':<18} {'action':<21} detail",
+    ]
+    for r in spec.ratings:
+        action = f"{CONVERT} (accepted)" if r.accepted else r.action
+        lines.append(f"  {r.guard:<19} {r.fidelity:<18} {action:<21} {r.detail}")
+    lines += [f"  warning: {w}" for w in spec.warnings]
+    lines += [f"  config: {s}" for s in spec.snippets]
+    lines.append(f"  verdict: {spec.verdict()}")
+    return lines
+
+
+def guard_lines(row: dict[str, Any]) -> list[str]:
+    """The guards of a stored job, for the job detail (``/jobs status``). Empty for a job without guards."""
+    g = row.get("guards") or {}
+    if not g:
+        return []
+    models = g.get("models") or []
+    head = ", ".join(models[:3]) + (f" (+{len(models) - 3} more)" if len(models) > 3 else "")
+    return [
+        f"  session {row.get('session_policy', 'continue')}; guards stored, not enforced: {GUARDS_UNAVAILABLE}",
+        f"    source {g.get('workdir') or '-'} (branch {g.get('branch_base') or 'default'}), "
+        f"imported from {g.get('source') or '-'}",
+        f"    precheck: {g.get('precheck') or '-'}",
+        f"    gate: {g.get('gate') or '-'}",
+        f"    allowed paths: {', '.join(g.get('allowed_paths') or []) or '(none)'}",
+        f"    models: {head or '-'}",
+        f"    cycle timeout {g.get('cycle_timeout_s')} s, max {g.get('max_cycles_per_day')} cycles/day, "
+        f"network {'on' if g.get('network') else 'off'}, host exec {'accepted' if g.get('host_exec') else 'no'}",
+        f"    accepted downgrades: {', '.join(g.get('accepted') or []) or 'none'}",
+        "    fidelity: " + ", ".join(f"{f['guard']} {f['fidelity']}" for f in g.get("fidelity") or []),
+    ]
+
+
+def apply_engine_spec(jobs: JobManager, spec: EngineSpec) -> tuple[bool, str]:
+    """Store one accepted engine spec as a paused, session-less, guarded job (auto mode, yolo_ok off). The report
+    lines go to the job's notes. A refused spec, or a name already in use, is never stored."""
+    if spec.refusals:
+        return False, f"refused {spec.name}: not stored"
+    if any(row["name"] == spec.name for row in jobs.list()):
+        return False, f"skipped {spec.name}: a job with that name already exists"
+    notes = [
+        *(
+            f"{r.guard}: {r.fidelity}, {r.action}{' (accepted)' if r.accepted else ''}: {r.detail}"
+            for r in spec.ratings
+        ),
+        *spec.warnings,
+    ]
+    created = jobs.create(
+        session_id="",
+        prompt=spec.prompt,
+        name=spec.name,
+        interval=spec.interval,
+        forever=True,
+        model=spec.model,
+        permission_mode="auto",
+        yolo_ok=False,
+        imported_notes=notes,
+        description=spec.description,
+        guards=spec.guards,
+        session_policy=SESSION_POLICY,
+    )
+    return True, f"imported {spec.name} ({created['id']}): paused with guards; it does not start: {GUARDS_UNAVAILABLE}"
+
+
+def _clean(text: str) -> str:
+    return " ".join(str(text).split())
+
+
+def _rate_workdir(value: Any, name: str) -> GuardRating:
+    if not value:
+        return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, "missing: an engine job needs a git repository")
+    path = Path(str(value)).expanduser()
+    if not path.is_absolute():
+        return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, f"{value}: not an absolute path")
+    forbidden = [Path("/"), Path.home(), k3code_home()]
+    if path in forbidden or any(path == Path(d) or Path(d) in path.parents for d in _SYSTEM_DIRS):
+        return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, f"{value}: a system, home or k3code directory")
+    if k3code_home() in path.parents:
+        return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, f"{value}: inside the k3code home")
+    if path.exists() and not (path / ".git").exists():
+        return GuardRating("workdir", NOT_REPRESENTABLE, REFUSE, f"{value}: not a git repository")
+    where = "" if path.exists() else "; not on this host: the git check runs on the daemon host"
+    return GuardRating(
+        "workdir", APPROXIMATE, CONVERT, f"{value} is cloned to <work_root>/{name}/work, never touched{where}"
+    )
+
+
+def _rate_command(key: str, command: str, accept: Collection[str]) -> GuardRating:
+    secret = _CREDENTIAL.search(command)
+    if secret:
+        return GuardRating(
+            key,
+            NOT_REPRESENTABLE,
+            REFUSE,
+            f"handles a credential ({secret.group(1)}): no secrets in job commands, needs a scoped wrapper tool",
+        )
+    outside = sorted({m.group(1) for m in _OUTSIDE.finditer(command)})
+    if not outside:
+        return GuardRating(key, EXACT, CONVERT, "clone-local: runs in the sandbox (exit 0 / 10 / other)")
+    reach = ", ".join(outside[:2]) + (" ..." if len(outside) > 2 else "")
+    if "host-exec" in accept:
+        return GuardRating(
+            key,
+            NOT_REPRESENTABLE,
+            CONVERT,
+            f"reaches {reach} outside the clone: runs on the host under env -i (accepted host-exec)",
+            accept="host-exec",
+            accepted=True,
+        )
+    return GuardRating(
+        key, NOT_REPRESENTABLE, REFUSE, f"reaches {reach} outside the clone: needs host-exec", accept="host-exec"
+    )
+
+
+def _rate_models(models: Sequence[str]) -> GuardRating:
+    claude = [m for m in models if "claude" in m.lower()]
+    if claude:
+        return GuardRating(
+            "models", NOT_REPRESENTABLE, REFUSE, f"Claude id(s) not allowed in jobs: {', '.join(claude)}"
+        )
+    if not models:
+        return GuardRating("models", APPROXIMATE, WARN, "none: the daemon's default model")
+    return GuardRating(
+        "models",
+        APPROXIMATE,
+        WARN,
+        f"{len(models)}: {models[0]} is the job model; rotation, preflight and the key check on the daemon host "
+        "come later",
+    )
+
+
+def _rate_provider(provider: str) -> GuardRating:
+    if provider.lower() in _REFUSED_PROVIDERS:
+        return GuardRating("provider", NOT_REPRESENTABLE, REFUSE, f"{provider}: jobs use the gateway provider only")
+    return GuardRating("provider", APPROXIMATE, WARN, f"{provider}: ignored; jobs use the daemon home's provider")
+
+
+def _rate_network(texts: dict[str, str]) -> GuardRating:
+    for where, text in texts.items():
+        found = _NETWORK.search(text)
+        if found:
+            return GuardRating(
+                "network",
+                NOT_REPRESENTABLE,
+                REFUSE,
+                f"needs network ({found.group(0)!r} in {where}); per-job network is off until scoped wrapper "
+                "tools exist",
+            )
+    return GuardRating("network", EXACT, CONVERT, "off; no network use found in the spec")
+
+
+def _seconds(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    text, pos, total = str(value).strip(), 0, 0.0
+    if not text:
+        return None
+    while pos < len(text):
+        m = _DURATION.match(text, pos)
+        if m is None or m.end() == pos:
+            return None
+        total += float(m.group(1)) * _UNIT_S[m.group(2).lower()]
+        pos = m.end()
+    return int(total)
+
+
+def _cycle_timeout(value: Any) -> tuple[int, str]:
+    pending = "no per-cycle timeout yet; the job refuses to start until it lands"
+    if value is None:
+        return DEFAULT_CYCLE_TIMEOUT_S, f"engine default {DEFAULT_CYCLE_TIMEOUT_S} s stored; {pending}"
+    secs = _seconds(value)
+    lo, hi = CYCLE_TIMEOUT_RANGE_S
+    if secs is None or not lo <= secs <= hi:
+        return DEFAULT_CYCLE_TIMEOUT_S, f"{value!r} is not 30 s..24 h: {DEFAULT_CYCLE_TIMEOUT_S} s stored; {pending}"
+    return secs, f"{secs} s stored; {pending}"
+
+
+def _max_cycles(value: Any) -> tuple[int, str]:
+    pending = "no day cap yet; the job refuses to start until it lands"
+    if value is None:
+        return DEFAULT_MAX_CYCLES, f"engine default {DEFAULT_MAX_CYCLES} stored; {pending}"
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return DEFAULT_MAX_CYCLES, f"{value!r} is not a positive count: {DEFAULT_MAX_CYCLES} stored; {pending}"
+    return value, f"{value} stored; {pending}"

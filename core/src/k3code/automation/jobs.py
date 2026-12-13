@@ -41,6 +41,9 @@ LAST_RESULT_CHARS = 300
 DEFAULT_PERMISSION_MODE = "auto"  # a job created without a mode runs like /jobs create's default
 BUDGET_PERIODS = ("job", "day")
 IMPORTED_REASON = "imported"  # stop_reason of a job made by `k3code jobs import --apply`
+SESSION_POLICIES = ("continue", "fresh")
+# A job with guards (an imported engine spec) is stored and shown, never run: nothing here enforces them yet.
+GUARDS_UNAVAILABLE = "guard enforcement is not available in this build yet"
 
 _FOOTER_CONTINUOUS = (
     "\n\n[job tick {n}] This prompt is re-sent automatically as soon as you finish. When the task is fully "
@@ -55,6 +58,14 @@ DEFAULT_TICK_LIST = 20  # ticks the reader returns when no limit is given
 
 class RequestKeyConflict(ValueError):
     """A request key was reused with different parameters: the retry is not the request that made the job."""
+
+
+def guards_refusal(row: dict[str, Any]) -> str | None:
+    """Why a job may not start or tick: set when it carries guards (they are stored, not enforced, in this build).
+    The one place every start path asks, so none of them runs a guarded job unguarded."""
+    if row.get("guards"):
+        return f"job {row['name']} carries guards: {GUARDS_UNAVAILABLE} (it stays {row['state']})"
+    return None
 
 
 def _validated(
@@ -198,6 +209,9 @@ class JobManager:
         yolo_ok: bool = False,
         imported_notes: Sequence[str] | None = None,
         request_key: str = "",
+        description: str = "",
+        guards: dict[str, Any] | None = None,
+        session_policy: str = "continue",
     ) -> dict[str, Any]:
         """Validate and store a job, and start it. Interval XOR continuous: ``interval`` set means interval mode.
         Without ``forever`` the job gets a turn cap (default 50); with it, none (``max_turns`` is then an error).
@@ -208,10 +222,17 @@ class JobManager:
 
         ``imported_notes`` (even empty) marks an imported job: stored paused with stop_reason ``imported``, never
         started, and ``session_id`` may be empty (``/jobs resume`` creates the session). The notes go to the job's
-        ``last_result`` and its log, so nothing the importer could not map is lost."""
+        ``last_result`` and its log, so nothing the importer could not map is lost.
+
+        ``guards`` (an engine spec's guards, see ``jobs_import``) is stored with the row in the same write and only
+        for an imported job: such a job is never started (``guards_refusal``)."""
         imported = imported_notes is not None
         if (not session_id and not imported) or not prompt.strip():
             raise ValueError("a job needs a session and a prompt")
+        if guards and not imported:
+            raise ValueError("only an imported job carries guards")
+        if session_policy not in SESSION_POLICIES:
+            raise ValueError(f"session policy {session_policy!r}: use {' or '.join(SESSION_POLICIES)}")
         sched, budget, params = _validated(
             prompt=prompt,
             name=name,
@@ -253,6 +274,9 @@ class JobManager:
             created_at=now,
             request_key=request_key,
             request_params=params if request_key else {},
+            description=description,
+            guards=dict(guards or {}),
+            session_policy=session_policy,
             **(
                 {"state": "paused", "stop_reason": IMPORTED_REASON, "last_result": "\n".join(imported_notes or ())}
                 if imported
@@ -334,6 +358,8 @@ class JobManager:
     def start(self, ref: str) -> dict[str, Any]:
         """Make a paused, stopped, failed or done job active again, ticking now (a done job starts a new run)."""
         row = self.db.resolve_agent_job_ref(ref)
+        if (why := guards_refusal(row)) is not None:
+            raise ValueError(why)
         if row["state"] == "active":
             return row
         if not row["session_id"]:
@@ -408,6 +434,9 @@ class JobManager:
                 await self.clock.sleep(0)  # a runner that never yields must not starve the event loop
                 row = self.db.get_agent_job(job_id)
                 if row is None or row["state"] != "active":
+                    return
+                if guards_refusal(row) is not None:  # fail closed: a guarded row made active by any path never ticks
+                    self._finish(job_id, "paused", GUARDS_UNAVAILABLE, notify=False)
                     return
                 delay = (row["next_run_at"] or 0) - self.clock.now()
                 if delay > 0:
