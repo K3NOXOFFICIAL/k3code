@@ -40,6 +40,7 @@ import {
   isXtermJs,
   parseOscColor,
   setTerminalBackgroundHex,
+  setSyncOutputProbe,
   setTerminalForegroundHex,
   setXtversionName,
   skipKittyKeyboardProtocol,
@@ -419,14 +420,25 @@ export default class App extends PureComponent<Props, State> {
             this.querier.send(xtversion()),
             this.querier.send(oscColor(11)),
             this.querier.send(oscColor(10)),
+            // DEC 2026 (synchronized output) straight from the terminal: env
+            // detection is blind over SSH, and a "yes" turns on BSU/ESU and
+            // the DECSTBM scroll path, which cut the bytes per frame.
+            this.querier.send(decrqm(DEC.SYNCHRONIZED_UPDATE)),
             this.querier.flush(),
-          ]).then(([r, bg, fg]) => {
+          ]).then(([r, bg, fg, sync]) => {
             if (r) {
               setXtversionName(r.name);
               logForDebugging(`XTVERSION: terminal identified as "${r.name}"`);
             } else {
               logForDebugging("XTVERSION: no reply (terminal ignored query)");
             }
+
+            setSyncOutputProbe(sync?.status);
+            logForDebugging(
+              sync
+                ? `DECRQM 2026: status ${sync.status}`
+                : "DECRQM 2026: no reply (terminal ignored query)",
+            );
 
             const bgHex = bg ? parseOscColor(bg.data) : undefined;
             const fgHex = fg ? parseOscColor(fg.data) : undefined;

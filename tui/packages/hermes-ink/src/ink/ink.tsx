@@ -99,7 +99,7 @@ import {
   needsAltScreenResizeScrollbackClear,
   skipKittyKeyboardProtocol,
   supportsExtendedKeys,
-  SYNC_OUTPUT_SUPPORTED,
+  isSyncOutputSupported,
   type Terminal,
   writeDiffToTerminal,
 } from "./terminal.js";
@@ -1090,6 +1090,9 @@ export default class Ink {
     }
 
     const tDiff = performance.now();
+    // One answer for both users below (DECSTBM in the diff, BSU/ESU in the
+    // write): the DECRQM probe can land between them.
+    const syncOutput = isSyncOutputSupported();
 
     const diff = this.log.render(
       prevFrame,
@@ -1098,8 +1101,8 @@ export default class Ink {
       // DECSTBM needs BSU/ESU atomicity — without it the outer terminal
       // renders the scrolled-but-not-yet-repainted intermediate state.
       // tmux is the main case (re-emits DECSTBM with its own timing and
-      // doesn't implement DEC 2026, so SYNC_OUTPUT_SUPPORTED is false).
-      SYNC_OUTPUT_SUPPORTED,
+      // doesn't implement DEC 2026, so isSyncOutputSupported() is false).
+      syncOutput,
     );
 
     const diffMs = performance.now() - tDiff;
@@ -1323,7 +1326,7 @@ export default class Ink {
       // stale frames get pushed into main-screen scrollback as repeated
       // chrome (#66490). Supported terminals keep today's behavior on both
       // screens (skip=false → BSU/ESU wrapped).
-      !SYNC_OUTPUT_SUPPORTED,
+      !syncOutput,
       trackDrain
         ? () => {
             // Callback fires once Node has flushed the chunk to the OS.
