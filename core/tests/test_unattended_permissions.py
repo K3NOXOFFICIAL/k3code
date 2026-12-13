@@ -201,3 +201,32 @@ def test_denial_streak_counts_trailing_denials():
     assert denial_streak([d, d, a]) == 0
     assert denial_streak([a, d, d, d]) == 3
     assert denial_streak([d, a, d]) == 1
+
+
+async def test_a_schedule_row_asking_for_yolo_without_yolo_ok_is_refused_on_every_fire(tmp_path, monkeypatch):
+    """A schedule's mode is validated when it fires, like a daemon job's tick: a stored yolo row without the
+    acknowledgement (edited by hand, or written by an older version) never runs, and creates no session."""
+    from auto_helpers import clock, make_db
+    from k3code.automation.cronexpr import parse_schedule
+    from k3code.automation.scheduler import JobScheduler
+
+    server, _ = make_server(tmp_path, monkeypatch, ["tick reply"])
+    db = make_db(tmp_path)
+    db.insert(
+        "jobs",
+        id="j",
+        name="wild",
+        prompt="p",
+        schedule=parse_schedule("* * * * *").to_dict(),
+        cwd=str(tmp_path),
+        created_at=0.0,
+        mode="yolo",
+        yolo_ok=0,
+    )
+    before = server.store.count()
+    await JobScheduler(db, ServerRunner(server), clock())._execute_inner("j", True)
+    run = db.runs("j")[0]
+    assert run["status"] == "failed" and "yolo_ok" in run["error"]
+    assert server.store.count() == before and db.get("jobs", "j")["session_id"] is None
+    db.close()
+    await server.close()

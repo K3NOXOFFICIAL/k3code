@@ -11,7 +11,7 @@ import pytest
 
 from auto_helpers import clock, make_db
 from k3code.automation.jobs import JobManager
-from k3code.commands.jobs import JobsUsageError, parse_create
+from k3code.commands.jobs import JobsUsageError, parse_bg, parse_create
 from test_autonomy_gateway import call, make, start
 
 NO_GATE = {"autonomy": {"plan_first": False, "proposals": False}}
@@ -67,6 +67,11 @@ def test_double_dash_ends_the_flags_and_a_cron_interval_may_be_quoted():
         ("--max-turns two do it", "--max-turns needs a whole number"),
         ("--budget-usd lots do it", "--budget-usd needs a number"),
         ("--forever --max-turns 3 do it", "exclude each other"),
+        ("--mode yolo do it", "or use --yolo"),
+        ("--yolo --mode auto do it", "--yolo and --mode auto exclude each other"),
+        ("do it --yolo", "flags must come before the prompt: found '--yolo' after it"),
+        ("--name n do it --interval=5m", "found '--interval' after it"),
+        ("do it --mode yolo --yolo-ok", "found '--mode' after it"),
     ],
 )
 def test_invalid_command_lines_are_rejected_with_a_clear_message(line, message):
@@ -78,6 +83,19 @@ def test_valid_permission_combinations():
     assert parse("--mode auto --deny Read do it").deny == ["Read"]
     assert parse("--mode yolo --yolo-ok --allow Read do it").mode == "yolo"
     assert parse("--mode accept-edits --allow Read do it").allow == ["Read"]
+    for line in ("--yolo do it", "--yolo --mode yolo do it", "--yolo --allow Read do it"):
+        spec = parse(line)
+        assert (spec.mode, spec.yolo_ok, spec.prompt) == ("yolo", True, "do it")
+
+
+def test_a_flag_after_the_prompt_is_prompt_text_only_after_double_dash_or_when_unknown():
+    assert parse("-- explain --yolo and --interval").prompt == "explain --yolo and --interval"
+    assert parse("fix the build --now --verbose").prompt == "fix the build --now --verbose"
+
+
+def test_bg_takes_the_yolo_flag():
+    spec, ref = parse_bg(["--yolo"])
+    assert (spec.mode, spec.yolo_ok, ref) == ("yolo", True, "")
 
 
 # ── the command ──
@@ -153,8 +171,8 @@ async def test_list_status_logs_and_ambiguous_refs(tmp_path, monkeypatch):
     await jobs(server, "create --name alpha one")
     await jobs(server, "create --name alps two")
     table = await jobs(server, "list")
-    assert table.splitlines()[0].split() == ["name", "state", "mode", "ticks", "last", "tick", "spent"]
-    assert "alpha" in table and "alps" in table and "continuous" in table and "$0.00" in table
+    assert table.splitlines()[0].split() == ["name", "state", "mode", "perms", "ticks", "last", "tick", "spent"]
+    assert "alpha" in table and "alps" in table and "continuous" in table and "$0.00" in table and " auto " in table
     amb = await jobs(server, "status al")
     assert "ambiguous" in amb and "alpha" in amb and "alps" in amb
     assert "No job matches 'zzz'" in await jobs(server, "stop zzz")
@@ -226,6 +244,8 @@ async def test_jobs_is_completed_and_listed_under_autonomy_in_the_help(tmp_path,
     catalog = await call(server, "commands.catalog", {})
     autonomy = next(c for c in catalog["categories"] if c["name"] == "Autonomy")
     assert "/jobs" in [p[0] for p in autonomy["pairs"]] and catalog["canon"]["/jobs"] == "/jobs"
+    shown = dict(autonomy["pairs"])["/jobs"]  # /help shows the first help line only
+    assert "create|add|new" in shown and "<prompt>" in shown
     await m.close()
 
 
@@ -238,6 +258,94 @@ async def test_create_persists_yolo_ok_only_when_the_flag_is_given(tmp_path, mon
     assert "--yolo-ok" in await jobs(server, "create --name bad --mode yolo do it")
     assert [j["name"] for j in m.list()] == ["plain", "wild"]
     await m.close()
+
+
+async def test_add_and_new_are_aliases_of_create(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
+    assert "Job one" in await jobs(server, "add --name one do it")
+    assert "Job two" in await jobs(server, "new --name two --interval 5m do it")
+    assert [j["name"] for j in m.list()] == ["one", "two"] and m.get("two")["interval"] == "5m"
+    assert "/jobs create: a job needs a prompt" in await jobs(server, "add")
+    await m.close()
+
+
+async def test_yolo_flag_creates_a_yolo_job_with_a_warning_and_a_badge(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
+    out = await jobs(server, "add --yolo --name wild do it")
+    row = m.get("wild")
+    assert (row["permission_mode"], row["yolo_ok"]) == ("yolo", 1) and row["prompt"] == "do it"
+    assert "permissions [YOLO]" in out
+    assert "YOLO: this job runs without permission prompts; hardline rules, secret and protected-path guards" in out
+    await jobs(server, "create --name calm do it")
+    assert "YOLO" not in (await jobs(server, "status calm")).replace("yolo_ok", "")
+    table = {line.split()[0]: line for line in (await jobs(server, "list")).splitlines()[1:]}
+    assert "[YOLO]" in table["wild"] and "[YOLO]" not in table["calm"] and " auto " in table["calm"]
+    detail = await jobs(server, "status wild")
+    assert "permissions [YOLO]  yolo_ok yes" in detail
+    assert "permissions auto  yolo_ok no" in await jobs(server, "status calm")
+    await m.close()
+
+
+async def test_a_flag_after_the_prompt_is_refused_and_creates_nothing(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
+    before = set(server.live)
+    out = await jobs(server, "create do it --yolo")
+    assert "flags must come before the prompt: found '--yolo' after it" in out
+    assert m.list() == [] and set(server.live) == before
+    await m.close()
+
+
+def test_cli_jobs_create_forwards_to_the_daemon(tmp_path, monkeypatch):
+    import os
+
+    from click.testing import CliRunner
+
+    from k3code.cli import cli
+
+    seen = []
+
+    async def daemon(command, **kw):
+        seen.append((command, kw))
+        return "Job wild (abc12345) started"
+
+    monkeypatch.setattr("k3code.daemon.slash_via_daemon", daemon)
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(cli, ["jobs", "create", "--name", "wild", "--interval", "daily 09:00", "--yolo", "x y"])
+    assert result.exit_code == 0, result.output
+    assert "Job wild" in result.output
+    command, kw = seen[0]
+    here = os.path.realpath(tmp_path)
+    assert shlex.split(command) == ["jobs", "create", "--cwd", here, "--name", "wild", "--interval", "daily 09:00"] + [
+        "--yolo",
+        "x y",
+    ]
+    assert kw["cwd"] == here
+
+
+def test_cli_jobs_create_keeps_the_double_dash_and_fails_on_a_refusal(tmp_path, monkeypatch):
+    """click dropped a leading ``--``, so ``-- explain --interval`` reached the daemon as a flag after the prompt (and
+    was refused), and a refused create still exited 0."""
+    from click.testing import CliRunner
+
+    from k3code.cli import cli
+    from k3code.commands.jobs import JobsUsageError, parse_create
+
+    seen = []
+
+    async def daemon(command, **kw):  # the daemon's own parser answers
+        seen.append(shlex.split(command))
+        try:
+            return f"Job started: {parse_create(seen[-1][2:]).prompt!r}"
+        except JobsUsageError as e:
+            return f"/jobs create: {e}"
+
+    monkeypatch.setattr("k3code.daemon.slash_via_daemon", daemon)
+    monkeypatch.chdir(tmp_path)
+    ok = CliRunner().invoke(cli, ["jobs", "create", "--", "explain", "--interval"])
+    assert ok.exit_code == 0, ok.output
+    assert seen[0][4:] == ["--", "explain", "--interval"] and "Job started: 'explain --interval'" in ok.output
+    refused = CliRunner().invoke(cli, ["jobs", "create", "fix", "it", "--yolo"])
+    assert refused.exit_code == 1 and "/jobs create: flags must come before the prompt" in refused.output
 
 
 async def test_resume_of_an_imported_job_creates_its_session_first(tmp_path, monkeypatch):

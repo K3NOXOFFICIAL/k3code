@@ -212,3 +212,10 @@ def test_cli_import_reports_bad_spec_and_exits_nonzero(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "bad.yaml" in result.output and "prompt" in result.output
     assert '"name": "inbox-triage"' in result.output  # the good spec is still shown
+
+
+def test_import_never_upgrades_a_job_to_yolo(tmp_path: Path, home: Path) -> None:
+    spec = "name: wild\nprompt: do it\npermission_mode: yolo\nyolo_ok: true\n"
+    result = _apply(_write(tmp_path, "wild.yaml", spec))
+    assert result.exit_code != 0 and "yolo_ok" in result.output
+    assert _stored(home) == []
