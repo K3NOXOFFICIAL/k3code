@@ -44,7 +44,7 @@ async def spawn(tmp_path, monkeypatch, agent_type: str, description: str = "chil
         server="demo", name="lookup", qualified="mcp__demo__lookup", description="look it up", schema=None
     )
 
-    async def nothing():
+    async def nothing(*_, **__):
         return None
 
     # one connected MCP tool: the parent's prompt lists it

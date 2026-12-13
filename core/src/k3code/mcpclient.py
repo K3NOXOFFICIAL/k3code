@@ -11,8 +11,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,8 +27,10 @@ logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 30.0
 CALL_TIMEOUT = 120.0
-#: A runner that failed (or whose server died) is restarted on a later turn, at most this often.
+#: A runner that failed (or whose server died) is restarted on a later turn, this long after its last failure at the
+#: earliest; each further failure in a row doubles the wait, up to RESTART_BACKOFF_MAX_S (a connect resets it).
 RESTART_BACKOFF_S = 30.0
+RESTART_BACKOFF_MAX_S = 600.0
 _BW_UNAVAILABLE = "secret unavailable (bw locked or item missing)"
 
 
@@ -90,6 +94,7 @@ class McpServerState:
     transport: str
     status: str = "pending"  # pending | connected | failed | disabled
     error: str = ""
+    retry_at: float = 0.0  # failed: the manager clock's time from which it is restarted (0: not backing off)
     auth: str = ""  # bearer_secret label (env:NAME / bw:ITEM), never the value
     tools: list[McpToolInfo] = field(default_factory=list)
 
@@ -115,8 +120,15 @@ def stdio_env(extra: dict[str, str] | None) -> dict[str, str]:
     return child_env(extra)
 
 
+def _backoff(failures: int) -> float:
+    """The wait before a restart after ``failures`` failures in a row."""
+    return min(RESTART_BACKOFF_S * 2 ** max(failures - 1, 0), RESTART_BACKOFF_MAX_S)
+
+
 class _Runner:
-    def __init__(self, name: str, cfg: McpServerConfig) -> None:
+    def __init__(
+        self, name: str, cfg: McpServerConfig, clock: Callable[[], float] = time.monotonic, failures: int = 0
+    ) -> None:
         self.name = name
         self.cfg = cfg
         self.state = McpServerState(name, "http" if cfg.url else "stdio")
@@ -126,7 +138,24 @@ class _Runner:
         self.dead = asyncio.Event()  # set when the server connection broke
         self.queue: asyncio.Queue[tuple[str, dict[str, Any], asyncio.Future[Any]] | None] = asyncio.Queue()
         self.task: asyncio.Task[None] | None = None
-        self.started_at = 0.0  # monotonic time of the last start (restart back-off)
+        self.started_at = 0.0  # clock time of the last start
+        self.clock = clock
+        self.failures = failures  # failures in a row of this server, this runner's included once it failed
+        self.failed_at: float | None = None  # clock time this runner failed (the restart back-off counts from it)
+        self.reason = ""  # why it failed, for the notice: never the error text (an HTTP error can name the URL)
+        self.notice_due = False
+
+    def _failed(self, e: BaseException) -> None:
+        """Mark the runner failed; the first time, start its back-off and queue one notice for it."""
+        self.state.status = "failed"
+        self.state.error = _describe(e)
+        if self.failed_at is not None:
+            return
+        self.failed_at = self.clock()
+        self.failures += 1
+        self.state.retry_at = self.failed_at + _backoff(self.failures)
+        self.reason = _reason(e)
+        self.notice_due = True
 
     async def _call(self, session: Any, tool: str, args: dict[str, Any], fut: asyncio.Future[Any]) -> None:
         """One tool call. The caller may have been cancelled meanwhile (/stop, a timeout): its future is then done and
@@ -143,8 +172,7 @@ class _Runner:
             if not fut.done():
                 fut.set_exception(e)
             if _is_transport_error(e):
-                self.state.status = "failed"  # the server is gone: stop advertising it as connected
-                self.state.error = _describe(e)
+                self._failed(e)  # the server is gone: stop advertising it as connected
                 self.dead.set()
 
     async def _run(self) -> None:
@@ -152,6 +180,9 @@ class _Runner:
 
         try:
             async with contextlib.AsyncExitStack() as stack:
+                # the whole connect (secret, transport, handshake) has one deadline: a server that never answers ends
+                # this task, and leaving the stack closes its transport and kills a stdio server's process group
+                connecting = await stack.enter_async_context(asyncio.timeout(CONNECT_TIMEOUT))
                 if self.cfg.url:
                     from mcp.client import streamable_http as transport
 
@@ -190,7 +221,9 @@ class _Runner:
                     )
                     for t in listed.tools
                 ]
+                connecting.reschedule(None)
                 self.state.status = "connected"
+                self.failures = 0
                 self.ready.set()
                 inflight: set[asyncio.Task[None]] = set()
                 get_next: asyncio.Task[Any] | None = None
@@ -221,8 +254,7 @@ class _Runner:
                         call.cancel()
         except BaseException as e:  # noqa: BLE001 - includes SDK ExceptionGroups
             if self.state.status != "connected" or not isinstance(e, asyncio.CancelledError):
-                self.state.status = "failed"
-                self.state.error = _describe(e)
+                self._failed(e)
             logger.info("mcp server %s stopped: %s", self.name, self.state.error)
             if isinstance(e, asyncio.CancelledError):
                 raise
@@ -241,7 +273,10 @@ class _Runner:
         if self.task is None:
             return
         if not self.task.done():
-            self.queue.put_nowait(None)
+            if self.state.status == "connected":
+                self.queue.put_nowait(None)
+            else:
+                self.task.cancel()  # still connecting (or hung there): nothing reads the queue
             try:
                 await asyncio.wait_for(asyncio.shield(self.task), 5)
             except (TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
@@ -316,6 +351,19 @@ def _is_transport_error(e: BaseException) -> bool:
     )
 
 
+def _reason(e: BaseException) -> str:
+    """A short cause for a notice: from the exception's type only."""
+    if isinstance(e, BaseExceptionGroup) and e.exceptions:
+        return _reason(e.exceptions[0])
+    if isinstance(e, TimeoutError):
+        return "timeout"
+    if isinstance(e, SecretUnavailable):
+        return "secret unavailable"
+    if _is_transport_error(e) or isinstance(e, RuntimeError):
+        return "connection lost"
+    return type(e).__name__
+
+
 def _describe(e: BaseException) -> str:
     if isinstance(e, SecretUnavailable):
         return str(e)
@@ -327,9 +375,13 @@ def _describe(e: BaseException) -> str:
 class McpManager:
     """All configured MCP servers; ``ensure_started`` is idempotent, ``reload`` restarts from config."""
 
-    def __init__(self, servers: dict[str, McpServerConfig] | None = None) -> None:
+    def __init__(
+        self, servers: dict[str, McpServerConfig] | None = None, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self.servers = dict(servers or {})
+        self.clock = clock  # the restart back-off's clock (tests pass a fake one)
         self._runners: dict[str, _Runner] = {}
+        self._retiring: set[asyncio.Task[None]] = set()  # replaced runners still shutting down
         self._started = False
         self._stale = False
         self._lock = asyncio.Lock()  # ensure_started runs on every turn of every session: single-flight
@@ -345,52 +397,95 @@ class McpManager:
         self.servers = dict(servers)
         return changed
 
-    async def ensure_started(self) -> None:
+    async def ensure_started(self, wait: float | None = None) -> list[tuple[str, str]]:
+        """Start (or restart, past their back-off) the servers, then wait for the ones still connecting: until all are
+        ready when ``wait`` is None, else at most ``wait`` seconds (0: not at all). A model turn passes
+        ``mcp.turn_wait_s``: it starts with the tools of the servers ready by then, and a later one joins from a later
+        turn on. Returns ``(server, notice)`` for each server that failed since the last call (one per back-off)."""
         async with self._lock:
             if self._started and self._stale:
                 await self._close()
             if self._started:
-                await self._revive()
-                return
-            self._stale = False
-            self._started = True
-            for name, cfg in self.servers.items():
-                self._runners[name] = self._launch(name, cfg)
-            await self._await_ready()
+                self._revive()
+            else:
+                self._stale = False
+                self._started = True
+                for name, cfg in self.servers.items():
+                    self._runners[name] = self._launch(name, cfg)
+            runners = list(self._runners.values())
+        # outside the lock: another session's turn waits its own grace, not this one's
+        await self._await_ready(runners, wait)
+        return self._take_notices(runners)
 
-    def _launch(self, name: str, cfg: McpServerConfig) -> _Runner:
-        runner = _Runner(name, cfg)
+    async def notice_for_turn(self, session: Any) -> int:
+        """Show one warning for each server that failed since the last notice, at most one per back-off period: the
+        turn already started, so this only tells the user which tools are missing and when they come back."""
+        shown = 0
+        for name, notice in self._take_notices(list(self._runners.values())):
+            session.emit(
+                "notification.show",
+                {"text": notice, "level": "warn", "kind": "ttl", "ttl_ms": 10000, "key": f"k3.mcp.{name}"},
+            )
+            shown += 1
+        return shown
+
+    def _launch(self, name: str, cfg: McpServerConfig, failures: int = 0) -> _Runner:
+        runner = _Runner(name, cfg, self.clock, failures)
         if not cfg.enabled:
             runner.state.status = "disabled"
             runner.ready.set()
             return runner
-        runner.started_at = time.monotonic()
+        runner.started_at = self.clock()
         runner.start()
         return runner
 
-    async def _await_ready(self) -> None:
-        await asyncio.gather(
-            *(asyncio.wait_for(r.ready.wait(), CONNECT_TIMEOUT + 5) for r in self._runners.values()),
-            return_exceptions=True,
-        )
-        for r in self._runners.values():
-            if r.state.status == "pending":
-                r.state.status = "failed"
-                r.state.error = "connect timeout"
+    async def _await_ready(self, runners: list[_Runner], wait: float | None) -> None:
+        limit = CONNECT_TIMEOUT + 5 if wait is None else min(max(wait, 0.0), CONNECT_TIMEOUT + 5)
+        waiting = [r for r in runners if not r.ready.is_set()]
+        if not waiting or limit <= 0:
+            return
+        await asyncio.gather(*(asyncio.wait_for(r.ready.wait(), limit) for r in waiting), return_exceptions=True)
+        if wait is None:
+            for r in waiting:
+                if r.state.status == "pending":  # the runner's own deadline did not end it: give up on it
+                    r._failed(TimeoutError("connect timeout"))
 
-    async def _revive(self) -> None:
-        """Restart servers that failed to start or died, at most once per RESTART_BACKOFF_S each. ensure_started used
-        to return as soon as it had run once, so a server that was down at daemon boot (network not up yet) or that
-        crashed later stayed broken until `/mcp reload`."""
-        now = time.monotonic()
+    def _take_notices(self, runners: list[_Runner]) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for r in runners:
+            if not r.notice_due:
+                continue
+            r.notice_due = False
+            retry = self.retry_in(r.state) or 0
+            # the configured name only: the error text can carry a URL (and a token in it)
+            out.append((r.name, f"mcp: {r.name} not ready ({r.reason}), continuing without it; retry in {retry} s"))
+        return out
+
+    def _revive(self) -> None:
+        """Restart servers that failed to start or died, once their back-off since the last failure is over (30 s,
+        then doubling up to 10 min; a server is never relaunched on every turn). ensure_started used to return as soon
+        as it had run once, so a server that was down at daemon boot (network not up yet) or that crashed later stayed
+        broken until `/mcp reload`. A server still connecting is left alone: it ends itself at CONNECT_TIMEOUT."""
+        now = self.clock()
         for name, r in list(self._runners.items()):
             gone = r.task is None or r.task.done() or r.dead.is_set() or r.state.status == "failed"
-            if not r.cfg.enabled or not gone or now - r.started_at < RESTART_BACKOFF_S:
+            if not r.cfg.enabled or not gone:
+                continue
+            retry_at = r.state.retry_at if r.failed_at is not None else r.started_at + RESTART_BACKOFF_S
+            if now < retry_at:
                 continue
             logger.info("restarting mcp server %s (%s)", name, r.state.error or r.state.status)
-            await r.stop()
-            self._runners[name] = self._launch(name, r.cfg)
-        await self._await_ready()
+            self._retire(r)
+            self._runners[name] = self._launch(name, r.cfg, r.failures)
+
+    def _retire(self, r: _Runner) -> None:
+        """Stop a replaced runner without holding up the turn; ``close`` waits for it."""
+        if r.task is None or r.task.done():
+            r.task = None
+            return
+        task = asyncio.get_running_loop().create_task(r.stop(), name=f"mcp-stop-{r.name}")
+        self._retiring.add(task)
+        task.add_done_callback(self._retiring.discard)
 
     async def reload(self, servers: dict[str, McpServerConfig] | None = None) -> None:
         await self.close()
@@ -403,12 +498,18 @@ class McpManager:
             await self._close()
 
     async def _close(self) -> None:
-        await asyncio.gather(*(r.stop() for r in self._runners.values()), return_exceptions=True)
+        await asyncio.gather(*(r.stop() for r in self._runners.values()), *list(self._retiring), return_exceptions=True)
         self._runners.clear()
         self._started = False
 
     def states(self) -> list[McpServerState]:
         return [r.state for r in self._runners.values()]
+
+    def retry_in(self, state: McpServerState) -> int | None:
+        """Whole seconds until a failed server is restarted (on the next turn after that), None when not backing off."""
+        if state.status != "failed" or not state.retry_at:
+            return None
+        return max(0, math.ceil(state.retry_at - self.clock()))
 
     def tools(self) -> list[McpToolInfo]:
         return [t for r in self._runners.values() for t in r.state.tools]
