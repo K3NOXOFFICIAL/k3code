@@ -1159,6 +1159,53 @@ describe("Jobs category", () => {
     ]);
   });
 
+  it("files a stored session of an existing job under Jobs, after the live jobs; one without a job stays Completed", () => {
+    const rows = build({
+      archived: [
+        {
+          ...past("ja", 5),
+          archived_at: 6,
+          job_name: "archived-job",
+        },
+      ],
+      past: [
+        past("p1", 30),
+        {
+          ...past("pj", 20),
+          job_name: "weekly-report",
+          job_state: "paused",
+          last_tick_at: nowSec - 3600,
+          message_count: 4,
+        },
+        { ...past("pf", 10), job_name: "flaky", job_state: "failed" },
+      ],
+      sessions: jobSessions,
+    });
+
+    expect(rows.map((r) => [r.id, r.group])).toEqual([
+      ["w1", "working"],
+      ["j2", "jobs"],
+      ["j1", "jobs"],
+      ["pj", "jobs"],
+      ["pf", "jobs"],
+      ["d1", "completed"],
+      ["p1", "completed"],
+      ["ja", "archived"],
+    ]);
+    expect(rows.find((r) => r.id === "pj")).toMatchObject({
+      jobState: "paused",
+      kind: "past",
+      lastTickAgeS: 3600,
+      state: "done",
+      title: "weekly-report",
+    });
+    expect(rows.find((r) => r.id === "pf")).toMatchObject({
+      jobState: "failed",
+      lastTickAgeS: null,
+      state: "failed",
+    });
+  });
+
   it("carries the job name, state and last tick age, falling back to the session title", () => {
     const jobRows = build({ sessions: jobSessions }).filter(
       (r) => r.group === "jobs",

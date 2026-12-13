@@ -198,7 +198,7 @@ export interface UiState {
   pasteCollapseChars: number;
 
   sections: SectionVisibility;
-  /** Other sessions in the strip below the composer (/strip, display.tui_session_strip); off keeps only needs-input ones. */
+  /** The other-sessions line in the strip below the composer (/strip, display.tui_session_strip); off counts only needs-input ones. */
   sessionStrip: boolean;
   sessionTitle: string;
   showReasoning: boolean;
