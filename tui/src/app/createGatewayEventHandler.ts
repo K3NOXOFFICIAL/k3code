@@ -1689,11 +1689,17 @@ export function createGatewayEventHandler(
           return;
         }
 
+        // A child waiting for a slot sends a note with status "queued": it stays queued until subagent.start.
+        const queued = ev.payload.status === "queued";
+
         turnController.upsertSubagent(
           ev.payload,
           (c) => ({
             notes: pushNote(c.notes, text),
-            status: keepTerminalElseRunning(c.status),
+            status:
+              queued && !isTerminalStatus(c.status)
+                ? "queued"
+                : keepTerminalElseRunning(c.status),
           }),
           { createIfMissing: false },
         );

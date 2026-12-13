@@ -190,6 +190,8 @@ In `auto` mode every new task is classified first (`trivial`, `small`, `medium`,
 
 A fan-out runs under a budget. `autonomy.fanout.max_tokens` (default 1,000,000; 0 = no token cap) stops new children once the budget is spent (running children finish, so it can overshoot by up to `max_parallel` children), and `autonomy.fanout.max_agents` caps how many children start (workers, reviewers and reworks each count, and a worker only starts while a slot is left for its reviewer and for the reviewers of the workers already running; the default 0 means 4 per subtask, at most 16). A value that is not a non-negative whole number counts as unset (`max_tokens` falls back to 1,000,000), so a typo never removes the cap. No further child starts once either is reached, or once the session's own `reliability` budget (`session_tokens`, `day_tokens` and the like) is spent. The subtasks that never started are listed as `skipped` with the reason, and the main model finishes them.
 
+The model can also fan out by itself, in any mode: several `task` calls in one reply start that many sub-agents, and they run at the same time. Starting one (`task`) and reading its result (`task_result`) never asks, in every mode, plan included; a `permissions.task` rule in your config still decides (`deny` refuses in every mode; `ask` prompts in `default`, `accept-edits` and `plan`, while `auto` and `yolo` treat it as they treat every ask rule). What a sub-agent then does is checked like any other call. Up to `autonomy.fanout.max_parallel` sub-agents of one session run at once (4 by default and at most; 2 when the task's label names IO-heavy work such as a build or an install, 1 while k3power reports the machine as hot); the others wait as `queued` and start when one finishes, and the results come back in call order. A sub-agent's own `task` calls run one after another and do not count toward the limit. When several sub-agents ask for an approval at the same time, you see one prompt at a time, and each prompt names the sub-agent that asks.
+
 `/ultracode <task>` is the full pipeline: three independent plans and a judge, parallel implementation, a two-reviewer adversarial panel where a finding counts only if both agree, fixes, and a final test run, all under a token and agent budget (`ultracode.max_tokens`, `ultracode.max_agents`). It can also stay on for a whole session ([Ultracode mode](#ultracode-mode)) or run when you say its name in a prompt ([Wake words](#wake-words)).
 
 ### Tune: model, effort and ultracode
@@ -409,7 +411,7 @@ autonomy:
   auto_continue: auto               # auto (default): in auto/yolo mode a prompt runs as an implicit goal until the
                                     #   judge says done; true/false force it on/off in every mode
   auto_continue_max_turns: 8        # judged turns per implicit goal (0 = no cap)
-  fanout: {max_parallel: 3, max_tokens: 1000000, max_agents: 0}  # max_agents 0 = 4 per subtask, at most 16
+  fanout: {max_parallel: 4, max_tokens: 1000000, max_agents: 0}  # max_agents 0 = 4 per subtask, at most 16
 ultracode:
   min_scope: small                  # with the ultracode mode on: a prompt rated at least this runs the pipeline
                                     #   (trivial | small | medium | large | huge); also max_tokens and max_agents
