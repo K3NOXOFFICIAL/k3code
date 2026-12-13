@@ -369,8 +369,13 @@ ultra commands). Slash commands: `/bg`, `/ultraplan`, `/ultracode`, `/ultraresea
 
 Events (all carry `session_id`): `subagent.spawn_requested|start|tool|progress|complete` (payload: `subagent_id`,
 `parent_id`, `depth` (0-based), `goal`, `model`, `task_index`, `task_count`, `tool_count`, `status`, `agent_type`,
-`tier`, `tool_name`/`tool_preview`, `summary`, `duration_seconds`),
-`fanout.plan {fanout_id, subtasks[], max_parallel, io_heavy, require_tests, test_command}`,
+`tier`, `tool_name`/`tool_preview`, `summary`, `duration_seconds`). A child of the `task` tool waits for one of its
+session's slots (up to 4 run at once; 2 for IO-heavy work, 1 while the machine is hot): `spawn_requested` carries
+`status: "queued"` as before, a child that has to wait also sends one `subagent.progress` with `status: "queued"` and
+`text` `queued: N sub-agents running (limit L)`, and `subagent.start` comes when it gets a slot. A child interrupted
+while queued sends no `subagent.start`, only `subagent.complete` (`status: "interrupted"`). A sub-agent's approval
+request starts its `description` with `sub-agent '<goal>' asks`, and one session has one tool approval request open at a
+time. Further events: `fanout.plan {fanout_id, subtasks[], max_parallel, io_heavy, require_tests, test_command}`,
 `fanout.progress {fanout_id, subtask_id, title, state, detail, done, total, subagent_ids}` (states: running, reviewing,
 retrying, merging, testing, merged, escalated, failed, skipped), `fanout.done {fanout_id, ok, merged, escalated, total,
 tests, summary}`, `ultra.progress {command, phase, detail, agents, tokens, max_agents, max_tokens}`,

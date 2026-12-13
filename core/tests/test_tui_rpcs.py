@@ -166,7 +166,7 @@ async def test_the_live_tail_and_the_caps_have_the_shape_the_tui_reads(tmp_path,
     assert tail["truncated"] is False
     assert (await call(server, "subagent.tail", {"subagent_id": "nope"}))["available"] is False
     caps = await call(server, "delegation.status", {})
-    assert caps["max_concurrent_children"] == 3 and caps["max_spawn_depth"] == 2
+    assert caps["max_concurrent_children"] == 4 and caps["max_spawn_depth"] == 2
 
 
 async def test_a_finished_child_row_says_how_long_it_ran(tmp_path, monkeypatch):

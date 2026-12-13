@@ -27,6 +27,7 @@ from k3code.permissions import PermissionMode
 from k3code.permissions.state import PermissionState
 from k3code.prompting import subagent_system_prompt
 from k3code.providers.types import ToolCall
+from k3code.reliability.governor import Governor
 from k3code.reliability.hooks import Reliability, ReliabilityFlags, ReliabilitySettings
 from k3code.routing.tiers import TaskKind, Tier, tier_for
 from k3code.subagents import worktree as wt_mod
@@ -38,6 +39,11 @@ logger = logging.getLogger(__name__)
 MAX_DEPTH = 2
 #: finished handles kept for /agents and the strip; older ones are evicted (the registry grew for the daemon's life)
 KEEP_FINISHED_HANDLES = 200
+#: children of one session's ``task`` calls that run at once (Governor.agent_cap: 1 when hot, 2 for IO-heavy work);
+#: the rest wait as ``queued``. Their own children (depth 2) are not counted: a parent waiting on one never deadlocks
+MAX_PARALLEL_TASKS = 4
+#: a queued child re-checks the cap this often even when no slot was freed (the thermal state may have cooled)
+SLOT_RECHECK_SECONDS = 5.0
 
 
 class DepthLimit(Exception):
@@ -172,6 +178,9 @@ class SubagentManager:
         self.paused = False
         self._types: dict[str, AgentType] | None = None
         self._types_key: str = ""
+        #: running ``task`` children per session (see MAX_PARALLEL_TASKS); a freed slot sets and replaces the event
+        self._slots: dict[str, int] = {}
+        self._slot_freed = asyncio.Event()
 
     # ── agent types ──
 
@@ -217,8 +226,10 @@ class SubagentManager:
         index: int = 0,
         count: int = 1,
         worktree: wt_mod.Worktree | None = None,
+        limited: bool = False,
     ) -> Handle:
-        """Create the child and start it as a task; the caller awaits :meth:`wait` or polls."""
+        """Create the child and start it as a task; the caller awaits :meth:`wait` or polls. ``limited``: a ``task``
+        call's child at depth 1, which waits ``queued`` for one of the session's MAX_PARALLEL_TASKS slots."""
         if getattr(self.server, "halted", False):  # /daemon pause: no new child runs anywhere
             raise RuntimeError("daemon is halted (/daemon pause): sub-agents are not started")
         if self.paused:
@@ -249,7 +260,9 @@ class SubagentManager:
             h.worktree, h.isolation, h.branch = worktree, "worktree", worktree.branch
         self.handles[h.id] = h
         self._emit(parent, "subagent.spawn_requested", h)
-        h.task = asyncio.get_running_loop().create_task(self._run(parent, h, atype, prompt, auto_merge))
+        h.task = asyncio.get_running_loop().create_task(
+            self._run(parent, h, atype, prompt, auto_merge, limited and depth == 1)
+        )
         return h
 
     async def wait(self, h: Handle) -> Handle:
@@ -287,6 +300,39 @@ class SubagentManager:
         for h in self.for_session(sid):
             self.interrupt(h.id)
 
+    # ── slots ──
+
+    def _cap(self, parent: Any, h: Handle) -> int:
+        """``task`` children of the session that may run now; read on every check, so a thermal flip applies."""
+        from k3code.autonomy.fanout import IO_HEAVY_RE  # late: fanout imports this module
+
+        rel = getattr(parent, "reliability", None)
+        gov = rel.governor if rel is not None and rel.governor is not None else Governor()
+        return gov.agent_cap(MAX_PARALLEL_TASKS, io_heavy=bool(IO_HEAVY_RE.search(h.description)))
+
+    async def _take_slot(self, parent: Any, h: Handle) -> None:
+        """Wait, ``queued``, until the session runs fewer ``task`` children than the cap (and no pause holds)."""
+        announced = False
+        while True:
+            running, cap = self._slots.get(h.parent_sid, 0), self._cap(parent, h)
+            if running < cap and not self.paused and not getattr(self.server, "halted", False):
+                break
+            if not announced:
+                announced = True
+                self._emit(parent, "subagent.progress", h, text=f"queued: {running} sub-agents running (limit {cap})")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._slot_freed.wait(), SLOT_RECHECK_SECONDS)
+        self._slots[h.parent_sid] = self._slots.get(h.parent_sid, 0) + 1
+
+    def _free_slot(self, sid: str) -> None:
+        left = self._slots.get(sid, 0) - 1
+        if left > 0:
+            self._slots[sid] = left
+        else:
+            self._slots.pop(sid, None)
+        freed, self._slot_freed = self._slot_freed, asyncio.Event()
+        freed.set()  # wakes every queued child; each re-checks the cap
+
     # ── events ──
 
     def _payload(self, h: Handle, **extra: Any) -> dict[str, Any]:
@@ -315,15 +361,21 @@ class SubagentManager:
 
     # ── execution ──
 
-    async def _run(self, parent: Any, h: Handle, atype: AgentType, prompt: str, auto_merge: bool) -> None:
+    async def _run(
+        self, parent: Any, h: Handle, atype: AgentType, prompt: str, auto_merge: bool, limited: bool = False
+    ) -> None:
         from k3code.gateway.server import _ctx_session  # late: gateway imports this package
 
         _ctx_session.set(parent)  # router/reliability events reach the parent's clients
-        h.started_at = time.monotonic()
-        h.started_wall = time.time()
-        h.status = "running"
         cwd = Path(parent.perms.cwd)
+        slot = False
         try:
+            if limited:
+                await self._take_slot(parent, h)
+                slot = True
+            h.started_at = time.monotonic()
+            h.started_wall = time.time()
+            h.status = "running"
             if h.isolation == "worktree":
                 if h.worktree is None:
                     h.worktree = await wt_mod.create(cwd, h.id)
@@ -352,7 +404,10 @@ class SubagentManager:
                 with contextlib.suppress(Exception):
                     await self._finish_worktree(h, False)
         finally:
+            if slot:
+                self._free_slot(h.parent_sid)
             h.finished_at = time.monotonic()
+            h.started_at = h.started_at or h.finished_at  # cancelled while queued: it never ran
             dur = h.finished_at - h.started_at
             self._emit(
                 parent,
@@ -461,9 +516,10 @@ class SubagentManager:
         parent_approval = getattr(parent, "_approval_cb", None)
         if parent_approval is not None:
             # the parent's callback reads the parent's live project, which a workspace move changes under a running
-            # child: the child's prompts name its own state, so "always" lands in the project the child works in
+            # child: the child's prompts name its own state, so "always" lands in the project the child works in. The
+            # prompt names the child that asks (several may ask at once; the parent's callback shows one at a time)
             async def approve(tool_name: str, arguments: dict[str, Any], decision: Any = None) -> Any:
-                return await parent_approval(tool_name, arguments, decision, perms=perms)
+                return await parent_approval(tool_name, arguments, decision, perms=perms, subagent=h.description)
 
             loop.approval_callback = approve
         # trust is keyed on the project the user trusted (a worktree child's cwd is a fresh path under it);
