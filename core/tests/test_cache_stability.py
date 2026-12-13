@@ -87,8 +87,8 @@ class _FakeMcp:
     async def call(self, qualified: str, args: dict):
         return {"content": qualified}
 
-    async def ensure_started(self) -> None:
-        return None
+    async def ensure_started(self, wait=None) -> list:
+        return []
 
     async def close(self) -> None:
         return None
