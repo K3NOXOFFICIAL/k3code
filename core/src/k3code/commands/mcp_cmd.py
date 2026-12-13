@@ -45,6 +45,7 @@ class McpCommand(CommandDef):
         rows: list[dict[str, Any]] = []
         lines: list[str] = []
         for st in ctx.mcp.states():
+            retry = ctx.mcp.retry_in(st)
             rows.append(
                 {
                     "name": st.name,
@@ -52,15 +53,17 @@ class McpCommand(CommandDef):
                     "status": st.status,
                     "tools": len(st.tools),
                     "error": st.error,
+                    **({"retry_in": retry} if retry is not None else {}),
                 }
             )
             err = f"  [{st.error}]" if st.error else ""
             auth = f", auth {st.auth}" if st.auth else ""  # the ref label only, never the value
-            lines.append(f"{st.name} ({st.transport}): {st.status}, {len(st.tools)} tool(s){auth}{err}")
+            again = f", retry in {retry} s" if retry is not None else ""
+            lines.append(f"{st.name} ({st.transport}): {st.status}{again}, {len(st.tools)} tool(s){auth}{err}")
         _, available = mcpjson.split(cwd)
-        for name in available:
-            rows.append({"name": name, "transport": "", "status": "available", "tools": 0, "error": ""})
-            lines.append(f"{name}: available (from .mcp.json; /mcp enable {name} starts it)")
+        # a server that never started has no state row of its own yet (a turn only launches what it waits for)
+        rows += [{"name": n, "transport": "", "status": "available", "tools": 0, "error": ""} for n in available]
+        lines += [f"{name}: available (from .mcp.json; /mcp enable {name} starts it)" for name in available]
         if not rows:
             return reply("No MCP servers configured (add them under mcp.servers in config).", servers=[])
         return reply(note + "\n".join(lines), servers=rows)
