@@ -1,4 +1,4 @@
-<!-- Mirrored from K3NOXOFFICIAL/k3code Main@2baa00f5. Edit the docs in the repo, not here. -->
+<!-- Mirrored from K3NOXOFFICIAL/k3code Main@7b90eb32. Edit the docs in the repo, not here. -->
 <!-- Source: README.md|Configuration -->
 
 State lives in `~/.k3code/` (override with `K3CODE_HOME`): `config.yaml`, session and usage databases, the journal, memory, learned preferences, logs. Secrets live only in `~/.config/k3code/env` (mode 0600) or your environment. A project can add `.k3code/config.yaml`, read from the directory k3code was started in (or `--config-dir`). It applies only after you trust that exact file: an interactive start shows what it changes and asks once, and asks again when the file changes. Headless and piped runs ignore an untrusted file. `k3code trust [PATH]` grants trust and `k3code trust --revoke` takes it back. The same answer covers the project's `.k3code/agents`, `.k3code/skills`, `.k3code/output-styles`, `.claude/skills` and `.agents/skills`: they load only in a trusted project, and a change to any of them asks again. A project agent can add an agent but never replace a built-in or user agent of the same name. A project config cannot set `providers` (it would choose where your keys are sent); they are ignored with a warning in the trust summary and `k3code doctor`. The project's memory always loads, fenced as project instructions from the repository: `K3CODE.md`, `AGENTS.md` and `CLAUDE.md` (all that exist, identical ones once) in every directory from the repository root down to the working directory, nearest last, after `.k3code/rules/*.md`. A line `@path` imports a file (relative to the importing file, at most 5 deep, never from outside the repository; the user's `USER.md` may import from your home directory; an import over 1 MB or not text is replaced by a note, and no file is read past what the caps below keep). Each file is capped at 20,000 characters and all of them together at 40,000. When they do not all fit, your `USER.md` is kept first, then the files nearest the working directory, then those further up: the repository root's text is cut or left out, not the rules of the directory you work in.
@@ -33,13 +33,14 @@ autonomy:
   advisor_on_plan: true             # strong-tier critique of an approved plan, for a large/huge or high-risk one only
   advisor_on_goal: true             # strong-tier review before a /goal is declared done
   proposals: true                   # one proposer pass after a finished task (none on the plan)
-  advisor_compact_chars: 24000      # transcript size past which the advisor, goal review and planner get the old
-                                    #   part summarized on the cheap tier instead of verbatim
+  advisor_compact_chars: 24000      # transcript size past which /advisor ask, goal review and planner get the old
+                                    #   part summarized on the cheap tier instead of verbatim (the advisor tool gets
+                                    #   the whole conversation while it fits 60% of the advisor model's window)
   escalate_main: true               # a turn that stalls on the main tier continues on the strong tier (default)
   auto_continue: auto               # auto (default): in auto/yolo mode a prompt runs as an implicit goal until the
                                     #   judge says done; true/false force it on/off in every mode
   auto_continue_max_turns: 8        # judged turns per implicit goal (0 = no cap)
-  fanout: {max_parallel: 3, max_tokens: 1000000, max_agents: 0}  # max_agents 0 = 4 per subtask, at most 16
+  fanout: {max_parallel: 4, max_tokens: 1000000, max_agents: 0}  # max_agents 0 = 4 per subtask, at most 16
 ultracode:
   min_scope: small                  # with the ultracode mode on: a prompt rated at least this runs the pipeline
                                     #   (trivial | small | medium | large | huge); also max_tokens and max_agents

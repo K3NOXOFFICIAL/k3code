@@ -1,4 +1,4 @@
-<!-- Mirrored from K3NOXOFFICIAL/k3code Main@2baa00f5. Edit the docs in the repo, not here. -->
+<!-- Mirrored from K3NOXOFFICIAL/k3code Main@7b90eb32. Edit the docs in the repo, not here. -->
 <!-- Source: docs/tui-contract.md -->
 
 # k3code TUI Gateway Contract Map
@@ -27,7 +27,7 @@ This document maps every JSON-RPC method and server→client event in the vendor
 | Method | Params | Result | Used by TUI | Notes |
 |--------|--------|--------|-------------|-------|
 | `session.create` | `{profile?, cwd?, model?, goal?, tools?, compact?}` | `{session_id, info: SessionLiveInfo}` | ✅ | New chat session |
-| `session.list` | `{limit?, offset?, include_hidden?, cwd?, archived?}` | `{sessions: SessionListItem[]}` | ✅ | Session picker/history; `cwd` keeps that project's non-empty, non-automation sessions (limit applied after). Archived sessions are left out; `archived: true` lists only them. k3code adds `updated_at` (epoch s of the last save) and `archived_at` (epoch s, `null` when not archived) to each row |
+| `session.list` | `{limit?, offset?, include_hidden?, cwd?, archived?}` | `{sessions: SessionListItem[]}` | ✅ | Session picker/history; `cwd` keeps that project's non-empty, non-automation sessions (limit applied after). Archived sessions are left out; `archived: true` lists only them. k3code adds `updated_at` (epoch s of the last save) and `archived_at` (epoch s, `null` when not archived) to each row, and `job_name`, `job_state` and `last_tick_at` to a session a job still owns (the agent view lists it under Jobs) |
 | `session.archive` | `{session_ids: string[], archived?}` | `{archived: number, skipped: {id, reason}[]}` | ✅ | Archive stored sessions (`archived` defaults to true; false restores them, which also counts as "keep": they are not proposed again until saved again). A live session is skipped with reason `live` (it is in use; attaching took it out of the archive), an id with no stored row with `unknown`; `archived` counts the rows that changed. Never changes `updated_at`. Needs the daemon token on a socket |
 | `session.archive_decline` | `{session_ids: string[]}` | `{declined: number}` | ✅ | "Keep, stop asking": `session.archive_suggestions` leaves these sessions out until each is saved again. Needs the daemon token on a socket |
 | `session.archive_suggestions` | `{cwd}` | `{days, total, items: {id, title, preview, idle_days, message_count}[]}` | ✅ | Archive proposals: that project's non-empty, non-automation, unarchived sessions not saved for `days` (`retention.session_archive_days`, default 14; `0` = off and an empty reply), oldest first, at most 20 in `items` (`total` counts all). Live, current, attached and loop/automation-bound sessions are never proposed (none at all without the automation engine) |
@@ -371,8 +371,15 @@ ultra commands). Slash commands: `/bg`, `/ultraplan`, `/ultracode`, `/ultraresea
 
 Events (all carry `session_id`): `subagent.spawn_requested|start|tool|progress|complete` (payload: `subagent_id`,
 `parent_id`, `depth` (0-based), `goal`, `model`, `task_index`, `task_count`, `tool_count`, `status`, `agent_type`,
-`tier`, `tool_name`/`tool_preview`, `summary`, `duration_seconds`),
-`fanout.plan {fanout_id, subtasks[], max_parallel, io_heavy, require_tests, test_command}`,
+`tier`, `tool_name`/`tool_preview`, `summary`, `duration_seconds`). A child of the `task` tool waits for one of its
+session's slots (up to `autonomy.fanout.max_parallel`, at most 4, run at once; 2 for IO-heavy work, 1 while the machine
+is hot; `delegation.status` reports that limit as `max_concurrent_children`): `spawn_requested` carries
+`status: "queued"` as before, a child that has to wait also sends one `subagent.progress` with `status: "queued"` and
+`text` `queued: N sub-agents running (limit L)` (or `queued: sub-agents are paused (/agents resume)` while `/agents pause`
+or `/daemon pause` holds it; a new reason sends one more), and `subagent.start` comes when it gets a slot. A child
+interrupted while queued sends no `subagent.start`, only `subagent.complete` (`status: "interrupted"`). A sub-agent's approval
+request starts its `description` with `sub-agent '<goal>' asks`, and one session has one tool approval request open at a
+time. Further events: `fanout.plan {fanout_id, subtasks[], max_parallel, io_heavy, require_tests, test_command}`,
 `fanout.progress {fanout_id, subtask_id, title, state, detail, done, total, subagent_ids}` (states: running, reviewing,
 retrying, merging, testing, merged, escalated, failed, skipped), `fanout.done {fanout_id, ok, merged, escalated, total,
 tests, summary}`, `ultra.progress {command, phase, detail, agents, tokens, max_agents, max_tokens}`,

@@ -128,7 +128,7 @@
 <td><code>{limit?, offset?, include_hidden?, cwd?, archived?}</code></td>
 <td><code>{sessions: SessionListItem[]}</code></td>
 <td>✅</td>
-<td>Session picker/history; <code>cwd</code> keeps that project's non-empty, non-automation sessions (limit applied after). Archived sessions are left out; <code>archived: true</code> lists only them. k3code adds <code>updated_at</code> (epoch s of the last save) and <code>archived_at</code> (epoch s, <code>null</code> when not archived) to each row</td>
+<td>Session picker/history; <code>cwd</code> keeps that project's non-empty, non-automation sessions (limit applied after). Archived sessions are left out; <code>archived: true</code> lists only them. k3code adds <code>updated_at</code> (epoch s of the last save) and <code>archived_at</code> (epoch s, <code>null</code> when not archived) to each row, and <code>job_name</code>, <code>job_state</code> and <code>last_tick_at</code> to a session a job still owns (the agent view lists it under Jobs)</td>
 </tr>
 <tr>
 <td><code>session.archive</code></td>
@@ -1391,8 +1391,15 @@ to a background session and attach the client to a fresh one → <code>{session_
 ultra commands). Slash commands: <code>/bg</code>, <code>/ultraplan</code>, <code>/ultracode</code>, <code>/ultraresearch</code>, <code>/artifacts</code>.</p>
 <p>Events (all carry <code>session_id</code>): <code>subagent.spawn_requested|start|tool|progress|complete</code> (payload: <code>subagent_id</code>,
 <code>parent_id</code>, <code>depth</code> (0-based), <code>goal</code>, <code>model</code>, <code>task_index</code>, <code>task_count</code>, <code>tool_count</code>, <code>status</code>, <code>agent_type</code>,
-<code>tier</code>, <code>tool_name</code>/<code>tool_preview</code>, <code>summary</code>, <code>duration_seconds</code>),
-<code>fanout.plan {fanout_id, subtasks[], max_parallel, io_heavy, require_tests, test_command}</code>,
+<code>tier</code>, <code>tool_name</code>/<code>tool_preview</code>, <code>summary</code>, <code>duration_seconds</code>). A child of the <code>task</code> tool waits for one of its
+session's slots (up to <code>autonomy.fanout.max_parallel</code>, at most 4, run at once; 2 for IO-heavy work, 1 while the machine
+is hot; <code>delegation.status</code> reports that limit as <code>max_concurrent_children</code>): <code>spawn_requested</code> carries
+<code>status: "queued"</code> as before, a child that has to wait also sends one <code>subagent.progress</code> with <code>status: "queued"</code> and
+<code>text</code> <code>queued: N sub-agents running (limit L)</code> (or <code>queued: sub-agents are paused (/agents resume)</code> while <code>/agents pause</code>
+or <code>/daemon pause</code> holds it; a new reason sends one more), and <code>subagent.start</code> comes when it gets a slot. A child
+interrupted while queued sends no <code>subagent.start</code>, only <code>subagent.complete</code> (<code>status: "interrupted"</code>). A sub-agent's approval
+request starts its <code>description</code> with <code>sub-agent '&lt;goal&gt;' asks</code>, and one session has one tool approval request open at a
+time. Further events: <code>fanout.plan {fanout_id, subtasks[], max_parallel, io_heavy, require_tests, test_command}</code>,
 <code>fanout.progress {fanout_id, subtask_id, title, state, detail, done, total, subagent_ids}</code> (states: running, reviewing,
 retrying, merging, testing, merged, escalated, failed, skipped), <code>fanout.done {fanout_id, ok, merged, escalated, total,
 tests, summary}</code>, <code>ultra.progress {command, phase, detail, agents, tokens, max_agents, max_tokens}</code>,
@@ -1501,7 +1508,7 @@ message that starts with <code>k3d_unavailable:</code> and says why. The gateway
 <aside class="toc" aria-labelledby="k3-toc-title"><p class="toc-title" id="k3-toc-title">On this page</p><ul><li class="toc-l2"><a href="#classification-legend">Classification Legend</a></li><li class="toc-l2"><a href="#client--server-methods-rpc">Client → Server Methods (RPC)</a></li><li class="toc-l3"><a href="#m1-core-33-methods">M1-core (33 methods)</a></li><li class="toc-l3"><a href="#later-12-methods">Later (12 methods)</a></li><li class="toc-l3"><a href="#cut-76-methods">Cut (76 methods)</a></li><li class="toc-l2"><a href="#server--client-events-notifications">Server → Client Events (Notifications)</a></li><li class="toc-l3"><a href="#m1-core-24-events">M1-core (24 events)</a></li><li class="toc-l3"><a href="#later-13-events">Later (13 events)</a></li><li class="toc-l3"><a href="#cut-34-events">Cut (34 events)</a></li><li class="toc-l2"><a href="#server--client-requests-callbacks">Server → Client Requests (Callbacks)</a></li><li class="toc-l2"><a href="#transport">Transport</a></li><li class="toc-l3"><a href="#stdio-primary-for-k3code">Stdio (Primary for k3code)</a></li><li class="toc-l3"><a href="#websocket-attach-mode">WebSocket (Attach mode)</a></li><li class="toc-l3"><a href="#environment-variables">Environment Variables</a></li><li class="toc-l3"><a href="#gateway-launch-k3code-integration">Gateway Launch (k3code Integration)</a></li><li class="toc-l2"><a href="#summary-counts">Summary Counts</a></li><li class="toc-l2"><a href="#tui-components-referencing-cut-features">TUI Components Referencing Cut Features</a></li><li class="toc-l2"><a href="#next-steps-for-k3code-m1">Next Steps for k3code M1</a></li><li class="toc-l2"><a href="#k3code-m4b-additions-python-gateway-not-part-of-the-hermes-contract">k3code M4b additions (Python gateway; not part of the Hermes contract)</a></li><li class="toc-l2"><a href="#k3code-tune-additions-python-gateway-not-part-of-the-hermes-contract">k3code <code>/tune</code> additions (Python gateway; not part of the Hermes contract)</a></li><li class="toc-l2"><a href="#k3code-k3d-sidecar-additions-python-gateway-not-part-of-the-hermes-contract">k3code k3d sidecar additions (Python gateway; not part of the Hermes contract)</a></li></ul></aside>
 </div>
 <footer class="site-footer">
-<p>k3code 0.1.0 · Built from Main @ <a href="https://github.com/K3NOXOFFICIAL/k3code/commit/2baa00f517a4c4fe70620110cba1b2645552c37f"><code>2baa00f5</code></a>
+<p>k3code 0.1.0 · Built from Main @ <a href="https://github.com/K3NOXOFFICIAL/k3code/commit/7b90eb32a80aada626e06bba1a9107d4a1d30681"><code>7b90eb32</code></a>
 · <a href="https://github.com/K3NOXOFFICIAL/k3code/blob/Main/LICENSE">MIT License</a> · Copyright (c) 2026 K3NOX</p>
 <p>These pages are generated from the documentation in the <a href="https://github.com/K3NOXOFFICIAL/k3code">k3code repository</a>.</p>
 </footer>

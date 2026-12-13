@@ -1,4 +1,4 @@
-<!-- Mirrored from K3NOXOFFICIAL/k3code Main@2baa00f5. Edit the docs in the repo, not here. -->
+<!-- Mirrored from K3NOXOFFICIAL/k3code Main@7b90eb32. Edit the docs in the repo, not here. -->
 <!-- Source: README.md|Credits and licenses -->
 
 k3code is released under the [MIT License](https://github.com/K3NOXOFFICIAL/k3code/blob/Main/LICENSE). It stands on open-source work. Every vendored or ported file or tree is listed in [`VENDOR.toml`](https://github.com/K3NOXOFFICIAL/k3code/blob/Main/VENDOR.toml); [`NOTICE`](https://github.com/K3NOXOFFICIAL/k3code/blob/Main/NOTICE) and [`LICENSES/`](https://github.com/K3NOXOFFICIAL/k3code/tree/Main/LICENSES) carry the notices and license texts.
