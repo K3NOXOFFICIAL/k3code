@@ -24,6 +24,8 @@ GH = "ghp_" + "FAKE" + "x" * 32
 BEARER = "Bearer " + "FAKEtoken" + "0123456789abcdefXYZ"
 PLAIN = "fakeplainvalue" + "-0042"  # no credential shape: only the configured-key list can hide it
 SECRETS = (KEY, GH, BEARER.split()[1], PLAIN)
+# values with no credential shape: only the name of their key gives them away
+BY_KEY = ("hunter2" + "FAKEvalue", "abc" + "FAKEdef123", "plain" + "FAKEvalue99")
 
 
 def convo() -> list[dict]:
@@ -201,6 +203,47 @@ async def test_a_secret_where_the_tool_call_line_is_cut_is_hidden_before_the_cut
     await server.close()
 
 
+async def test_values_under_a_key_that_names_a_secret_are_hidden_in_the_tool_call_line(tmp_path, monkeypatch):
+    """The session's redaction knows the shape of a value, not its key: `password`, an `env` entry and an `api_key`
+    in arguments kept as JSON text have no shape."""
+    password, env_value, json_value = BY_KEY
+    calls = [
+        {"id": "a", "name": "bash", "arguments": {"cmd": "run", "password": password, "env": {"MY_SECRET": env_value}}},
+        {"id": "b", "name": "write", "arguments": json.dumps({"api_key": json_value, "path": "a.json"})},
+    ]
+    server, sid, _ = await make(tmp_path, monkeypatch)
+    seed(server, sid, [{"role": "user", "content": "go"}, {"role": "assistant", "tool_calls": calls}])
+    for line in ("/export", "/export --file"):
+        res = await cmd(server, line, sid)
+        blob = res["output"] + (Path(res["path"]).read_text() if "path" in res else "")
+        for value in BY_KEY:
+            assert value not in blob, value[:8]
+        assert "> tool: bash" in blob and "> tool: write" in blob
+        assert '"cmd": "run"' in blob and '"path": "a.json"' in blob  # what is no secret stays
+    assert server.sessions.get(sid).stored.messages[1]["tool_calls"][0]["arguments"]["password"] == password  # kept
+    await server.close()
+
+
+async def test_a_secret_shaped_title_in_lower_case_is_hidden_in_the_file_name_the_reply_and_the_registry(
+    tmp_path, monkeypatch
+):
+    """`slugify` lower-cases a title: a name built from the stored title would no longer match a shape that is
+    redacted by its case (and a first prompt that starts with a key is the default title)."""
+    server, sid, proj = await make(tmp_path, monkeypatch)
+    seed(server, sid, convo(), title=f"deploy {KEY.lower()}")
+    folder = tmp_path / "out"
+    folder.mkdir()
+    monkeypatch.setattr(export_mod, "CLIPBOARD_MAX_BYTES", 200)  # `/export` writes a file too, as one that is too large
+    for line in ("/export", "/export --file", f"/export {folder}", f"/export {proj}/s.md"):
+        res = await cmd(server, line, sid)
+        rows = [(a.title, a.path) for a in server.artifacts.list(kind="export")]
+        assert rows and "path" in res
+        assert "fake0123" not in (json.dumps(res) + json.dumps(rows)).lower(), line
+        if not line.endswith(".md"):  # a path is the user's own name
+            assert "export-deploy-redacted" in res["path"], line
+    await server.close()
+
+
 async def test_session_exports_another_session_and_unknown_ones_are_named(tmp_path, monkeypatch):
     server, sid, proj = await make(tmp_path, monkeypatch)
     other = await new_session(server, proj)
@@ -221,7 +264,8 @@ async def test_usage_errors_and_an_empty_session(tmp_path, monkeypatch):
     await server.close()
 
 
-def test_k3code_p_export_prints_the_markdown_of_a_stored_session(tmp_path):
+def p_env(tmp_path) -> tuple[dict[str, str], str]:
+    """The environment of a `k3code -p` run with one stored session, and that session's id."""
     k3home = tmp_path / "k3home"
     k3home.mkdir()
     (k3home / "config.yaml").write_text("permission_mode: yolo\n")
@@ -231,15 +275,49 @@ def test_k3code_p_export_prints_the_markdown_of_a_stored_session(tmp_path):
     store.save(s)
     store.close()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("K3CODE_", "GIT_"))}
-    env |= {"K3CODE_HOME": str(k3home), "HOME": str(tmp_path)}
+    return env | {"K3CODE_HOME": str(k3home), "HOME": str(tmp_path)}, s.session_id
+
+
+def run_p(env: dict[str, str], cwd: Path, prompt: str) -> subprocess.CompletedProcess[str]:
     code = "from k3code.cli import cli; cli()"
-    res = subprocess.run(
-        [sys.executable, "-c", code, "-p", f"/export --session {s.session_id}"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
+    return subprocess.run(
+        [sys.executable, "-c", code, "-p", prompt], cwd=cwd, env=env, capture_output=True, text=True, timeout=120
     )
+
+
+def test_k3code_p_export_prints_the_markdown_of_a_stored_session(tmp_path):
+    env, sid = p_env(tmp_path)
+    res = run_p(env, tmp_path, f"/export --session {sid}")
     assert res.returncode == 0, res.stderr
     assert res.stdout.startswith("# Stored chat") and "hello" in res.stdout and KEY not in res.stdout
+
+
+async def test_a_refused_export_is_an_error_so_that_k3code_p_does_not_pass_the_message_on_as_output(
+    tmp_path, monkeypatch
+):
+    server, sid, proj = await make(tmp_path, monkeypatch)
+    assert "error" not in await cmd(server, "/export notes.md", sid)  # a success carries none
+    refused = {
+        "unknown": await cmd(server, "/export --session nope", sid),
+        "exists": await cmd(server, "/export notes.md", sid),
+        "not md": await cmd(server, "/export notes.txt", sid),
+        "nothing": await cmd(server, "/export", await new_session(server, proj)),
+    }
+    monkeypatch.setattr(export_mod, "write_artifact_file", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    refused["failed"] = await cmd(server, "/export --file", sid)
+    for name, res in refused.items():
+        assert res["error"] == "command_failed" and res["output"], name
+    assert "Export failed: disk full" in refused["failed"]["output"]
+    await server.close()
+    empty, _ = make_server(tmp_path / "b", monkeypatch)  # a store with no session at all
+    assert (await empty.dispatch_command("export", "", None))["error"] == "command_failed"
+    await empty.close()
+
+
+def test_k3code_p_export_that_is_refused_exits_1_with_the_message_on_stderr_and_nothing_on_stdout(tmp_path):
+    env, sid = p_env(tmp_path)
+    res = run_p(env, tmp_path, "/export --session nope")
+    assert res.returncode == 1 and res.stdout == "" and "Unknown session: nope" in res.stderr
+    assert run_p(env, tmp_path, f"/export --session {sid} chat.md").returncode == 0
+    res = run_p(env, tmp_path, f"/export --session {sid} chat.md")  # the file is there
+    assert res.returncode == 1 and res.stdout == "" and "exists" in res.stderr

@@ -6,10 +6,11 @@ sessions, see session_export.py.)
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from k3code.bundle import session_redactor
 from k3code.commands import CommandDef
 from k3code.commands._util import pop_flag, pop_option, reply, session_cwd, split_args
 from k3code.gateway.sessions import StoredSession
+from k3code.redact import redact as redact_keys
 
 USAGE = "/export [path.md|folder] [--file] [--clipboard] [--session ID] [--force]"
 #: The most Markdown (UTF-8 bytes) put on the clipboard; more is written to a file. A TUI over SSH sends it as an OSC 52
@@ -42,6 +44,19 @@ def _tool_line(call: dict[str, Any]) -> str:
     if len(args) > TOOL_SUMMARY_CHARS:
         args = args[:TOOL_SUMMARY_CHARS] + "…"
     return f"> tool: {call.get('name') or '?'} {args}"
+
+
+def _hide_by_key(session: dict[str, Any]) -> None:
+    """In place (``session`` is a copy): the values under a key that names a secret (`password`, `env`) in each
+    tool call's arguments, which the session's own redaction does not see: it looks at the shape of a value."""
+    for m in session.get("messages") or []:
+        for call in (m.get("tool_calls") if isinstance(m, dict) else None) or []:
+            args = call.get("arguments") if isinstance(call, dict) else None
+            if isinstance(args, str):  # a call that kept its arguments as JSON text
+                with contextlib.suppress(ValueError):
+                    args = json.loads(args)
+            if args:
+                call["arguments"] = redact_keys(args)
 
 
 def render_markdown(session: dict[str, Any]) -> tuple[str, int]:
@@ -81,6 +96,11 @@ def _load(ctx: Any, session_id: str | None) -> StoredSession | None:
     return ctx.store.get(session_id) if session_id else ctx.store.most_recent()
 
 
+def _refuse(text: str) -> dict[str, Any]:
+    """A request that was not carried out: `error` makes `k3code -p` exit non-zero (chat clients ignore it)."""
+    return reply(text, error="command_failed")
+
+
 def _wrote(path: Path, shown: int) -> dict[str, Any]:
     return reply(f"Wrote the conversation ({shown} message(s), secrets redacted) to {path}.", path=str(path))
 
@@ -108,12 +128,12 @@ def _write_to(
     if out.is_dir():
         return _write_in(ctx, out, text, shown, stored)
     if out.suffix.lower() != ".md":
-        return reply(f"Not a .md file or a folder: {out}")
+        return _refuse(f"Not a .md file or a folder: {out}")
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
         fd = os.open(out, os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if force else os.O_EXCL), 0o600)
     except FileExistsError:
-        return reply(f"{out} exists. Give another name, or add --force to replace it.")
+        return _refuse(f"{out} exists. Give another name, or add --force to replace it.")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         os.fchmod(f.fileno(), 0o600)
         f.write(text)
@@ -140,14 +160,18 @@ class ExportCommand(CommandDef):
             return reply(f"Usage: {USAGE}")
         stored = _load(ctx, other or session_id)
         if stored is None:
-            return reply(f"Unknown session: {other}" if other else "No session to export.")
+            return _refuse(f"Unknown session: {other}" if other else "No session to export.")
         cwd = session_cwd(ctx, session_id)
         # the bundle's redaction: the known secret values and the credential shapes, then the whole text once more
         redact = session_redactor(ctx.config, cwd, [stored])
-        text, shown = render_markdown(redact(asdict(stored)))
+        data = redact(asdict(stored))
+        _hide_by_key(data)
+        text, shown = render_markdown(data)
         if not shown:
-            return reply("Nothing to export: the session has no messages yet.")
+            return _refuse("Nothing to export: the session has no messages yet.")
         text = redact(text)
+        # the title names the file, the reply and the registry row: the redacted one (a first prompt can be a key)
+        stored = replace(stored, title=redact(" ".join(str(data.get("title") or "").split())))
         try:
             if args:
                 return _write_to(ctx, args[0], cwd, text, shown, stored, force)
@@ -155,7 +179,7 @@ class ExportCommand(CommandDef):
                 return _write_default(ctx, cwd, text, shown, stored)
             return self._to_clipboard(ctx, cwd, text, shown, stored)
         except OSError as e:
-            return reply(f"Export failed: {e}")
+            return _refuse(f"Export failed: {e}")
 
     def _to_clipboard(self, ctx: Any, cwd: Path, text: str, shown: int, stored: StoredSession) -> dict[str, Any]:
         from k3code.gateway.server import _ctx_client
