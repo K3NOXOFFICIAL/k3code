@@ -1,5 +1,6 @@
 import type { MouseTrackingMode } from "@k3code/ink";
 
+import { isRemoteShell } from "../lib/platform.js";
 import { isTermuxTuiMode } from "../lib/termux.js";
 
 const truthy = (v?: string) => /^(?:1|true|yes|on)$/i.test((v ?? "").trim());
@@ -24,6 +25,49 @@ const parseToggle = (v?: string): boolean | null => {
 };
 
 export const TERMUX_TUI_MODE: boolean = isTermuxTuiMode();
+
+export type RemoteMode = "auto" | "off" | "on";
+
+// display.remote_mode in config.yaml. PyYAML reads an unquoted on/off as a
+// boolean, so both forms are accepted; anything else means auto.
+export const normalizeRemoteMode = (raw: unknown): RemoteMode => {
+  if (raw === true) {
+    return "on";
+  }
+
+  if (raw === false) {
+    return "off";
+  }
+
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+
+  return truthy(v) ? "on" : falsy(v) ? "off" : "auto";
+};
+
+// Remote (slow-link) mode: fewer, smaller frames for a TUI that draws over a
+// slow terminal link (ssh, a phone client). Precedence, highest first:
+//
+// - K3CODE_TUI_REMOTE (truthy/falsy) forces it on or off.
+// - display.remote_mode (`configMode`) from config.yaml: on / off / auto.
+// - auto: an SSH session (SSH_CONNECTION, SSH_CLIENT or SSH_TTY set).
+export const resolveRemote = (
+  env: NodeJS.ProcessEnv = process.env,
+  configMode?: unknown,
+): boolean => {
+  const forced = parseToggle(env.K3CODE_TUI_REMOTE);
+
+  if (forced !== null) {
+    return forced;
+  }
+
+  const mode = normalizeRemoteMode(configMode);
+
+  return mode === "auto" ? isRemoteShell(env) : mode === "on";
+};
+
+// Boot value, before config.yaml is read; applyDisplay re-resolves it with
+// display.remote_mode once the config arrives.
+export const REMOTE_MODE: boolean = resolveRemote();
 
 export const STARTUP_RESUME_ID = (process.env.K3CODE_TUI_RESUME ?? "").trim();
 // View to open once the gateway is ready (`k3code agents` sets "agents"); other values are ignored.

@@ -2,6 +2,8 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 
+import { isRemoteShell } from "./platform.js";
+
 export type SupportedTerminal = "cursor" | "vscode" | "windsurf";
 
 export type FileOps = {
@@ -210,7 +212,7 @@ export function stripJsonComments(content: string): string {
 }
 
 export function isRemoteShellSession(env: NodeJS.ProcessEnv): boolean {
-  return Boolean(env["SSH_CONNECTION"] || env["SSH_TTY"] || env["SSH_CLIENT"]);
+  return isRemoteShell(env);
 }
 
 export function getVSCodeStyleConfigDir(

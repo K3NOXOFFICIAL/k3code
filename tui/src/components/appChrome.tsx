@@ -16,12 +16,13 @@ import { $delegationState } from "../app/delegationStore.js";
 import type { BatteryInfo, IndicatorStyle, Notice } from "../app/interfaces.js";
 import { $isStatusRuleOccluded } from "../app/overlayStore.js";
 import { useTurnSelector } from "../app/turnStore.js";
+import { $uiState } from "../app/uiStore.js";
 import { DEV_CREDITS_MODE } from "../config/env.js";
 import { FACES } from "../content/faces.js";
 import { VERBS } from "../content/verbs.js";
 import { fmtDuration, fmtDurationMinutes } from "../domain/messages.js";
 import { stickyPromptFromViewport } from "../domain/viewport.js";
-import { isReducedMotion } from "../lib/animation.js";
+import { animationTickMs, isReducedMotion } from "../lib/animation.js";
 import {
   buildSubagentTree,
   treeTotals,
@@ -185,7 +186,10 @@ function FaceTicker({
   // for verb-less styles like `unicode`) without leaving the previous
   // timer dangling. A frozen override (idle compaction) always shows the
   // verb so "compacting…" is visible even in unicode style (#97239).
-  const { intervalMs, showVerb } = renderIndicator(style, 0);
+  const { intervalMs: styleIntervalMs, showVerb } = renderIndicator(style, 0);
+  // Slow-link mode: a 100 ms spinner glyph is a frame every 100 ms.
+  const { remote } = useStore($uiState);
+  const intervalMs = animationTickMs(styleIntervalMs, remote);
   const freezeVerb = Boolean(verbOverride);
   const displayVerb = !glyphOnly && (freezeVerb || showVerb);
 

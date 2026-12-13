@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  isSyncOutputSupported,
   isSynchronizedOutputSupported,
   needsAltScreenResizeScrollbackClear,
+  setSyncOutputProbe,
   writeDiffToTerminal,
 } from "./terminal.js";
 import { BSU, ESU } from "./termio/dec.js";
@@ -139,5 +141,87 @@ describe("skipKittyKeyboardProtocol", () => {
     } finally {
       env.terminal = saved;
     }
+  });
+});
+
+describe("synchronized output probe (DECRQM 2026)", () => {
+  afterEach(() => {
+    setSyncOutputProbe(undefined);
+    vi.unstubAllEnvs();
+  });
+
+  // Env that every detection branch reads, blanked so only the probe speaks.
+  const blankEnv = () => {
+    for (const k of [
+      "K3CODE_TUI_SYNC_OUTPUT",
+      "TMUX",
+      "ZELLIJ",
+      "TERM_PROGRAM",
+      "TERM",
+      "KITTY_WINDOW_ID",
+      "ZED_TERM",
+      "WT_SESSION",
+      "VTE_VERSION",
+    ]) {
+      vi.stubEnv(k, "");
+    }
+  };
+
+  it("takes a terminal the allow-list does not know when it reports the mode", () => {
+    // Over SSH TERM_PROGRAM is not forwarded: env detection says no.
+    expect(isSynchronizedOutputSupported({ TERM: "xterm-256color" })).toBe(
+      false,
+    );
+    expect(
+      isSynchronizedOutputSupported({ TERM: "xterm-256color" }, true),
+    ).toBe(true);
+  });
+
+  it("lets the env override and multiplexers beat the probe", () => {
+    expect(
+      isSynchronizedOutputSupported({ K3CODE_TUI_SYNC_OUTPUT: "0" }, true),
+    ).toBe(false);
+    expect(
+      isSynchronizedOutputSupported({ K3CODE_TUI_SYNC_OUTPUT: "1" }, false),
+    ).toBe(true);
+    expect(
+      isSynchronizedOutputSupported({ TMUX: "/tmp/tmux-1/default,1,0" }, true),
+    ).toBe(false);
+    expect(isSynchronizedOutputSupported({ ZELLIJ: "0" }, true)).toBe(false);
+    // The override even beats a multiplexer: it is the user's explicit word.
+    expect(
+      isSynchronizedOutputSupported(
+        { K3CODE_TUI_SYNC_OUTPUT: "1", TMUX: "/tmp/tmux-1/default,1,0" },
+        false,
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps the allow-list answer when the probe says no or never answers", () => {
+    expect(
+      isSynchronizedOutputSupported({ TERM_PROGRAM: "WezTerm" }, false),
+    ).toBe(true);
+  });
+
+  it("flips the live answer on a DECRPM status of 1, 2 or 3 only", () => {
+    blankEnv();
+    expect(isSyncOutputSupported()).toBe(false);
+
+    for (const status of [1, 2, 3]) {
+      setSyncOutputProbe(status);
+      expect(isSyncOutputSupported()).toBe(true);
+    }
+
+    for (const status of [0, 4, undefined]) {
+      setSyncOutputProbe(status);
+      expect(isSyncOutputSupported()).toBe(false);
+    }
+  });
+
+  it("does not let the live answer override tmux or the env override", () => {
+    blankEnv();
+    vi.stubEnv("TMUX", "/tmp/tmux-1/default,1,0");
+    setSyncOutputProbe(2);
+    expect(isSyncOutputSupported()).toBe(false);
   });
 });
