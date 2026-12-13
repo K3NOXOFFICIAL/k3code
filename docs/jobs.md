@@ -67,7 +67,8 @@ refused, and the list marks a yolo automation with `[YOLO]`.
 
 - Every run continues the same session: the first run creates it, and later runs add to its history. If that session
   was deleted, the next run creates a new one and keeps that. The session is never swept while the schedule exists.
-- `--fresh` gives every run a new session, as before.
+- `--fresh` gives every run a new session, as before. Schedules made by an older version continue one session too
+  from their next run; to keep a new session per run, remove the schedule and add it again with `--fresh`.
 - A long-running session is kept small by the normal per-session compaction (`compact_at_ratio`); schedules add no
   mechanism of their own.
 - Runs of one schedule never overlap: while a run still works, the schedule does not start another one; the next run
