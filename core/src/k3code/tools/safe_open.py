@@ -71,6 +71,73 @@ def session_search_roots() -> tuple[str, ...] | None:
     return _SEARCH_ROOTS.get()
 
 
+#: A guarded job's clone (see permissions.containment), set for its tool calls by :func:`write_beneath`.
+_BENEATH: contextvars.ContextVar[str | None] = contextvars.ContextVar("k3code_write_beneath", default=None)
+
+
+@contextlib.contextmanager
+def write_beneath(root: str | None) -> Iterator[None]:
+    """Make ``write`` and ``edit`` in this context (and the threads it starts) reach files only beneath ``root``,
+    through :func:`parent_beneath`; None (every session without a job containment) leaves them opening by name."""
+    token = _BENEATH.set(root)
+    try:
+        yield
+    finally:
+        _BENEATH.reset(token)
+
+
+def beneath_root() -> str | None:
+    """The root set by :func:`write_beneath`, or None."""
+    return _BENEATH.get()
+
+
+def _beneath(root: str, path: str) -> list[str] | None:
+    """``path`` (absolute, as spelled) as its components below ``root`` (as written or resolved); None when it is
+    not below it or has a ``..`` (the kernel resolves one after the link before it, so no spelling can bound it)."""
+    parts = [p for p in path.split("/") if p and p != "."]
+    for base in dict.fromkeys((os.path.normpath(root), os.path.realpath(root))):
+        head = [p for p in base.split("/") if p]
+        if parts[: len(head)] == head and len(parts) > len(head):
+            rel = parts[len(head) :]
+            return None if ".." in rel else rel
+    return None
+
+
+@contextlib.contextmanager
+def parent_beneath(root: str, path: str, *, create: bool = False) -> Iterator[tuple[int, str]]:
+    """The directory that holds ``path`` (absolute, as spelled) and the file's name in it, for a guarded job's
+    ``write`` and ``edit``: the directories are opened one at a time from ``root`` with ``O_NOFOLLOW`` and held, so a
+    directory the job's own bash swaps for a link after the call was decided leads to a refusal, never outside the
+    clone. ``create`` makes missing directories. Raises :class:`NotAllowed` for a path outside ``root``, one with a
+    ``..``, one through a link, or one whose last component is a link; FileNotFoundError for a missing directory."""
+    rel = _beneath(root, path)
+    if rel is None:
+        raise NotAllowed(errno.EACCES, "not below the job's clone, or with a '..'", path)
+    *dirs, name = rel
+    cur = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for d in dirs:
+            try:
+                nxt = os.open(d, _DIR, dir_fd=cur)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(d, dir_fd=cur)
+                nxt = os.open(d, _DIR, dir_fd=cur)  # a link swapped in meanwhile fails here (ELOOP), never followed
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.ENOTDIR) and _link_target(d, cur) is not None:
+                    raise NotAllowed(errno.EACCES, "a link on the path", path) from None
+                raise
+            os.close(cur)
+            cur = nxt
+        if _link_target(name, cur) is not None:
+            raise NotAllowed(errno.EACCES, "the file is a link", path)
+        yield cur, name
+    finally:
+        os.close(cur)
+
+
 def _fd_path(fd: int) -> str:
     return os.readlink(f"/proc/self/fd/{fd}")
 

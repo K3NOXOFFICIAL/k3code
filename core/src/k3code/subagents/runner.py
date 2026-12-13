@@ -238,6 +238,8 @@ class SubagentManager:
             raise DepthLimit(f"sub-agent depth limit ({MAX_DEPTH}) reached")
         if isolation not in ("none", "worktree"):
             raise ValueError("isolation must be 'none' or 'worktree'")
+        if isolation == "worktree" and parent.perms.containment is not None:  # fan-out and ultracode come here too
+            raise ValueError("a guarded job's sub-agent works in the job's clone, not in a worktree")
         atype = self.resolve_type(agent_type, parent.perms.cwd)
         chosen = tier or atype.tier or tier_for(TaskKind.SUBAGENT, self.server.config.task_tiers).value
         try:

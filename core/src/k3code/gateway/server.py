@@ -3744,7 +3744,8 @@ class GatewayServer:
     # ── background sessions (/bg, Ctrl+B) ─────────────────────────────
 
     def _fresh_session_like(self, src: LiveSession, *, background: bool = False, cwd: str | None = None) -> LiveSession:
-        """A new session with ``src``'s cwd (``cwd`` instead when given), model, permission mode and add-dirs."""
+        """A new session with ``src``'s cwd (``cwd`` instead when given), model, permission mode, add-dirs and job
+        containment (a guarded job's ``/bg`` or job session stays held to the job's clone, wherever its cwd is)."""
         stored = self.store.create(
             model=src.stored.model or self.config.default_model,
             provider=src.stored.provider or "",
@@ -3752,6 +3753,8 @@ class GatewayServer:
         )
         stored.meta["mode"] = src.perms.mode.value
         stored.meta["add_dirs"] = list(src.perms.add_dirs)
+        if src.perms.containment is not None:
+            stored.meta["containment"] = src.perms.containment.to_dict()
         # effort and the ultracode mode are inherited and kept in the meta, so a resume of the new session has them
         if src.reasoning_effort:
             stored.meta["reasoning_effort"] = src.reasoning_effort

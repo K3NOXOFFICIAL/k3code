@@ -5,6 +5,7 @@ only the clone writable. A session without a containment decides and sandboxes e
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -386,10 +387,19 @@ def test_the_contained_sandbox_binds_only_the_clone_writable(job: JobContainment
 def test_a_readonly_mount_that_exposes_home_is_refused(job: JobContainment, tmp_path: Path) -> None:
     home = Path(os.environ["HOME"])
     (tmp_path / "jobs" / "demo" / "work").mkdir(parents=True)
-    for mount in (home, home.parent, home / ".ssh"):
-        policy = JobContainment(job="demo", work_root=str(tmp_path / "jobs"), readonly_mounts=(str(mount),))
+    secrets = (".config/gh", ".gnupg", ".aws", ".local/share/keyrings", ".ssh")
+    for d in ("gate-tools/bin", *secrets):
+        (home / d).mkdir(parents=True)
+    bad = (home, home.parent, home / ".k3code", *(home / d for d in secrets), tmp_path / "proj" / ".env")
+    for mount in bad:
+        # the policy refuses it when it is built, and the sandbox when it is asked to show it
+        with pytest.raises(ValueError, match="read-only mount .* is refused"):
+            JobContainment(job="demo", work_root=str(tmp_path / "jobs"), readonly_mounts=(str(mount),))
         with pytest.raises(sandbox.SandboxRefused, match="refusing to show"):
-            sandbox.contained_argv(policy, home=home, bwrap="bwrap")
+            sandbox.build_argv(tmp_path / "jobs", [], home=home, bwrap="bwrap", readonly_mounts=(str(mount),))
+    # a gate's tools under the home directory, outside its hidden entries, stay possible (the design's ~/<tools> dirs)
+    ok = JobContainment(job="demo", work_root=str(tmp_path / "jobs"), readonly_mounts=(str(home / "gate-tools"),))
+    assert str(home / "gate-tools") in _pairs(sandbox.contained_argv(ok, home=home, bwrap="bwrap"), "--ro-bind")
 
 
 def test_a_contained_session_runs_no_bash_with_the_sandbox_off(job: JobContainment, monkeypatch) -> None:
@@ -461,3 +471,155 @@ def test_without_a_containment_decisions_are_the_engines(tmp_path: Path, monkeyp
                 mode=mode, tool=tool, args=args, cwd=perms.cwd, hardline_extra=perms.hardline_extra, headless=True
             )
             assert (got.action, got.hardline, got.message) == (want.action, want.hardline, want.message)
+
+
+# --- write and edit open the clone without following a link (a directory swapped after the call was decided) ---
+
+
+def _swap(clone: Path, outside: Path) -> None:
+    """What the job's own bash can do between the decision and the open: ``notes/`` becomes a link to ``outside``."""
+    shutil.rmtree(clone / "notes")
+    (clone / "notes").symlink_to(outside)
+
+
+def _swapping_loop(job: JobContainment, tool: str, outside: Path):
+    """An auto-mode loop of the job whose ``tool`` handler swaps ``notes/`` first, then runs the real tool."""
+    from k3code.agent.loop import AgentLoop
+    from test_permission_session import _Router
+
+    clone = Path(job.clone)
+    loop = AgentLoop(_Router(), system_prompt="x", cwd=clone, permissions=_perms(job, "auto", clone))
+    spec, real = loop.tools.get(tool)
+
+    async def swapped(args, *, cwd=None):
+        _swap(clone, outside)
+        return await real(args, cwd=cwd)
+
+    loop.tools.register(spec, swapped)
+    return loop
+
+
+async def test_a_write_after_a_swap_never_lands_outside_the_clone(job: JobContainment, tmp_path: Path) -> None:
+    from k3code.providers.types import ToolCall
+
+    outside = tmp_path / "units"
+    outside.mkdir()
+    args = {"path": "notes/evil.service", "content": "x"}
+    loop = _swapping_loop(job, "write", outside)
+    assert loop.permissions.decide("write", args).action == "allow"
+    res = await loop._execute_tool(ToolCall(id="w", name="write", arguments=args))
+    assert "leads outside the job's clone" in res.get("error", ""), res
+    assert list(outside.iterdir()) == []
+
+
+async def test_an_edit_after_a_swap_never_reads_or_changes_a_file_outside(job: JobContainment, tmp_path: Path) -> None:
+    from k3code.providers.types import ToolCall
+
+    outside = tmp_path / "home-config"
+    outside.mkdir()
+    (outside / "a.md").write_text("SECRET=1\n")
+    (Path(job.clone) / "notes" / "a.md").write_text("SECRET=0\n")
+    args = {"path": "notes/a.md", "old_string": "SECRET=1", "new_string": "SECRET=2"}
+    loop = _swapping_loop(job, "edit", outside)
+    loop.file_stamps.record(Path(job.clone) / "notes" / "a.md")  # the job read it first
+    assert loop.permissions.decide("edit", args).action == "allow"
+    res = await loop._execute_tool(ToolCall(id="e", name="edit", arguments=args))
+    assert "leads outside the job's clone" in res.get("error", ""), res
+    assert (outside / "a.md").read_text() == "SECRET=1\n"
+
+
+def test_write_and_edit_beneath_the_clone(job: JobContainment, tmp_path: Path) -> None:
+    from k3code.tools import _edit_sync, _write_sync
+    from k3code.tools.safe_open import write_beneath
+
+    clone = Path(job.clone)
+    (clone / "notes" / "old.md").write_text("a\n")
+    (clone / "notes" / "old.md").chmod(0o640)
+    (clone / "notes" / "link.md").symlink_to(clone / "notes" / "old.md")  # a link, even one that stays inside
+    with write_beneath(job.clone):
+        assert _write_sync({"path": "notes/sub/new.md", "content": "n"}, clone)["ok"]
+        assert _write_sync({"path": str(clone / "notes" / "abs.md"), "content": "y"}, clone)["ok"]
+        assert _edit_sync({"path": "notes/old.md", "old_string": "a", "new_string": "b"}, clone)["ok"]
+        for path in ("notes/link.md", "notes/out/x.md", "notes/../../escape.md", str(tmp_path / "x.md")):
+            assert "leads outside" in _write_sync({"path": path, "content": "z"}, clone)["error"], path
+        assert (
+            "leads outside"
+            in _edit_sync({"path": "notes/link.md", "old_string": "b", "new_string": "c"}, clone)["error"]
+        )
+        assert (
+            "File not found"
+            in _edit_sync({"path": "notes/none.md", "old_string": "a", "new_string": "b"}, clone)["error"]
+        )
+        assert "is a directory" in _write_sync({"path": "notes/sub", "content": "z"}, clone)["error"]
+    assert (clone / "notes" / "sub" / "new.md").read_text() == "n"
+    assert (clone / "notes" / "abs.md").read_text() == "y"
+    assert (clone / "notes" / "old.md").read_text() == "b\n"
+    assert (clone / "notes" / "old.md").stat().st_mode & 0o777 == 0o640  # an existing file keeps its mode
+    assert (clone / "notes" / "link.md").is_symlink()
+    assert list((tmp_path / "outside").iterdir()) == [] and not (tmp_path / "x.md").exists()
+    assert not [p for p in clone.rglob("*k3tmp*")]  # no temp file left behind
+
+
+async def test_without_a_containment_write_and_edit_open_by_name(tmp_path: Path) -> None:
+    from k3code.agent.loop import AgentLoop
+    from k3code.providers.types import ToolCall
+    from k3code.tools.safe_open import beneath_root
+    from test_permission_session import _Router
+
+    seen = []
+    loop = AgentLoop(_Router(), system_prompt="x", cwd=tmp_path, permission_mode="auto")
+    spec, _ = loop.tools.get("write")
+
+    async def spy(args, *, cwd=None):
+        seen.append(beneath_root())
+        return {"ok": True}
+
+    loop.tools.register(spec, spy)
+    await loop._execute_tool(ToolCall(id="w", name="write", arguments={"path": "a.md", "content": "x"}))
+    assert seen == [None]
+
+
+# --- the policy reaches only sessions the job makes, never an imported bundle ---
+
+
+def test_an_imported_bundle_never_brings_a_containment(job: JobContainment, tmp_path: Path) -> None:
+    from k3code.bundle import Bundle, apply_bundle
+    from k3code.gateway.server import LiveSession
+    from test_gateway import make_server
+
+    server = make_server()
+    session = {"session_id": "imp", "model": "default", "cwd": job.clone, "meta": {"containment": job.to_dict()}}
+    rep = apply_bundle(
+        Bundle(manifest={"version": 1}, sessions=[session]), store=server.store, cwd=tmp_path, settings=False
+    )
+    stored = server.store.get(rep.sessions["imp"])
+    assert "containment" not in stored.meta
+    assert LiveSession(stored.session_id, stored, server).perms.containment is None
+
+
+def test_bg_and_job_sessions_keep_the_containment(job: JobContainment) -> None:
+    from k3code.gateway.server import LiveSession
+    from test_gateway import make_server
+
+    server = make_server()
+    stored = server.store.create(model="default", cwd=job.clone)
+    live = LiveSession(stored.session_id, stored, server)
+    live.perms.mode = PermissionMode.AUTO
+    apply_containment(live, job)
+    for child in (server._fresh_session_like(live, background=True), server._fresh_session_like(live)):
+        assert child.perms.containment == job
+        assert child.perms.decide("bash", {"command": "git push"}).action == "deny"
+        assert child.perms.decide("write", {"path": "src/x.py", **W}).action == "deny"
+        assert server.store.get(child.session_id).meta["containment"] == job.to_dict()  # a resume keeps it
+
+
+def test_a_guarded_session_starts_no_worktree_child(job: JobContainment) -> None:
+    from types import SimpleNamespace
+
+    from k3code.subagents.runner import SubagentManager
+
+    manager = SubagentManager.__new__(SubagentManager)
+    manager.server, manager.paused = SimpleNamespace(halted=False), False
+    parent = SimpleNamespace(perms=_perms(job, "auto", job.clone), session_id="p")
+    with pytest.raises(ValueError, match="not in a worktree"):  # fan-out and ultracode spawn here directly
+        manager.spawn(parent, description="d", prompt="p", isolation="worktree")

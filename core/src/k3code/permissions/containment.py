@@ -30,8 +30,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from k3code import paths
+
 from . import hardline
-from .engine import _abs_forms, _glob_base, _norm, _real_strict, protected_path
+from .engine import _abs_forms, _glob_base, _norm, _real_strict, protected_path, sensitive_path
 
 #: A job's name, as the engine allows it: it is a directory name under the work root.
 JOB_NAME = re.compile(r"[a-z][a-z0-9-]{1,30}")
@@ -156,6 +158,25 @@ def _is_git(segment: str) -> bool:
     return unicodedata.normalize("NFKC", segment).casefold() == ".git"
 
 
+def mount_refusal(mount: str, home: str | Path) -> str | None:
+    """Why ``mount`` may not be shown read-only to a guarded job's bash, or None. Refused, as written and resolved:
+    the home directory, the k3code home or any directory above one; anything below a hidden entry of the home directory
+    (``~/.config/gh``, ``~/.gnupg``, ``~/.aws``, ``~/.local/share/keyrings``: credential stores and agent config); a
+    credential location the engine knows (:func:`engine.sensitive_path`). ``home``: the sandbox's ``$HOME``."""
+    forms = list(dict.fromkeys((os.path.normpath(mount), os.path.realpath(mount))))
+    homes = list(dict.fromkeys(os.path.normpath(h) for h in (str(home), os.path.realpath(home))))
+    kept = [*homes, *dict.fromkeys(os.path.normpath(h) for h in (str(paths.home()), os.path.realpath(paths.home())))]
+    for form in forms:
+        if any(form == k or k.startswith(form.rstrip("/") + "/") for k in kept):
+            return "it is or contains $HOME or the k3code home"
+        for h in homes:
+            if form.startswith(h + "/") and any(p.startswith(".") for p in form[len(h) + 1 :].split("/")):
+                return "it lies in a hidden entry of $HOME (credentials, keys, agent config)"
+        if form.startswith(tuple(k + "/" for k in kept[len(homes) :])) or sensitive_path(form):
+            return "it is a key or credential location"
+    return None
+
+
 def _strings(value: Any, what: str) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) and v.strip() for v in value):
         raise ValueError(f"job containment: {what} must be a list of non-empty strings")
@@ -205,6 +226,8 @@ class JobContainment:
             real, real_clone = Path(mount).resolve(), Path(clone).resolve()
             if real.is_relative_to(real_clone) or real_clone.is_relative_to(real):
                 raise ValueError(f"job containment: read-only mount {mount!r} overlaps the job's clone")
+            if why := mount_refusal(mount, Path.home()):
+                raise ValueError(f"job containment: read-only mount {mount!r} is refused: {why}")
         for rx in self.hardline:
             try:
                 re.compile(rx)

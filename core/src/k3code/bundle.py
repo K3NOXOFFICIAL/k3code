@@ -27,8 +27,10 @@ _SETTINGS_FILES = {"settings/user.config.yaml": "user", "settings/project.config
 _SESSION_RE = re.compile(r"^sessions/([A-Za-z0-9_\-]{1,64})\.json$")
 #: Session meta an imported bundle must not carry over: a permission mode (yolo), extra writable roots, and the
 #: background / automation-origin markers that make the daemon run or resume the session on its own, and an armed
-#: ``ultra_mode`` (ultracode spawns parallel sub-agents on the next prompt, which the importer never chose).
-_UNTRUSTED_META = frozenset({"mode", "add_dirs", "background", "ultra_mode"})
+#: ``ultra_mode`` (ultracode spawns parallel sub-agents on the next prompt, which the importer never chose), and a
+#: guarded job's ``containment`` (its read-only mounts and network flag go into the sandbox; only the daemon that
+#: runs the job sets one, see unattended_perms.apply_containment).
+_UNTRUSTED_META = frozenset({"mode", "add_dirs", "background", "ultra_mode", "containment"})
 _TOKENS_WORD = re.compile(r"tokens(?![a-z])", re.I)
 
 

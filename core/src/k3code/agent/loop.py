@@ -35,7 +35,7 @@ from k3code.tools import (
     clip_tool_results,
     format_tool_result,
 )
-from k3code.tools.safe_open import Guard, file_guard, search_roots
+from k3code.tools.safe_open import Guard, file_guard, search_roots, write_beneath
 from k3code.tools.validate import Normalized, invalid_arguments, normalize_arguments
 from k3code.userhooks import HookOutcome, HookRunner
 
@@ -987,7 +987,13 @@ class AgentLoop:
                     prior = await asyncio.to_thread(checkpoints.capture, target)
                 # grep and glob judge a search outside the roots by the session's roots (see search_withheld)
                 roots = [str(self.cwd), *self.permissions.add_dirs]
-                with file_guard(self._file_guard(tool_call.name, args, decision)), search_roots(roots):
+                # a guarded job's write/edit open its clone component by component, never a link (safe_open)
+                job = self.permissions.containment
+                with (
+                    file_guard(self._file_guard(tool_call.name, args, decision)),
+                    search_roots(roots),
+                    write_beneath(job.clone if job is not None else None),
+                ):
                     result = await handler(args, cwd=self.cwd)
                 if prior is not None and self.checkpoint is not None and result.get("ok"):
                     checkpoint_note = await asyncio.to_thread(self.checkpoint.record, prior)

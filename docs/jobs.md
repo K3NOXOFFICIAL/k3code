@@ -74,25 +74,30 @@ rule, hook, classifier verdict or mode switch reaches past it:
   after the config's own patterns. A reload keeps it.
 - **Path rules.** `write` and `edit` reach only files that are inside the clone and match the job's `allowed_paths`
   (globs relative to the clone; `*` stays inside one directory, `**` crosses them). They never reach a `.git` path.
-  The check takes the path as written, as the kernel opens it after a `..`, and with symlinks resolved. `read`, `grep`
-  and `glob` run in the daemon too, so they reach only the clone and the policy's read-only mounts. bash runs only
-  from inside the clone.
+  The check takes the path as written, as the kernel opens it after a `..`, and with symlinks resolved. When the
+  tool then opens the file, it walks the path from the clone one directory at a time and never follows a link. So a
+  directory that the job's bash swaps for a link after the check leads to a refusal, not outside the clone. A
+  consequence: `write` and `edit` refuse any link in the clone, also one that leads inside it. `read`, `grep` and
+  `glob` run in the daemon too, so they reach only the clone and the policy's read-only mounts. bash runs only from
+  inside the clone.
 - **Tools.** Every tool whose arguments the containment cannot judge is denied: MCP tools, `sudo_run`, and any tool
   that is not built in. The web tools work only when the job's network flag is on. Sub-agents run in the job's clone,
-  never in a worktree.
+  never in a worktree: a worktree child is refused for the `task` tool, fan-out and ultracode alike.
 - **Sandbox.** bash sees the clone as its only writable directory. `.git` is read-only, and there is no shared cache.
-  The policy's read-only mounts (tools a gate needs) are shown. The network follows the job's own flag (default off),
+  The policy's read-only mounts (tools a gate needs) are shown. A mount is refused when it is or contains the home
+  directory or the k3code home, lies in a hidden entry of the home directory (`~/.config`, `~/.gnupg`, `~/.aws`,
+  keyrings), or is a credential location. The network follows the job's own flag (default off),
   not `autonomy.unattended_network`. Without a usable sandbox, or with `sandbox.enabled: false`, a guarded job runs no
   bash at all. On a host where AppArmor blocks bubblewrap, fix that first (see `/doctor`). Do not switch the
   sandbox off.
 - **Mode.** A guarded job runs in auto (or accept-edits), never yolo. The policy is stored with the session, so a
-  restart, a resume, a compaction, the planning turn and every sub-agent keep it.
+  restart, a resume, a compaction, the planning turn, every sub-agent and a `/bg` or job session started from it keep
+  it. An imported bundle never brings a policy: only the daemon that runs the job sets one.
 
 `jobs.work_root` defaults to `$XDG_DATA_HOME/k3code-job-work` (`~/.local/share/k3code-job-work`). It is not under
 k3code's install root (`~/.local/share/k3code`), because the edit tools never change a file there without a person.
 What remains: bash can still change any file inside the clone (not only `allowed_paths`), which the cycle's
-after-the-fact check reverts. `write` and `edit` run in the daemon, and they check their path when the call is
-decided, not again when they open the file.
+after-the-fact check reverts.
 
 ## Schedules (`/schedule`)
 

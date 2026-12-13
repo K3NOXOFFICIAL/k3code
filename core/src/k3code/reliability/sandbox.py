@@ -44,7 +44,7 @@ from typing import Any
 from k3code import paths
 from k3code.paths import GATEWAY_ENV_VARS
 from k3code.permissions import PermissionMode
-from k3code.permissions.containment import JobContainment
+from k3code.permissions.containment import JobContainment, mount_refusal
 from k3code.permissions.engine import sensitive_path, windows_drives
 
 logger = logging.getLogger(__name__)
@@ -908,7 +908,8 @@ def build_argv(
 
     ``readonly_mounts``: absolute directories shown read-only at their own path, after the project binds and before
     the ``$HOME`` secrets are masked again (a guarded job's gate tools). Raises :class:`SandboxRefused` for one that
-    is or contains ``$HOME``, ``~/.ssh`` or the k3code home.
+    :func:`~k3code.permissions.containment.mount_refusal` refuses (``$HOME``, a hidden entry of it, the k3code home, a
+    credential location).
     """
     home = Path(home or Path.home())
     roots = [Path(cwd).resolve(), *(Path(d).resolve() for d in add_dirs)]
@@ -988,10 +989,8 @@ def build_argv(
         argv += ["--ro-bind", str(path), str(path)]
     for mount in readonly_mounts:
         real = Path(mount).resolve()
-        if any(real == g.resolve() or real in g.resolve().parents for g in (home, home / ".ssh", paths.home())):
-            raise SandboxRefused(
-                f"refusing to show {mount} in the sandbox: it is or contains $HOME, ~/.ssh or the k3code home"
-            )
+        if why := mount_refusal(mount, home):
+            raise SandboxRefused(f"refusing to show {mount} in the sandbox: {why}")
         if real.is_dir():
             argv += ["--ro-bind", str(real), str(real)]
     # $HOME secrets are masked again after the project binds: a bind above them would re-expose them
