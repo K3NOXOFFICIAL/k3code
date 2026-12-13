@@ -59,7 +59,7 @@ Source (default: --from-git $DEFAULT_URL):
 
 Options:
   --prefix DIR          install into DIR/bin and DIR/share/k3code (default: ~/.local)
-  --from-bundle FILE    after installing, import a k3code export (settings and sessions)
+  --from-bundle FILE    after installing, import a k3code session-export (settings and sessions)
   --with-tools          after installing, run 'k3code setup --step tools' when a k3code config exists (without one,
                         the first run's onboarding does it); it seeds the tier-1 MCP servers only when mcp.servers is
                         absent

@@ -1,4 +1,5 @@
-"""/export [path] [--all] [--session ID] [--settings-only] [--session-only]."""
+"""/session-export (alias /database-export) [path] [--all] [--session ID] [--settings-only] [--session-only]:
+write a .k3bundle. (/export is the conversation as Markdown, see export.py.)"""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from k3code.commands import CommandDef
 from k3code.commands._util import pop_flag, pop_option, reply, session_cwd, split_args
 
 
-def run_export(
+def run_session_export(
     store: Any,
     cwd: Path,
     *,
@@ -41,12 +42,13 @@ def run_export(
     return out, manifest
 
 
-class ExportCommand(CommandDef):
+class SessionExportCommand(CommandDef):
     def __init__(self) -> None:
         super().__init__(
-            name="export",
-            help="Export settings (secrets redacted) and sessions: /export [path] [--all|--session ID] "
-            "[--settings-only|--session-only]",
+            name="session-export",
+            help="Export settings (secrets redacted) and sessions as a .k3bundle: /session-export [path] "
+            "[--all|--session ID] [--settings-only|--session-only]",
+            aliases=["database-export"],
         )
 
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
@@ -56,7 +58,7 @@ class ExportCommand(CommandDef):
         session_only = pop_flag(args, "--session-only")
         sid = pop_option(args, "--session")
         try:
-            out, manifest = run_export(
+            out, manifest = run_session_export(
                 ctx.store,
                 session_cwd(ctx, session_id),
                 path=args[0] if args else None,
