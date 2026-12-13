@@ -42,8 +42,8 @@ class FakeMcp(McpManager):
     def tools(self) -> list[McpToolInfo]:
         return list(self.fake)
 
-    async def ensure_started(self) -> None:
-        return None
+    async def ensure_started(self, wait=None) -> list:
+        return []
 
     async def reload(self, servers=None) -> None:
         if self.after_reload is not None:
