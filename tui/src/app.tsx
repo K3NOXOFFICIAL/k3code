@@ -1,4 +1,6 @@
+import { setRemoteMode } from "@k3code/ink";
 import { useStore } from "@nanostores/react";
+import { useEffect } from "react";
 
 import { GatewayProvider } from "./app/gatewayContext.js";
 import { $uiState } from "./app/uiStore.js";
@@ -15,7 +17,12 @@ export function App({ gw }: { gw: GatewayClient }) {
     appTranscript,
     gateway,
   } = useMainApp(gw);
-  const { mouseTracking } = useStore($uiState);
+  const { mouseTracking, remote } = useStore($uiState);
+
+  // display.remote_mode arrives with the config, after Ink is already running.
+  useEffect(() => {
+    setRemoteMode(remote);
+  }, [remote]);
 
   return (
     <GatewayProvider value={gateway}>

@@ -1,6 +1,12 @@
 // Shared frame interval for render throttling and animations (~60fps).
 export const FRAME_INTERVAL_MS = 16;
 
+// Frame throttle of an instance in slow-link mode (Options.remote). Over a
+// 4-16 KB/s link the app used to emit about twice what the link drains
+// (~50 redraws/s while streaming); at 10 redraws/s the output fits. Per
+// instance: FRAME_INTERVAL_MS stays the clock/animation cadence.
+export const REMOTE_FRAME_INTERVAL_MS = 100;
+
 // Keep clock-driven animations at full speed when terminal focus changes.
 // We still pause entirely when there are no keepAlive subscribers.
 export const BLURRED_FRAME_INTERVAL_MS = FRAME_INTERVAL_MS;

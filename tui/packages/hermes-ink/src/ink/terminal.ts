@@ -7,6 +7,7 @@ import { gte } from "../utils/semver.js";
 
 import { getClearTerminalSequence } from "./clearTerminal.js";
 import type { Diff } from "./frame.js";
+import { DECRPM_STATUS } from "./parse-keypress.js";
 import { cursorMove, cursorTo, eraseLines } from "./termio/csi.js";
 import { BSU, ESU, HIDE_CURSOR, SHOW_CURSOR } from "./termio/dec.js";
 import { link } from "./termio/osc.js";
@@ -73,7 +74,17 @@ export function isProgressReportingAvailable(): boolean {
  */
 export function isSynchronizedOutputSupported(
   env: NodeJS.ProcessEnv = process.env,
+  probeSupported: boolean = syncOutputProbeSupported,
 ): boolean {
+  // Explicit override beats everything, multiplexers included.
+  if (env.K3CODE_TUI_SYNC_OUTPUT === "1") {
+    return true;
+  }
+
+  if (env.K3CODE_TUI_SYNC_OUTPUT === "0") {
+    return false;
+  }
+
   // tmux parses and proxies every byte but doesn't implement DEC 2026.
   // BSU/ESU pass through to the outer terminal but tmux has already
   // broken atomicity by chunking. Skip to save 16 bytes/frame + parser work.
@@ -89,6 +100,14 @@ export function isSynchronizedOutputSupported(
   // Zellij sets ZELLIJ to the session index (e.g. "0"), so guard on presence.
   if (env.ZELLIJ) {
     return false;
+  }
+
+  // The terminal itself said it knows mode 2026 (DECRQM, see
+  // setSyncOutputProbe). It survives SSH, which the env allow-list below does
+  // not. Only a "yes" counts: any other outcome falls through to the env
+  // detection, so a terminal that never answered behaves as before.
+  if (probeSupported) {
+    return true;
   }
 
   const termProgram = env.TERM_PROGRAM;
@@ -371,9 +390,35 @@ export function hasCursorUpViewportYankBug(): boolean {
   return process.platform === "win32" || !!process.env.WT_SESSION;
 }
 
-// Computed once at module load — terminal capabilities don't change mid-session.
+// Cached: terminal capabilities don't change mid-session. setSyncOutputProbe()
+// is the one thing that can change the answer, and it drops the cache.
 // Exported so callers can pass a sync-skip hint gated to specific modes.
-export const SYNC_OUTPUT_SUPPORTED = isSynchronizedOutputSupported();
+let syncOutputSupported: boolean | undefined;
+
+/** DEC 2026 (BSU/ESU, and the DECSTBM scroll path that needs it). Read at write time. */
+export function isSyncOutputSupported(): boolean {
+  syncOutputSupported ??= isSynchronizedOutputSupported();
+
+  return syncOutputSupported;
+}
+
+// DECRQM 2026 probe result (async at startup, see App.tsx). Env detection
+// can't see the client terminal over SSH (TERM_PROGRAM isn't forwarded); the
+// DECRQM query goes through the pty and does.
+let syncOutputProbeSupported = false;
+
+/**
+ * Record the DECRPM status of mode 2026. Supported iff the terminal reports the
+ * mode as set, reset or permanently set (1/2/3). `undefined` (no answer, or a
+ * reset for tests) and 0/4 leave the env detection in charge.
+ */
+export function setSyncOutputProbe(decrpmStatus: number | undefined): void {
+  syncOutputProbeSupported =
+    decrpmStatus === DECRPM_STATUS.SET ||
+    decrpmStatus === DECRPM_STATUS.RESET ||
+    decrpmStatus === DECRPM_STATUS.PERMANENTLY_SET;
+  syncOutputSupported = undefined;
+}
 
 export type Terminal = {
   stdout: Writable;

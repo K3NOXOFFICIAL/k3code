@@ -31,6 +31,7 @@ import {
   setTerminalFocused,
 } from "../terminal-focus-state.js";
 import {
+  cursorPosition,
   decrqm,
   oscColor,
   TerminalQuerier,
@@ -40,6 +41,7 @@ import {
   isXtermJs,
   parseOscColor,
   setTerminalBackgroundHex,
+  setSyncOutputProbe,
   setTerminalForegroundHex,
   setXtversionName,
   skipKittyKeyboardProtocol,
@@ -99,6 +101,11 @@ const STDIN_RESUME_GAP_MS = 5000;
 // report SET, so an *active* user toggle is never fought; terminals that
 // don't answer DECRQM at all disable the watchdog permanently.
 const MOUSE_WATCHDOG_INTERVAL_MS = 2000;
+// Slow-link mode (Ink Options.remote): a probe is a query plus a reply on a
+// slow link, so probe once per this interval. The timer keeps ticking every
+// MOUSE_WATCHDOG_INTERVAL_MS (the mode can switch after it is armed, when the
+// config arrives); probeMouseTracking skips the ticks in between.
+const REMOTE_MOUSE_WATCHDOG_INTERVAL_MS = 30_000;
 type Props = {
   readonly children: ReactNode;
   readonly stdin: NodeJS.ReadStream;
@@ -266,6 +273,8 @@ export default class App extends PureComponent<Props, State> {
   mouseWatchdogUnsupported = false;
   // Timestamp of the last parsed mouse event (any kind).
   lastMouseEventTime = 0;
+  // Timestamp of the last probe sent; paces the remote-mode watchdog.
+  lastMouseProbeTime = 0;
 
   // Determines if TTY is supported on the provided stdin
   isRawModeSupported(): boolean {
@@ -412,13 +421,39 @@ export default class App extends PureComponent<Props, State> {
             this.querier.send(xtversion()),
             this.querier.send(oscColor(11)),
             this.querier.send(oscColor(10)),
+            // DEC 2026 (synchronized output) straight from the terminal: env
+            // detection is blind over SSH, and a "yes" turns on BSU/ESU and
+            // the DECSTBM scroll path, which cut the bytes per frame.
+            this.querier.send(decrqm(DEC.SYNCHRONIZED_UPDATE)),
+            // Can the terminal acknowledge frames? ESC [ ? 6 n is answered by
+            // any VT220+; no answer here means no pacing, ever (see
+            // frame-pacer.ts), and the blocking writes stay as they are.
+            this.querier.send(cursorPosition()),
             this.querier.flush(),
-          ]).then(([r, bg, fg]) => {
+          ]).then(([r, bg, fg, sync, cpr]) => {
             if (r) {
               setXtversionName(r.name);
               logForDebugging(`XTVERSION: terminal identified as "${r.name}"`);
             } else {
               logForDebugging("XTVERSION: no reply (terminal ignored query)");
+            }
+
+            setSyncOutputProbe(sync?.status);
+            logForDebugging(
+              sync
+                ? `DECRQM 2026: status ${sync.status}`
+                : "DECRQM 2026: no reply (terminal ignored query)",
+            );
+
+            // tmux and Zellij answer ESC [ ? 6 n themselves: the reply would
+            // measure the multiplexer, not the link, so the gate would be blind.
+            if (cpr && !process.env.TMUX && !process.env.ZELLIJ) {
+              // The startup flush() above came back, so the terminal answers
+              // DA1: the sentinel is how a lost reply gets settled.
+              instances.get(this.props.stdout)?.enablePacing(
+                () => this.querier.send(cursorPosition()),
+                () => void this.querier.flush(),
+              );
             }
 
             const bgHex = bg ? parseOscColor(bg.data) : undefined;
@@ -460,6 +495,7 @@ export default class App extends PureComponent<Props, State> {
         // the DEC mouse modes with no stdin and no resize to tell us (see
         // MOUSE_WATCHDOG_INTERVAL_MS). Interval, not per-event: the whole
         // point is firing when NO events arrive.
+        this.lastMouseProbeTime = Date.now();
         this.mouseWatchdogTimer = setInterval(
           this.probeMouseTracking,
           MOUSE_WATCHDOG_INTERVAL_MS,
@@ -521,12 +557,22 @@ export default class App extends PureComponent<Props, State> {
       return;
     }
 
-    // A recent mouse event proves tracking is alive — skip the probe so
-    // normal mouse use generates zero query chatter.
-    if (Date.now() - this.lastMouseEventTime < MOUSE_WATCHDOG_INTERVAL_MS) {
+    const now = Date.now();
+    const intervalMs = ink.remote
+      ? REMOTE_MOUSE_WATCHDOG_INTERVAL_MS
+      : MOUSE_WATCHDOG_INTERVAL_MS;
+
+    if (ink.remote && now - this.lastMouseProbeTime < intervalMs) {
       return;
     }
 
+    // A recent mouse event proves tracking is alive — skip the probe so
+    // normal mouse use generates zero query chatter.
+    if (now - this.lastMouseEventTime < intervalMs) {
+      return;
+    }
+
+    this.lastMouseProbeTime = now;
     this.mouseWatchdogProbeInFlight = true;
 
     void Promise.all([

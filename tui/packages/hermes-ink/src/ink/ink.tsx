@@ -30,8 +30,10 @@ import type {
 import {
   FRAME_INTERVAL_MS,
   MAX_COALESCED_BACKPRESSURE_FRAMES,
+  REMOTE_FRAME_INTERVAL_MS,
 } from "./constants.js";
 import * as dom from "./dom.js";
+import { FRAME_PACER_SETTLE_MS, FramePacer } from "./frame-pacer.js";
 import { markDirty } from "./dom.js";
 import { KeyboardEvent } from "./events/keyboard-event.js";
 import { FocusManager } from "./focus.js";
@@ -98,7 +100,7 @@ import {
   needsAltScreenResizeScrollbackClear,
   skipKittyKeyboardProtocol,
   supportsExtendedKeys,
-  SYNC_OUTPUT_SUPPORTED,
+  isSyncOutputSupported,
   type Terminal,
   writeDiffToTerminal,
 } from "./terminal.js";
@@ -189,11 +191,24 @@ export type Options = {
    * (Cmd+click is consumed by the TUI, not Terminal.app).
    */
   onHyperlinkClick?: (url: string) => void;
+  /**
+   * Slow-link mode (ssh, a phone client): the host resolves it (env, config or
+   * auto-detection) and passes it here. It slows the instance's frame cadence
+   * and the mouse watchdog; `setRemote` changes it once config arrives.
+   * Default false: the local cadence is unchanged.
+   */
+  remote?: boolean;
 };
 export default class Ink {
   private readonly log: LogUpdate;
   private readonly terminal: Terminal;
   private scheduleRender: (() => void) & {
+    cancel?: () => void;
+  };
+  // The throttle behind scheduleRender. lodash fixes its wait at creation, so a
+  // remote switch swaps this one; scheduleRender stays a stable function
+  // (rootNode.onRender holds on to it).
+  private frameThrottle: (() => void) & {
     cancel?: () => void;
   };
   // Ignore last render after unmounting a tree to prevent empty output before exit
@@ -217,6 +232,17 @@ export default class Ink {
   private backFrame: Frame;
   private lastPoolResetTime = performance.now();
   private drainTimer: ReturnType<typeof setTimeout> | null = null;
+  private remoteMode = false;
+  // End-to-end frame pacing (see frame-pacer.ts): only in remote mode, only once
+  // the terminal has answered the cursor position probe (enablePacing), and
+  // never again after it stalled. Null: the pre-existing write path.
+  private pacer: FramePacer | null = null;
+  private pacingProbe: (() => Promise<unknown>) | null = null;
+  private pacingResync: (() => void) | undefined;
+  private pacingFailed = false;
+  private unsubscribePacerExit: (() => void) | null = null;
+  // A key was dispatched since the last frame: its echo is what waits on the gate.
+  private echoPending = false;
   // Write-drain telemetry: pendingWriteStart is the performance.now() of
   // the most recent stdout.write waiting for its drain callback.  Set to
   // null when the callback fires (drained).  Read on the NEXT frame and
@@ -360,6 +386,7 @@ export default class Ink {
     // nothing. The field stays writable so tests / debug overlays can
     // still rebind it after construction.
     this.onHyperlinkClick = options.onHyperlinkClick;
+    this.remoteMode = options.remote ?? false;
 
     this.terminal = {
       stdout: options.stdout,
@@ -399,10 +426,9 @@ export default class Ink {
     // a one-keystroke lag. Same event-loop tick, so throughput is unchanged.
     // Test env uses onImmediateRender (direct onRender, no throttle) so
     // existing synchronous lastFrame() tests are unaffected.
-    const deferredRender = (): void => queueMicrotask(this.onRender);
-    this.scheduleRender = throttle(deferredRender, FRAME_INTERVAL_MS, {
-      leading: true,
-      trailing: true,
+    this.frameThrottle = this.makeFrameThrottle();
+    this.scheduleRender = Object.assign(() => this.frameThrottle(), {
+      cancel: () => this.frameThrottle.cancel?.(),
     });
 
     // Ignore last render after unmounting a tree to prevent empty output before exit
@@ -821,7 +847,22 @@ export default class Ink {
     // (e.g. OSError EIO on flush) self-heals once the pipe recovers instead of
     // coalescing forever. Only on a TTY; piped stdout has no flow control and
     // pendingWriteStart is never set there.
+    //
+    // With a pacer the gate replaces this guard: the next frame waits for the
+    // terminal's reply to the probe that followed the last one. Skipping happens
+    // here, before the renderer runs, so frontFrame stays the last frame that
+    // was WRITTEN and the next diff paints the latest state against it.
+    const pacer = this.pacer;
+
+    if (pacer !== null && !pacer.gateOpen(this.echoPending)) {
+      this.isRendering = false;
+      this.drainTimer = setTimeout(() => this.onRender(), pacer.retryMs());
+
+      return;
+    }
+
     if (
+      pacer === null &&
       this.options.stdout.isTTY &&
       this.pendingWriteStart !== null &&
       this.coalescedBackpressureFrames < MAX_COALESCED_BACKPRESSURE_FRAMES
@@ -832,7 +873,7 @@ export default class Ink {
       // scheduleRender — lodash throttle's leading edge would re-enter here.
       this.drainTimer = setTimeout(
         () => this.onRender(),
-        FRAME_INTERVAL_MS >> 2,
+        this.frameIntervalMs >> 2,
       );
 
       return;
@@ -1075,6 +1116,9 @@ export default class Ink {
     }
 
     const tDiff = performance.now();
+    // One answer for both users below (DECSTBM in the diff, BSU/ESU in the
+    // write): the DECRQM probe can land between them.
+    const syncOutput = isSyncOutputSupported();
 
     const diff = this.log.render(
       prevFrame,
@@ -1083,8 +1127,8 @@ export default class Ink {
       // DECSTBM needs BSU/ESU atomicity — without it the outer terminal
       // renders the scrolled-but-not-yet-repainted intermediate state.
       // tmux is the main case (re-emits DECSTBM with its own timing and
-      // doesn't implement DEC 2026, so SYNC_OUTPUT_SUPPORTED is false).
-      SYNC_OUTPUT_SUPPORTED,
+      // doesn't implement DEC 2026, so isSyncOutputSupported() is false).
+      syncOutput,
     );
 
     const diffMs = performance.now() - tDiff;
@@ -1308,7 +1352,7 @@ export default class Ink {
       // stale frames get pushed into main-screen scrollback as repeated
       // chrome (#66490). Supported terminals keep today's behavior on both
       // screens (skip=false → BSU/ESU wrapped).
-      !SYNC_OUTPUT_SUPPORTED,
+      !syncOutput,
       trackDrain
         ? () => {
             // Callback fires once Node has flushed the chunk to the OS.
@@ -1323,6 +1367,13 @@ export default class Ink {
     );
 
     const writeMs = performance.now() - tWrite;
+
+    // A frame went out: close the gate behind it (no bytes, no write, no probe).
+    this.echoPending = false;
+
+    if (writeBytes > 0) {
+      this.pacer?.onFrameWritten(writeBytes);
+    }
 
     // Update blit safety for the NEXT frame. The frame just rendered
     // becomes frontFrame (= next frame's prevScreen). If we applied the
@@ -1339,7 +1390,7 @@ export default class Ink {
     if (frame.scrollDrainPending) {
       this.drainTimer = setTimeout(
         () => this.onRender(),
-        FRAME_INTERVAL_MS >> 2,
+        this.frameIntervalMs >> 2,
       );
     }
 
@@ -1420,6 +1471,144 @@ export default class Ink {
     // Clear displayCursor so the cursor preamble doesn't emit a stale
     // relative move from where we last parked it.
     this.displayCursor = null;
+  }
+
+  /** True in slow-link mode (see Options.remote). */
+  get remote(): boolean {
+    return this.remoteMode;
+  }
+
+  /** Frame throttle of this instance; the retry ticks derive from it. */
+  get frameIntervalMs(): number {
+    return this.remoteMode ? REMOTE_FRAME_INTERVAL_MS : FRAME_INTERVAL_MS;
+  }
+
+  setRemote(remote: boolean): void {
+    if (remote === this.remoteMode) {
+      return;
+    }
+
+    this.remoteMode = remote;
+    this.frameThrottle.cancel?.();
+    this.frameThrottle = this.makeFrameThrottle();
+    this.updatePacing();
+
+    // cancel() drops a pending trailing frame: draw once on the new cadence.
+    if (!this.isUnmounted) {
+      this.scheduleRender();
+    }
+  }
+
+  /**
+   * The terminal answered ESC [ ? 6 n at startup, so it can acknowledge frames.
+   * `probe` sends one probe and resolves with its reply (undefined: ignored).
+   * `resync` sends a DA1 sentinel, to settle a probe whose reply was lost.
+   * Pacing starts now if remote mode is on, or when it is switched on later.
+   */
+  enablePacing(probe: () => Promise<unknown>, resync?: () => void): void {
+    this.pacingProbe = probe;
+    this.pacingResync = resync;
+    this.updatePacing();
+  }
+
+  /** Pacing runs while: remote mode, a terminal that answers the probe, and no stall yet. */
+  private updatePacing(): void {
+    const want =
+      this.remoteMode &&
+      this.pacingProbe !== null &&
+      !this.pacingFailed &&
+      !this.isUnmounted &&
+      !!this.options.stdout.isTTY;
+
+    if (want === (this.pacer !== null)) {
+      return;
+    }
+
+    if (!want) {
+      this.stopPacing();
+
+      return;
+    }
+
+    // setBlocking(false) only while the gate bounds the queue (see
+    // FramePacer.start). No handle (not a tty, a test double): pace on
+    // blocking writes.
+    const handle = (
+      this.options.stdout as {
+        _handle?: { setBlocking?: (b: boolean) => void };
+      }
+    )._handle;
+
+    const pacer = new FramePacer({
+      probe: this.pacingProbe!,
+      resync: this.pacingResync,
+      setBlocking:
+        typeof handle?.setBlocking === "function"
+          ? (blocking) => handle.setBlocking?.(blocking)
+          : undefined,
+      // The ack opened the gate: don't wait out the retry tick.
+      onGateOpen: () => {
+        if (this.drainTimer !== null) {
+          clearTimeout(this.drainTimer);
+          this.drainTimer = null;
+          this.onRender();
+        }
+      },
+      onDisable: () => {
+        this.pacingFailed = true;
+        this.stopPacing();
+      },
+      log: logForDebugging,
+    });
+
+    pacer.start();
+    this.pacer = pacer;
+    // signal-exit runs this on signals, exit and uncaught errors; a plain
+    // process.on('SIGINT') of our own would stop it re-raising the signal.
+    this.unsubscribePacerExit = onExit(() => pacer.shutdown(), {
+      alwaysLast: false,
+    });
+  }
+
+  /**
+   * Wait (bounded) for the frame in flight and its reply, so what is written
+   * next lands behind it and the reply is not read by whatever owns the
+   * terminal next. Resolves at once when pacing is off or the gate is open.
+   */
+  settleOutput(timeoutMs: number = FRAME_PACER_SETTLE_MS): Promise<void> {
+    return this.pacer?.settled(timeoutMs) ?? Promise.resolve();
+  }
+
+  /**
+   * Settle, then back to blocking writes: for a terminal restore written from
+   * outside Ink (signal exit), which would otherwise jump ahead of the queued
+   * frame, or fail with EAGAIN on a full pty.
+   */
+  async stopOutputPacing(
+    timeoutMs: number = FRAME_PACER_SETTLE_MS,
+  ): Promise<void> {
+    await this.settleOutput(timeoutMs);
+    this.stopPacing();
+  }
+
+  /** Back to blocking writes and the old backpressure guard. Idempotent. */
+  private stopPacing(): void {
+    this.unsubscribePacerExit?.();
+    this.unsubscribePacerExit = null;
+    this.pacer?.shutdown();
+    this.pacer = null;
+    // The old guard reads it: a write still pending from the non-blocking
+    // days must not make the next frame (the last one, in unmount) wait.
+    this.pendingWriteStart = null;
+  }
+
+  private makeFrameThrottle(): (() => void) & { cancel?: () => void } {
+    const deferredRender = (): void => queueMicrotask(this.onRender);
+
+    return throttle(deferredRender, this.frameIntervalMs, {
+      leading: true,
+      trailing: true,
+    });
   }
 
   /**
@@ -1620,6 +1809,7 @@ export default class Ink {
    */
   detachForShutdown(): void {
     this.isUnmounted = true;
+    this.stopPacing();
     // Cancel any pending throttled render so it doesn't fire between
     // cleanupTerminalModes() and process.exit() and write to main screen.
     this.scheduleRender.cancel?.();
@@ -2208,6 +2398,7 @@ export default class Ink {
     }
   }
   dispatchKeyboardEvent(parsedKey: ParsedKey): void {
+    this.echoPending = true;
     const target = this.focusManager.activeElement ?? this.rootNode;
     const event = new KeyboardEvent(parsedKey);
     dispatcher.dispatchDiscrete(target, event);
@@ -2712,6 +2903,9 @@ export default class Ink {
       return;
     }
 
+    // Blocking again BEFORE the last frame and the writeSync restore block
+    // below: a non-blocking write would queue behind them, not before.
+    this.stopPacing();
     this.onRender();
     this.unsubscribeExit();
 
