@@ -23,6 +23,7 @@ from k3code.automation.triggers import (
     Trigger,
 )
 from k3code.automation.webhook import Rejected, WebhookServer
+from k3code.permissions.engine import PermissionMode
 
 logger = logging.getLogger("k3code.automation.automations")
 
@@ -52,6 +53,19 @@ class AutomationError(ValueError):
     pass
 
 
+def _mode_refusal(action: dict[str, Any]) -> str:
+    """Why ``action.mode`` may not run ("" when it may): an unknown mode, or yolo without ``yolo_ok: true``."""
+    mode = action.get("mode")
+    if mode in (None, ""):
+        return ""
+    modes = [m.value for m in PermissionMode]
+    if mode not in modes:
+        return f"action.mode must be one of {', '.join(modes)} (got {mode!r})"
+    if mode == PermissionMode.YOLO and action.get("yolo_ok") is not True:
+        return "action.mode yolo runs without any approval: add `yolo_ok: true` to the action to confirm it"
+    return ""
+
+
 def render(template: str, info: dict[str, Any], *, shell: bool = False) -> str:
     """Substitute ``{{key}}`` from the trigger event (unknown keys are left as written).
 
@@ -76,6 +90,8 @@ def validate(trigger: dict[str, Any], action: dict[str, Any]) -> None:
             raise AutomationError(f"trigger {t} needs `{key}`")
     if not action.get(_ACTION_REQUIRED[a]):
         raise AutomationError(f"action {a} needs `{_ACTION_REQUIRED[a]}`")
+    if refusal := _mode_refusal(action):
+        raise AutomationError(refusal)
     if t == "cron":
         try:
             parse_schedule(str(trigger["schedule"]))
@@ -273,9 +289,10 @@ class AutomationManager:
         act = row["action"]
         detail = next((str(act[k])[:40] for k in ("prompt", "command", "text", "objective") if k in act), "")
         last = f", fired {row['fire_count']}x" if row["fire_count"] else ""
+        yolo = " [YOLO]" if act.get("mode") == PermissionMode.YOLO else ""
         return (
             f"{row['id']}  {row['name']}  [{row['state']}]  {row['trigger']['type']} {trig or ''} → "
-            f"{act['type']} “{detail}”{last}"
+            f"{act['type']} “{detail}”{yolo}{last}"
         )
 
     # ── firing ───────────────────────────────────────────────────────
@@ -390,6 +407,8 @@ class AutomationManager:
                 )
             if kind == "goal":
                 return await self.runner.start_goal(render(str(act["objective"]), info), None, cwd)
+            if refusal := _mode_refusal(act):  # a row stored before validate() checked the mode
+                return RunResult(status="failed", error=refusal, failure_kind="other")
             sess = act.get("session")
             return await self.runner.run_prompt(
                 render(str(act["prompt"]), info),

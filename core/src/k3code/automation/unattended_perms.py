@@ -20,6 +20,12 @@ from k3code.permissions.rules import Rule, expand
 #: Modes an unattended job may ask for; yolo additionally needs ``yolo_ok``.
 UNATTENDED_MODES = (PermissionMode.AUTO, PermissionMode.ACCEPT_EDITS, PermissionMode.YOLO)
 
+#: Printed when a yolo job or schedule is created.
+YOLO_WARNING = (
+    "YOLO: this job runs without permission prompts; hardline rules, secret and protected-path guards and the "
+    "background sandbox still apply"
+)
+
 _PAREN_RULE = re.compile(r"^(?P<tool>[A-Za-z_][\w.-]*)\((?P<pattern>.*)\)$", re.DOTALL)
 
 
@@ -74,6 +80,11 @@ def resolve_unattended(
     if mode == PermissionMode.YOLO and not yolo_ok:
         raise ValueError("permission mode yolo needs an explicit yolo_ok=True")
     return mode, denies + allows
+
+
+def mode_badge(mode: str | None) -> str:
+    """A permission mode as lists show it: yolo as a YOLO badge nobody can miss, nothing as auto."""
+    return "[YOLO]" if mode == "yolo" else mode or "auto"
 
 
 def apply_unattended(live: Any, mode: PermissionMode | None, rules: Sequence[Rule]) -> None:
