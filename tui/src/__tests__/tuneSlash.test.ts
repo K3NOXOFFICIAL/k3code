@@ -97,12 +97,13 @@ describe("/tune, /model and /effort", () => {
     },
   );
 
-  it("bare /provider opens the tune popup on its provider section", () => {
+  it("bare /provider opens its own provider popup, not the tune popup", () => {
     const ctx = buildCtx();
 
     expect(run(ctx, "/provider")).toBe(true);
-    expect(getOverlayState().tunePicker).toBe("provider");
-    expect(getOverlayState().providerPicker).toBe(false);
+    expect(getOverlayState().tunePicker).toBe(false);
+    expect(getOverlayState().providerPicker).toBe(true);
+    expect(getOverlayState().providerEdit).toBe("");
     expect(getOverlayState().modelPicker).toBe(false);
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled();
     expect(ctx.gateway.rpc).not.toHaveBeenCalled();
@@ -151,7 +152,7 @@ describe("/tune, /model and /effort", () => {
     );
   });
 
-  it("/provider with args goes to the gateway; bare opens the tune popup on Provider", async () => {
+  it("/provider with args goes to the gateway; bare opens the provider popup", async () => {
     expect(findSlashCommand("provider")?.usage).toBe(
       "/provider [<name> [--save] | edit <name>]",
     );
@@ -161,8 +162,8 @@ describe("/tune, /model and /effort", () => {
 
     run(ctx, "/provider");
 
-    expect(getOverlayState().tunePicker).toBe("provider");
-    expect(getOverlayState().providerPicker).toBe(false);
+    expect(getOverlayState().tunePicker).toBe(false);
+    expect(getOverlayState().providerPicker).toBe(true);
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled();
     resetOverlayState();
 
