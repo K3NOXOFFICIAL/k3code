@@ -37,9 +37,9 @@ interface BootThemeFile {
 // Profile-aware: the Python launcher exports K3CODE_HOME (set by
 // _apply_profile_override) before spawning the TUI. Falling back to
 // ~/.k3code matches the Python home helper's default.
-const bootFilePath = () =>
+export const bootFilePath = () =>
   join(
-    process.env.K3CODE_HOME ?? join(homedir(), ".k3code"),
+    process.env.K3CODE_HOME?.trim() || join(homedir(), ".k3code"),
     "tui-theme-boot.json",
   );
 

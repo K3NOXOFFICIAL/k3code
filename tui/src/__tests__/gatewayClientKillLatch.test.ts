@@ -188,4 +188,39 @@ describe("GatewayClient spawn-mode kill latch (issue #114987)", () => {
     expect(exits).toEqual([1]);
     expect(fakeSpawn).toHaveBeenCalledTimes(2);
   });
+
+  it("a write to a dead child (EPIPE on stdin) is a transport exit, not an uncaught exception", async () => {
+    const gw = new GatewayClient();
+    const exits: Array<null | number> = [];
+
+    gw.on("exit", (code) => exits.push(code));
+    gw.start();
+    gw.drain();
+    await Promise.resolve();
+
+    const child = FakeChildProcess.instances[0]!;
+    const epipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+
+    expect(() => child.stdin.emit("error", epipe)).not.toThrow();
+    expect(exits).toEqual([1]);
+    // the child's own exit event that follows is the stale one: no second exit
+    child.emit("exit", 1, null);
+    expect(exits).toEqual([1]);
+  });
+
+  it("a stdin error from a child that was already replaced is ignored", async () => {
+    const gw = new GatewayClient();
+    const exits: Array<null | number> = [];
+
+    gw.on("exit", (code) => exits.push(code));
+    gw.start();
+    gw.drain();
+    await Promise.resolve();
+    gw.kill("done");
+    FakeChildProcess.instances[0]!.stdin.emit(
+      "error",
+      new Error("write EPIPE"),
+    );
+    expect(exits).toEqual([]);
+  });
 });
