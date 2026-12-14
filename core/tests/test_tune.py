@@ -924,3 +924,40 @@ async def test_settings_get_reports_the_sandbox_and_the_panel_row_command_turns_
     await m1.cmd(server, "/config set sandbox.enabled true", sid)
     view = (await m1.rpc(server, "settings.get", {"session_id": sid}))["result"]["settings"]
     assert view["sandbox_enabled"] is True
+
+
+async def test_settings_get_reports_the_workflow_and_ultracode_limits_and_the_panel_rows_set_them(
+    server, tmp_path, monkeypatch
+):
+    """The panel's size rows send `/config set autonomy.fanout.max_agents N`, `/config set ultracode.max_agents N` and
+    the token budgets: each one moves only its own limit, and a bad value is refused without touching the file."""
+    path, _ = _write_config()
+    sid = await _session(server, tmp_path)
+
+    async def limits():
+        return (await m1.rpc(server, "settings.get", {"session_id": sid}))["result"]["settings"]["limits"]
+
+    assert await limits() == {
+        "workflow_max_agents": 0,  # auto: 4 per subtask, at most 16
+        "workflow_max_tokens": 1_000_000,
+        "ultracode_max_agents": 12,
+        "ultracode_max_tokens": 2_000_000,
+    }
+    await m1.cmd(server, "/config set autonomy.fanout.max_agents 8", sid)
+    assert (await limits())["workflow_max_agents"] == 8
+    assert (await limits())["ultracode_max_agents"] == 12  # the two are separate settings
+    await m1.cmd(server, "/config set ultracode.max_agents 24", sid)
+    await m1.cmd(server, "/config set ultracode.max_tokens 4000000", sid)
+    got = await limits()
+    assert (got["ultracode_max_agents"], got["ultracode_max_tokens"], got["workflow_max_agents"]) == (24, 4_000_000, 8)
+    await m1.cmd(server, "/config set autonomy.fanout.max_tokens 0", sid)
+    assert (await limits())["workflow_max_tokens"] == 0  # no token cap
+
+    before = path.read_text()
+    for bad in ("-1", "many", "true", "2.5"):
+        out = await m1.cmd(server, f"/config set ultracode.max_agents {bad}", sid)
+        assert "Invalid config" in out["message"], bad
+    assert path.read_text() == before
+    assert (await limits())["ultracode_max_agents"] == 24
+    text = (await m1.cmd(server, "/settings", sid))["message"]
+    assert "limits:       workflow 8 agents max, no token cap; ultracode 24 agents max, 4,000,000 tokens max" in text

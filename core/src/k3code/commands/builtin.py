@@ -278,7 +278,11 @@ class _RenameCommand(CommandDef):
             return {"type": "message", "message": "Usage: /rename <title>"}
         if not session_id:
             return {"type": "message", "message": "No active session."}
-        stored = ctx.store.get(session_id)
+        # The live session's own record, when it runs: renaming a fresh copy left the agent view on the old name and
+        # the next turn's save wrote the old title back.
+        live = getattr(ctx, "live", None)
+        session = live.get(session_id) if isinstance(live, dict) else None
+        stored = session.stored if session is not None else ctx.store.get(session_id)
         if stored is None:
             return {"type": "message", "message": "Session not found."}
         stored.title = arg
