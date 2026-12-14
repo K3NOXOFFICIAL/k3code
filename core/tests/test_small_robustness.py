@@ -189,11 +189,13 @@ def test_mem0_outbox_is_bounded_and_private(tmp_path):
 def test_mem0_post_connects_within_two_seconds(monkeypatch):
     seen: dict[str, object] = {}
 
-    def fake_post(url, **kw):
-        seen.update(kw)
-        return httpx.Response(200, request=httpx.Request("POST", url))
+    real_client = httpx.Client
 
-    monkeypatch.setattr(httpx, "post", fake_post)
+    def fake_client(**kw):
+        seen.update(kw)
+        return real_client(transport=httpx.MockTransport(lambda r: httpx.Response(200)), **kw)
+
+    monkeypatch.setattr(httpx, "Client", fake_client)
     assert distiller.store_mem0(_mem0_cfg(), _twelve()[:1]) == 1
     timeout = seen["timeout"]
     assert isinstance(timeout, httpx.Timeout) and timeout.connect == 2 and timeout.read == 10
@@ -457,3 +459,29 @@ async def test_the_grep_fallback_says_a_named_binary_file_matches(tmp_path, no_g
     res = await tool_grep({"pattern": "SYMBOL_NAME", "path": str(lib)}, cwd=tmp_path)
     assert res["matches"] == f"{lib}: binary file matches"
     assert (await tool_grep({"pattern": "absent", "path": str(lib)}, cwd=tmp_path))["matches"] == ""
+
+
+def test_mem0_pass_reuses_one_http_client(monkeypatch):
+    """The default poster sends every preference of a pass over one pooled client (one connection, one TLS handshake),
+    not a fresh httpx.post per item, and closes it at the end."""
+    import httpx
+
+    real_client = httpx.Client
+    clients: list[httpx.Client] = []
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, json={})
+
+    def fake_client(*args, **kwargs):
+        c = real_client(*args, transport=httpx.MockTransport(handler), **kwargs)
+        clients.append(c)
+        return c
+
+    monkeypatch.setattr(httpx, "Client", fake_client)
+    cfg = Settings(mem0=Mem0Config(url="http://mem0.test", api_key_env="NOPE", agent_id="a"))
+    prefs = [distiller.Preference(f"pref {i}", 0.8, 3) for i in range(3)]
+    assert distiller.store_mem0(cfg, prefs) == 3
+    assert seen == ["/memories"] * 3
+    assert len(clients) == 1 and clients[0].is_closed
