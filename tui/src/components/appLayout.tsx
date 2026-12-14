@@ -39,8 +39,8 @@ import {
 } from "../domain/composerHighlights.js";
 import {
   COMPOSER_PROMPT_GAP_WIDTH,
+  composerFrame,
   composerPromptWidth,
-  inputVisualHeight,
   stableComposerColumns,
 } from "../lib/inputMetrics.js";
 import { PerfPane } from "../lib/perfPane.js";
@@ -379,7 +379,7 @@ const ComposerPane = memo(function ComposerPane({
     promptWidth,
     TERMUX_TUI_MODE,
   );
-  const inputHeight = inputVisualHeight(composer.input, inputColumns);
+  const frame = composerFrame(composer.input, inputColumns, ultraActive);
   const inputMouseRef = useRef<null | TextInputMouseApi>(null);
 
   const captureInputDrag = (e: GutterMouseEvent) => {
@@ -400,8 +400,8 @@ const ComposerPane = memo(function ComposerPane({
 
     e.stopImmediatePropagation?.();
     inputMouseRef.current?.dragAt(
-      e.localRow ?? 0,
-      (e.localCol ?? 0) - promptWidth,
+      Math.max(0, (e.localRow ?? 0) - frame.inset),
+      (e.localCol ?? 0) - promptWidth - frame.inset,
     );
   };
 
@@ -414,7 +414,10 @@ const ComposerPane = memo(function ComposerPane({
     }
 
     e.stopImmediatePropagation?.();
-    inputMouseRef.current?.dragAt(0, (e.localCol ?? 0) - promptWidth);
+    inputMouseRef.current?.dragAt(
+      0,
+      (e.localCol ?? 0) - promptWidth - frame.inset,
+    );
   };
 
   const endInputDrag = () => inputMouseRef.current?.end();
@@ -552,7 +555,7 @@ const ComposerPane = memo(function ComposerPane({
               position="relative"
               width={Math.max(1, composer.cols - 2)}
             >
-              <Box width={promptWidth}>
+              <Box paddingTop={frame.inset} width={promptWidth}>
                 {sh ? (
                   <PromptPrefix
                     color={ui.theme.color.shellDollar}
@@ -576,14 +579,14 @@ const ComposerPane = memo(function ComposerPane({
                 borderStyle={ultraActive ? "round" : undefined}
                 flexGrow={0}
                 flexShrink={0}
-                height={inputHeight}
-                width={inputColumns}
+                height={frame.boxHeight}
+                width={frame.boxWidth}
               >
                 {/* Reserve the transcript scrollbar gutter too so typing never rewraps when the scrollbar column repaints. */}
                 <TextInput
                   accentColor={ui.theme.color.accent}
                   color={ui.theme.color.text}
-                  columns={inputColumns}
+                  columns={frame.textColumns}
                   cursorSnapshotRef={cursorSnapshotRef}
                   highlightContext={highlightContext}
                   mouseApiRef={inputMouseRef}

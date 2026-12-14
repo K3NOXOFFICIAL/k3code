@@ -144,3 +144,52 @@ async def authenticate(
     if "error" in reply:
         err = reply["error"]
         raise AuthFailed(str(err.get("message", err) if isinstance(err, dict) else err))
+
+
+async def daemon_answers_async(sock: Path, *, timeout: float = 1.0) -> bool:
+    """:func:`daemon_answers` for a caller that is already inside an event loop (it awaits the probe)."""
+    frame = auth_frame(sock)
+    if frame is None:
+        return False
+
+    async def probe() -> bool:
+        try:
+            reader, writer = await asyncio.open_unix_connection(str(sock))
+        except OSError:
+            return False
+        try:
+            writer.write(frame)
+            await writer.drain()
+            # A live daemon greets a fresh connection with events first (gateway.ready, the attach snapshot): read past
+            # them to the auth reply.
+            deadline = asyncio.get_running_loop().time() + timeout + 0.5
+            left = max(0.01, deadline - asyncio.get_running_loop().time())
+            while line := await asyncio.wait_for(reader.readline(), left):
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(msg, dict) and msg.get("id") == AUTH_REQUEST_ID and "method" not in msg:
+                    return "error" not in msg
+        except (OSError, TimeoutError):
+            return False
+        finally:
+            writer.close()
+        return False
+
+    try:
+        return await asyncio.wait_for(probe(), timeout + 0.5)
+    except TimeoutError:
+        return False
+
+
+def daemon_answers(sock: Path, *, timeout: float = 1.0) -> bool:
+    """Whether a daemon serving ``sock`` is up and accepts this client's token (the launcher's quick probe). Any
+    failure -- no socket, a stale socket file, a slow or refusing daemon, a bad token -- is False: the caller then
+    starts a private gateway instead."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:  # the launcher's own process: no loop yet, so this probe owns one
+        return asyncio.run(daemon_answers_async(sock, timeout=timeout))
+
+    return False  # already inside a loop: await :func:`daemon_answers_async` instead

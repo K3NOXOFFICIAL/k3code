@@ -372,3 +372,23 @@ async def test_k3code_slash_without_the_token_fails_closed(gw, tmp_path):
 
 def test_auth_token_lives_next_to_the_socket():
     assert gw_auth.token_path(Path("/home/user/.myapp/run/gateway.sock")) == Path("/home/user/.myapp/run/gateway.token")
+
+
+async def test_daemon_answers_a_live_socket_and_nothing_else(gw, tmp_path):
+    """The launcher probes the daemon socket before a plain `k3code` launch. A missing token, a socket nobody serves or
+    a path that never existed must all read as "no daemon", so the launch starts its own gateway instead."""
+    server, sock = gw
+
+    assert await gw_auth.daemon_answers_async(sock)
+
+    gw_auth.token_path(sock).unlink()  # nothing to authenticate with
+    assert not await gw_auth.daemon_answers_async(sock)
+
+    await server.stop_socket()
+    # the socket file is still there: a stale one reads as no daemon
+    assert not await gw_auth.daemon_answers_async(sock)
+
+    await server.start_socket(sock)  # start_socket writes the token the server itself holds
+    assert await gw_auth.daemon_answers_async(sock)
+
+    assert not await gw_auth.daemon_answers_async(tmp_path / "run" / "never.sock")

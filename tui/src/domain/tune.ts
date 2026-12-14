@@ -485,12 +485,17 @@ export interface TuneStep {
   state: TuneState;
 }
 
-/** The sections Tab cycles through: Provider (when listed), Model, then Effort and Ultracode (with a session). */
-export const tuneSections = (state: TuneState): TuneFocus[] => [
-  ...(state.providers.length ? (["provider"] as const) : []),
-  "model",
-  ...(state.hasSession ? (["effort", "ultra"] as const) : []),
-];
+/**
+ * The sections Tab switches between: Provider (when listed) and Effort (with a session). Model is where the cursor
+ * rests when Tab has nothing to switch to; Ultracode is never a Tab stop, Space toggles it.
+ */
+export const tuneSections = (state: TuneState): TuneFocus[] => {
+  const home: TuneFocus = state.hasSession ? "effort" : "model";
+
+  return state.providers.length
+    ? ["provider", home]
+    : ["model", ...(state.hasSession ? (["effort"] as const) : [])];
+};
 
 /**
  * The one `tune.set` the popup sends: scope plus ONLY the fields that moved off
@@ -688,8 +693,8 @@ function providerEnter(state: TuneState): null | TuneStep {
 }
 
 /**
- * One keypress. Tab / Shift+Tab move the focus through the sections
- * (Provider, Model, Effort, Ultracode); the arrows act in the focused one:
+ * One keypress. Tab / Shift+Tab switch the focus between Provider and Effort
+ * (Ultracode is never a Tab stop); the arrows act in the focused one:
  * Provider ←/→/↑/↓ pick a block, Model ↑/↓ (digits 1-9 jump to a row),
  * Effort ←/→ the mark, Ultracode ←/→ toggle. Outside Provider, ↑/↓ always move
  * the model cursor, and outside Effort and Ultracode ←/→ always move the effort
@@ -756,10 +761,14 @@ export function tuneKey(
 
   if (key.tab) {
     const sections = tuneSections(from);
-    const at = Math.max(0, sections.indexOf(from.focus));
+    const at = sections.indexOf(from.focus);
     const n = sections.length;
 
-    return to({ focus: sections[(at + (key.shift ? n - 1 : 1)) % n]! });
+    // off the list (Model or Ultracode with providers listed): Tab goes to the first stop, Shift+Tab to the last
+    const next =
+      at < 0 ? (key.shift ? n - 1 : 0) : (at + (key.shift ? n - 1 : 1)) % n;
+
+    return to({ focus: sections[next]! });
   }
 
   if (key.upArrow || key.downArrow) {

@@ -15,6 +15,7 @@ import {
   tuneNote,
   tuneParams,
   tuneScreen,
+  tuneSections,
   type TuneSnapshot,
   type TuneState,
   tuneSummary,
@@ -284,17 +285,41 @@ describe("provider section", () => {
       ...over,
     });
 
-  it("Tab cycles Provider, Model, Effort, Ultracode and back", () => {
+  it("Tab switches between Provider and Effort and never lands on Ultracode", () => {
     const s = blocks();
     const tab: [string, Record<string, boolean>] = ["", { tab: true }];
+    const back: [string, Record<string, boolean>] = [
+      "",
+      { shift: true, tab: true },
+    ];
 
     expect(s.focus).toBe("model");
-    expect(press(s, tab).state.focus).toBe("effort");
-    expect(press(s, tab, tab).state.focus).toBe("ultra");
+    expect(press(s, tab).state.focus).toBe("provider");
+    expect(press(s, tab, tab).state.focus).toBe("effort");
     expect(press(s, tab, tab, tab).state.focus).toBe("provider");
-    expect(press(s, ["", { shift: true, tab: true }]).state.focus).toBe(
-      "provider",
-    );
+    expect(press(s, back).state.focus).toBe("effort");
+    expect(press(s, tab, tab).state.ultra).toBe(s.ultra);
+  });
+
+  it("Tab without providers switches Model and Effort; without a session Provider and Model", () => {
+    const tab: [string, Record<string, boolean>] = ["", { tab: true }];
+    const plain = initTuneState(snapshot(), {});
+
+    expect(tuneSections(plain)).toEqual(["model", "effort"]);
+    expect(press(plain, tab).state.focus).toBe("effort");
+    expect(press(plain, tab, tab).state.focus).toBe("model");
+
+    const noSession = { ...blocks(), hasSession: false };
+
+    expect(tuneSections(noSession)).toEqual(["provider", "model"]);
+  });
+
+  it("Space is the only way to toggle ultracode from any focus", () => {
+    const tab: [string, Record<string, boolean>] = ["", { tab: true }];
+    const s = blocks();
+
+    expect(press(s, tab, tab, SPACE).state.ultra).toBe(!s.ultra);
+    expect(press(s, tab, SPACE).state.ultra).toBe(!s.ultra);
   });
 
   it("picking a provider lists only its models and sends provider only when it changed", () => {

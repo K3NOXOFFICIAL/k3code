@@ -848,7 +848,12 @@ def main(
     else:
         if model and (err := _use_model_key(config, model)):
             raise click.ClickException(err)
-        _launch_tui(model=model, permission_mode=permission_mode if permission else None, project_dir=project_dir)
+        _launch_tui(
+            model=model,
+            permission_mode=permission_mode if permission else None,
+            project_dir=project_dir,
+            explicit_project_dir=config_dir is not None,
+        )
 
 
 def _is_interactive() -> bool:
@@ -957,6 +962,7 @@ def _launch_tui(
     model: str | None = None,
     permission_mode: PermissionMode | None = None,
     project_dir: Path | None = None,
+    explicit_project_dir: bool = False,
     env_extra: dict[str, str] | None = None,
     require: bool = False,
 ) -> None:
@@ -964,7 +970,8 @@ def _launch_tui(
 
     ``permission_mode`` (the --permission flag) and ``project_dir`` (--config-dir, else the cwd: the directory whose
     project config the user was asked to trust) reach the spawned gateway through K3CODE_PERMISSION_MODE and
-    K3CODE_PROJECT_DIR.
+    K3CODE_PROJECT_DIR. ``explicit_project_dir`` says ``project_dir`` came from --config-dir rather than from the cwd:
+    then the launch keeps a private gateway (a daemon runs on its own config).
     """
     from k3code.paths import find_node, node_problem
 
@@ -995,8 +1002,19 @@ def _launch_tui(
         return
 
     env = os.environ.copy()
-    # The TUI spawns `K3CODE_GATEWAY_CMD` as its Python gateway.
-    env["K3CODE_GATEWAY_CMD"] = f"{sys.executable} -m k3code.cli gateway --stdio"
+    # The TUI spawns `K3CODE_GATEWAY_CMD` as its Python gateway. When a daemon already serves this home, the new window
+    # attaches to it instead of spawning its own: one gateway then owns every live session, so the agent view in this
+    # window shows the sessions the other windows run (as running) and can enter them. Per-launch flags (--model,
+    # --permission, --config-dir) reach the spawned gateway through the env below, not the daemon, so they keep a
+    # private gateway; K3CODE_NO_DAEMON=1 always does. A broken or unauthenticated daemon degrades silently to stdio.
+    if env_extra is None or "K3CODE_GATEWAY_CMD" not in env_extra:
+        # `project_dir` defaults to the cwd, so it cannot tell an explicit --config-dir from a plain launch: the caller
+        # marks that one through ``explicit_project_dir``.
+        cmd, socket = _daemon_gateway_cmd(model, permission_mode, explicit_project_dir)
+        env["K3CODE_GATEWAY_CMD"] = cmd
+        if socket is not None:
+            env["K3CODE_TUI_CWD"] = str((explicit_project_dir or Path.cwd()).resolve())
+            env.setdefault("K3CODE_TUI_RESUME", "")  # an inherited resume id would open that session, not a new one
     env.update(env_extra or {})
     env.setdefault("K3CODE_LOG_LEVEL", "INFO")
     if model:
@@ -1007,6 +1025,28 @@ def _launch_tui(
         env["K3CODE_PROJECT_DIR"] = str(project_dir.resolve())  # config.default_project_dir() in the gateway
     logger.info("launching TUI: %s %s", node, entry)
     _exec_tui([node, str(entry)], env)
+
+
+def _daemon_gateway_cmd(
+    model: str | None,
+    permission_mode: Any,
+    explicit_project_dir: bool,
+) -> tuple[str, Path | None]:
+    """The ``K3CODE_GATEWAY_CMD`` for a plain ``k3code`` launch: ``gateway --attach`` when a daemon of this home
+    answers, otherwise the private ``gateway --stdio``. ``socket`` is the daemon's socket when attaching."""
+    stdio = f"{sys.executable} -m k3code.cli gateway --stdio"
+    if os.environ.get("K3CODE_NO_DAEMON", "").strip() not in ("", "0", "false"):
+        return stdio, None
+    # These configure the gateway process itself; a daemon started long ago runs on its own config and ignores them.
+    if model is not None or permission_mode is not None or explicit_project_dir:
+        return stdio, None
+    from k3code.daemon import socket_path
+    from k3code.gateway.auth import daemon_answers
+
+    sock = socket_path()
+    if daemon_answers(sock):
+        return f"{sys.executable} -m k3code.cli gateway --attach", sock
+    return stdio, None
 
 
 def _find_repo_root() -> Path | None:
