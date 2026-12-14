@@ -59,7 +59,7 @@ export function TuneView({ layout, locked = false, state, t }: TuneViewProps) {
 
 /**
  * /tune: model list, effort slider and ultracode in one popup (↑/↓ model, ←/→
- * effort, Tab ultracode, Enter apply as default, s this session only, Esc
+ * effort, Tab provider/effort, Space ultracode, Enter apply as default, s this session only, Esc
  * cancel). Reads `tune.get`; Enter / `s` hand ONE `tune.set` payload (changed
  * fields only) to `onApply`. While an approval / question / password / confirm
  * prompt is open the popup ignores every key, so the prompt owns the keyboard.

@@ -193,6 +193,8 @@ export interface TuneModelRow {
   context_window?: { custom: boolean; value: number };
   current?: boolean;
   default?: boolean;
+  /** The provider blocks that name this key themselves (the others reach it through their default). */
+  defined_by?: string[];
   description?: string;
   /** Whether the model takes an effort level; null/absent when unknown. */
   effort?: boolean | null;
