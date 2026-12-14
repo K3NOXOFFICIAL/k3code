@@ -12,6 +12,7 @@ import html
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
@@ -329,14 +330,19 @@ class SearxngSearch:
         self._client = client
         self._lazy = _LazyClient(timeout=15.0, headers={"User-Agent": UA})
         self._ok: bool | None = None
+        self._failed_at = 0.0  # monotonic time of the last failed probe: an outage is retried after RETRY_AFTER
         self.reason = ""
+
+    RETRY_AFTER = 60.0
 
     async def _get(self, params: dict[str, str]) -> httpx.Response:
         client = self._client or self._lazy.get()
         return await client.get(f"{self.url}/search", params=params)
 
     async def available(self) -> bool:
-        if self._ok is not None:
+        if self._ok is True or (
+            self._ok is False and (not self.url or time.monotonic() - self._failed_at < self.RETRY_AFTER)
+        ):
             return self._ok
         if not self.url:
             self._ok, self.reason = False, "no SearXNG URL configured (set research.searxng_url)"
@@ -348,6 +354,7 @@ class SearxngSearch:
             self._ok = True
         except Exception as e:  # noqa: BLE001
             self._ok = False
+            self._failed_at = time.monotonic()
             self.reason = (
                 f"SearXNG at {self.url} is unreachable or not returning JSON ({type(e).__name__}); "
                 "set research.searxng_url to a working instance"

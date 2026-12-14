@@ -45,3 +45,27 @@ def test_ddg_reuses_one_client_across_queries(monkeypatch):
 
     asyncio.run(go())
     assert len(made) == 1
+
+
+def test_searxng_outage_is_retried_after_the_backoff(monkeypatch):
+    calls = {"n": 0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(500) if calls["n"] == 1 else httpx.Response(200, json={"results": []})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda *a, **kw: real(*a, **{**kw, "transport": httpx.MockTransport(handler)})
+    )
+    s = SearxngSearch("http://searx.invalid")
+
+    async def go():
+        first = await s.available()
+        again = await s.available()  # inside the backoff: no new probe
+        s._failed_at -= s.RETRY_AFTER + 1
+        later = await s.available()
+        return first, again, later
+
+    assert asyncio.run(go()) == (False, False, True)
+    assert calls["n"] == 2
