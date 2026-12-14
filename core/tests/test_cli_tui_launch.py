@@ -58,6 +58,58 @@ def test_without_the_flag_the_config_mode_is_left_to_the_gateway(launched):
     assert "K3CODE_PERMISSION_MODE" not in launched[0]
 
 
+def test_a_plain_launch_attaches_to_a_running_daemon(launched, monkeypatch, tmp_path):
+    """Second window: the daemon serves this home, so the TUI joins it instead of spawning a private gateway (its
+    sessions would then be invisible to each other, and a running one would show as completed)."""
+    from k3code import daemon as daemon_mod
+    from k3code.gateway import auth as auth_mod
+
+    monkeypatch.delenv("K3CODE_TUI_RESUME", raising=False)
+    monkeypatch.setattr(daemon_mod, "socket_path", lambda home=None: tmp_path / "gateway.sock")
+    monkeypatch.setattr(auth_mod, "daemon_answers", lambda sock, *, timeout=1.0: True)
+    res = CliRunner().invoke(cli_mod.main, [])
+    assert res.exit_code == 0, res.output
+    env = launched[0]
+    assert env["K3CODE_GATEWAY_CMD"].endswith("-m k3code.cli gateway --attach")
+    assert env["K3CODE_TUI_CWD"] == str(tmp_path / "work")
+    assert env["K3CODE_TUI_RESUME"] == ""  # an inherited resume id must not open that session
+
+
+def test_a_plain_launch_keeps_a_private_gateway_without_a_daemon(launched, monkeypatch, tmp_path):
+    from k3code import daemon as daemon_mod
+    from k3code.gateway import auth as auth_mod
+
+    monkeypatch.setattr(daemon_mod, "socket_path", lambda home=None: tmp_path / "gateway.sock")
+    monkeypatch.setattr(auth_mod, "daemon_answers", lambda sock, *, timeout=1.0: False)
+    res = CliRunner().invoke(cli_mod.main, [])
+    assert res.exit_code == 0, res.output
+    assert launched[0]["K3CODE_GATEWAY_CMD"].endswith("-m k3code.cli gateway --stdio")
+
+
+def test_a_plain_launch_keeps_a_private_gateway_when_a_launch_flag_is_given(launched, monkeypatch, tmp_path):
+    """--model / --permission / --config-dir configure the gateway process; a daemon started long ago ignores them."""
+    from k3code import daemon as daemon_mod
+    from k3code.gateway import auth as auth_mod
+
+    monkeypatch.setattr(daemon_mod, "socket_path", lambda home=None: tmp_path / "gateway.sock")
+    monkeypatch.setattr(auth_mod, "daemon_answers", lambda sock, *, timeout=1.0: True)
+    res = CliRunner().invoke(cli_mod.main, ["--permission", "ask"])
+    assert res.exit_code == 0, res.output
+    assert launched[0]["K3CODE_GATEWAY_CMD"].endswith("-m k3code.cli gateway --stdio")
+
+
+def test_no_daemon_env_keeps_a_private_gateway(launched, monkeypatch, tmp_path):
+    from k3code import daemon as daemon_mod
+    from k3code.gateway import auth as auth_mod
+
+    monkeypatch.setenv("K3CODE_NO_DAEMON", "1")
+    monkeypatch.setattr(daemon_mod, "socket_path", lambda home=None: tmp_path / "gateway.sock")
+    monkeypatch.setattr(auth_mod, "daemon_answers", lambda sock, *, timeout=1.0: True)
+    res = CliRunner().invoke(cli_mod.main, [])
+    assert res.exit_code == 0, res.output
+    assert launched[0]["K3CODE_GATEWAY_CMD"].endswith("-m k3code.cli gateway --stdio")
+
+
 def test_config_dir_reaches_the_tui_gateway(launched, tmp_path):
     proj = tmp_path / "proj"
     proj.mkdir()

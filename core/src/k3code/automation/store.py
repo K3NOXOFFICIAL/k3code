@@ -7,6 +7,7 @@ plain dicts; columns listed in ``JSON_COLS`` are decoded/encoded transparently.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -78,6 +79,26 @@ JSON_COLS = {
     "guards",
 }
 TABLES = {"loops", "jobs", "job_runs", "automations", "suggestions", "agent_jobs"}
+_COLUMN = re.compile(r"[a-z_][a-z0-9_]*")
+
+
+def _table(table: str) -> str:
+    """``table`` when it is one of ours. An explicit raise, not an ``assert``: ``python -O`` strips asserts, and
+    the name is interpolated into SQL."""
+    if table not in TABLES:
+        raise ValueError(f"unknown automation table: {table!r}")
+    return table
+
+
+def _columns(names: Any) -> list[str]:
+    """Column names for an INSERT or UPDATE (they too are interpolated into SQL): plain lowercase identifiers."""
+    cols = list(names)
+    bad = [c for c in cols if not isinstance(c, str) or not _COLUMN.fullmatch(c)]
+    if bad:
+        raise ValueError(f"invalid column name: {bad[0]!r}")
+    return cols
+
+
 # Writable columns of agent_jobs (everything but the id); update_agent_job refuses any other name.
 _AGENT_JOB_COLS = frozenset(
     {
@@ -163,8 +184,8 @@ class AutomationDB:
         return out
 
     def insert(self, table: str, **fields: Any) -> int:
-        assert table in TABLES
-        cols = list(fields)
+        _table(table)
+        cols = _columns(fields)
         cur = self._db.execute(
             f"INSERT INTO {table} ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",  # noqa: S608
             [self._enc(c, fields[c]) for c in cols],
@@ -173,10 +194,10 @@ class AutomationDB:
         return cur.lastrowid or 0
 
     def update(self, table: str, row_id: str | int, **fields: Any) -> None:
-        assert table in TABLES
+        _table(table)
         if not fields:
             return
-        sets = ",".join(f"{c}=?" for c in fields)
+        sets = ",".join(f"{c}=?" for c in _columns(fields))
         self._db.execute(
             f"UPDATE {table} SET {sets} WHERE id=?",  # noqa: S608
             [*(self._enc(c, v) for c, v in fields.items()), row_id],
@@ -184,7 +205,7 @@ class AutomationDB:
         self._db.commit()
 
     def get(self, table: str, row_id: str | int) -> dict[str, Any] | None:
-        assert table in TABLES
+        _table(table)
         return self._dec(self._db.execute(f"SELECT * FROM {table} WHERE id=?", (row_id,)).fetchone())  # noqa: S608
 
     def find(self, table: str, prefix: str, *, name_col: str | None = None) -> dict[str, Any] | None:
@@ -199,7 +220,8 @@ class AutomationDB:
         if row is not None:
             return row
         if name_col:
-            assert name_col in ("name",)
+            if name_col != "name":
+                raise ValueError(f"invalid name column: {name_col!r}")
             named = self._db.execute(f"SELECT * FROM {table} WHERE {name_col}=?", (prefix,)).fetchall()  # noqa: S608
             if named:
                 return self._dec(named[0]) if len(named) == 1 else None
@@ -217,14 +239,14 @@ class AutomationDB:
     def rows(
         self, table: str, where: str = "", args: tuple[Any, ...] = (), order: str = "rowid", limit: int = 0
     ) -> list[dict[str, Any]]:
-        assert table in TABLES
+        _table(table)
         sql = f"SELECT * FROM {table}" + (f" WHERE {where}" if where else "") + f" ORDER BY {order}"  # noqa: S608
         if limit:
             sql += f" LIMIT {int(limit)}"
         return [self._dec(r) for r in self._db.execute(sql, args).fetchall()]  # type: ignore[misc]
 
     def delete(self, table: str, row_id: str | int) -> bool:
-        assert table in TABLES
+        _table(table)
         cur = self._db.execute(f"DELETE FROM {table} WHERE id=?", (row_id,))  # noqa: S608
         self._db.commit()
         return cur.rowcount > 0

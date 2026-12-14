@@ -454,6 +454,9 @@ def _model_rows(config: Any, current: str, provider: str = "") -> list[dict[str,
                     "custom": window_override(config, model_id) is not None,
                 },
                 "providers": list(dict.fromkeys(p.name for p, _ in pairs)),
+                # the blocks that name this key themselves; the others reach it only through their ``default``, so
+                # the popup lists a block's own keys instead of the same model once per tier
+                "defined_by": [p.name for p in config.providers if key in p.models],
                 "resolved": list(dict.fromkeys(model for _, model in pairs)),
                 "description": next((p.descriptions[key] for p in config.providers if p.descriptions.get(key)), ""),
                 "current": key == current,

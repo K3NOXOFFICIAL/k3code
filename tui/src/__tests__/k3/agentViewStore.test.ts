@@ -1097,6 +1097,19 @@ describe("selectedIndex", () => {
     expect(selectedIndex(ROWS, null, 9)).toBe(4);
     expect(selectedIndex([], "session:s1", 3)).toBe(0);
   });
+
+  // The view pins the selection to the row the effect names, so a poll that re-sorts rows between the key and the
+  // effect cannot send ⏎ to a session other than the highlighted one.
+  it("names the highlighted row in its effect, so a re-sort cannot move what ⏎ opens", () => {
+    const nav: ViewNav = { ...IDLE_VIEW_NAV, focus: "list", index: 1 };
+    const r = reduceViewKey(nav, ROWS, { return: true }, 5);
+    const reSorted = [ROWS[3]!, ROWS[2]!, ROWS[0]!, ROWS[1]!, ROWS[4]!];
+
+    expect(r.effect).toMatchObject({ type: "activate", row: { id: "s1" } });
+    // the same index in the new order points at another row: an agent, not the session that was highlighted
+    expect(reSorted[r.nav.index]?.id).toBe("a1");
+    expect(r.effect && "row" in r.effect ? r.effect.row.id : null).toBe("s1");
+  });
 });
 
 describe("visibleWindow", () => {

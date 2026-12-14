@@ -79,6 +79,8 @@ export interface TuneModel {
   label: string;
   /** The provider blocks that list the key; empty = unknown (shown under every block). */
   providers: string[];
+  /** The blocks that name the key themselves (the rest reach it through their default); empty = unknown. */
+  definedBy: string[];
   /** The real model ids the key maps to, in chain order. */
   resolved: string[];
 }
@@ -160,6 +162,7 @@ export function normalizeTuneSnapshot(raw: unknown): null | TuneSnapshot {
 
     models.push({
       alias,
+      definedBy: asStrings(m.defined_by),
       contextWindow: asContextWindow(m.context_window),
       description: asString(m.description).trim(),
       effort: typeof m.effort === "boolean" ? m.effort : null,
@@ -252,10 +255,15 @@ export function buildTuneRows(
   provider = snap.provider,
 ): TuneRow[] {
   const own = provider === snap.provider;
-  const models = snap.models.filter(
+  const reachable = snap.models.filter(
     (m) => !provider || !m.providers.length || m.providers.includes(provider),
   );
-  const byKey = new Map(models.map((m) => [m.key, m]));
+  const byKey = new Map(reachable.map((m) => [m.key, m]));
+  // The block's own models only: another block's key reaches this one through its default, which would list the
+  // same model once per tier (and the whole fallback chain beside it). A key no block names stays listed.
+  const models = reachable.filter(
+    (m) => !provider || !m.definedBy.length || m.definedBy.includes(provider),
+  );
 
   const row = (key: string, isDefaultRow: boolean): TuneRow => {
     const m = byKey.get(key);
@@ -271,7 +279,7 @@ export function buildTuneRows(
       key,
       label: isDefaultRow ? DEFAULT_ROW_LABEL : name,
       name,
-      resolved: (m?.resolved.length ?? 0) > 1 ? m!.resolved.join(" → ") : "",
+      resolved: "", // the fallback chain is other blocks' models: not shown beside this block's model
       tag: isDefaultRow ? name : key === name ? "" : key,
     };
   };
@@ -477,12 +485,17 @@ export interface TuneStep {
   state: TuneState;
 }
 
-/** The sections Tab cycles through: Provider (when listed), Model, then Effort and Ultracode (with a session). */
-export const tuneSections = (state: TuneState): TuneFocus[] => [
-  ...(state.providers.length ? (["provider"] as const) : []),
-  "model",
-  ...(state.hasSession ? (["effort", "ultra"] as const) : []),
-];
+/**
+ * The sections Tab switches between: Provider (when listed) and Effort (with a session). Model is where the cursor
+ * rests when Tab has nothing to switch to; Ultracode is never a Tab stop, Space toggles it.
+ */
+export const tuneSections = (state: TuneState): TuneFocus[] => {
+  const home: TuneFocus = state.hasSession ? "effort" : "model";
+
+  return state.providers.length
+    ? ["provider", home]
+    : ["model", ...(state.hasSession ? (["effort"] as const) : [])];
+};
 
 /**
  * The one `tune.set` the popup sends: scope plus ONLY the fields that moved off
@@ -680,8 +693,8 @@ function providerEnter(state: TuneState): null | TuneStep {
 }
 
 /**
- * One keypress. Tab / Shift+Tab move the focus through the sections
- * (Provider, Model, Effort, Ultracode); the arrows act in the focused one:
+ * One keypress. Tab / Shift+Tab switch the focus between Provider and Effort
+ * (Ultracode is never a Tab stop); the arrows act in the focused one:
  * Provider ←/→/↑/↓ pick a block, Model ↑/↓ (digits 1-9 jump to a row),
  * Effort ←/→ the mark, Ultracode ←/→ toggle. Outside Provider, ↑/↓ always move
  * the model cursor, and outside Effort and Ultracode ←/→ always move the effort
@@ -748,10 +761,14 @@ export function tuneKey(
 
   if (key.tab) {
     const sections = tuneSections(from);
-    const at = Math.max(0, sections.indexOf(from.focus));
+    const at = sections.indexOf(from.focus);
     const n = sections.length;
 
-    return to({ focus: sections[(at + (key.shift ? n - 1 : 1)) % n]! });
+    // off the list (Model or Ultracode with providers listed): Tab goes to the first stop, Shift+Tab to the last
+    const next =
+      at < 0 ? (key.shift ? n - 1 : 0) : (at + (key.shift ? n - 1 : 1)) % n;
+
+    return to({ focus: sections[next]! });
   }
 
   if (key.upArrow || key.downArrow) {

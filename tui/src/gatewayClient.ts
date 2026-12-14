@@ -626,6 +626,22 @@ export class GatewayClient extends EventEmitter {
     });
 
     const ownedProc = this.proc;
+
+    // A write to a child that already died (EPIPE) is an 'error' event on its stdin; with no listener Node throws it
+    // as an uncaught exception and the TUI dies with it. The child's own 'exit' normally follows and runs the
+    // teardown; this makes sure it happens once even when no exit event comes (a pipe closed under a live child).
+    stdin.on("error", (err: Error) => {
+      if (this.proc !== ownedProc) {
+        return;
+      }
+
+      this.pushLog(
+        `[lifecycle] gateway stdin ${(err as NodeJS.ErrnoException).code ?? "error"}: ${err.message}`,
+      );
+      this.proc = null;
+      this.handleTransportExit(1, `gateway stdin: ${err.message}`);
+    });
+
     this.proc.on("error", (err) => {
       // Skip stale errors on an already-replaced child.
       if (this.proc !== ownedProc) {

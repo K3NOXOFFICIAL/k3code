@@ -60,6 +60,11 @@ async def test_get_lists_models_and_windows_never_the_key(server):
         "base_url": "http://first/v1",
         "models": {"default": "m1", "cheap": ["m2", "m3"]},
         "context_windows": {"m1": None, "m2": 8192, "m3": None},
+        "takes_key": True,
+        "key_env": "FIRST_KEY",
+        "key_set": True,
+        "key_preview": KEY[:3] + "\u2026" + KEY[-4:],  # a masked preview, never the key
+        "is_default": False,
     }
     assert KEY not in str(res)
 
@@ -118,4 +123,55 @@ async def test_clearing_the_last_window_drops_the_models_table(server):
 async def test_bad_edits_are_clean_errors_and_write_nothing(server, params, message):
     before = chain_config.config_path().read_text()
     assert message in await _err(server, "provider.edit", params)
+    assert chain_config.config_path().read_text() == before
+
+
+async def test_key_is_revealed_only_by_provider_key_and_is_not_an_open_method(server):
+    from k3code.gateway.server import OPEN_METHODS
+
+    assert "provider.key" not in OPEN_METHODS and "provider.models" not in OPEN_METHODS
+    assert (await _ok(server, "provider.key", {"name": "first"})) == {"name": "first", "api_key": KEY}
+    server.config.providers = [server.config.providers[0].model_copy(update={"kind": "claude-cli", "api_key_env": ""})]
+    assert "takes no API key" in await _err(server, "provider.key", {"name": "first"})
+    got = await _ok(server, "provider.get", {"name": "first"})
+    assert got["takes_key"] is False and got["key_preview"] == "" and got["key_env"] == ""
+
+
+async def test_models_lists_the_endpoint_with_the_saved_key_and_what_is_configured(server, monkeypatch):
+    from k3code.setup import probe
+
+    seen = {}
+
+    def fake(entry, key, timeout=8.0):
+        seen.update(entry=entry, key=key)
+        return True, 12.0, ["m4", "m1", "m9"], "HTTP 200, 3 models"
+
+    monkeypatch.setattr(probe, "list_models", fake)
+    res = await _ok(server, "provider.models", {"name": "first"})
+    assert res["ok"] is True and res["models"] == ["m4", "m1", "m9"] and res["configured"] == ["m1", "m2", "m3"]
+    assert seen == {"entry": {"kind": "openai", "base_url": "http://first/v1"}, "key": KEY}
+    assert KEY not in str(res)
+
+    monkeypatch.setattr(probe, "list_models", lambda e, k, timeout=8.0: (False, 3.0, [], "HTTP 401"))
+    res = await _ok(server, "provider.models", {"name": "first"})  # unreachable: a reply, the form keeps its list
+    assert res["ok"] is False and res["models"] == [] and res["configured"] == ["m1", "m2", "m3"] and res["hint"]
+
+
+async def test_edit_renames_the_block_and_the_default_provider_that_names_it(server):
+    path = chain_config.config_path()
+    data = yaml.safe_load(path.read_text())
+    data["default_provider"] = "first"
+    path.write_text(yaml.safe_dump(data))
+    res = await _ok(server, "provider.edit", {"name": "first", "new_name": "renamed"})
+    assert res["provider"]["name"] == "renamed"
+    disk = _disk()
+    assert disk["providers"][0]["name"] == "renamed" and disk["default_provider"] == "renamed"
+    assert disk["providers"][0]["api_key_env"] == "FIRST_KEY"  # the key variable stays
+    assert [p.name for p in server.config.providers] == ["renamed"]
+
+
+@pytest.mark.parametrize("new_name", ["has space", "1starts-with-digit", "x" * 41, ""])
+async def test_rename_to_a_bad_name_is_refused_and_writes_nothing(server, new_name):
+    before = chain_config.config_path().read_text()
+    assert "name" in await _err(server, "provider.edit", {"name": "first", "new_name": new_name})
     assert chain_config.config_path().read_text() == before

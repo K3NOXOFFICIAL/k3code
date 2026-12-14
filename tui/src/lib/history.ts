@@ -4,7 +4,10 @@ import { join } from "node:path";
 
 const MAX = 1000;
 
-const home = () => process.env.K3CODE_HOME ?? join(homedir(), ".k3code");
+// An empty or blank K3CODE_HOME means "not set" (an exported but empty variable would otherwise put the history in
+// the current directory), like parentLog and userWidgets read it.
+export const home = () =>
+  process.env.K3CODE_HOME?.trim() || join(homedir(), ".k3code");
 
 // Per-project: each cwd gets its own history file, so ↑ recalls prompts
 // relevant to the repo the user is actually in.
