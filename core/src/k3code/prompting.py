@@ -26,10 +26,24 @@ def prompt_profile(config: Any) -> str:
     return "slim" if str(ctx.get("prompt_profile", "full")).lower() == "slim" else "full"
 
 
+_PROMPT_CACHE: dict[Path, tuple[int, int, str]] = {}
+
+
+def _read_prompt(path: Path) -> str:
+    """The prompt file's text, re-read only when its mtime or size changes (it is asked for on every turn)."""
+    st = path.stat()
+    hit = _PROMPT_CACHE.get(path)
+    if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2]
+    text = path.read_text(encoding="utf-8")
+    _PROMPT_CACHE[path] = (st.st_mtime_ns, st.st_size, text)
+    return text
+
+
 def base_prompt(profile: str = "full") -> str:
     path = _SLIM_PATH if profile == "slim" and _SLIM_PATH.is_file() else _BASE_PATH
     if path.is_file():
-        return path.read_text(encoding="utf-8")
+        return _read_prompt(path)
     return "You are a helpful coding assistant."
 
 
@@ -395,7 +409,8 @@ def prompt_fingerprints(config: Any, cwd: str | Path) -> dict[str, Any]:
 
     ``hash`` is the first 16 hex digits of the SHA-256: a full 64-digit hash is what the bundle's redaction hides as a
     credential."""
-    out: dict[str, Any] = {"base": {"hash": prompt_hash(base_prompt())[:16], "chars": len(base_prompt())}}
+    base_text = base_prompt()
+    out: dict[str, Any] = {"base": {"hash": prompt_hash(base_text)[:16], "chars": len(base_text)}}
     for mode in mode_names(cwd):
         try:
             text, sections = assemble_mode(mode, cwd=cwd, config=config)

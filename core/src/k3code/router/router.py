@@ -39,6 +39,7 @@ The ``done`` stream event the walk yields carries ``route``: the provider and mo
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import time
@@ -215,15 +216,19 @@ class Router:
         The walk state machine runs while yielding: any ProviderError after
         streaming started terminates the stream (partial outputs are not replayed).
         """
-        async for event in self._walk(messages, tools, model=model, max_tokens=max_tokens, temperature=temperature):
-            if event.type == "error":
-                # Providers may surface mid-stream failures as error events; treat
-                # them like raised exceptions.
-                exc = event.message and event.message.content or "provider stream error"
-                raise ProviderStreamError(str(exc))  # type: ignore[arg-type]
-            yield event
-            if event.type == "done":
-                return
+        # aclosing: leaving after "done" (or an error) closes the walk now, so the provider's `finally` returns its
+        # connection to the pool at once instead of whenever the GC finalizes the async generator
+        walk = self._walk(messages, tools, model=model, max_tokens=max_tokens, temperature=temperature)
+        async with contextlib.aclosing(walk):
+            async for event in walk:
+                if event.type == "error":
+                    # Providers may surface mid-stream failures as error events; treat
+                    # them like raised exceptions.
+                    exc = event.message and event.message.content or "provider stream error"
+                    raise ProviderStreamError(str(exc))  # type: ignore[arg-type]
+                yield event
+                if event.type == "done":
+                    return
         # _walk raising an exception propagates naturally.
 
     async def complete(
