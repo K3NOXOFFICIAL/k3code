@@ -85,6 +85,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixed
 
+- **The sub-agent strip no longer pushes the prompt up on a short terminal.** The strip under the composer took up to six lines whatever the terminal height, so on a phone over SSH (14 rows) six agents left the prompt in the middle of the screen. It now takes at most a quarter of the terminal (2 to 6 lines): rows give way first, the header keeps the counts (`sub-agents (6, 6 running)`), and the other-sessions hint keeps its line.
 - **The input line is visible under the ultracode rainbow outline.** The outline is a border, and the input box was sized for the bare text (one row), so the border took the row and the typed line vanished. The box now grows by the border (the text wraps two columns narrower, mouse selection is offset by it).
 - **`/rename` renames the running session.** `/rename` and the `session.title` RPC changed a fresh copy of the stored row, so the agent view kept showing the first prompt and the next turn's save wrote the old title back; both now rename the live session's own record.
 - **A second k3code window shows running sessions as running.** A plain `k3code` now attaches to the daemon of this home when one answers (`--model`, `--permission`, `--config-dir` and `K3CODE_NO_DAEMON=1` keep a private gateway), so every window sees the same live sessions instead of listing them as Completed.
