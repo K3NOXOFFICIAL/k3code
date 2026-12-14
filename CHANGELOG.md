@@ -80,6 +80,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixed
 
+- **Audit fixes (2026-12-10 findings M4, L3, L11, re-checked on Main).** A write to a gateway child that already died (EPIPE on its stdin) was an uncaught exception that took the TUI down; it is now a transport exit like the child's own exit. The automation store's table and column allow-lists were `assert`s, which `python -O` strips although the names go into SQL; they raise `ValueError` now and column names are checked too. An empty or blank `K3CODE_HOME` made the prompt history and the theme cache land in the current directory; it now means the default home.
 - **Thinking and tool calls follow `display.details_mode` again, and `/details <mode>` survives a restart.** Thinking and tool blocks no longer open by default over a saved `details_mode: collapsed` (live reasoning still opens while it streams and closes when it ends); `/details <mode>` now saves the mode for every section too, so the config reload after the write and the next start keep the same view.
 - **`/advisor on` says when it asks the same model.** With `tiers.strong` (or `models.strong`) equal to the main model the advisor adds no second opinion; `/advisor on` and `/advisor` now say so and name the fix.
 - **The `claude` CLI backend gives the model one date.** The preamble told the model to ignore the date its host reports and supplied none, so a question about today had no source. It now carries `Today's date is YYYY-MM-DD` (day granularity, so the prompt changes at most once a day).
