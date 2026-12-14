@@ -20,6 +20,10 @@ _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "true"}
 
 async def git(cwd: str | Path, *args: str, timeout: float = 60) -> tuple[int, str]:
     """Run git non-interactively; returns (returncode, stdout+stderr). Never raises on a non-zero exit."""
+    from k3code.permissions.job_exec import clone_refusal
+
+    if why := clone_refusal(cwd, f"git {args[0] if args else ''}".strip()):
+        return 1, why  # a guarded job's clone: the repository there is the job's own writing (permissions.job_exec)
     # harness git: hooks and fsmonitor disabled, scrubbed env (no provider keys reach git)
     proc = await asyncio.create_subprocess_exec(
         *harness_git_argv(*args),

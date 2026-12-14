@@ -214,19 +214,57 @@ def _is_git(segment: str) -> bool:
 #: host. Neither they nor a directory above them may be a read-only mount (the job's own ``/tmp`` is a fresh tmpfs:
 #: only the host's ``/tmp`` itself and a directory above it are refused, not a directory below it).
 _HOST_SURFACES = ("/proc", "/sys", "/dev", "/run", "/var/run", "/var/lib/docker", "/var/lib/containers", "/root")
-_MAX_SOCKET_SCAN = 1000
+#: How much of a mount the socket scan reads: a deeper or larger tree is refused, not trusted unread.
+_MAX_SOCKET_SCAN = 20_000
+_MAX_SOCKET_DEPTH = 8
 
 
 def _holds_socket(directory: str) -> bool:
-    """A unix socket among the first entries of ``directory``: a read-only bind of it would still let a job connect."""
-    try:
-        with os.scandir(directory) as entries:
-            for _, entry in zip(range(_MAX_SOCKET_SCAN), entries, strict=False):
-                if stat.S_ISSOCK(entry.stat(follow_symlinks=False).st_mode):
+    """Whether a read-only bind of ``directory`` might hand the job a unix socket (``connect()`` on one reaches the
+    service behind it however the bind is flagged). Every entry below it is looked at, by descriptor and without
+    following a link, down to :data:`_MAX_SOCKET_DEPTH` levels and :data:`_MAX_SOCKET_SCAN` entries. It fails closed:
+    a directory it cannot read, a tree past either bound and a bind mount it cannot tell from a plain directory count
+    as holding one, so the mount is refused. A point-in-time scan is not the only defence: the same check runs again
+    when the sandbox's argv is built (``sandbox.build_argv``)."""
+    budget = [_MAX_SOCKET_SCAN]
+
+    def scan(fd: int, depth: int) -> bool:
+        try:
+            names = os.listdir(fd)
+        except OSError:
+            return True
+        for name in names:
+            budget[0] -= 1
+            if budget[0] < 0:
+                return True
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except OSError:
+                return True
+            if stat.S_ISSOCK(st.st_mode):
+                return True
+            if stat.S_ISDIR(st.st_mode):
+                if depth >= _MAX_SOCKET_DEPTH:
                     return True
-    except OSError:
+                try:
+                    sub = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                except OSError:
+                    return True
+                try:
+                    if scan(sub, depth + 1):
+                        return True
+                finally:
+                    os.close(sub)
         return False
-    return False
+
+    try:
+        top = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return True
+    try:
+        return scan(top, 0)
+    finally:
+        os.close(top)
 
 
 def mount_refusal(mount: str, home: str | Path) -> str | None:
@@ -246,7 +284,7 @@ def mount_refusal(mount: str, home: str | Path) -> str | None:
         ):
             return "it is a host surface (/run, /proc, /sys, /dev, a container socket directory, /tmp) or above one"
         if os.path.isdir(form) and _holds_socket(form):
-            return "it holds a unix socket (a read-only bind does not stop connect())"
+            return "it holds a unix socket or is too big or unreadable to check (a read-only bind keeps connect())"
     homes = list(dict.fromkeys(os.path.normpath(h) for h in (str(home), os.path.realpath(home))))
     kept = [*homes, *dict.fromkeys(os.path.normpath(h) for h in (str(paths.home()), os.path.realpath(paths.home())))]
     for form in forms:

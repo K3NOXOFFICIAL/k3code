@@ -1013,29 +1013,32 @@ CONTAINED_SANDBOX_OFF = (
 )
 
 
-def contained_prefix(containment: JobContainment) -> list[str]:
+def contained_prefix(containment: JobContainment, *, git_writable: bool = False) -> list[str]:
     """The bwrap prefix for a guarded job's command (see k3code.permissions.containment): the job's clone is the only
     writable bind (no added dirs, no shared cache, git metadata read-only), the policy's read-only mounts are shown,
     and the network follows the job's own flag, not ``autonomy.unattended_network``. Raises :class:`SandboxRefused`
     when the sandbox is switched off and :class:`SandboxUnavailable` when bwrap is unusable: a job never runs a
-    command unconfined. Callers run this in a thread (:func:`usable` may spawn bwrap)."""
+    command unconfined. ``git_writable`` is for the daemon's own git calls on the clone (``permissions.job_exec``),
+    never for the job's bash. Callers run this in a thread (:func:`usable` may spawn bwrap)."""
     if disabled():
         raise SandboxRefused(CONTAINED_SANDBOX_OFF)
     if not usable():
         raise SandboxUnavailable(
             "bubblewrap is unusable here (user namespaces blocked?): a guarded job's commands are refused; see /doctor"
         )
-    return contained_argv(containment)
+    return contained_argv(containment, git_writable=git_writable)
 
 
-def contained_argv(containment: JobContainment, *, home: Path | None = None, bwrap: str | None = None) -> list[str]:
+def contained_argv(
+    containment: JobContainment, *, home: Path | None = None, bwrap: str | None = None, git_writable: bool = False
+) -> list[str]:
     """:func:`contained_prefix` without the checks that the sandbox is on and usable."""
     return build_argv(
         containment.clone,
         home=home,
         bwrap=bwrap,
         network=containment.network,
-        git_writable=False,
+        git_writable=git_writable,
         shared_cache=False,
         readonly_mounts=containment.readonly_mounts,
         home_readonly=(),  # the policy's read-only mounts are the only extra paths (not the user's home_readonly)

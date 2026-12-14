@@ -967,3 +967,46 @@ async def test_a_search_of_a_job_never_runs_a_program_its_own_repository_names(
     res = await loop._execute_tool(ToolCall(id="s", name=tool, arguments=args))
     assert "a.md" in str(res), res  # it still searched
     assert not marker.exists()
+
+
+def test_the_socket_scan_looks_below_the_top_level_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    from k3code.permissions import containment
+
+    plain = tmp_path / "plain"
+    (plain / "a" / "b").mkdir(parents=True)
+    (plain / "a" / "b" / "data.txt").write_text("x")
+    (plain / "link").symlink_to(tmp_path)  # a link is not followed: what it names is not in the mount
+    assert containment._holds_socket(str(plain)) is False
+
+    deep = tmp_path / "deep"
+    (deep / "a" / "b").mkdir(parents=True)
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind(str(deep / "a" / "b" / "s"))  # two levels down: the old top-level scan missed it
+        assert containment._holds_socket(str(deep)) is True
+
+    monkeypatch.setattr(containment, "_MAX_SOCKET_SCAN", 5)  # past the entry bound: refused unread
+    big = tmp_path / "big"
+    big.mkdir()
+    for n in range(8):
+        (big / f"f{n}").write_text("x")
+    assert containment._holds_socket(str(big)) is True
+    monkeypatch.undo()
+
+    monkeypatch.setattr(containment, "_MAX_SOCKET_DEPTH", 1)  # past the depth bound
+    assert containment._holds_socket(str(plain)) is True
+    monkeypatch.undo()
+
+    assert containment._holds_socket(str(tmp_path / "missing")) is True  # unreadable: refused
+
+    if os.geteuid() != 0:
+        locked = tmp_path / "locked"
+        (locked / "inner").mkdir(parents=True)
+        (locked / "inner").chmod(0)
+        try:
+            assert containment._holds_socket(str(locked)) is True
+        finally:
+            (locked / "inner").chmod(0o700)

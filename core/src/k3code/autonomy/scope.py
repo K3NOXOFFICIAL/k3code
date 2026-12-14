@@ -323,6 +323,10 @@ def repo_summary(cwd: Path, *, max_files: int = 5000) -> str:
         if count >= max_files:
             break
     top = ", ".join(f"{e}×{n}" for e, n in sorted(exts.items(), key=lambda kv: -kv[1])[:5]) or "none"
+    from k3code.permissions.job_exec import clone_refusal
+
+    if clone_refusal(cwd):  # a guarded job's clone: its own repository config decides what git would start
+        return f"{count}{'+' if count >= max_files else ''} files; languages: {top}; git: not read (guarded job)"
     try:
         # harness git: hooks and fsmonitor off, scrubbed env (the repo may hold a hook a sandboxed command wrote)
         from k3code.reliability.sandbox import harness_git_argv, harness_git_env

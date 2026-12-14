@@ -96,7 +96,8 @@ rule, hook, classifier verdict or mode switch reaches past it:
   lies in a hidden entry of the home directory (`~/.config`, `~/.gnupg`, `~/.aws`, keyrings), is a credential
   location, is or contains a host surface (`/run`, `/var/run`, `/proc`, `/sys`, `/dev`, `/root`, the runtime
   directory, container engine state, the host's `/tmp`), or holds a unix socket (a read-only bind does not stop
-  `connect()`). The network follows the job's own flag (default off), not `autonomy.unattended_network`. Off, it
+  `connect()`; the whole tree below the mount is looked at, by descriptor and without following links, and a mount that
+  is too deep or too big to check, or cannot be read, is refused too; the check runs again when the sandbox starts). The network follows the job's own flag (default off), not `autonomy.unattended_network`. Off, it
   also cuts the resolver: its socket directories (`/run/systemd/resolve`, `/run/NetworkManager`) are not shown, so a
   host name lookup cannot carry data out. On, the sandbox shares the host's network namespace, including its abstract
   unix sockets (for example the X server's `@/tmp/.X11-unix/X0`): give such a job the flag only when you accept that. Without a usable sandbox, or with `sandbox.enabled: false`, a guarded job runs no
@@ -105,6 +106,29 @@ rule, hook, classifier verdict or mode switch reaches past it:
 - **Mode.** A guarded job runs in auto (or accept-edits), never yolo. The policy is stored with the session, so a
   restart, a resume, a compaction, the planning turn, every sub-agent and a `/bg` or job session started from it keep
   it. An imported bundle never brings a policy: only the daemon that runs the job sets one.
+
+### Daemon-side git in a guarded clone
+
+The job's bash can write anything below its clone: a `.git/config` of a repository planted at any depth,
+`.gitattributes`, `.gitmodules`, hooks. A program the daemon itself starts with the clone as its working directory,
+and that reads configuration kept in the tree, would run the job's code outside the sandbox (git alone has
+`core.fsmonitor`, `core.pager`, `core.sshCommand`, hooks, `filter` and `diff` drivers, aliases, includes and
+submodules). The rule, in this order:
+
+1. **The daemon does not run it.** `k3code.permissions.job_exec.clone_refusal(path)` is the test. It is used by the repo
+   summary that feeds the planning prompt (no git line for a guarded clone) and by the sub-agent worktree helper (every
+   git call in a guarded clone is refused; sub-agents run in the clone itself anyway). `glob` and `grep` walk the tree by
+   descriptor and never start git.
+2. **Where git is needed, it runs inside the job's sandbox.** `job_exec.run_git(containment, ...)` is the only way: the
+   clone is the one writable bind (hooks, config and `info/` stay read-only even for a call that writes objects, refs and
+   the index), the network follows the job's flag, the environment is scrubbed (no user or system git config, no
+   `GIT_*`, a ceiling above the clone), `-c` overrides blank every key that starts a program, only built-in
+   subcommands are accepted (an alias cannot stand in), diff-like commands run with `--no-ext-diff --no-textconv`, and
+   without a usable sandbox it raises instead of running on the host. A `filter` driver cannot be blanked by name: it
+   runs, but with the reach of the job's own bash and no more.
+
+The engine (a later release) must run every clone, branch, status, diff, revert and commit on a job's clone through
+`run_git`, and never call `git` itself with the clone as the working directory.
 
 `jobs.work_root` defaults to `$XDG_DATA_HOME/k3code-job-work` (`~/.local/share/k3code-job-work`). It is not under
 k3code's install root (`~/.local/share/k3code`), because the edit tools never change a file there without a person.
