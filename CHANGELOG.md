@@ -80,6 +80,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixed
 
+- **The input line is visible under the ultracode rainbow outline.** The outline is a border, and the input box was sized for the bare text (one row), so the border took the row and the typed line vanished. The box now grows by the border (the text wraps two columns narrower, mouse selection is offset by it).
 - **Thinking and tool calls follow `display.details_mode` again, and `/details <mode>` survives a restart.** Thinking and tool blocks no longer open by default over a saved `details_mode: collapsed` (live reasoning still opens while it streams and closes when it ends); `/details <mode>` now saves the mode for every section too, so the config reload after the write and the next start keep the same view.
 - **`/advisor on` says when it asks the same model.** With `tiers.strong` (or `models.strong`) equal to the main model the advisor adds no second opinion; `/advisor on` and `/advisor` now say so and name the fix.
 - **The `claude` CLI backend gives the model one date.** The preamble told the model to ignore the date its host reports and supplied none, so a question about today had no source. It now carries `Today's date is YYYY-MM-DD` (day granularity, so the prompt changes at most once a day).

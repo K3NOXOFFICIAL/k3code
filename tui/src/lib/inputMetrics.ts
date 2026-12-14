@@ -178,6 +178,39 @@ export function inputVisualHeight(value: string, columns: number) {
   return cursorLayout(value, value.length, columns).line + 1;
 }
 
+/**
+ * Where the composer's text sits when the rainbow outline (an ultramode is on) is drawn around it. The outline is a
+ * border and a border takes a cell on every side of its box: the text gets two columns and two rows less than the
+ * box, so a box sized for the bare text (one row) left the typed line with no row at all. The box grows by the
+ * border instead: `inset` cells each side, the text keeps `textColumns` wrapped columns and `textHeight` rows.
+ */
+export interface ComposerFrame {
+  boxHeight: number;
+  boxWidth: number;
+  /** Border cells on each side (0 or 1). */
+  inset: number;
+  textColumns: number;
+  textHeight: number;
+}
+
+export function composerFrame(
+  value: string,
+  inputColumns: number,
+  outlined: boolean,
+): ComposerFrame {
+  const inset = outlined ? 1 : 0;
+  const textColumns = Math.max(1, inputColumns - 2 * inset);
+  const textHeight = inputVisualHeight(value, textColumns);
+
+  return {
+    boxHeight: textHeight + 2 * inset,
+    boxWidth: inputColumns,
+    inset,
+    textColumns,
+    textHeight,
+  };
+}
+
 export function composerPromptWidth(promptText: string) {
   return Math.max(1, stringWidth(promptText)) + COMPOSER_PROMPT_GAP_WIDTH;
 }
