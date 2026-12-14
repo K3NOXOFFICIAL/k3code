@@ -62,6 +62,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Changed
 
+- **`/tune` lists only the active provider's models.** Every tier key reached every provider through its `default`, so a block with one model showed it once per tier with the whole fallback chain (7 model names) beside it. The popup now lists the keys the active block names itself (plus the Default row and the session's current model), and the fallback chain is no longer printed. `tune.get` rows gain `defined_by`.
 - **`/provider` is its own popup again.** A bare `/provider` opened the `/tune` popup on its provider section; it now opens the provider popup (switch, add, edit a block's base URL, models and context windows). `/tune` keeps its provider section.
 - **`/tune`: Tab switches between Provider and Effort, Space toggles ultracode.** Tab (and Shift+Tab) used to walk Provider, Model, Effort and Ultracode; Ultracode is no longer a Tab stop. With no provider block listed Tab switches between Model and Effort. The arrows and `r`/`w`/`e`/`s`/Enter are unchanged.
 - **The settings-and-sessions bundle is `/session-export` (alias `/database-export`), no longer `/export`.** Same flags and `.k3bundle` file; `/import` reads it as before. `k3code session-export` and `k3code database-export` are the CLI names; `k3code export` still works and prints one line to stderr that it moved.

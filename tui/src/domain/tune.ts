@@ -79,6 +79,8 @@ export interface TuneModel {
   label: string;
   /** The provider blocks that list the key; empty = unknown (shown under every block). */
   providers: string[];
+  /** The blocks that name the key themselves (the rest reach it through their default); empty = unknown. */
+  definedBy: string[];
   /** The real model ids the key maps to, in chain order. */
   resolved: string[];
 }
@@ -160,6 +162,7 @@ export function normalizeTuneSnapshot(raw: unknown): null | TuneSnapshot {
 
     models.push({
       alias,
+      definedBy: asStrings(m.defined_by),
       contextWindow: asContextWindow(m.context_window),
       description: asString(m.description).trim(),
       effort: typeof m.effort === "boolean" ? m.effort : null,
@@ -252,10 +255,15 @@ export function buildTuneRows(
   provider = snap.provider,
 ): TuneRow[] {
   const own = provider === snap.provider;
-  const models = snap.models.filter(
+  const reachable = snap.models.filter(
     (m) => !provider || !m.providers.length || m.providers.includes(provider),
   );
-  const byKey = new Map(models.map((m) => [m.key, m]));
+  const byKey = new Map(reachable.map((m) => [m.key, m]));
+  // The block's own models only: another block's key reaches this one through its default, which would list the
+  // same model once per tier (and the whole fallback chain beside it). A key no block names stays listed.
+  const models = reachable.filter(
+    (m) => !provider || !m.definedBy.length || m.definedBy.includes(provider),
+  );
 
   const row = (key: string, isDefaultRow: boolean): TuneRow => {
     const m = byKey.get(key);
@@ -271,7 +279,7 @@ export function buildTuneRows(
       key,
       label: isDefaultRow ? DEFAULT_ROW_LABEL : name,
       name,
-      resolved: (m?.resolved.length ?? 0) > 1 ? m!.resolved.join(" → ") : "",
+      resolved: "", // the fallback chain is other blocks' models: not shown beside this block's model
       tag: isDefaultRow ? name : key === name ? "" : key,
     };
   };
