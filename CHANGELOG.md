@@ -80,6 +80,9 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixed
 
+- **`/rename` renames the running session.** `/rename` and the `session.title` RPC changed a fresh copy of the stored row, so the agent view kept showing the first prompt and the next turn's save wrote the old title back; both now rename the live session's own record.
+- **A second k3code window shows running sessions as running.** A plain `k3code` now attaches to the daemon of this home when one answers (`--model`, `--permission`, `--config-dir` and `K3CODE_NO_DAEMON=1` keep a private gateway), so every window sees the same live sessions instead of listing them as Completed.
+- **The agent view opens the session you highlighted.** The selection was pinned by row index, so a poll that re-sorted the rows between the key and the effect sent Enter or Right to another session; it now pins by the row key, and only for effects that act on that row (open, stop).
 - **Thinking and tool calls follow `display.details_mode` again, and `/details <mode>` survives a restart.** Thinking and tool blocks no longer open by default over a saved `details_mode: collapsed` (live reasoning still opens while it streams and closes when it ends); `/details <mode>` now saves the mode for every section too, so the config reload after the write and the next start keep the same view.
 - **`/advisor on` says when it asks the same model.** With `tiers.strong` (or `models.strong`) equal to the main model the advisor adds no second opinion; `/advisor on` and `/advisor` now say so and name the fix.
 - **The `claude` CLI backend gives the model one date.** The preamble told the model to ignore the date its host reports and supplied none, so a question about today had no source. It now carries `Today's date is YYYY-MM-DD` (day granularity, so the prompt changes at most once a day).
