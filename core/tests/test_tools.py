@@ -684,8 +684,12 @@ def test_a_root_run_write_keeps_the_original_owner(temp_dir, monkeypatch):
     st = f.stat()
     chowned = []
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(
-        os, "chown", lambda p, uid, gid: chowned.append((Path(p).name.startswith(".owned.txt.k3tmp-"), uid, gid))
+    monkeypatch.setattr(  # by descriptor, never by name (a link swapped onto the name is followed by chown)
+        os,
+        "fchown",
+        lambda fd, uid, gid: chowned.append(
+            (Path(os.readlink(f"/proc/self/fd/{fd}")).name.startswith(".owned.txt.k3tmp-"), uid, gid)
+        ),
     )
     _atomic_write(f, b"new\n")
     assert chowned == [(True, st.st_uid, st.st_gid)]  # the temp file is handed to the original owner before the rename
@@ -701,5 +705,6 @@ def test_a_non_root_write_does_not_chown(temp_dir, monkeypatch):
         raise AssertionError("chown must only run as root")
 
     monkeypatch.setattr(os, "chown", boom)
+    monkeypatch.setattr(os, "fchown", boom)
     _atomic_write(f, b"new\n")
     assert f.read_text() == "new\n"

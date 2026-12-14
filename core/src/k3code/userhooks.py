@@ -236,17 +236,22 @@ class HookRunner:
 
     async def _exec(self, hook: Hook, stdin: bytes) -> tuple[int, str, str] | None:
         """(exit code, stdout, stderr), or None when the hook could not run or timed out (logged)."""
+        from k3code.permissions.containment import is_job_clone
         from k3code.reliability.sandbox import child_env
         from k3code.tools import _kill_group
 
         env = child_env({"CLAUDE_PROJECT_DIR": str(self.cwd)})
+        # A guarded job's clone is the job's own writing: a hook that runs git, a formatter or a script there would read
+        # its configuration from the tree, outside the job's sandbox. The hook runs from the user's home instead (it
+        # still gets the clone as CLAUDE_PROJECT_DIR and what the event carries on stdin).
+        guarded = is_job_clone(self.cwd)
         try:
             proc = await asyncio.create_subprocess_shell(
                 hook.command,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                cwd=str(self.cwd) if self.cwd.is_dir() else None,
+                cwd=str(Path.home()) if guarded else (str(self.cwd) if self.cwd.is_dir() else None),
                 env=env,
                 start_new_session=True,
             )

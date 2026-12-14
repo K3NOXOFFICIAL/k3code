@@ -44,6 +44,7 @@ from typing import Any
 from k3code import paths
 from k3code.paths import GATEWAY_ENV_VARS
 from k3code.permissions import PermissionMode
+from k3code.permissions.containment import JobContainment, mount_refusal
 from k3code.permissions.engine import sensitive_path, windows_drives
 
 logger = logging.getLogger(__name__)
@@ -876,6 +877,8 @@ def build_argv(
     readonly_home: bool = False,
     cache_dir: Path | None = None,
     git_writable: bool | None = None,
+    shared_cache: bool = True,
+    readonly_mounts: Sequence[str] = (),
 ) -> list[str]:
     """The ``bwrap`` argv *prefix*; append the command (e.g. ``/bin/sh -c "..."``).
 
@@ -900,6 +903,13 @@ def build_argv(
 
     ``cache_dir`` is the host directory shown as ``~/.cache`` (default: ``<k3code home>/sandbox-cache``, created on
     demand). The probes pass a scratch one so that asking whether bwrap works never creates state under the real home.
+    ``shared_cache`` False binds no cache at all (a guarded job, see :func:`contained_prefix`): that one directory is
+    shared by every session and outlives the command, so ``~/.cache`` stays on the empty ``$HOME`` tmpfs.
+
+    ``readonly_mounts``: absolute directories shown read-only at their own path, after the project binds and before
+    the ``$HOME`` secrets are masked again (a guarded job's gate tools). Raises :class:`SandboxRefused` for one that
+    :func:`~k3code.permissions.containment.mount_refusal` refuses (``$HOME``, a hidden entry of it, the k3code home, a
+    credential location).
     """
     home = Path(home or Path.home())
     roots = [Path(cwd).resolve(), *(Path(d).resolve() for d in add_dirs)]
@@ -908,7 +918,9 @@ def build_argv(
     for root in roots[1:] if readonly_home else roots:
         _refuse_root(root, home)
     argv = [bwrap or bwrap_path() or "bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc"]
-    if not network or readonly_home:  # a read-only home view never has the network: nothing it reads leaves the host
+    # a read-only home view never has the network: nothing it reads leaves the host
+    offline = not network or readonly_home
+    if offline:
         argv.append("--unshare-net")
     # The command gets a minimal environment, not the daemon's: it carries the provider API keys (OMNIROUTE_API_KEY,
     # ANTHROPIC_API_KEY, ...), so any command run by a prompt-injected turn could print them.
@@ -930,8 +942,10 @@ def build_argv(
         elif os.path.isdir(path):
             argv += ["--ro-bind", path, path]
             shown.append(path)
-    # /etc/resolv.conf is often a link into /run; keep name resolution working (when the network is on).
-    for path in ("/run/systemd/resolve", "/run/NetworkManager"):
+    # /etc/resolv.conf is often a link into /run; keep name resolution working (when the network is on). Offline they
+    # stay out: the resolver's unix socket in them is not cut off by the network namespace, so a lookup would still
+    # carry data out as host names.
+    for path in () if offline else ("/run/systemd/resolve", "/run/NetworkManager"):
         if os.path.isdir(path):
             argv += ["--ro-bind", path, path]
             shown.append(path)
@@ -947,7 +961,7 @@ def build_argv(
     # $HOME hidden behind an empty tmpfs, then only the sandbox's own cache and the project are bound back.
     argv += ["--tmpfs", str(home)]
     cache = home / HOME_CACHE
-    own_cache = cache_dir if cache_dir is not None else _sandbox_cache_dir()
+    own_cache = (cache_dir if cache_dir is not None else _sandbox_cache_dir()) if shared_cache else None
     if own_cache is not None:
         argv += ["--bind", str(own_cache), str(cache)]
     for entry in HOME_UV:
@@ -977,6 +991,12 @@ def build_argv(
     extra = configured_home_readonly() if home_readonly is None else list(home_readonly)
     for path in _home_readonly_paths(home, extra, [*roots, cache]):
         argv += ["--ro-bind", str(path), str(path)]
+    for mount in readonly_mounts:
+        real = Path(mount).resolve()
+        if why := mount_refusal(mount, home):
+            raise SandboxRefused(f"refusing to show {mount} in the sandbox: {why}")
+        if real.is_dir():
+            argv += ["--ro-bind", str(real), str(real)]
     # $HOME secrets are masked again after the project binds: a bind above them would re-expose them
     secrets = [home / s for s in HOME_SECRETS] + ([Path(xdg) / "k3code"] if xdg else [])
     for path in dict.fromkeys(str(p) for p in secrets):
@@ -984,6 +1004,45 @@ def build_argv(
             argv += ["--tmpfs", path]
     argv += ["--chdir", str(roots[0])]
     return argv
+
+
+#: Why a guarded job runs no bash while the sandbox is switched off.
+CONTAINED_SANDBOX_OFF = (
+    "a guarded job's bash runs only inside the sandbox, and the sandbox is switched off (sandbox.enabled / "
+    "K3CODE_SANDBOX): its commands are refused, never run on the host"
+)
+
+
+def contained_prefix(containment: JobContainment, *, git_writable: bool = False) -> list[str]:
+    """The bwrap prefix for a guarded job's command (see k3code.permissions.containment): the job's clone is the only
+    writable bind (no added dirs, no shared cache, git metadata read-only), the policy's read-only mounts are shown,
+    and the network follows the job's own flag, not ``autonomy.unattended_network``. Raises :class:`SandboxRefused`
+    when the sandbox is switched off and :class:`SandboxUnavailable` when bwrap is unusable: a job never runs a
+    command unconfined. ``git_writable`` is for the daemon's own git calls on the clone (``permissions.job_exec``),
+    never for the job's bash. Callers run this in a thread (:func:`usable` may spawn bwrap)."""
+    if disabled():
+        raise SandboxRefused(CONTAINED_SANDBOX_OFF)
+    if not usable():
+        raise SandboxUnavailable(
+            "bubblewrap is unusable here (user namespaces blocked?): a guarded job's commands are refused; see /doctor"
+        )
+    return contained_argv(containment, git_writable=git_writable)
+
+
+def contained_argv(
+    containment: JobContainment, *, home: Path | None = None, bwrap: str | None = None, git_writable: bool = False
+) -> list[str]:
+    """:func:`contained_prefix` without the checks that the sandbox is on and usable."""
+    return build_argv(
+        containment.clone,
+        home=home,
+        bwrap=bwrap,
+        network=containment.network,
+        git_writable=git_writable,
+        shared_cache=False,
+        readonly_mounts=containment.readonly_mounts,
+        home_readonly=(),  # the policy's read-only mounts are the only extra paths (not the user's home_readonly)
+    )
 
 
 def _sandbox_cache_dir() -> Path | None:

@@ -7,7 +7,9 @@ import difflib
 import hashlib
 import itertools
 import logging
+import os
 import re
+import stat
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -35,7 +37,7 @@ from k3code.tools import (
     clip_tool_results,
     format_tool_result,
 )
-from k3code.tools.safe_open import Guard, file_guard, search_roots
+from k3code.tools.safe_open import Guard, file_guard, search_roots, write_beneath
 from k3code.tools.validate import Normalized, invalid_arguments, normalize_arguments
 from k3code.userhooks import HookOutcome, HookRunner
 
@@ -981,13 +983,20 @@ class AgentLoop:
                 prior = None
                 if (
                     self.checkpoint is not None
+                    and self.permissions.containment is None  # a guarded job's files are not read by name here
                     and tool_call.name in FILE_TOOLS
                     and (target := self._tool_path(args)) is not None
                 ):
                     prior = await asyncio.to_thread(checkpoints.capture, target)
                 # grep and glob judge a search outside the roots by the session's roots (see search_withheld)
                 roots = [str(self.cwd), *self.permissions.add_dirs]
-                with file_guard(self._file_guard(tool_call.name, args, decision)), search_roots(roots):
+                # a guarded job's write/edit open its clone component by component, never a link (safe_open)
+                job = self.permissions.containment
+                with (
+                    file_guard(self._file_guard(tool_call.name, args, decision)),
+                    search_roots(roots),
+                    write_beneath(job.clone if job is not None else None),
+                ):
                     result = await handler(args, cwd=self.cwd)
                 if prior is not None and self.checkpoint is not None and result.get("ok"):
                     checkpoint_note = await asyncio.to_thread(self.checkpoint.record, prior)
@@ -1024,11 +1033,12 @@ class AgentLoop:
         return result
 
     def _file_guard(self, tool: str, args: dict[str, Any], decision: Decision) -> Guard | None:
-        """What ``read`` and a named ``grep`` check on the file they open (see tools.safe_open): the engine's decision
-        for the path actually reached, so a directory swapped for a link after this call was decided cannot lead the
-        tool to a file the engine did not allow (K3NOX-719). A call that was allowed needs an allow for that path
+        """What ``read`` and a named ``grep`` check on the file they open, and a guarded job's ``grep`` and ``glob`` on
+        the directory they search (see tools.safe_open): the engine's decision for the path actually reached, so a
+        directory swapped for a link after this call was decided cannot lead the tool to a file the engine did not
+        allow (K3NOX-719). A call that was allowed needs an allow for that path
         too; one a person approved only needs it not to be refused (a deny rule, a hardline or credential path)."""
-        if tool not in ("read", "grep"):
+        if tool not in ("read", "grep", "glob"):
             return None
         approved = decision.action == "ask"
 
@@ -1157,8 +1167,9 @@ class AgentLoop:
         return keep
 
     def _home_rooted(self) -> bool:
-        """An interactive sandboxed session whose root the sandbox refuses (the home directory or above it)."""
-        if self.background or self.unattended:
+        """An interactive sandboxed session whose root the sandbox refuses (the home directory or above it). Never a
+        guarded job's session: its bash runs in :func:`sandbox.contained_prefix` or not at all."""
+        if self.background or self.unattended or self.permissions.containment is not None:
             return False  # nobody to approve: bash stays refused (fail closed) with a hint
         if not sandbox.should_sandbox(self.permissions.mode, self.background, self.unattended):
             return False
@@ -1167,8 +1178,9 @@ class AgentLoop:
         return sandbox.root_refusal(self.cwd, self.permissions.add_dirs) is not None
 
     def _bwrap_unusable(self) -> bool:
-        """An interactive sandboxed session (auto/yolo) on a host where bwrap is unusable: its bash runs on the host."""
-        if self.background or self.unattended:
+        """An interactive sandboxed session (auto/yolo) on a host where bwrap is unusable: its bash runs on the host.
+        Never a guarded job's session: _sandbox_argv refuses its bash instead."""
+        if self.background or self.unattended or self.permissions.containment is not None:
             return False  # nobody to approve: _sandbox_argv refuses bash instead (fail closed)
         if not sandbox.should_sandbox(self.permissions.mode, self.background, self.unattended):
             return False
@@ -1210,7 +1222,15 @@ class AgentLoop:
 
     def _unattended_refusal(self) -> sandbox.SandboxRefused | None:
         """What :meth:`_sandbox_argv` will raise for this session's bash (bwrap unusable, or a root the sandbox will
-        not bind writable), or None. Only unattended sessions are refused; an interactive one falls back or asks."""
+        not bind writable), or None. Only unattended sessions are refused; an interactive one falls back or asks.
+        A guarded job's session (permissions.containment) is refused whenever its sandbox cannot run, attended or not
+        and with the sandbox switched off too: its bash never runs on the host."""
+        if self.permissions.containment is not None:
+            try:
+                sandbox.contained_prefix(self.permissions.containment)
+            except sandbox.SandboxRefused as e:
+                return e
+            return None
         if not (self.background or self.unattended) or sandbox.disabled():
             return None
         if not sandbox.usable():
@@ -1237,6 +1257,8 @@ class AgentLoop:
     def _contained_argv(self, git_writable: bool | None = None) -> list[str]:
         """bwrap prefix for a call that is allowed only sandboxed (Decision.sandbox_only), in any permission mode.
         ``git_writable``: as :func:`sandbox.build_argv` (None = the user's ``sandbox.git_writable``)."""
+        if self.permissions.containment is not None:
+            return sandbox.contained_prefix(self.permissions.containment)
         unattended = self.background or self.unattended
         network = self.unattended_network if unattended else True
         return sandbox.build_argv(self.cwd, self.permissions.add_dirs, network=network, git_writable=git_writable)
@@ -1247,8 +1269,11 @@ class AgentLoop:
         None = run unsandboxed: interactive auto/yolo sessions when bwrap is unusable (warned once; the session is told
         and auto mode asks first, see _bwrap_unusable). An unattended session (background, goal continuation,
         sub-agent) has no human to see a warning, so it raises :class:`sandbox.SandboxUnavailable` instead: fail
-        closed, nothing runs. ``git_writable``: as :func:`sandbox.build_argv` (None = the user's setting).
+        closed, nothing runs. ``git_writable``: as :func:`sandbox.build_argv` (None = the user's setting). A guarded
+        job's session always gets :func:`sandbox.contained_prefix`, which raises rather than run anything unconfined.
         """
+        if self.permissions.containment is not None:
+            return sandbox.contained_prefix(self.permissions.containment)
         if not sandbox.should_sandbox(self.permissions.mode, self.background, self.unattended):
             return None
         unattended = self.background or self.unattended
@@ -1424,11 +1449,18 @@ def _preview(tool: str, args: dict[str, Any]) -> str:
     return f"{tool} {args.get('path', '')}".strip()
 
 
+#: Most bytes of a file the progress mark reads.
+_MARK_BYTES = 32 << 20
+
+
 def _change_mark(path: Path) -> str:
     """``<resolved path>:<content digest>``: the loop guard's progress mark for a successful write/edit."""
     resolved = path.resolve()
-    try:
-        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()[:16]
+    digest = ""
+    try:  # on the event loop: a FIFO swapped onto the name would block here for good, a device never end
+        with open(os.open(resolved, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC), "rb") as f:
+            if stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                digest = hashlib.sha256(f.read(_MARK_BYTES)).hexdigest()[:16]
     except OSError:
-        digest = ""
+        pass
     return f"{resolved}:{digest}"

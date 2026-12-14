@@ -26,7 +26,16 @@ from k3code.tools.fuzzy_match import (
 from k3code.tools.grep_worker import BINARY_SNIFF_BYTES as _BINARY_SNIFF_BYTES
 from k3code.tools.grep_worker import MAX_COLUMNS, MAX_REGEX_LINE
 from k3code.tools.jobs import MAX_UNREAD_BYTES
-from k3code.tools.safe_open import NotAllowed, NotRegular, open_regular, session_search_roots
+from k3code.tools.safe_open import (
+    NotAllowed,
+    NotRegular,
+    beneath_root,
+    open_dir,
+    open_regular,
+    parent_beneath,
+    path_allowed,
+    session_search_roots,
+)
 from k3code.tools.validate import shown
 
 # ── Tool registry ──────────────────────────────────────────────────────
@@ -143,17 +152,20 @@ def _atomic_write(path: Path, data: bytes) -> None:
         _write_in_place(target, data, exc)
 
 
-def _write_via_temp(target: Path, data: bytes, old: os.stat_result | None) -> None:
+def _write_via_temp(target: Path, data: bytes, old: os.stat_result | None, dir_fd: int | None = None) -> None:
+    """``dir_fd``: ``target`` is a name in that directory (a guarded job's write, see :func:`_put_beneath`); without
+    one every call is the plain one, as before."""
     import secrets
     import stat
 
     mode = stat.S_IMODE(old.st_mode) if old is not None else None
+    at: dict[str, int] = {} if dir_fd is None else {"dir_fd": dir_fd}
     for _ in range(100):
         tmp = str(target.parent / f".{target.name}.k3tmp-{secrets.token_hex(4)}")
         try:  # O_EXCL never follows or reuses an existing name; the kernel applies the umask to the new-file 0o666
             # An existing file's content is written under 0600 so a 0600 secret is never briefly world-readable;
             # the chmod to its real mode happens before the rename.
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600, **at)
             break
         except FileExistsError:
             continue
@@ -164,15 +176,24 @@ def _write_via_temp(target: Path, data: bytes, old: os.stat_result | None) -> No
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        if old is not None:
-            os.chmod(tmp, mode)
-            if getattr(os, "geteuid", lambda: -1)() == 0:
-                with contextlib.suppress(OSError):
-                    os.chown(tmp, old.st_uid, old.st_gid)
-        os.replace(tmp, target)
+            if (
+                old is not None
+            ):  # on the descriptor: a name can be swapped for a link to a file elsewhere (chmod follows it)
+                os.fchmod(f.fileno(), mode)
+                if getattr(os, "geteuid", lambda: -1)() == 0:
+                    with contextlib.suppress(OSError):
+                        os.fchown(f.fileno(), old.st_uid, old.st_gid)
+            written = os.fstat(f.fileno())
+        if (
+            dir_fd is not None
+        ):  # a guarded job's write: the name it renames is still the file written, not a swapped-in link
+            now = os.stat(tmp, dir_fd=dir_fd, follow_symlinks=False)
+            if (now.st_dev, now.st_ino) != (written.st_dev, written.st_ino):
+                raise OSError(errno.EBUSY, "the temporary file was replaced while it was written", tmp)
+        os.replace(tmp, target, **({} if dir_fd is None else {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}))
     except BaseException:
         with contextlib.suppress(OSError):
-            os.unlink(tmp)
+            os.unlink(tmp, **at)
         raise
 
 
@@ -243,9 +264,10 @@ def _file_size_note(size: int) -> str:
     return f"File is {size // (1024 * 1024)} MB (limit {MAX_READ_BYTES // (1024 * 1024)} MB)"
 
 
-def _too_big_to_read(path: Path) -> dict[str, Any] | None:
-    """edit loads the whole file and matches it in memory, so it takes no more than read would load whole."""
-    size = path.stat().st_size
+def _too_big_to_read(path: Path, size: int | None = None) -> dict[str, Any] | None:
+    """edit loads the whole file and matches it in memory, so it takes no more than read would load whole. ``size``:
+    the file's, when the caller already has it open."""
+    size = path.stat().st_size if size is None else size
     if size <= MAX_READ_BYTES:
         return None
     return {"error": f"{_file_size_note(size)}: edit cannot load it; change it with bash (sed, python) instead"}
@@ -393,13 +415,78 @@ async def tool_write(arguments: dict[str, Any], *, cwd: Path | None = None) -> d
 
 
 def _write_sync(arguments: dict[str, Any], cwd: Path | None) -> dict[str, Any]:
-    path = _resolve_path(arguments["path"], cwd)
     content = arguments["content"]
+    if (root := beneath_root()) is not None:  # a guarded job: never by name (see _put_beneath)
+        spelled = _spelled_path(arguments["path"], cwd)
+        return _put_beneath(root, spelled, content.encode("utf-8")) or {"ok": True, "path": spelled}
+    path = _resolve_path(arguments["path"], cwd)
     if path.is_dir():
         return {"error": f"{path} is a directory; send 'path' as the file to write (e.g. {path}/name.txt)"}
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(path, content.encode("utf-8"))
     return {"ok": True, "path": str(path)}
+
+
+def _spelled_path(path: str, cwd: Path | None) -> str:
+    """``path`` against the session cwd with ``~`` expanded, as spelled: no link resolved, no ``..`` folded."""
+    p = os.path.expanduser(path)
+    return p if os.path.isabs(p) else os.path.join(str(cwd or Path.cwd()), p)
+
+
+def _denied_beneath(path: str) -> dict[str, Any]:
+    return {"error": f"Permission denied: {path} leads outside the job's clone (a link or '..' on the path)"}
+
+
+def _put_beneath(root: str, path: str, data: bytes) -> dict[str, Any] | None:
+    """A guarded job's ``write``/``edit`` (see safe_open.write_beneath): ``data`` written atomically into ``path``
+    through the directory :func:`safe_open.parent_beneath` opened, so a directory its own bash swapped for a link after
+    the call was decided cannot lead the write outside the clone. The error result, or None when written. A link in
+    the clone is refused, also one that leads inside it; there is no in-place fallback."""
+    import stat
+
+    try:
+        with parent_beneath(root, path, create=True) as (dir_fd, name):
+            try:
+                old = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                old = None
+            if old is not None and stat.S_ISDIR(old.st_mode):
+                return {"error": f"{path} is a directory; send 'path' as the file to write (e.g. {path}/name.txt)"}
+            _write_via_temp(Path(name), data, old, dir_fd=dir_fd)
+    except NotAllowed:
+        return _denied_beneath(path)
+    return None
+
+
+def _read_beneath(root: str, path: str) -> bytes | dict[str, Any]:
+    """The bytes ``edit`` matches in, for a guarded job: read through :func:`safe_open.parent_beneath` without
+    following a link, or the error result (the same as the named read's)."""
+    import stat
+
+    missing = {
+        "error": f"File not found: {path}; edit changes an existing file: use write to create it, or glob to "
+        "find the right path"
+    }
+    try:
+        with parent_beneath(root, path) as (dir_fd, name):
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    except NotAllowed:
+        return _denied_beneath(path)
+    except FileNotFoundError:
+        return missing
+    except OSError as e:
+        if e.errno == errno.ELOOP:  # the file was swapped for a link after the walk: never followed
+            return _denied_beneath(path)
+        raise
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            return {"error": f"{path} is a directory; edit takes a file (use glob to find it)"}
+        if not stat.S_ISREG(st.st_mode):
+            return missing
+        if (too_big := _too_big_to_read(Path(path), st.st_size)) is not None:
+            return too_big
+        return f.read()
 
 
 @dataclasses.dataclass
@@ -419,20 +506,26 @@ class EditPlan:
 def plan_edit(arguments: dict[str, Any], *, cwd: Path | None = None) -> EditPlan | dict[str, Any]:
     """The change ``edit`` would make, or its error result; nothing is written. The approval prompt shows the same
     change (issue #131), so this is the one place the replacement is computed."""
-    path = _resolve_path(arguments["path"], cwd)
-    if path.is_dir():
-        return {"error": f"{path} is a directory; edit takes a file (use glob to find it)"}
-    if not path.is_file():
-        return {
-            "error": f"File not found: {path}; edit changes an existing file: use write to create it, or glob to "
-            "find the right path"
-        }
+    if (root := beneath_root()) is not None:  # a guarded job: never by name (see _read_beneath)
+        path = Path(_spelled_path(arguments["path"], cwd))
+        raw = _read_beneath(root, str(path))
+        if isinstance(raw, dict):
+            return raw
+    else:
+        path = _resolve_path(arguments["path"], cwd)
+        if path.is_dir():
+            return {"error": f"{path} is a directory; edit takes a file (use glob to find it)"}
+        if not path.is_file():
+            return {
+                "error": f"File not found: {path}; edit changes an existing file: use write to create it, or glob to "
+                "find the right path"
+            }
+        if (too_big := _too_big_to_read(path)) is not None:
+            return too_big
+        raw = path.read_bytes()
     old_string = arguments["old_string"]
     new_string = arguments["new_string"]
     replace_all = arguments.get("replace_all", False)
-    if (too_big := _too_big_to_read(path)) is not None:
-        return too_big
-    raw = path.read_bytes()
     try:
         content = raw.decode("utf-8")  # strict: errors="replace" wrote U+FFFD over latin-1/binary bytes for good
     except UnicodeDecodeError:
@@ -475,7 +568,11 @@ def _edit_sync(arguments: dict[str, Any], cwd: Path | None) -> dict[str, Any]:
     if isinstance(plan, dict):
         return plan
     new_content = plan.after.replace("\n", "\r\n") if plan.crlf else plan.after
-    _atomic_write(plan.path, new_content.encode("utf-8"))
+    if (root := beneath_root()) is not None:
+        if (refused := _put_beneath(root, str(plan.path), new_content.encode("utf-8"))) is not None:
+            return refused
+    else:
+        _atomic_write(plan.path, new_content.encode("utf-8"))
     result = {"ok": True, "replacements": plan.count, "strategy": plan.strategy}
     if plan.replaced is not None:
         result.update(replaced=plan.replaced, line=plan.line)
@@ -864,6 +961,8 @@ async def tool_grep(arguments: dict[str, Any], *, cwd: Path | None = None) -> di
         return {"error": f"Path not found: {path} (grep 'path'); send an existing file or directory, or omit 'path'"}
     roots = _search_roots(cwd)
     try:
+        if beneath_root() is not None:  # a guarded job: rg opens ``path`` by name and follows a link swapped in after
+            raise FileNotFoundError("rg")  # the decision; the fallback's worker holds what it opens (see grep_worker)
         # --null: a NUL after each file name, so a credential file is told apart even with ':' in its path
         cmd = ["rg", "--line-number", "--no-heading", "--color=never", "--null"]
         cmd += [f"--max-columns={_RG_MAX_COLUMNS}", "--max-columns-preview"]
@@ -1011,12 +1110,17 @@ def _git_files(path: Path) -> list[str] | None:
     return [f for f in out.stdout.decode("utf-8", errors="replace").split("\0") if f]
 
 
-def _iter_tree(path: Path, deadline: float) -> Iterator[tuple[str | None, bool]]:
+def _iter_tree(
+    path: Path, deadline: float, held: int | None = None, git: bool = True
+) -> Iterator[tuple[str | None, bool]]:
     """Yield ``(relative posix path, is_dir)`` under ``path``: from git when ``path`` is in a work tree (so
     ``.gitignore`` holds; that listing may name a file deleted from the work tree, see ``_git_files``), else from a
     walk pruning WALK_SKIP_DIRS and SKIP_SUBPATHS. Past ``deadline`` (``time.monotonic``) it yields ``(None, False)``
-    once and stops, so the caller can say the result is partial."""
-    tracked = _git_files(path)
+    once and stops, so the caller can say the result is partial. ``held``: a descriptor of ``path`` (a guarded job's,
+    see safe_open.open_dir): the tree is walked through it, never by name. ``git`` False (a guarded job: a repository
+    the job's own bash planted in the tree can name a program in its config, ``core.fsmonitor``, that ``git ls-files``
+    runs in the daemon, outside the sandbox) never starts git; ``.gitignore`` is then honoured only by ripgrep."""
+    tracked = _git_files(path) if git and held is None else None
     if tracked:  # empty: not a work tree, or a path git ignores as a whole (asked for on purpose): walk it
         files = [f for f in tracked if not SKIP_DIRS.intersection(f.split("/")[:-1]) and not _skipped_subpath(f)]
         dirs = sorted({"/".join(f.split("/")[:i]) for f in files for i in range(1, f.count("/") + 1)})
@@ -1027,14 +1131,14 @@ def _iter_tree(path: Path, deadline: float) -> Iterator[tuple[str | None, bool]]
                     return
                 yield rel, is_dir
         return
-    if shutil.which("rg"):
+    if held is None and shutil.which("rg"):
         yield from _rg_files(path, deadline)
         return
-    for root, subdirs, names in os.walk(path):
+    for root, subdirs, names, *_ in os.walk(path) if held is None else os.fwalk(".", dir_fd=held):
         if time.monotonic() > deadline:
             yield None, False
             return
-        rel = Path(root).relative_to(path).as_posix()
+        rel = Path(root).relative_to(path if held is None else ".").as_posix()
         prefix = "" if rel == "." else rel + "/"
         subdirs[:] = sorted(d for d in subdirs if d not in WALK_SKIP_DIRS and not _skipped_subpath(prefix + d))
         yield from ((prefix + d, True) for d in subdirs)
@@ -1119,20 +1223,32 @@ def _glob_sync(path: Path, pattern: str, roots: list[str] | None = None) -> dict
     found: list[str] = []
     timed_out = False
     hide = outside_search_withheld(str(path), roots) if roots is not None else None
-    for rel, _ in _iter_tree(path, time.monotonic() + SEARCH_BUDGET_S):
-        if rel is None:
-            timed_out = True
-            break
-        # the work tree decides on a hit the index still lists (see _git_files); a stat per listed path would not
-        if (
-            basename_ok(rel.rpartition("/")[2])
-            and _glob_match(rel, pattern)
-            and os.path.lexists(path / rel)
-            and not (hide and hide(str(path / rel)))
-        ):
-            found.append(rel)
-            if len(found) > MAX_SEARCH_RESULTS:  # one past the cap proves the cut; no need to walk further
+    held = None
+    if (
+        beneath_root() is not None
+    ):  # a guarded job: the directory the engine allowed, held (a link swapped in is refused)
+        try:
+            held = open_dir(os.path.realpath(path))
+        except OSError as e:
+            return {"error": f"Permission denied: {path} leads to a directory the job may not list ({e.strerror})"}
+    try:
+        for rel, _ in _iter_tree(path, time.monotonic() + SEARCH_BUDGET_S, held):
+            if rel is None:
+                timed_out = True
                 break
+            # the work tree decides on a hit the index still lists (see _git_files); a stat per listed path would not
+            if (
+                basename_ok(rel.rpartition("/")[2])
+                and _glob_match(rel, pattern)
+                and (held is not None or os.path.lexists(path / rel))
+                and not (hide and hide(str(path / rel)))
+            ):
+                found.append(rel)
+                if len(found) > MAX_SEARCH_RESULTS:  # one past the cap proves the cut; no need to walk further
+                    break
+    finally:
+        if held is not None:
+            os.close(held)
     files, note = _capped(sorted(found))
     if timed_out:
         note = f"search stopped after {SEARCH_BUDGET_S:.0f} s with {len(files)} results so far: {_NARROW}"
@@ -1302,7 +1418,10 @@ def _grep_fallback(
         feed.sent = 1
     else:
         real_base = os.path.realpath(path)  # path itself may be a link the engine decided on
-        candidates = _iter_tree(path, deadline)
+        if beneath_root() is not None and not path_allowed(real_base):  # a guarded job: swapped for a link since then
+            gone = f"{path} leads to a directory the permission check did not allow (a link on the path): not searched"
+            return {"matches": "", "warnings": gone}
+        candidates = _iter_tree(path, deadline, git=beneath_root() is None)
         allowed = _walk_filter(path, real_base, includes, excludes, search_withheld(str(path), roots))
         job.update(base=real_base, display=str(path))
     proc = subprocess.Popen(

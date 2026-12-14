@@ -17,6 +17,7 @@ import yaml
 from k3code import trust
 from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
 
+from .containment import JobContainment
 from .engine import Decision, PermissionMode, decide
 from .rules import Rule, from_config
 
@@ -329,6 +330,9 @@ class PermissionState:
     #: both set by the gateway per turn. Unset (a sub-agent, `k3code -p`: no MCP tools) every MCP call asks.
     mcp_trusted_servers: frozenset[str] = field(default_factory=frozenset, repr=False)
     mcp_lookup: Callable[[str], McpToolInfo | None] | None = field(default=None, repr=False)
+    #: A guarded job's containment (permissions.containment): its hardline overlay and path rules deny in every mode.
+    #: Never cleared by reload(); sub-agents and the planning turn copy it, the gateway rebuilds it from the session.
+    containment: JobContainment | None = None
 
     def reload(self) -> None:
         """Re-read user + project config (cheap; called per turn)."""
@@ -350,8 +354,19 @@ class PermissionState:
             else ([], [])
         )
         self.user_rules, self.project_rules = user, project
-        self.hardline_extra = [*user_hard, *accepted_hard, *project_hard]
+        # the job overlay last: the config's entries keep their config-hardline-<n> numbers
+        self.hardline_extra = [*user_hard, *accepted_hard, *project_hard, *self._overlay()]
         self.loaded = True
+
+    def _overlay(self) -> list[str]:
+        return self.containment.hardline_overlay() if self.containment is not None else []
+
+    def _hardline(self) -> list[str]:
+        """``hardline_extra`` with the containment's overlay, also when it was set after the last reload."""
+        overlay = self._overlay()
+        if not overlay:
+            return self.hardline_extra
+        return list(dict.fromkeys([*self.hardline_extra, *overlay]))
 
     def _trim_session_rules(self) -> None:
         seen: set[tuple[str, str, str]] = set()
@@ -370,7 +385,7 @@ class PermissionState:
         if not self.loaded:
             self.reload()
         self._trim_session_rules()
-        return decide(
+        dec = decide(
             mode=self.mode,
             tool=tool,
             args=args,
@@ -379,12 +394,20 @@ class PermissionState:
             user_rules=self.user_rules,
             project_rules=self.project_rules,
             session_rules=self.session_rules,
-            hardline_extra=self.hardline_extra,
+            hardline_extra=self._hardline(),
             headless=headless,
             plan_for=self.plan_for,
             mcp_trusted_servers=self.mcp_trusted_servers,
             mcp_lookup=self.mcp_lookup,
         )
+        # after every mode, rule and conversion: no allow rule, mode, hook or classifier reaches past the containment
+        if (
+            self.containment is not None
+            and dec.action != "deny"
+            and (why := self.containment.refusal(tool, args, self.cwd))
+        ):
+            return Decision(action="deny", message=why, patterns=dec.patterns, hardline="job-containment")
+        return dec
 
     def cycle_mode(self) -> PermissionMode:
         """default → accept-edits → plan → auto → yolo → default (yolo last, so a Shift+Tab from default reaches it

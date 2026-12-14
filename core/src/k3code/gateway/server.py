@@ -111,6 +111,7 @@ from k3code.paths import user_config_path as _user_cfg
 from k3code.permissions import MODE_CYCLE_NAMES, PermissionMode, Rule, permission_mode_from_config, suggest_rules
 from k3code.permissions.classifier import classifier_settings
 from k3code.permissions.classifier import classify as classify_permission
+from k3code.permissions.containment import JobContainment
 from k3code.permissions.state import PermissionState, mcp_trusted_servers, persist_rules, project_config_path
 from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
 from k3code.providers import effort as effort_mod
@@ -301,6 +302,11 @@ class LiveSession:
             mode=mode,
             cwd=Path(stored.cwd or Path.cwd()),
             add_dirs=list(stored.meta.get("add_dirs") or []),
+            # a guarded job's containment is stored with the session (unattended_perms.apply_containment): a resumed or
+            # restarted session keeps it, and one whose stored policy cannot be read is not created (ValueError)
+            containment=(
+                JobContainment.from_dict(stored.meta["containment"]) if "containment" in stored.meta else None
+            ),
         )
         self.control: dict[str, Any] = {"goal": "", "loop": "", "heartbeat": "", "revision": 0, "updated_at": 0.0}
         if stored.meta.get("goal"):
@@ -3742,7 +3748,8 @@ class GatewayServer:
     # ── background sessions (/bg, Ctrl+B) ─────────────────────────────
 
     def _fresh_session_like(self, src: LiveSession, *, background: bool = False, cwd: str | None = None) -> LiveSession:
-        """A new session with ``src``'s cwd (``cwd`` instead when given), model, permission mode and add-dirs."""
+        """A new session with ``src``'s cwd (``cwd`` instead when given), model, permission mode, add-dirs and job
+        containment (a guarded job's ``/bg`` or job session stays held to the job's clone, wherever its cwd is)."""
         stored = self.store.create(
             model=src.stored.model or self.config.default_model,
             provider=src.stored.provider or "",
@@ -3750,6 +3757,8 @@ class GatewayServer:
         )
         stored.meta["mode"] = src.perms.mode.value
         stored.meta["add_dirs"] = list(src.perms.add_dirs)
+        if src.perms.containment is not None:
+            stored.meta["containment"] = src.perms.containment.to_dict()
         # effort and the ultracode mode are inherited and kept in the meta, so a resume of the new session has them
         if src.reasoning_effort:
             stored.meta["reasoning_effort"] = src.reasoning_effort

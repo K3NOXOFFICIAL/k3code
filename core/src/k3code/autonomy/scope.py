@@ -310,6 +310,10 @@ def from_override(level: str, prompt: str) -> ScopeVerdict:
 
 def repo_summary(cwd: Path, *, max_files: int = 5000) -> str:
     """File count, top languages and git status, cheap enough to run per task."""
+    from k3code.permissions.job_exec import clone_refusal
+
+    if clone_refusal(cwd):  # a guarded job's clone: no walk by name, no git (its own files decide what git would start)
+        return "guarded job: the project is not scanned by the daemon"
     exts: dict[str, int] = {}
     count = 0
     skip = {".git", "node_modules", ".venv", "__pycache__", "dist", "build", ".mypy_cache", ".ruff_cache"}

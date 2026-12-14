@@ -61,6 +61,84 @@ asks for `mode: yolo` needs `yolo_ok: true` in the action too; any other `mode` 
 refused, and the list marks a yolo automation with `[YOLO]`. The `mode` applies to the new session the action starts;
 an action bound to an existing session (`session: <id>`) runs in that session's own mode.
 
+## Guarded jobs: containment
+
+A guarded job (an engine cycle imported with its guards; the import and the cycle itself come in later releases) runs
+held to its own private clone, `<jobs.work_root>/<job>/work`, by a containment policy on its session
+(`k3code.permissions.containment.JobContainment`). The policy denies in every permission mode, yolo included. No allow
+rule, hook, classifier verdict or mode switch reaches past it:
+
+- **Hardline overlay.** The engine's worker hardline is ported. bash commands that use `sudo`, `docker`, `systemctl`,
+  `ssh`, `gh`, `git push` or `pkill` are denied. So are commands that name key and env files, list the environment,
+  reach another job's directory, or touch credential paths in the home directory. `/permissions` lists the overlay
+  after the config's own patterns. A reload keeps it.
+- **Path rules.** `write` and `edit` reach only files that are inside the clone and match the job's `allowed_paths`
+  (globs relative to the clone; `*` stays inside one directory, `**` crosses them). They never reach a `.git` path.
+  The check takes the path as written, as the kernel opens it after a `..`, and with symlinks resolved. When the
+  tool then opens the file, it walks the path from the clone one directory at a time and never follows a link. So a
+  directory that the job's bash swaps for a link after the check leads to a refusal, not outside the clone. A
+  consequence: `write` and `edit` refuse any link in the clone, also one that leads inside it. The temporary file
+  they write is changed by descriptor (mode, owner) and renamed only while it is still the file that was written, so
+  a link that the job's bash puts on the temporary name changes nothing outside. `read`, `grep` and `glob` run in the
+  daemon too, so they reach only the clone and the policy's read-only mounts. They hold what they open the same way:
+  `read` and a named `grep` open the file from `/` one component at a time, `grep` never runs ripgrep by name (its
+  Python worker opens every file without following a link), and `glob` walks the directory through a descriptor.
+  Neither starts git: a repository that the job's bash plants below the clone root can name a program in its config
+  (`core.fsmonitor`) that `git ls-files` would run in the daemon. So they honour `.gitignore` only through ripgrep. A path swapped for a link after the check is refused. bash runs only from
+  inside the clone. A guarded job takes no checkpoint (`/undo`), and its clone never loads its own agents, skills
+  or output styles, also when the clone is trusted.
+- **Tools.** Every tool whose arguments the containment cannot judge is denied: MCP tools, `sudo_run`, and any tool
+  that is not built in. The web tools work only when the job's network flag is on. Sub-agents run in the job's clone,
+  never in a worktree: a worktree child is refused for the `task` tool, fan-out and ultracode alike.
+- **Sandbox.** bash sees the clone as its only writable directory. `.git` is read-only, and there is no shared cache.
+  The policy's read-only mounts (tools a gate needs) are the only extra paths shown: the user's own
+  `sandbox.home_readonly` is not. A mount is refused when it is or contains the home directory or the k3code home,
+  lies in a hidden entry of the home directory (`~/.config`, `~/.gnupg`, `~/.aws`, keyrings), is a credential
+  location, is or contains a host surface (`/run`, `/var/run`, `/proc`, `/sys`, `/dev`, `/root`, the runtime
+  directory, container engine state, the host's `/tmp`), or holds a unix socket (a read-only bind does not stop
+  `connect()`; the whole tree below the mount is looked at, by descriptor and without following links, and a mount that
+  is too deep or too big to check, or cannot be read, is refused too; the check runs again when the sandbox starts). The network follows the job's own flag (default off), not `autonomy.unattended_network`. Off, it
+  also cuts the resolver: its socket directories (`/run/systemd/resolve`, `/run/NetworkManager`) are not shown, so a
+  host name lookup cannot carry data out. On, the sandbox shares the host's network namespace, including its abstract
+  unix sockets (for example the X server's `@/tmp/.X11-unix/X0`): give such a job the flag only when you accept that. Without a usable sandbox, or with `sandbox.enabled: false`, a guarded job runs no
+  bash at all. On a host where AppArmor blocks bubblewrap, fix that first (see `/doctor`). Do not switch the
+  sandbox off.
+- **Mode.** A guarded job runs in auto (or accept-edits), never yolo. The policy is stored with the session, so a
+  restart, a resume, a compaction, the planning turn, every sub-agent and a `/bg` or job session started from it keep
+  it. An imported bundle never brings a policy: only the daemon that runs the job sets one.
+
+### Daemon-side git in a guarded clone
+
+The job's bash can write anything below its clone: a `.git/config` of a repository planted at any depth,
+`.gitattributes`, `.gitmodules`, hooks. A program the daemon itself starts with the clone as its working directory,
+and that reads configuration kept in the tree, would run the job's code outside the sandbox (git alone has
+`core.fsmonitor`, `core.pager`, `core.sshCommand`, hooks, `filter` and `diff` drivers, aliases, includes and
+submodules). The rule, in this order:
+
+1. **The daemon does not run it.** `k3code.permissions.job_exec.clone_refusal(path)` is the test. It is used by the repo
+   summary that feeds the planning prompt (a guarded clone is not scanned, no git line), by the sub-agent worktree helper
+   (every git call in a guarded clone is refused; sub-agents run in the clone itself anyway) and by the decision log's
+   project id (the path hash, not the remote URL). A user hook of the person's own runs from their home directory, not
+   from the clone, when the session is a guarded job's. `glob` and `grep` walk the tree by descriptor and never start
+   git.
+2. **Where git is needed, it runs inside the job's sandbox.** `job_exec.run_git(containment, ...)` is the only way: the
+   clone is the one writable bind (hooks, config and `info/` stay read-only even for a call that writes objects, refs and
+   the index), the network follows the job's flag, the environment is scrubbed (no user or system git config, no
+   `GIT_*`, a ceiling above the clone), `-c` overrides blank every key that starts a program, only built-in
+   subcommands are accepted (an alias cannot stand in), options that name a program, a file or a directory
+   (`--output`, `--upload-pack`, `--exec-path`, `--template`, `--git-dir`, `--work-tree`, `--textconv`, `-c`, `-C`, ...)
+   are refused before a `--`, diff-like commands run with `--no-ext-diff --no-textconv`, one call may print 8 MiB at most
+   (the process group is killed past it), and without a usable sandbox it raises instead of running on the host. A `filter` driver cannot be blanked by name: it
+   runs, but with the reach of the job's own bash and no more.
+
+The engine (a later release) must run every clone, branch, status, diff, revert and commit on a job's clone through
+`run_git`, and never call `git` itself with the clone as the working directory.
+
+`jobs.work_root` defaults to `$XDG_DATA_HOME/k3code-job-work` (`~/.local/share/k3code-job-work`). It is not under
+k3code's install root (`~/.local/share/k3code`), because the edit tools never change a file there without a person.
+What remains: bash can still change any file inside the clone (not only `allowed_paths`), which the cycle's
+after-the-fact check reverts.
+
 ## Schedules (`/schedule`)
 
 `/schedule add [--yolo] [--fresh] "<cron or text>" <prompt> [--cwd DIR] [--model KEY] [--name NAME]` (or
@@ -145,8 +223,8 @@ carries guards, with the reply "guard enforcement is not available in this build
 
 Settings and prerequisites:
 
-- `jobs.work_root`: where the private clones will go (`<work_root>/<name>/work`). Empty means `<data dir>/job-work`, for
-  example `~/.local/share/k3code/job-work`.
+- `jobs.work_root`: where the private clones will go (`<work_root>/<name>/work`). Empty means `$XDG_DATA_HOME/k3code-job-work`
+  (`~/.local/share/k3code-job-work`), which is not under k3code's install root.
 - `jobs.deny_workdirs`: source directories (and everything under them) that an imported job may never use as its
   `workdir`, for example the live checkout of a deployed app or your main working tree. Default: none. List yours.
 - bubblewrap (`bwrap`) on the daemon host. It is a prerequisite for confining a job's bash writes to `allowed_paths`.

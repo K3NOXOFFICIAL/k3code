@@ -41,6 +41,7 @@ def planner_permissions(perms: PermissionState) -> PermissionState:
         session_rules=perms.session_rules,
         project_dir=perms.project_dir,
         plan_for=perms.mode,
+        containment=perms.containment,
     )
 
 

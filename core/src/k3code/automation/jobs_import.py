@@ -27,7 +27,6 @@ import yaml
 
 from k3code.automation.cronexpr import ScheduleError, parse_schedule
 from k3code.automation.jobs import GUARDS_UNAVAILABLE
-from k3code.paths import data_dir
 from k3code.paths import home as k3code_home
 
 if TYPE_CHECKING:
@@ -382,8 +381,11 @@ def existing_job_names(db_path: Path) -> set[str]:
 
 
 def default_work_root() -> Path:
-    """``jobs.work_root`` when it is not set: ``<data dir>/job-work`` (for example ~/.local/share/k3code/job-work)."""
-    return data_dir() / "job-work"
+    """``jobs.work_root`` when it is not set: ``$XDG_DATA_HOME/k3code-job-work`` (the containment policy's default, not
+    under k3code's install root, where the edit tools never write)."""
+    from k3code.permissions.containment import default_work_root as containment_default
+
+    return containment_default()
 
 
 def parse_engine_spec(
