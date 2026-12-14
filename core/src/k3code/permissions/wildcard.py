@@ -14,18 +14,28 @@ import re
 
 
 @functools.lru_cache(maxsize=4096)
-def _compiled(pattern: str) -> re.Pattern[str]:
-    """One wildcard pattern compiled once: match() runs per rule per decision."""
-    escaped = re.sub(r"[.+^${}()|\[\]\\]", r"\\\g<0>", pattern.replace("\\", "/"))
+def _compiled(pattern: str) -> tuple[str, re.Pattern[str]]:
+    """One wildcard pattern compiled once: match() runs per rule per decision.
+
+    Also returns the pattern's literal head: the text before its first ``*`` or ``?`` (before an optional trailing
+    ``" *"``). The anchored regex matches only values that start with it, so a value that does not is rejected without
+    running the regex (decide() matches every command against ~250 builtin rules, most of which start differently).
+    """
+    normalized = pattern.replace("\\", "/")
+    escaped = re.sub(r"[.+^${}()|\[\]\\]", r"\\\g<0>", normalized)
     escaped = escaped.replace("*", ".*").replace("?", ".")
+    head_end = min((i for i in (normalized.find("*"), normalized.find("?")) if i >= 0), default=len(normalized))
     if escaped.endswith(" .*"):
         escaped = escaped[:-3] + "( .*)?"
-    return re.compile("^" + escaped + "$", re.DOTALL)
+        head_end = min(head_end, len(normalized) - 2)  # the space of an optional " *" is optional too
+    return normalized[:head_end], re.compile("^" + escaped + "$", re.DOTALL)
 
 
 def match(value: str, pattern: str) -> bool:
     """True if ``value`` matches ``pattern``."""
-    return _compiled(pattern).search(value.replace("\\", "/")) is not None
+    head, rx = _compiled(pattern)
+    value = value.replace("\\", "/")
+    return value.startswith(head) and rx.search(value) is not None
 
 
 def _sort_key(item: tuple[str, object]) -> tuple[int, str]:
