@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from k3code import outputstyle
+from k3code.autonomy import autonomy_cfg
+from k3code.autonomy.ultra import ultra_cfg
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, session_cwd
 from k3code.memory import project_memory_path, user_memory_path
@@ -44,6 +46,9 @@ def build_settings_view(ctx: Any, session_id: str | None) -> dict[str, Any]:
         # bubblewrap around auto/yolo bash: K3CODE_SANDBOX, then `sandbox.enabled` in the user config (default on)
         "sandbox_enabled": not sandbox.disabled(),
         "permission_rules": rules,
+        # the two size limits a run is given: a dynamic workflow (auto fan-out) and /ultracode; 0 = the built-in default
+        # for agents ("auto") and no cap for the fan-out's tokens
+        "limits": limits_view(cfg),
         "focus_mode": cfg.display.focus_mode,
         "theme": cfg.display.theme or "default",
         "output_style": style,
@@ -72,6 +77,38 @@ def build_settings_view(ctx: Any, session_id: str | None) -> dict[str, Any]:
     }
 
 
+def _whole(v: Any, default: int) -> int:
+    """A configured count as the run reads it: a whole number >= 0 (a float such as 1.0e6 from YAML counts), else the
+    built-in default."""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else default
+
+
+def limits_view(cfg: Any) -> dict[str, int]:
+    """The size limits of a dynamic workflow (``autonomy.fanout``) and of /ultracode, as their runs read them."""
+    fan = autonomy_cfg(cfg)["fanout"]
+    ultra = ultra_cfg(cfg)
+    return {
+        "workflow_max_agents": _whole(fan["max_agents"], 0),
+        "workflow_max_tokens": _whole(fan["max_tokens"], 0),
+        "ultracode_max_agents": _whole(ultra["max_agents"], 12),
+        "ultracode_max_tokens": _whole(ultra["max_tokens"], 2_000_000),
+    }
+
+
+def _agents_text(n: int) -> str:
+    return f"{n} agents max" if n else "agents auto"
+
+
+def _tokens_text(n: int) -> str:
+    return f"{n:,} tokens max" if n else "no token cap"
+
+
+def _limit_text(lim: dict[str, int], which: str) -> str:
+    return f"{_agents_text(lim[which + '_max_agents'])}, {_tokens_text(lim[which + '_max_tokens'])}"
+
+
 def render_text(v: dict[str, Any]) -> str:
     chain = " → ".join(p["provider"] + ":" + ",".join(p["models"]) for p in v["model_chain"]) or "no providers"
     provs = ", ".join(
@@ -82,11 +119,13 @@ def render_text(v: dict[str, Any]) -> str:
         else f"{p['name']} [{p['kind']}] key {'set' if p['key_set'] else 'MISSING'} ({p['api_key_env']})"
         for p in v["providers"]
     )
+    lim = v["limits"]
     lines = [
         f"model:        {v['model_key']}  ({chain})",
         f"defaults:     model {v['default_model']}, provider {v['default_provider'] or 'none'} (new sessions)",
         f"effort:       {v['effort']}",
         f"permissions:  {v['permission_mode']}  ({v['permission_rules']} rule(s))",
+        f"limits:       workflow {_limit_text(lim, 'workflow')}; ultracode {_limit_text(lim, 'ultracode')}",
         f"focus mode:   {'on' if v['focus_mode'] else 'off'}",
         f"theme:        {v['theme']}",
         f"output style: {v['output_style']}",

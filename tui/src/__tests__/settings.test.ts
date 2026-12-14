@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildSettingsItems,
+  DEFAULT_LIMITS,
   initSettingsState,
+  limitCount,
   settingsKey,
   settingsSnapshot,
   type SettingsSnapshot,
@@ -198,6 +200,70 @@ describe("settings panel session strip row", () => {
 
     expect(parsed.sandbox).toBe(false);
     expect(settingsSnapshot({ settings: {} }, {} as never).sandbox).toBe(true);
+  });
+
+  it("has separate workflow and ultracode size rows that set their own config keys", () => {
+    const rows = (s: typeof snap) => buildSettingsItems(s);
+    const row = (id: string, s: typeof snap = snap) =>
+      rows(s).find((i) => i.id === id)!;
+
+    expect(row("workflow_agents").value).toBe("auto");
+    expect(row("workflow_agents").command("8")).toBe(
+      "/config set autonomy.fanout.max_agents 8",
+    );
+    expect(row("workflow_agents").command("auto")).toBe(
+      "/config set autonomy.fanout.max_agents 0",
+    );
+    expect(row("workflow_tokens").value).toBe("1M");
+    expect(row("workflow_tokens").command("no cap")).toBe(
+      "/config set autonomy.fanout.max_tokens 0",
+    );
+    expect(row("workflow_tokens").command("500k")).toBe(
+      "/config set autonomy.fanout.max_tokens 500000",
+    );
+    expect(row("ultracode_agents").value).toBe("12");
+    expect(row("ultracode_agents").command("24")).toBe(
+      "/config set ultracode.max_agents 24",
+    );
+    expect(row("ultracode_tokens").value).toBe("2M");
+    expect(row("ultracode_tokens").command("8M")).toBe(
+      "/config set ultracode.max_tokens 8000000",
+    );
+
+    const parsed = settingsSnapshot(
+      {
+        settings: {
+          limits: {
+            ultracode_max_agents: 24,
+            ultracode_max_tokens: 3_500_000,
+            workflow_max_agents: 8,
+            workflow_max_tokens: 0,
+          },
+        },
+      },
+      {} as never,
+    );
+    const set = { ...snap, limits: parsed.limits };
+
+    expect(row("workflow_agents", set).value).toBe("8");
+    expect(row("workflow_tokens", set).value).toBe("no cap");
+    expect(row("ultracode_agents", set).value).toBe("24");
+    expect(row("ultracode_tokens", set).value).toBe("3500k"); // not a listed stop: kept as the current value
+    expect(row("ultracode_tokens", set).options).toContain("3500k");
+    expect(limitCount("3500k")).toBe(3_500_000);
+    expect(settingsSnapshot({ settings: {} }, {} as never).limits).toEqual(
+      DEFAULT_LIMITS,
+    );
+    expect(
+      settingsSnapshot(
+        {
+          settings: {
+            limits: { workflow_max_agents: -1, ultracode_max_agents: "x" },
+          },
+        },
+        {} as never,
+      ).limits,
+    ).toEqual(DEFAULT_LIMITS);
   });
 
   it("reads display.tui_session_strip from the local values, on when absent", () => {
