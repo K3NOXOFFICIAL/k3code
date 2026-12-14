@@ -116,15 +116,19 @@ and that reads configuration kept in the tree, would run the job's code outside 
 submodules). The rule, in this order:
 
 1. **The daemon does not run it.** `k3code.permissions.job_exec.clone_refusal(path)` is the test. It is used by the repo
-   summary that feeds the planning prompt (no git line for a guarded clone) and by the sub-agent worktree helper (every
-   git call in a guarded clone is refused; sub-agents run in the clone itself anyway). `glob` and `grep` walk the tree by
-   descriptor and never start git.
+   summary that feeds the planning prompt (a guarded clone is not scanned, no git line), by the sub-agent worktree helper
+   (every git call in a guarded clone is refused; sub-agents run in the clone itself anyway) and by the decision log's
+   project id (the path hash, not the remote URL). A user hook of the person's own runs from their home directory, not
+   from the clone, when the session is a guarded job's. `glob` and `grep` walk the tree by descriptor and never start
+   git.
 2. **Where git is needed, it runs inside the job's sandbox.** `job_exec.run_git(containment, ...)` is the only way: the
    clone is the one writable bind (hooks, config and `info/` stay read-only even for a call that writes objects, refs and
    the index), the network follows the job's flag, the environment is scrubbed (no user or system git config, no
    `GIT_*`, a ceiling above the clone), `-c` overrides blank every key that starts a program, only built-in
-   subcommands are accepted (an alias cannot stand in), diff-like commands run with `--no-ext-diff --no-textconv`, and
-   without a usable sandbox it raises instead of running on the host. A `filter` driver cannot be blanked by name: it
+   subcommands are accepted (an alias cannot stand in), options that name a program, a file or a directory
+   (`--output`, `--upload-pack`, `--exec-path`, `--template`, `--git-dir`, `--work-tree`, `--textconv`, `-c`, `-C`, ...)
+   are refused before a `--`, diff-like commands run with `--no-ext-diff --no-textconv`, one call may print 8 MiB at most
+   (the process group is killed past it), and without a usable sandbox it raises instead of running on the host. A `filter` driver cannot be blanked by name: it
    runs, but with the reach of the job's own bash and no more.
 
 The engine (a later release) must run every clone, branch, status, diff, revert and commit on a job's clone through

@@ -1010,3 +1010,21 @@ def test_the_socket_scan_looks_below_the_top_level_and_fails_closed(
             assert containment._holds_socket(str(locked)) is True
         finally:
             (locked / "inner").chmod(0o700)
+
+
+def test_a_deep_socket_refuses_the_mount_at_construction_and_when_the_sandbox_starts(
+    job: JobContainment, tmp_path: Path
+) -> None:
+    import socket
+
+    tools = tmp_path / "tools"
+    (tools / "a" / "b").mkdir(parents=True)
+    ok = JobContainment(job="demo", work_root=job.work_root, readonly_mounts=(str(tools),))
+    assert str(tools) in sandbox.contained_argv(ok, home=Path(os.environ["HOME"]), bwrap="bwrap")
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind(str(tools / "a" / "b" / "s"))
+        with pytest.raises(ValueError, match="read-only mount .* is refused"):
+            JobContainment(job="demo", work_root=job.work_root, readonly_mounts=(str(tools),))
+        # a socket that appears after the policy was built (a service started since): refused when bwrap's argv is built
+        with pytest.raises(sandbox.SandboxRefused, match="refusing to show"):
+            sandbox.contained_argv(ok, home=Path(os.environ["HOME"]), bwrap="bwrap")

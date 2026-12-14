@@ -104,8 +104,36 @@ GIT_SUBCOMMANDS = frozenset(
 #: The subcommands that run ``diff.external`` and the textconv drivers unless told not to.
 _DIFF_COMMANDS = frozenset({"diff", "log", "show"})
 DIFF_FLAGS = ("--no-ext-diff", "--no-textconv")
+#: Options no daemon-side call passes, whatever its subcommand: they make git read a program, a file or a directory the
+#: caller did not name, or write to a path of the caller's choice (``--output=.git/commondir``). A guarded job's text
+#: (a branch name, a path) must never reach git as an option: the engine passes values after ``--``.
+REFUSED_OPTIONS = (
+    "--output",
+    "--upload-pack",
+    "--receive-pack",
+    "--exec",
+    "--exec-path",
+    "--template",
+    "--config",
+    "--file",
+    "--git-dir",
+    "--work-tree",
+    "--separate-git-dir",
+    "--ext-diff",
+    "--textconv",
+    "--no-index",
+    "--ssh-command",
+    "--namespace",
+    "--super-prefix",
+    "-c",
+    "-C",
+    "-o",
+)
 #: A wait for one git call, unless the caller names one.
 TIMEOUT_S = 60.0
+#: What one call may print: past it the process group is killed and the output is cut (a planted multi-gigabyte blob
+#: read by ``show`` must not be buffered whole in the daemon).
+MAX_OUTPUT = 8 * 1024 * 1024
 
 
 class GitRun(NamedTuple):
@@ -129,6 +157,11 @@ def git_argv(*args: str) -> list[str]:
     :data:`DIFF_FLAGS`. ValueError when the first argument is not one of :data:`GIT_SUBCOMMANDS`."""
     if not args or args[0] not in GIT_SUBCOMMANDS:
         raise ValueError(f"run_git: {args[:1]!r} is not a git subcommand the daemon runs on a guarded clone")
+    for arg in args[1:]:
+        if arg == "--":
+            break
+        if arg in REFUSED_OPTIONS or any(arg.startswith(o + "=") for o in REFUSED_OPTIONS if o.startswith("--")):
+            raise ValueError(f"run_git: the option {arg.split('=')[0]!r} is not passed to git on a guarded clone")
     flags = DIFF_FLAGS if args[0] in _DIFF_COMMANDS else ()
     overrides = [part for item in GIT_CONFIG for part in ("-c", item)]
     return ["git", *overrides, args[0], *flags, *args[1:]]
@@ -181,18 +214,56 @@ async def run_git(
         start_new_session=True,
     )
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except (TimeoutError, asyncio.CancelledError) as stop:
+        out, err, cut = await asyncio.wait_for(_read_capped(proc), timeout)
+    except BaseException as stop:  # timeout, cancellation or anything else: the process group never outlives the call
         _kill_group(proc)
         await asyncio.shield(proc.wait())
-        if isinstance(stop, asyncio.CancelledError):
-            raise
-        return GitRun(124, "", f"git {args[0]} timed out after {timeout:g} s")
+        if isinstance(stop, TimeoutError):
+            return GitRun(124, "", f"git {args[0]} timed out after {timeout:g} s")
+        raise
+    if cut:
+        _kill_group(proc)
+        await asyncio.shield(proc.wait())
+        return GitRun(125, "", f"git {args[0]} printed more than {MAX_OUTPUT} bytes: stopped")
     return GitRun(
         proc.returncode if proc.returncode is not None else -1,
         out.decode("utf-8", errors="replace"),
         err.decode("utf-8", errors="replace"),
     )
+
+
+class _Cut(Exception):
+    """More output than :data:`MAX_OUTPUT`."""
+
+
+async def _read_capped(proc: asyncio.subprocess.Process) -> tuple[bytes, bytes, bool]:
+    """Both pipes to their end, at most :data:`MAX_OUTPUT` bytes together; ``cut`` when that was exceeded."""
+    assert proc.stdout is not None and proc.stderr is not None
+    total = 0
+    chunks: dict[str, list[bytes]] = {"out": [], "err": []}
+
+    async def pump(stream: asyncio.StreamReader, key: str) -> None:
+        nonlocal total
+        while data := await stream.read(65536):
+            total += len(data)
+            if total > MAX_OUTPUT:
+                raise _Cut
+            chunks[key].append(data)
+
+    tasks = [asyncio.ensure_future(pump(proc.stdout, "out")), asyncio.ensure_future(pump(proc.stderr, "err"))]
+    try:
+        await asyncio.gather(*tasks)
+    except _Cut:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        return b"", b"", True
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        raise
+    await proc.wait()
+    return b"".join(chunks["out"]), b"".join(chunks["err"]), False
 
 
 def _kill_group(proc: asyncio.subprocess.Process) -> None:

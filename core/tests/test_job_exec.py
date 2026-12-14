@@ -151,7 +151,9 @@ async def test_a_slow_call_is_killed_and_reported(job: JobContainment, monkeypat
     real = asyncio.create_subprocess_exec
 
     async def hang(*_a, **_k):
-        return await real("sleep", "30", start_new_session=True, stdout=asyncio.subprocess.PIPE)
+        return await real(
+            "sleep", "30", start_new_session=True, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", hang)
     res = await job_exec.run_git(job, "status", timeout=0.3)
@@ -166,6 +168,8 @@ def test_the_repo_summary_does_not_run_git_in_a_guarded_clone(
     clone = Path(job.clone)
     subprocess.run(["git", "-C", str(clone), "init", "-q"], check=True)
     (clone / "a.py").write_text("x = 1\n")
+    walked: list[object] = []
+    monkeypatch.setattr(scope.os, "walk", lambda *a, **k: walked.append(a) or iter(()))
     ran: list[object] = []
 
     def fake_run(*a, **k):
@@ -173,8 +177,9 @@ def test_the_repo_summary_does_not_run_git_in_a_guarded_clone(
         return subprocess.CompletedProcess(a, 0, stdout="", stderr="")
 
     monkeypatch.setattr(scope.subprocess, "run", fake_run)
-    assert "git: not read (guarded job)" in scope.repo_summary(clone)
-    assert ran == []
+    assert scope.repo_summary(clone) == "guarded job: the project is not scanned by the daemon"
+    assert ran == [] and walked == []  # not walked by name either
+    walked.clear()
     plain = tmp_path / "plain"
     plain.mkdir()
     (plain / "b.py").write_text("y = 2\n")
@@ -200,3 +205,82 @@ async def test_the_sub_agent_worktree_helper_does_not_run_git_in_a_guarded_clone
     assert rc == 1 and "guarded job's clone" in out and "git worktree" in out
     rc, out = await worktree.git(Path(job.clone) / "src", "status")
     assert rc == 1 and started == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "--output=x",
+        "--upload-pack=x",
+        "--exec-path=/x",
+        "--template=/x",
+        "--git-dir=/x",
+        "--work-tree=/x",
+        "--textconv",
+        "--no-index",
+        "-c",
+        "-C",
+        "--config=a.b=c",
+        "--file=x",
+        "--separate-git-dir=/x",
+        "--ssh-command=x",
+    ],
+)
+def test_options_that_name_a_program_or_a_path_are_refused_before_the_double_dash(bad: str) -> None:
+    with pytest.raises(ValueError, match="not passed to git"):
+        job_exec.git_argv("diff", bad, "--", "a")
+    # after `--` everything is a path: a file named like an option is fine
+    assert job_exec.git_argv("diff", "--", bad)[-2:] == ["--", bad]
+    assert job_exec.git_argv("diff", "--name-only", "HEAD")  # ordinary options pass
+
+
+async def test_a_call_that_prints_without_end_is_cut_and_killed(
+    job: JobContainment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    _need_sandbox()
+    real = asyncio.create_subprocess_exec
+
+    async def flood(*_a, **kw):
+        kw.pop("env", None)
+        return await real("sh", "-c", "yes x", **kw)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", flood)
+    monkeypatch.setattr(job_exec, "MAX_OUTPUT", 200_000)
+    res = await job_exec.run_git(job, "status", timeout=20)
+    assert res.returncode == 125 and "more than 200000 bytes" in res.stderr and res.stdout == ""
+
+
+def test_the_decision_log_project_id_does_not_ask_git_in_a_guarded_clone(
+    job: JobContainment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from k3code.learning import decisions
+
+    subprocess.run(["git", "-C", job.clone, "init", "-q"], check=True)
+    subprocess.run(["git", "-C", job.clone, "remote", "add", "origin", "https://example.test/x.git"], check=True)
+    ran: list[object] = []
+    monkeypatch.setattr(decisions.subprocess, "run", lambda *a, **k: ran.append(a))
+    assert decisions.project_id(job.clone).startswith("path:") and ran == []
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.undo()
+    subprocess.run(["git", "-C", str(plain), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(plain), "remote", "add", "origin", "https://example.test/y.git"], check=True)
+    assert decisions.project_id(plain) == "git:example.test/y"  # an ordinary project is still keyed by its remote
+
+
+async def test_a_user_hook_runs_from_the_home_not_from_a_guarded_clone(job: JobContainment, tmp_path: Path) -> None:
+    from k3code import userhooks
+
+    out = tmp_path / "pwd.txt"
+    hook = userhooks.Hook(event="PreToolUse", command=f"pwd > {out}", matcher="", timeout=10)
+    runner = userhooks.HookRunner([hook], cwd=job.clone)
+    await runner._exec(hook, b"{}")
+    assert out.read_text().strip() == os.path.realpath(os.environ["HOME"])  # home, not the clone
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    out.unlink()
+    runner = userhooks.HookRunner([hook], cwd=plain)
+    await runner._exec(hook, b"{}")
+    assert out.read_text().strip() == str(plain)

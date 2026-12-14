@@ -135,6 +135,10 @@ def _scrub_obj(o: Any) -> Any:
 def project_id(cwd: str | Path) -> str:
     """Stable id for a project: the git remote URL when there is one, else a hash of the path."""
     p = Path(cwd)
+    from k3code.permissions.containment import is_job_clone
+
+    if is_job_clone(p):  # a guarded job's clone: the repository there is the job's own writing, git is not asked
+        return "path:" + hashlib.sha1(str(p.resolve()).encode()).hexdigest()[:12]
     try:
         out = subprocess.run(
             ["git", "-C", str(p), "config", "--get", "remote.origin.url"],
