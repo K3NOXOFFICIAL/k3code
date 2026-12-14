@@ -69,6 +69,9 @@ const DOWN = "\u001b[B";
 const ENTER = "\r";
 const CTRL_U = "\u0015";
 const CTRL_D = "\u0004";
+const CTRL_O = "\u000f";
+const CTRL_R = "\u0012";
+const SPACE = " ";
 
 const PROVIDERS = [
   {
@@ -98,7 +101,13 @@ const GET = {
 type Params = Record<string, unknown>;
 
 function mount(
-  opts: { edit?: string; onEdit?: (p: Params) => Promise<unknown> } = {},
+  opts: {
+    edit?: string;
+    get?: Record<string, unknown>;
+    /** Answers for the methods the form adds (provider.models, provider.key, model.save_key). */
+    handle?: (method: string, params: Params) => Promise<unknown> | undefined;
+    onEdit?: (p: Params) => Promise<unknown>;
+  } = {},
 ) {
   const stdin = new FakeInput();
   const stdout = new PassThrough();
@@ -115,7 +124,7 @@ function mount(
         return Promise.resolve({ providers: PROVIDERS });
 
       case "provider.get":
-        return Promise.resolve(GET);
+        return Promise.resolve(opts.get ?? GET);
 
       case "provider.edit":
         return opts.onEdit
@@ -123,7 +132,10 @@ function mount(
           : Promise.resolve({ backup: "/tmp/cfg.bak", provider: {} });
 
       default:
-        return Promise.reject(new Error(`unexpected ${method}`));
+        return (
+          opts.handle?.(method, params) ??
+          Promise.reject(new Error(`unexpected ${method}`))
+        );
     }
   });
   const onNotice = vi.fn<(text: string) => void>();
@@ -183,7 +195,7 @@ afterEach(() => {
   ui = undefined;
 });
 
-/** Open the form on `main` and wait for its rows (fields: URL, cheap, default, m2, m3, m1). */
+/** Open the form on `main` and wait for its rows (fields: name, URL, cheap, default, m2, m3, m1). */
 async function openForm(opts: Parameters<typeof mount>[0] = {}) {
   ui = mount({ edit: "main", ...opts });
   await waitFor(() => expect(ui?.last()).toContain("m2: 8192"));
@@ -218,7 +230,7 @@ describe("ProviderEditForm", { timeout: 60_000 }, () => {
   it("saves the models in full and only the changed windows (a cleared one as null)", async () => {
     const f = await openForm();
 
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       await f.press(DOWN);
     }
 
@@ -244,7 +256,7 @@ describe("ProviderEditForm", { timeout: 60_000 }, () => {
   it("blocks the save on a window outside 1024..10,000,000, with the error inline", async () => {
     const f = await openForm();
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       await f.press(DOWN);
     }
 
@@ -256,6 +268,7 @@ describe("ProviderEditForm", { timeout: 60_000 }, () => {
   it("removes the focused model key with Ctrl+D and sends one id as a string", async () => {
     const f = await openForm();
 
+    await f.press(DOWN);
     await f.press(DOWN);
     await f.press(CTRL_D);
     await waitFor(() => expect(f.last()).not.toContain("cheap:"));
@@ -273,6 +286,7 @@ describe("ProviderEditForm", { timeout: 60_000 }, () => {
       onEdit: () => Promise.reject(new Error("model id m9 is not served")),
     });
 
+    await f.press(DOWN);
     await f.press(CTRL_U);
     await f.press(
       "http://localhost:8000/v1",
@@ -285,6 +299,168 @@ describe("ProviderEditForm", { timeout: 60_000 }, () => {
     expect(f.onNotice).not.toHaveBeenCalled();
   });
 });
+
+const KEYED = {
+  ...GET,
+  key_env: "MAIN_KEY",
+  key_preview: "sk-\u2026wxyz",
+  key_set: true,
+  takes_key: true,
+};
+
+const SECRET = ["sk", "live", "0123456789abcdefwxyz"].join("-"); // built at run time: no key-like literal
+
+describe(
+  "ProviderEditForm name, key and model checklist",
+  { timeout: 60_000 },
+  () => {
+    it("renames the block with new_name and reopens the list on the new name", async () => {
+      const f = await openForm({
+        onEdit: () =>
+          Promise.resolve({ backup: "", provider: { name: "renamed" } }),
+      });
+
+      await f.press(CTRL_U, "name: ▏");
+      await f.press("renamed", "name: renamed▏");
+      await f.press(ENTER);
+      await waitFor(() => expect(f.calls("provider.edit")).toHaveLength(1));
+      expect(f.calls("provider.edit")[0]).toMatchObject({
+        name: "main",
+        new_name: "renamed",
+      });
+    });
+
+    it("refuses a bad name without calling the gateway", async () => {
+      const f = await openForm();
+
+      await f.press(CTRL_U);
+      await f.press("two words", "name: two words▏");
+      await f.press(ENTER, "error: name: a letter first");
+      expect(f.calls("provider.edit")).toEqual([]);
+    });
+
+    it("shows the key masked, reveals it with ^r, and saves a new one before the edit", async () => {
+      const order: string[] = [];
+      const f = await openForm({
+        get: KEYED,
+        handle: (method) => {
+          order.push(method);
+
+          if (method === "provider.key") {
+            return Promise.resolve({ api_key: SECRET, name: "main" });
+          }
+
+          return method === "model.save_key"
+            ? Promise.resolve({ provider: {} })
+            : undefined;
+        },
+        onEdit: () => {
+          order.push("provider.edit");
+
+          return Promise.resolve({ backup: "", provider: { name: "main" } });
+        },
+      });
+
+      expect(f.last()).toContain("API key: sk-\u2026wxyz");
+      expect(f.last()).toContain("MAIN_KEY");
+      expect(f.last()).not.toContain(SECRET);
+      await f.press(DOWN);
+      await f.press(DOWN);
+      await f.press(CTRL_R, SECRET);
+      expect(f.calls("provider.key")).toEqual([{ name: "main" }]);
+      await f.press(CTRL_R, "sk-\u2026wxyz"); // hidden again
+      await f.press("newkey-123", "\u2022".repeat(10));
+      expect(f.last()).not.toContain("newkey-123");
+      await f.press(ENTER);
+      await waitFor(() => expect(f.calls("provider.edit")).toHaveLength(1));
+      expect(f.calls("model.save_key")).toEqual([
+        { api_key: "newkey-123", slug: "main" },
+      ]);
+      expect(order.indexOf("model.save_key")).toBeLessThan(
+        order.indexOf("provider.edit"),
+      );
+    });
+
+    it("refuses a key with a blank and a key the gateway rejects leaves the block unedited", async () => {
+      const f = await openForm({
+        get: KEYED,
+        handle: (method) =>
+          method === "model.save_key"
+            ? Promise.reject(
+                new Error("MAIN_KEY is also the key variable of other"),
+              )
+            : undefined,
+      });
+
+      await f.press(DOWN);
+      await f.press(DOWN);
+      await f.press("has space");
+      await f.press(
+        ENTER,
+        "error: API key: that does not look like an API key",
+      );
+      await f.press(CTRL_U);
+      await f.press("okkey123");
+      await f.press(ENTER, "error: MAIN_KEY is also the key variable of other");
+      expect(f.calls("provider.edit")).toEqual([]);
+    });
+
+    it("has no key row for a block that takes none", async () => {
+      const f = await openForm({ get: { ...GET, takes_key: false } });
+
+      expect(f.last()).not.toContain("API key");
+    });
+
+    it("picks models from the endpoint's list and marks the default", async () => {
+      const f = await openForm({
+        handle: (method) =>
+          method === "provider.models"
+            ? Promise.resolve({
+                detail: "HTTP 200, 4 models",
+                models: ["m9", "m1", "m8"],
+                ok: true,
+              })
+            : undefined,
+      });
+
+      await f.press(CTRL_O, "Models of main: 3 shown of 5");
+      expect(f.calls("provider.models")).toEqual([{ name: "main" }]);
+      expect(f.last()).toContain("[x] m1  (default)");
+      expect(f.last()).toContain("[ ] m9");
+      await f.press(DOWN);
+      await f.press(DOWN);
+      await f.press(DOWN); // m9
+      await f.press(SPACE, "[x] m9");
+      await f.press(CTRL_D, "[x] m9  (default)");
+      await f.press(ENTER, "Edit provider main"); // keep the pick
+      await f.press(ENTER);
+      await waitFor(() => expect(f.calls("provider.edit")).toHaveLength(1));
+      expect(f.calls("provider.edit")[0]).toMatchObject({
+        models: { cheap: ["m2", "m3"], default: ["m9", "m1"], m9: "m9" },
+      });
+    });
+
+    it("still lists the configured models when the endpoint cannot be listed", async () => {
+      const f = await openForm({
+        handle: (method) =>
+          method === "provider.models"
+            ? Promise.resolve({
+                detail: "HTTP 401",
+                hint: "the endpoint rejected the key",
+                models: [],
+                ok: false,
+              })
+            : undefined,
+      });
+
+      await f.press(CTRL_O, "could not list the endpoint (HTTP 401)");
+      expect(f.last()).toContain("the endpoint rejected the key");
+      expect(f.last()).toContain("[x] m1  (default)");
+      await f.press("\u001b", "Edit provider main"); // Esc: back without a change
+      expect(f.calls("provider.edit")).toEqual([]);
+    });
+  },
+);
 
 describe("ProviderPicker e", { timeout: 60_000 }, () => {
   it("opens the edit form on a provider row", async () => {

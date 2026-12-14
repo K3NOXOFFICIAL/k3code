@@ -343,9 +343,9 @@ export function ProviderPicker({
         name={editName}
         onCancel={() => setStage("list")}
         onClosedNotice={onNotice}
-        onSaved={() => {
+        onSaved={(saved) => {
           setStage("list");
-          fetchOptions(editName);
+          fetchOptions(saved);
         }}
         t={t}
         width={width}

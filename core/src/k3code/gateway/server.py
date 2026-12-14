@@ -5304,12 +5304,70 @@ async def _provider_get(server: GatewayServer, params: dict[str, Any]) -> dict[s
     ids = sorted({m for spec in entry.models.values() for m in ([spec] if isinstance(spec, str) else spec)})
     table = server.config.models or {}
     windows = {m: (table.get(m) or {}).get("context_window") if isinstance(table.get(m), dict) else None for m in ids}
+    takes_key = entry.kind != "claude-cli" and bool(entry.api_key_env)
     return {
         "name": entry.name,
         "kind": entry.kind,
         "base_url": entry.base_url,
         "models": dict(entry.models),
         "context_windows": windows,
+        # the key: whether the block takes one, its variable's name and a masked preview, never the key itself (the
+        # popup's explicit reveal is ``provider.key``)
+        "takes_key": takes_key,
+        "key_env": entry.api_key_env if takes_key else "",
+        "key_set": bool(entry.api_key),
+        "key_preview": _key_preview(entry.api_key) if takes_key else "",
+        "is_default": server.config.default_provider == entry.name,
+    }
+
+
+def _key_preview(key: str) -> str:
+    """A key for the eye: the start and the last four characters of a long one, bullets for a short one, "" if none."""
+    if not key:
+        return ""
+    if len(key) <= 12:
+        return "\u2022" * len(key)
+    return f"{key[:3]}\u2026{key[-4:]}"
+
+
+async def _provider_key(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``provider.key {name}``: the block's API key, for the edit form's explicit reveal. Privileged (not an open
+    method): a remote client that may only read cannot ask for it. Nothing logs it."""
+    entry = _named_provider(server, params)
+    if entry.kind == "claude-cli" or not entry.api_key_env:
+        raise _InvalidParams(f"{entry.name} takes no API key")
+    return {"name": entry.name, "api_key": entry.api_key or ""}
+
+
+async def _provider_models(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``provider.models {name}``: the models the block's endpoint offers (its saved key, the setup wizard's own
+    listing), for the edit form's checklist. ``configured`` are the ids the block lists now. An unreachable endpoint
+    is a reply (``ok: false`` with the reason), not an error: the form still shows what is configured."""
+    from k3code.setup import probe
+
+    entry = _named_provider(server, params)
+    configured = sorted({m for spec in entry.models.values() for m in ([spec] if isinstance(spec, str) else spec)})
+    if entry.kind == "claude-cli":
+        return {
+            "name": entry.name,
+            "ok": True,
+            "detail": "the models of the Claude Code login",
+            "hint": "",
+            "models": configured,
+            "configured": configured,
+        }
+    ok, ms, ids, detail = await asyncio.to_thread(
+        probe.list_models, {"kind": entry.kind, "base_url": entry.base_url}, entry.api_key
+    )
+    hint = "" if ok else probe.explain(detail)[1]
+    return {
+        "name": entry.name,
+        "ok": ok,
+        "ms": round(ms),
+        "detail": detail,
+        "hint": hint,
+        "models": ids,
+        "configured": configured,
     }
 
 
@@ -5352,6 +5410,16 @@ async def _provider_edit(server: GatewayServer, params: dict[str, Any]) -> dict[
     name = entry.name
     models = _edit_models(params["models"]) if params.get("models") is not None else None
     windows = _edit_windows(params.get("context_windows") or {})
+    new_name = None
+    if params.get("new_name") is not None:
+        new_name = str(params["new_name"]).strip()
+        if new_name != name:
+            if not _PROVIDER_NAME.match(new_name):
+                raise _InvalidParams("name: a letter first, then letters, digits, - or _ (40 at most)")
+            if any(p.name == new_name for p in server.config.providers):
+                raise _InvalidParams(f"there is already a provider named {new_name}")
+        else:
+            new_name = None
     url = None
     if params.get("base_url") is not None:
         if entry.kind == "claude-cli":
@@ -5376,6 +5444,13 @@ async def _provider_edit(server: GatewayServer, params: dict[str, Any]) -> dict[
                 block["models"] = models
             if url is not None:
                 block["base_url"] = url
+            if new_name is not None:
+                if any(isinstance(p, dict) and p.get("name") == new_name for p in data["providers"]):
+                    raise _InvalidParams(f"there is already a provider named {new_name}")
+                block["name"] = new_name
+                for key in ("default_provider",):  # what names a block by its name
+                    if data.get(key) == name:
+                        data[key] = new_name
             table = dict(data["models"]) if isinstance(data.get("models"), dict) else {}
             for model, window in windows.items():
                 spec = dict(table.get(model) or {})
@@ -5407,7 +5482,7 @@ async def _provider_edit(server: GatewayServer, params: dict[str, Any]) -> dict[
         reply["warning"] = f"providers not reloaded: {type(e).__name__}; run /reload"
         logger.warning("provider.edit: edited %s but the provider reload failed: %s", name, type(e).__name__)
     logger.info("provider.edit: edited %s", name)
-    return {"provider": await _provider_get(server, {"name": name}), **reply}
+    return {"provider": await _provider_get(server, {"name": new_name or name}), **reply}
 
 
 async def _model_disconnect(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
@@ -6137,6 +6212,8 @@ _HANDLERS: dict[str, Any] = {
     "provider.add": _provider_add,
     "provider.get": _provider_get,
     "provider.edit": _provider_edit,
+    "provider.key": _provider_key,
+    "provider.models": _provider_models,
     "config.get": _config_get,
     "config.set": _config_set,
     "setup.status": _setup_status,
