@@ -53,12 +53,62 @@ export interface SettingsSnapshot {
   sessionStrip: boolean;
   /** The sandbox is on (settings.get `sandbox_enabled`); absent = on. */
   sandbox?: boolean;
+  /** Size limits of a dynamic workflow and of /ultracode (settings.get `limits`); absent = core's defaults. */
+  limits?: SizeLimits;
   showReasoning: boolean;
   statusBar: string;
   /** The Status tab: the plain /settings text, one entry per line. */
   statusLines: string[];
   theme: string;
 }
+
+/** settings.get `limits`: agents (workflow 0 = auto) and token budgets (workflow 0 = no cap). */
+export interface SizeLimits {
+  ultracodeMaxAgents: number;
+  ultracodeMaxTokens: number;
+  workflowMaxAgents: number;
+  workflowMaxTokens: number;
+}
+
+export const DEFAULT_LIMITS: SizeLimits = {
+  ultracodeMaxAgents: 12,
+  ultracodeMaxTokens: 2_000_000,
+  workflowMaxAgents: 0,
+  workflowMaxTokens: 1_000_000,
+};
+
+const WORKFLOW_AGENTS = ["auto", "2", "4", "6", "8", "12", "16"];
+const ULTRACODE_AGENTS = ["4", "8", "12", "16", "24", "32"];
+const WORKFLOW_TOKENS = ["no cap", "500k", "1M", "2M", "4M"];
+const ULTRACODE_TOKENS = ["1M", "2M", "4M", "8M"];
+
+/** 0 -> `zero` ("auto" / "no cap"), else the count. */
+const agentsLabel = (n: number, zero: string) => (n > 0 ? String(n) : zero);
+
+/** 2_000_000 -> "2M", 500_000 -> "500k", 0 -> "no cap"; anything else in plain k. */
+export const tokensLabel = (n: number): string =>
+  n <= 0
+    ? "no cap"
+    : n % 1_000_000 === 0
+      ? `${n / 1_000_000}M`
+      : n % 1000 === 0
+        ? `${n / 1000}k`
+        : String(n);
+
+/** The inverse of the two labels above; "auto" and "no cap" are 0. */
+export const limitCount = (label: string): number => {
+  const m = /^(\d+(?:\.\d+)?)([kKmM]?)$/.exec(label.trim());
+
+  if (!m) {
+    return 0;
+  }
+
+  const unit = m[2]!.toLowerCase();
+
+  return Math.round(
+    Number(m[1]) * (unit === "m" ? 1_000_000 : unit === "k" ? 1000 : 1),
+  );
+};
 
 export const EFFORTS = ["default", "low", "medium", "high", "xhigh", "max"];
 const ONOFF = ["off", "on"];
@@ -79,6 +129,7 @@ const archiveLabel = (days: number) =>
 const archiveDays = (label: string) => Number.parseInt(label, 10) || 0;
 
 export function buildSettingsItems(s: SettingsSnapshot): SettingItem[] {
+  const lim = s.limits ?? DEFAULT_LIMITS;
   const item = (
     section: string,
     id: string,
@@ -158,6 +209,42 @@ export function buildSettingsItems(s: SettingsSnapshot): SettingItem[] {
       (v) => `/config set sandbox.enabled ${v === "off" ? "false" : "true"}`,
       "Contain auto/yolo bash; off runs on the host (auto mode still asks you). K3CODE_SANDBOX overrides",
       "bool",
+    ),
+    item(
+      "Model",
+      "workflow_agents",
+      "Workflow max agents",
+      agentsLabel(lim.workflowMaxAgents, "auto"),
+      WORKFLOW_AGENTS,
+      (v) => `/config set autonomy.fanout.max_agents ${limitCount(v)}`,
+      "Most agents one dynamic workflow (auto fan-out) may start; auto = 4 per subtask, at most 16",
+    ),
+    item(
+      "Model",
+      "workflow_tokens",
+      "Workflow token budget",
+      tokensLabel(lim.workflowMaxTokens),
+      WORKFLOW_TOKENS,
+      (v) => `/config set autonomy.fanout.max_tokens ${limitCount(v)}`,
+      "Tokens one dynamic workflow's agents may use before it stops starting more; no cap = unlimited",
+    ),
+    item(
+      "Model",
+      "ultracode_agents",
+      "Ultracode max agents",
+      agentsLabel(lim.ultracodeMaxAgents, "12"),
+      ULTRACODE_AGENTS,
+      (v) => `/config set ultracode.max_agents ${limitCount(v)}`,
+      "Most agents one /ultracode run may start",
+    ),
+    item(
+      "Model",
+      "ultracode_tokens",
+      "Ultracode token budget",
+      tokensLabel(lim.ultracodeMaxTokens),
+      ULTRACODE_TOKENS,
+      (v) => `/config set ultracode.max_tokens ${limitCount(v)}`,
+      "Tokens one /ultracode run's agents may use",
     ),
     item(
       "Model",
@@ -516,6 +603,34 @@ export function settingsWindow(
 }
 
 /** Normalise the `settings.get` payload + local UI values into a snapshot. */
+/** settings.get `limits`, each count falling back to core's default when absent or not a whole number >= 0. */
+function readLimits(x: unknown): SizeLimits {
+  const l = (x ?? {}) as Record<string, unknown>;
+  const n = (k: string, d: number) =>
+    typeof l[k] === "number" && Number.isInteger(l[k]) && l[k] >= 0
+      ? (l[k] as number)
+      : d;
+
+  return {
+    ultracodeMaxAgents: n(
+      "ultracode_max_agents",
+      DEFAULT_LIMITS.ultracodeMaxAgents,
+    ),
+    ultracodeMaxTokens: n(
+      "ultracode_max_tokens",
+      DEFAULT_LIMITS.ultracodeMaxTokens,
+    ),
+    workflowMaxAgents: n(
+      "workflow_max_agents",
+      DEFAULT_LIMITS.workflowMaxAgents,
+    ),
+    workflowMaxTokens: n(
+      "workflow_max_tokens",
+      DEFAULT_LIMITS.workflowMaxTokens,
+    ),
+  };
+}
+
 export function settingsSnapshot(
   raw: unknown,
   local: Pick<
@@ -555,6 +670,7 @@ export function settingsSnapshot(
     retryForever: !!local.retryForever,
     sessionStrip: local.sessionStrip !== false,
     sandbox: v.sandbox_enabled !== false,
+    limits: readLimits(v.limits),
     effort: str(v.effort, local.effort ?? "default"),
     defaultModel: str(v.default_model),
     defaultProvider: str(v.default_provider),
