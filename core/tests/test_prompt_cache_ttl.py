@@ -116,7 +116,7 @@ def test_a_tool_less_relay_request_carries_no_cache_control():
         bare = p._payload(conversation(), [], "claude-test", max_tokens=100, temperature=None)
         assert "cache_control" not in json.dumps(bare)
         with_tools = p._payload(conversation(), TOOLS, "claude-test", max_tokens=100, temperature=None)
-        assert json.dumps(with_tools).count('"cache_control"') == 2
+        assert json.dumps(with_tools).count('"cache_control"') == 3  # system, previous request's end, newest
         assert '"ttl"' not in json.dumps(with_tools)
 
 

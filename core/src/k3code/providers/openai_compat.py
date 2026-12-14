@@ -404,11 +404,15 @@ def _error_message(body: dict[str, Any]) -> str:
 
 
 def _add_cache_breakpoints(wire: list[dict[str, Any]]) -> None:
-    """Two Anthropic-style breakpoints for a relay to Claude: the last leading system message and the newest one."""
+    """Anthropic-style breakpoints for a relay to Claude: the last leading system message, the newest message, and the
+    message before the newest assistant message (where the previous request ended). Without that third one a step
+    with many parallel tool calls appends more than the ~20 blocks the API looks back from the newest breakpoint, and
+    the whole conversation is written to the cache again instead of read (#168, the same fix as the native provider)."""
     leading = 0
     while leading < len(wire) and wire[leading]["role"] == "system":
         leading += 1
-    marks = {leading - 1, len(wire) - 1} - {-1}
+    newest_assistant = next((i for i in range(len(wire) - 1, -1, -1) if wire[i]["role"] == "assistant"), -1)
+    marks = {leading - 1, len(wire) - 1, newest_assistant - 1 if newest_assistant >= leading else -1} - {-1}
     for i in marks:
         if isinstance(wire[i].get("content"), str):
             wire[i] = {**wire[i], "content": with_cache_breakpoint(wire[i]["content"])}
