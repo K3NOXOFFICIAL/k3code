@@ -412,6 +412,14 @@ class Settings(BaseModel):
     @field_validator("ultracode")
     @classmethod
     def _validate_ultracode(cls, v: dict[str, Any]) -> dict[str, Any]:
+        for key in ("max_agents", "max_tokens"):
+            if key in v:
+                n = v[key]
+                if isinstance(n, float) and n.is_integer():  # YAML reads 1.0e+6 as a float
+                    n = int(n)
+                if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+                    raise ValueError(f"ultracode.{key} must be a whole number >= 0 (got {v[key]!r})")
+                v = {**v, key: n}
         if "min_scope" in v:
             from k3code.autonomy.scope import SCOPES
 
