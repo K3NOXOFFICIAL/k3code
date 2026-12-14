@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from k3code.session_ai import clean_title, split_for_compaction
-from m1cmd_helpers import cmd, frames_of, make_server, new_session, submit_and_wait
+from m1cmd_helpers import cmd, frames_of, make_server, new_session, rpc, submit_and_wait
 
 
 def kinds(server):
@@ -112,3 +112,23 @@ def test_unknown_escalate_key_is_warned_about(tmp_path, monkeypatch, caplog):
         cfg = load_config(project_dir=tmp_path)
     assert "autonomy.escalate.judge_not_done is not used" in caplog.text
     assert "autonomy.escalate.tool_errors" not in caplog.text and cfg.autonomy["escalate"]["tool_errors"] == 4
+
+
+async def test_rename_command_and_session_title_rename_the_live_record(tmp_path, monkeypatch):
+    """A running session keeps its own record: renaming a fresh copy from the store left the agent view on the first
+    prompt, and the next turn's save wrote the old title back."""
+    server, _ = make_server(tmp_path, monkeypatch, ["one", "two"])
+    sid = await new_session(server, tmp_path)
+    await submit_and_wait(server, "first prompt")
+    live_record = server.live[sid].stored
+
+    await cmd(server, "/rename via slash", sid)
+    assert live_record.title == "via slash"
+    assert server.store.get(sid).title == "via slash"
+    await submit_and_wait(server, "second prompt")  # the turn's save must not bring the old title back
+    assert server.store.get(sid).title == "via slash"
+
+    await rpc(server, "session.title", {"session_id": sid, "title": "via rpc"})
+    assert live_record.title == "via rpc"
+    await submit_and_wait(server, "third prompt")
+    assert server.store.get(sid).title == "via rpc"

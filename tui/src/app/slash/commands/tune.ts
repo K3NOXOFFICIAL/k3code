@@ -26,12 +26,12 @@ export function openTunePopup(ctx: SlashRunCtx): void {
 }
 
 /**
- * Bare `/provider` opens the /tune popup focused on its provider section.
- * Typed `/provider <name> [--save]` goes to the gateway.
+ * Bare `/provider` opens the provider popup (switch, add, edit), its own overlay apart from /tune, which keeps a
+ * provider section of its own. `/provider edit <name>` opens it on that block's edit form. Typed
+ * `/provider <name> [--save]` goes to the gateway.
  */
 export function openProviderPopup(ctx: SlashRunCtx, edit = ""): void {
-  // `/provider edit <name>` opens the provider popup on that block's edit form
-  if (!(edit ? openProviderPicker(edit) : openTunePicker("provider"))) {
+  if (!openProviderPicker(edit)) {
     ctx.transcript.sys(
       "answer the open prompt first, then run the command again",
     );
