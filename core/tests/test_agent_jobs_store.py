@@ -233,3 +233,64 @@ def test_an_older_database_without_the_yolo_ok_column_gains_it_off(tmp_path):
         assert reopened.get_agent_job(old["id"])["yolo_ok"] == 1
     finally:
         reopened.close()
+
+
+def test_guard_columns_round_trip_and_default_to_none(db):
+    plain = db.create_agent_job(name="plain", session_id="s", prompt="p", mode="continuous")
+    guarded = db.create_agent_job(
+        name="g",
+        session_id="",
+        prompt="p",
+        mode="interval",
+        description="one line",
+        guards={"gate": "true", "allowed_paths": ["notes/**"]},
+        session_policy="fresh",
+    )
+
+    assert (plain["guards"], plain["description"], plain["session_policy"]) == ({}, "", "continue")
+    got = db.get_agent_job(guarded["id"])
+    assert got["guards"] == {"gate": "true", "allowed_paths": ["notes/**"]}
+    assert (got["description"], got["session_policy"]) == ("one line", "fresh")
+
+
+# agent_jobs as the version before the guard columns made it
+_OLD_AGENT_JOBS = """
+CREATE TABLE agent_jobs (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, prompt TEXT NOT NULL, interval TEXT,
+    mode TEXT NOT NULL DEFAULT 'interval', forever INTEGER NOT NULL DEFAULT 0, caps TEXT NOT NULL DEFAULT '{}',
+    budget TEXT NOT NULL DEFAULT '{}', spent TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'active',
+    cwd TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', permission_mode TEXT NOT NULL DEFAULT '',
+    allow TEXT NOT NULL DEFAULT '[]', deny TEXT NOT NULL DEFAULT '[]', yolo_ok INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    last_tick_at REAL, next_run_at REAL, ticks INTEGER NOT NULL DEFAULT 0, stop_reason TEXT NOT NULL DEFAULT '',
+    last_result TEXT NOT NULL DEFAULT '',
+    guard_hash TEXT NOT NULL DEFAULT '', guard_count INTEGER NOT NULL DEFAULT 0,
+    error_streak INTEGER NOT NULL DEFAULT 0,
+    request_key TEXT NOT NULL DEFAULT '', request_params TEXT NOT NULL DEFAULT '{}');
+INSERT INTO agent_jobs (id, name, session_id, prompt, mode, allow, created_at)
+    VALUES ('oldjob01', 'old', 's', 'p', 'continuous', '["Read"]', 1.0);
+"""
+
+
+def test_an_older_database_gains_the_guard_columns_once_and_keeps_its_rows(tmp_path):
+    path = tmp_path / "automation.db"
+    raw = sqlite3.connect(path)
+    raw.executescript(_OLD_AGENT_JOBS)
+    raw.commit()
+    raw.close()
+
+    first = AutomationDB(path)
+    columns = [r["name"] for r in first._db.execute("PRAGMA table_info(agent_jobs)")]
+    old = first.resolve_agent_job_ref("old")
+    first.close()
+    second = AutomationDB(path)  # the second migration is a no-op
+    try:
+        assert {"description", "guards", "session_policy"} <= set(columns)
+        assert [r["name"] for r in second._db.execute("PRAGMA table_info(agent_jobs)")] == columns
+        assert second.resolve_agent_job_ref("old") == old
+        assert (old["guards"], old["description"], old["session_policy"]) == ({}, "", "continue")
+        assert old["allow"] == ["Read"] and old["prompt"] == "p"
+        second.update_agent_job("oldjob01", guards={"gate": "true"})
+        assert second.get_agent_job("oldjob01")["guards"] == {"gate": "true"}
+    finally:
+        second.close()

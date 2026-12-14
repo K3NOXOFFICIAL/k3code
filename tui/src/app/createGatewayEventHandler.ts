@@ -14,7 +14,7 @@ import type {
 } from "@k3code/shared/gateway-events";
 
 import { STARTUP_IMAGE, STARTUP_QUERY } from "../config/env.js";
-import { STREAM_BATCH_MS } from "../config/timing.js";
+import { STREAM_BATCH_MS, streamBatchMs } from "../config/timing.js";
 import {
   buildSetupRequiredSections,
   SETUP_REQUIRED_TITLE,
@@ -729,10 +729,13 @@ export function createGatewayEventHandler(
       return;
     }
 
-    thinkingStatusTimer = setTimeout(() => {
-      thinkingStatusTimer = null;
-      patchUiState({ status: pendingThinkingStatus || statusFromBusy() });
-    }, STREAM_BATCH_MS);
+    thinkingStatusTimer = setTimeout(
+      () => {
+        thinkingStatusTimer = null;
+        patchUiState({ status: pendingThinkingStatus || statusFromBusy() });
+      },
+      streamBatchMs(STREAM_BATCH_MS, getUiState().remote),
+    );
   };
 
   const restoreStatusAfter = (ms: number) => {

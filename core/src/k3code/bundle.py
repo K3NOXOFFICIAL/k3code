@@ -211,6 +211,26 @@ def _secret_scalars_as_text(obj: Any, secrets: list[str], section: bool = False)
     return obj
 
 
+def _untrusted_secrets(cwd: Path, written: Any, secrets: list[str], sessions: list[StoredSession]) -> list[str]:
+    """The config.yaml and the .mcp.json of this project and of each exported session's own (K3NOX-581, K3NOX-594), as
+    written, trusted or not, hide their values in the sessions: the certain ones only, so a file the user never
+    trusted cannot blank out a region or path their transcripts name (a guess, see secret_values), and after the
+    shape pass (session_to_dict). This project's config.yaml is ``written``."""
+    projects = {cwd, *(Path(stored.cwd) for stored in sessions if stored.cwd)} if sessions else set()
+    elsewhere = [read_project_config(project) for project in sorted(projects - {cwd})]
+    mcp = [_mcp_json(project) for project in sorted(projects)]
+    return sorted(set(_known_secrets(written, *elsewhere, *mcp)[1]) - set(secrets), key=len, reverse=True)
+
+
+def session_redactor(config: Any, cwd: Path, sessions: list[StoredSession]) -> Callable[[Any], Any]:
+    """The bundle's redaction for ``sessions`` (``redact_session_json`` with the secret values the config, the
+    environment and the sessions' own project files know), for text that leaves the process outside a bundle."""
+    configs, written = _configs(config, cwd)
+    secrets = _known_secrets(*configs)[0]
+    untrusted = _untrusted_secrets(cwd, written, secrets, sessions)
+    return lambda obj: redact_session_json(obj, secrets, untrusted)
+
+
 def write_bundle(
     path: Path,
     *,
@@ -240,14 +260,7 @@ def write_bundle(
         if stored is None:
             raise BundleError(f"unknown session: {sid}")
         sessions.append((sid, stored))
-    # the config.yaml and the .mcp.json of this project and of each exported session's own (K3NOX-581, K3NOX-594), as
-    # written, trusted or not, hide their values in the sessions: the certain ones only, so a file the user never
-    # trusted cannot blank out a region or path their transcripts name (a guess, see secret_values), and after the
-    # shape pass (session_to_dict). This project's config.yaml is `written`.
-    projects = {cwd, *(Path(stored.cwd) for _, stored in sessions if stored.cwd)} if sessions else set()
-    elsewhere = [read_project_config(project) for project in sorted(projects - {cwd})]
-    mcp = [_mcp_json(project) for project in sorted(projects)]
-    untrusted = sorted(set(_known_secrets(written, *elsewhere, *mcp)[1]) - set(secrets), key=len, reverse=True)
+    untrusted = _untrusted_secrets(cwd, written, secrets, [stored for _, stored in sessions])
     exported: list[str] = []
     for sid, stored in sessions:
         session = session_to_dict(stored, secrets, untrusted)

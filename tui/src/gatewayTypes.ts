@@ -48,6 +48,8 @@ export interface CompletionResponse {
 }
 
 export interface SlashExecResponse {
+  /** Text the command wants on the clipboard (`/export`); `output` carries the same for a client that ignores this. */
+  clipboard?: string;
   output?: string;
   warning?: string;
 }
@@ -89,6 +91,8 @@ export interface ConfigDisplayConfig {
   /** Terminal pet: `off`, `on`, or a pet name (saved by /pet). */
   pet?: string;
   mouse_tracking?: boolean | null | number | string;
+  /** Slow-link mode: `auto` (SSH session), `on` or `off`; K3CODE_TUI_REMOTE beats it. */
+  remote_mode?: boolean | null | string;
   sections?: Record<string, string>;
   show_cost?: boolean;
   show_reasoning?: boolean;

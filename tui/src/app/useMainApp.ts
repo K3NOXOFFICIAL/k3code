@@ -1004,19 +1004,24 @@ export function useMainApp(gw: GatewayClient) {
 
   const tabCwd = ui.info?.cwd;
 
-  useTerminalTitle(
-    model
-      ? {
-          tab: composeTabTitle(marker, ui.sessionTitle, "", ""),
-          window: composeTabTitle(
-            marker,
-            ui.sessionTitle,
-            model,
-            tabCwd ? shortCwd(tabCwd, 24) : "",
-          ),
-        }
-      : "k3code",
+  // Memoized: a fresh object each render re-runs the title effect on every keystroke.
+  const terminalTitle = useMemo(
+    () =>
+      model
+        ? {
+            tab: composeTabTitle(marker, ui.sessionTitle, "", ""),
+            window: composeTabTitle(
+              marker,
+              ui.sessionTitle,
+              model,
+              tabCwd ? shortCwd(tabCwd, 24) : "",
+            ),
+          }
+        : "k3code",
+    [marker, model, tabCwd, ui.sessionTitle],
   );
+
+  useTerminalTitle(terminalTitle);
 
   useEffect(() => {
     if (!ui.sid || !stdout) {

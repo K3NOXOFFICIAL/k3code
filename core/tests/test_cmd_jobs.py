@@ -374,3 +374,27 @@ async def test_resume_of_an_imported_job_creates_its_session_first(tmp_path, mon
     assert row["state"] == "active" and row["session_id"] in server.live
     assert server.live[row["session_id"]].stored.meta["origin"] == "job"
     await m.close()
+
+
+async def test_resume_of_a_guarded_job_refuses_and_makes_no_session(tmp_path, monkeypatch):
+    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
+    guards = {"gate": "python3 bin/check.py", "allowed_paths": ["notes/**"], "fidelity": []}
+    m.create(
+        session_id="",
+        name="guarded",
+        prompt="keep going",
+        interval="5m",
+        imported_notes=["gate: EXACT, convert"],
+        description="Tidies notes",
+        guards=guards,
+        session_policy="fresh",
+    )
+    before, live = m.get("guarded"), set(server.live)
+    out = await jobs(server, "resume guarded")
+    assert "guard enforcement is not available in this build yet" in out
+    assert m.get("guarded") == before and set(server.live) == live  # no session made, nothing changed
+    assert "is not available" in await jobs(server, "bg guarded")  # the daemon's start path refuses too
+    status = await jobs(server, "status guarded")
+    assert "Tidies notes" in status and "gate: python3 bin/check.py" in status and "session fresh" in status
+    assert "allowed paths: notes/**" in status and "guards stored, not enforced" in status
+    await m.close()

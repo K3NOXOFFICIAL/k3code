@@ -1306,25 +1306,32 @@ def stats_cmd(by: str, days: int | None, as_json: bool) -> None:
     click.echo(json.dumps(rows, indent=2) if as_json else format_stats(rows, by))
 
 
-@cli.command("export")
-@click.argument("path", required=False, type=click.Path(path_type=Path))
-@click.option("--all", "all_sessions", is_flag=True, help="Export every session")
-@click.option("--session", "session_id", help="Export one session by id")
-@click.option("--settings-only", is_flag=True)
-@click.option("--session-only", is_flag=True)
-def export_cmd(
+def _session_export_options(fn: Any) -> Any:
+    for opt in reversed(
+        (
+            click.argument("path", required=False, type=click.Path(path_type=Path)),
+            click.option("--all", "all_sessions", is_flag=True, help="Export every session"),
+            click.option("--session", "session_id", help="Export one session by id"),
+            click.option("--settings-only", is_flag=True),
+            click.option("--session-only", is_flag=True),
+        )
+    ):
+        fn = opt(fn)
+    return fn
+
+
+def _session_export(
     path: Path | None, all_sessions: bool, session_id: str | None, settings_only: bool, session_only: bool
 ) -> None:
-    """Write a .k3bundle (settings with secrets redacted + sessions)."""
     from k3code.bundle import BundleError
-    from k3code.commands.export import run_export
+    from k3code.commands.session_export import run_session_export
     from k3code.gateway.sessions import SessionStore
     from k3code.paths import home
 
     store = SessionStore(home() / "sessions.db")
     try:
         recent = store.most_recent()
-        out, manifest = run_export(
+        out, manifest = run_session_export(
             store,
             Path.cwd(),
             path=str(path) if path else None,
@@ -1342,6 +1349,34 @@ def export_cmd(
     click.echo(
         f"Exported {len(c['sessions'])} session(s), {len(c['settings'])} settings file(s) to {out} (secrets redacted)."
     )
+
+
+@cli.command("session-export")
+@_session_export_options
+def session_export_cmd(
+    path: Path | None, all_sessions: bool, session_id: str | None, settings_only: bool, session_only: bool
+) -> None:
+    """Write a .k3bundle (settings with secrets redacted + sessions)."""
+    _session_export(path, all_sessions, session_id, settings_only, session_only)
+
+
+@cli.command("database-export")
+@_session_export_options
+def database_export_cmd(
+    path: Path | None, all_sessions: bool, session_id: str | None, settings_only: bool, session_only: bool
+) -> None:
+    """Same as session-export."""
+    _session_export(path, all_sessions, session_id, settings_only, session_only)
+
+
+@cli.command("export")
+@_session_export_options
+def export_cmd(
+    path: Path | None, all_sessions: bool, session_id: str | None, settings_only: bool, session_only: bool
+) -> None:
+    """Deprecated name of session-export (kept so scripts keep working)."""
+    click.echo("k3code export moved to k3code session-export; this name will go away.", err=True)
+    _session_export(path, all_sessions, session_id, settings_only, session_only)
 
 
 @cli.command("import")
@@ -1797,6 +1832,11 @@ def slash_cmd(command: tuple[str, ...], socket_opt: Path | None) -> None:
         out = asyncio.run(slash_via_daemon(" ".join(command), cwd=str(Path.cwd()), sock=socket_opt))
     except TimeoutError as e:
         raise click.ClickException("the daemon did not answer within 60 s") from e
+    except (FileNotFoundError, ConnectionRefusedError) as e:  # no socket, or a stale one
+        raise click.ClickException(
+            "the daemon is not running; start it with `k3code daemon`, or run one command without it: "
+            f'`k3code -p "{" ".join(command)}"`'
+        ) from e
     except OSError as e:
         raise click.ClickException(f"cannot reach the daemon ({e}); start it with `k3code daemon`") from e
     click.echo(out)
@@ -1818,26 +1858,83 @@ def jobs_group() -> None:
     default=True,
     help="Show the mapped rows (default); --apply stores them as paused jobs (never started)",
 )
-def jobs_import(paths: tuple[Path, ...], dry_run: bool) -> None:
-    """Read old k3jobs YAML specs and show the /jobs rows they map to; --apply stores them paused."""
+@click.option(
+    "--dialect",
+    type=click.Choice(["auto", "prompt", "engine"]),
+    default="auto",
+    help="Spec dialect: prompt (prompt/cwd) or engine (goal/tasks/gate/...); auto detects it per spec",
+)
+@click.option(
+    "--accept",
+    "accept",
+    multiple=True,
+    metavar="[NAME:]GUARD",
+    help="Accept a downgrade the report refuses (only host-exec): for every spec, or NAME:host-exec for one",
+)
+def jobs_import(paths: tuple[Path, ...], dry_run: bool, dialect: str, accept: tuple[str, ...]) -> None:
+    """Read old k3jobs YAML specs and show the /jobs rows they map to; --apply stores them paused.
+
+    An engine spec (goal/tasks/precheck/gate/...) becomes a guarded job: the report rates every guard, a spec with a
+    guard that cannot be represented is refused (unless --accept lets it through) and never stored. A guarded job is
+    stored paused and does not start in this build."""
     import json
 
     from k3code.automation.clock import SystemClock
     from k3code.automation.jobs import JobManager
-    from k3code.automation.jobs_import import SpecError, apply_spec, parse_k3jobs_spec, to_job_row
+    from k3code.automation.jobs_import import (
+        ENGINE_DIALECT,
+        SpecError,
+        apply_engine_spec,
+        apply_spec,
+        default_work_root,
+        detect_dialect,
+        engine_report,
+        existing_job_names,
+        load_spec_data,
+        parse_accept,
+        parse_engine_spec,
+        parse_k3jobs_spec,
+        to_job_row,
+    )
     from k3code.automation.store import AutomationDB
+    from k3code.config import load_config
     from k3code.daemon import k3_home
 
+    try:
+        accepted = parse_accept(accept)
+    except ValueError as e:
+        raise click.BadParameter(str(e), param_hint="--accept") from e
     manager = None
+    taken: set[str] = set()
     if dry_run:
         click.echo("Dry run: no jobs are stored.")
+        taken = existing_job_names(k3_home() / "automation.db")
     else:
         # CRUD only, like `k3code schedule`: the daemon ticks jobs, and these are stored paused
         manager = JobManager(AutomationDB(k3_home() / "automation.db"), None, SystemClock())  # type: ignore[arg-type]
+    work_root: Path | None = None
+    deny_workdirs: list[Path] = []
     failed = False
-    imported = skipped = 0
+    imported = skipped = refused = 0
     for path in paths:
         try:
+            kind = dialect if dialect != "auto" else detect_dialect(load_spec_data(path)[0])
+            if kind == ENGINE_DIALECT:
+                if work_root is None:
+                    jobs_config = load_config().jobs
+                    configured = jobs_config.work_root
+                    work_root = Path(configured).expanduser() if configured else default_work_root()
+                    deny_workdirs = [Path(d) for d in jobs_config.deny_workdirs]
+                engine = parse_engine_spec(path, work_root=work_root, accept=accepted, deny_workdirs=deny_workdirs)
+                click.echo(f"{path}:")
+                click.echo("\n".join(engine_report(engine, name_taken=engine.name in taken)))
+                if engine.refusals:
+                    failed, refused = True, refused + 1
+                elif manager is not None:
+                    done, message = apply_engine_spec(manager, engine)
+                    click.echo(f"  {message}")
+                    imported, skipped = imported + done, skipped + (not done)
+                continue
             spec = parse_k3jobs_spec(path)
             if manager is not None:
                 done, message = apply_spec(manager, spec)
@@ -1845,16 +1942,22 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool) -> None:
             failed = True
             click.echo(f"{path}: error: {e}")
             continue
+        except Exception as e:  # one unreadable spec never stops the batch
+            failed = True
+            click.echo(f"{path}: error: {type(e).__name__}: {e}")
+            continue
         click.echo(f"{path}:")
         if manager is None:
             click.echo(json.dumps(to_job_row(spec), indent=2))
+            if spec.name in taken:
+                click.echo(f"  --apply skips it: a job named {spec.name} already exists")
         else:
             click.echo(f"  {message}")
             imported, skipped = imported + done, skipped + (not done)
         for warning in spec.warnings:
             click.echo(f"  warning: {warning}")
     if manager is not None:
-        click.echo(f"imported {imported}, skipped {skipped}")
+        click.echo(f"imported {imported}, skipped {skipped}" + (f", refused {refused}" if refused else ""))
     if failed:
         raise click.exceptions.Exit(1)
 

@@ -14,7 +14,7 @@ USAGE = "/import <path> [--yes] [--trust-bundle] [--settings-only|--session-only
 
 class ImportCommand(CommandDef):
     def __init__(self) -> None:
-        super().__init__(name="import", help=f"Import a .k3bundle: {USAGE}")
+        super().__init__(name="import", help=f"Import a .k3bundle (made by /session-export): {USAGE}")
 
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
         args = split_args(arg)

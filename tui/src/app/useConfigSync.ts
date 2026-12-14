@@ -1,6 +1,7 @@
 import type { MouseTrackingMode } from "@k3code/ink";
 import { useEffect, useRef } from "react";
 
+import { resolveRemote } from "../config/env.js";
 import { resolveDetailsMode, resolveSections } from "../domain/details.js";
 import type { GatewayClient } from "../gatewayClient.js";
 import type {
@@ -319,6 +320,9 @@ export const applyDisplay = (
       ? {
           destructiveSlashConfirm:
             approvals?.destructive_slash_confirm !== false,
+          // Same fail-safe: a failed RPC must not flip a configured `on` back
+          // to auto. K3CODE_TUI_REMOTE still beats the config value.
+          remote: resolveRemote(process.env, d.remote_mode),
         }
       : {}),
     detailsMode: resolveDetailsMode(d),

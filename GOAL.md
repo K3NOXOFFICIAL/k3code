@@ -133,7 +133,8 @@ All of these exist and appear in `/help`. A test (`core/tests/test_merge_m5.py`)
 | `/stop` | Interrupt the running turn |
 | `/update` | Check for and apply updates, with rollback |
 | `/settings` | Show the effective model chain, permissions, style, providers and paths |
-| `/export` | Export settings (secrets redacted) and sessions |
+| `/export` | Copy the conversation as Markdown (secrets redacted), or write a .md file |
+| `/session-export` | Export settings (secrets redacted) and sessions as a .k3bundle (alias `/database-export`) |
 | `/fork` | Copy a session into a new one |
 | `/import` | Import settings and sessions |
 | `/mcp` | List and reload MCP servers |

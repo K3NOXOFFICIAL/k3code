@@ -147,7 +147,7 @@ def fresh_install() -> None:
 
 def bundle_restore() -> None:
     how = (
-        "temp HOME A: setup+session+`k3code export`; temp HOME B: "
+        "temp HOME A: setup+session+`k3code session-export`; temp HOME B: "
         "`install.sh --from-source --from-bundle` (real venv, no tui/go build), "
         "check config+session restored, secrets redacted"
     )
@@ -168,7 +168,7 @@ def bundle_restore() -> None:
         rc, sid = run(["uv", "run", "--project", str(CORE), "--quiet", "python", "-c", code], cwd=a, env=kenv(a))
         sid = sid.strip().splitlines()[-1] if rc == 0 and sid.strip() else ""
         bundle = Path(t, "x.k3bundle")
-        rc, out = k3(a, "export", str(bundle), "--all")
+        rc, out = k3(a, "session-export", str(bundle), "--all")
         if rc != 0 or not bundle.exists():
             return emit("M6", "--from-bundle restore", how, "FAIL", "export: " + out)
         env = kenv(b, K3_SKIP_TUI="1", K3_SKIP_GO="1", PATH=f"{Path.home() / '.local/bin'}:{os.environ['PATH']}")

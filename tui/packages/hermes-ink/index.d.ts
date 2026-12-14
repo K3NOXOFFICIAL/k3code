@@ -44,6 +44,7 @@ export {
   forceRedraw,
   default as render,
   renderSync,
+  setRemoteMode,
 } from "./src/ink/root.ts";
 export type { Instance, RenderOptions, Root } from "./src/ink/root.ts";
 export { stringWidth } from "./src/ink/stringWidth.ts";

@@ -362,6 +362,8 @@ async def test_all_m1_commands_registered_with_help(tmp_path, monkeypatch):
     reg = build_registry()
     for name in (
         "export",
+        "session-export",
+        "database-export",
         "import",
         "fork",
         "branch",

@@ -1,4 +1,4 @@
-"""/export, /import (+CLI): redaction, round trip, backups, collisions, confirmation."""
+"""/session-export (/database-export), /import (+CLI): redaction, round trip, backups, collisions, confirmation."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ async def test_export_import_round_trip(tmp_path, monkeypatch):
     server.store.save(stored)
     out = tmp_path / "x.k3bundle"
 
-    res = await cmd(server, f"/export --all {out}", sid)
+    res = await cmd(server, f"/session-export --all {out}", sid)
     assert "Exported 1 session" in res["output"], res
 
     with tarfile.open(out) as tar:
@@ -117,6 +117,35 @@ async def test_export_import_round_trip(tmp_path, monkeypatch):
     await server2.close()
 
 
+async def test_session_export_and_database_export_build_the_bundle_that_export_used_to(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path / "a", monkeypatch)
+    write_user_config(home())
+    proj = tmp_path / "proj"
+    (proj / ".k3code").mkdir(parents=True)
+    (proj / ".k3code" / "config.yaml").write_text(yaml.safe_dump({"output_style": "concise"}))
+    sid = await new_session(server, proj)
+    stored = server.sessions.get(sid).stored  # /export reads the live session
+    stored.messages = [{"role": "user", "content": "hi"}]
+    server.store.save(stored)
+    members = []
+    for name in ("session-export", "database-export"):
+        out = tmp_path / f"{name}.k3bundle"
+        res = await cmd(server, f"/{name} --all {out}", sid)
+        assert "Exported 1 session" in res["output"] and res["path"] == str(out), res
+        with tarfile.open(out) as tar:
+            members.append(sorted(tar.getnames()))
+            manifest = json.loads(tar.extractfile("manifest.json").read())
+        assert (
+            manifest["contents"]["sessions"] == [sid]
+            and "settings/user.config.yaml" in manifest["contents"]["settings"]
+        )
+    assert members[0] == members[1] and f"sessions/{sid}.json" in members[0]
+    old = tmp_path / "old.k3bundle"
+    res = await cmd(server, f"/export {old}", sid)  # /export is the conversation as Markdown now: no bundle
+    assert "Not a .md file or a folder" in res["output"] and not old.exists()
+    await server.close()
+
+
 async def test_export_refuses_a_project_config_that_does_not_parse_without_quoting_its_line(tmp_path, monkeypatch):
     """K3NOX-575: a YAML error quotes the line, which may hold a secret; `dispatch` puts any error that is not a
     BundleError into the chat reply, so the export must refuse such a file with its path only, trusted or not."""
@@ -128,7 +157,7 @@ async def test_export_refuses_a_project_config_that_does_not_parse_without_quoti
     sid = await new_session(server, proj)
     for flags in ("", " --session-only"):
         out = tmp_path / "x.k3bundle"
-        res = await cmd(server, f"/export {out}{flags}", sid)
+        res = await cmd(server, f"/session-export {out}{flags}", sid)
         refused = "does not parse" in res["output"] and tok not in json.dumps(res)
         assert refused and not out.exists()
     await server.close()
@@ -138,7 +167,7 @@ async def test_import_asks_for_confirmation(tmp_path, monkeypatch):
     server, _ = make_server(tmp_path / "a", monkeypatch)
     sid = await new_session(server, tmp_path)
     out = tmp_path / "c.k3bundle"
-    await cmd(server, f"/export --session-only {out}", sid)
+    await cmd(server, f"/session-export --session-only {out}", sid)
 
     task = asyncio.create_task(cmd(server, f"/import {out} --session-only", sid))
     for _ in range(200):
@@ -203,7 +232,7 @@ def test_cli_export_import(tmp_path, monkeypatch):
     store.close()
     runner = CliRunner()
     out = tmp_path / "x.k3bundle"
-    r = runner.invoke(cli, ["export", "--all", str(out)])
+    r = runner.invoke(cli, ["session-export", "--all", str(out)])
     assert r.exit_code == 0 and "Exported 1 session" in r.output, r.output
     with tarfile.open(out) as tar:
         blob = b"".join(tar.extractfile(n).read() for n in tar.getnames() if tar.getmember(n).isfile())
@@ -214,6 +243,35 @@ def test_cli_export_import(tmp_path, monkeypatch):
     assert r.exit_code == 0 and "Imported." in r.output, r.output
     r = runner.invoke(cli, ["import", str(out)], input="n\n")  # no --yes → asks → abort
     assert r.exit_code != 0
+
+
+def test_cli_database_export_is_session_export_and_export_still_works_but_says_it_moved(tmp_path, monkeypatch):
+    h = tmp_path / "h"
+    monkeypatch.setenv("K3CODE_HOME", str(h))
+    write_user_config(h)
+    store = SessionStore(h / "sessions.db")
+    s = store.create(title="cli", cwd=str(tmp_path))
+    s.messages = [{"role": "user", "content": "hi"}]
+    store.save(s)
+    store.close()
+    runner = CliRunner()
+    ran = {}
+    for name in ("session-export", "database-export", "export"):
+        out = tmp_path / f"{name}.k3bundle"
+        r = runner.invoke(cli, [name, "--all", str(out)])
+        assert r.exit_code == 0 and out.is_file(), (name, r.output)
+        ran[name] = r
+        with tarfile.open(out) as tar:
+            assert f"sessions/{s.session_id}.json" in tar.getnames()
+    for name, r in ran.items():  # the same line on stdout under every name; the notice only for the old one, on stderr
+        assert r.stdout.startswith("Exported 1 session(s), 1 settings file(s) to ") and r.stdout.endswith(
+            "(secrets redacted).\n"
+        )
+        assert ("moved to k3code session-export" in r.stderr) == (name == "export")
+        assert "moved" not in r.stdout
+    assert ran["export"].stderr.count("\n") == 1  # one line
+    shown = runner.invoke(cli, ["--help"]).output
+    assert all(name in shown for name in ("session-export", "database-export", "export"))
 
 
 def _project_bundle():
