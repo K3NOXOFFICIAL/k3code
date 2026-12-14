@@ -146,11 +146,60 @@ describe("buildTuneRows", () => {
     expect(rows.filter((r) => r.key === "main")).toHaveLength(1);
   });
 
-  it("marks exactly the session's model as current and shows the fallback chain", () => {
+  it("marks exactly the session's model as current and does not list the fallback chain", () => {
     const rows = buildTuneRows(snapshot());
 
     expect(rows.filter((r) => r.current).map((r) => r.key)).toEqual(["fast"]);
-    expect(rows[1]!.resolved).toBe("claude-fast-4 → backup-fast");
+    expect(rows[1]!.resolved).toBe(""); // backup-fast is another block's model
+  });
+
+  it("lists only the models the active provider names itself, not one row per tier of the fallback chain", () => {
+    const wire = (key: string, id: string, definedBy: string[]) => ({
+      defined_by: definedBy,
+      id,
+      key,
+      providers: ["local", "cloud", "third"],
+      resolved: ["local-model", "cloud-sonnet", "third-model"],
+    });
+
+    const snap = snapshot({
+      default_model: "strong",
+      model: "strong",
+      models: [
+        wire("strong", "local-model", ["cloud"]),
+        wire("default", "local-model", ["local", "cloud", "third"]),
+        wire("cheap", "local-model", ["cloud"]),
+        wire("fast", "local-model", ["cloud"]),
+      ],
+      provider: "local",
+      providers: [
+        { current: true, name: "local" },
+        { name: "cloud" },
+        { name: "third" },
+      ],
+    });
+
+    // local names only `default`: the Default row plus that one model, no chain
+    const rows = buildTuneRows(snap);
+
+    expect(rows.map((r) => r.key)).toEqual(["strong", "default"]);
+    expect(rows.every((r) => r.resolved === "")).toBe(true);
+
+    // cloud names all four tiers itself
+    expect(buildTuneRows(snap, "cloud").map((r) => r.key)).toEqual([
+      "strong",
+      "default",
+      "cheap",
+      "fast",
+    ]);
+
+    // a gateway that does not say who names a key (old core) lists it under every block
+    const old = snapshot({
+      models: [{ key: "a", providers: ["local"] }, { key: "b" }],
+      provider: "local",
+    });
+
+    expect(buildTuneRows(old).map((r) => r.key)).toContain("b");
   });
 
   it("does not repeat a model id that is the key itself", () => {
@@ -757,7 +806,7 @@ describe("tuneScreen", () => {
     expect(text[3]).toMatch(
       /^ {2}1\. Default \(recommended\) {2}claude-main-4/,
     );
-    expect(text[4]).toMatch(/^❯ 2\. claude-fast-4 ✓\s+fast · /);
+    expect(text[4]).toMatch(/^❯ 2\. claude-fast-4 ✓\s+fast/);
     expect(text.find((l) => l.startsWith("Effort"))).toMatch(
       /Faster +Smarter +Ultracode {2}off/,
     );

@@ -366,6 +366,7 @@ async def test_tune_get_lists_one_row_per_model_key(server, tmp_path):
         "label": "gpt-5.1",
         "context_window": {"value": 128_000, "custom": False},  # no family, no override: the fallback window
         "providers": ["a", "b", "c"],  # c has no 'default' either and falls back to its first model
+        "defined_by": ["a", "b"],  # c reaches it only by that fallback: the popup lists a block's own keys
         "resolved": ["gpt-5.1", "claude-sonnet-5-5", "sonnet"],
         "description": "Everyday coding",  # a's is empty: the first non-empty one wins
         "current": False,
