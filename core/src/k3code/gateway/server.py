@@ -4438,7 +4438,10 @@ async def _session_delete(server: GatewayServer, params: dict[str, Any]) -> dict
 async def _session_title(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
     sid = _require(params, "session_id")
     title = _require(params, "title")
-    stored = server.store.get(str(sid))
+    # The live session's own record, when it runs: a fresh copy left the agent view on the old name and the next
+    # turn's save wrote the old title back.
+    live = server.live.get(str(sid))
+    stored = live.stored if live is not None else server.store.get(str(sid))
     if stored is None:
         raise _InvalidParams(f"unknown session: {sid}")
     stored.title = str(title)
