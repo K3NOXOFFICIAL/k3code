@@ -10,6 +10,8 @@ import {
   buildStripRows,
   buildSubagentRows,
   type OtherSessionCounts,
+  stripLineBudget,
+  stripRowsShown,
 } from "../../k3/agentStrip.js";
 import { STRIP_MAX_ROWS } from "../../k3/agentStripStore.js";
 import { DEFAULT_THEME } from "../../theme.js";
@@ -41,6 +43,7 @@ const dump = (
   others?: OtherSessionCounts,
   showSessions?: boolean,
   cols = 100,
+  maxLines?: number,
 ) => {
   const stdout = Object.assign(new PassThrough(), { columns: cols, rows: 24 });
   const frames: string[] = [];
@@ -50,6 +53,7 @@ const dump = (
   const view = renderSync(
     <AgentStripView
       cols={cols}
+      maxLines={maxLines}
       others={others}
       rows={buildSubagentRows(subagents, NOW)}
       showSessions={showSessions}
@@ -125,6 +129,40 @@ describe("AgentStripView", () => {
     expect(lines.at(-1)).toBe(
       "  1 needs input · +5 more · 3 other sessions · ← agent view",
     );
+  });
+
+  it("takes a quarter of the terminal at most, so a short one keeps its prompt low", () => {
+    expect([60, 40, 28, 24, 20, 14, 10, 4].map(stripLineBudget)).toEqual([
+      6, 6, 6, 6, 5, 3, 2, 2,
+    ]);
+    // 6 agents: header + 4 rows + "+2 more" in a tall terminal, fewer rows as the budget drops
+    expect([6, 5, 4, 3, 2].map((b) => stripRowsShown(6, false, b))).toEqual([
+      4, 3, 2, 1, 0,
+    ]);
+    expect(stripRowsShown(2, false, 3)).toBe(2); // no footer needed: header + 2 rows
+    expect(stripRowsShown(2, true, 3)).toBe(1); // the hint takes the footer line
+    expect(stripRowsShown(0, true, 2)).toBe(0);
+  });
+
+  it("shows fewer rows in a short terminal and keeps the counts in the header", () => {
+    const six = Array.from({ length: 6 }, (_, i) => agent(i));
+    const lines = (n: number) => dump(six, undefined, true, 100, n).split("\n");
+
+    expect(lines(6)).toHaveLength(6);
+    expect(lines(3)).toHaveLength(3);
+    expect(lines(3)[0]).toMatch(/^── sub-agents \(6\) ─+$/);
+    expect(lines(3).at(-1)).toBe("  +5 more");
+
+    const tiny = lines(2); // no room for a row: the header says what they were doing
+
+    expect(tiny).toHaveLength(1);
+    expect(tiny[0]).toMatch(/^── sub-agents \(6, 6 running\) ─+$/);
+
+    // the other-sessions hint keeps its line even then
+    const hint = dump(six, { input: 0, total: 2 }, true, 100, 2).split("\n");
+
+    expect(hint).toHaveLength(2);
+    expect(hint[1]).toBe("  2 other sessions · ← agent view");
   });
 
   it("is empty when there are no sub-agents and no other sessions", () => {

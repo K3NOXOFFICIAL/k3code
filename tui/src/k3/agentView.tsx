@@ -748,7 +748,20 @@ export function AgentViewPane({
       ...r.nav,
       draft: r.nav.draft !== nav.draft ? r.nav.draft : prev.draft,
     }));
-    setSelKey(rows[r.nav.index]?.key ?? null);
+    // ⏎ and → act *on* the row they name, so the selection pins to that row's key: a 1.5 s poll can re-sort or insert
+    // rows between the key and this line, and pinning by index would then open another session than the highlighted
+    // one. The other effects (x, a, u) move the cursor off the row they act on, so they keep the reducer's index.
+    const acted =
+      r.effect && (r.effect.type === "activate" || r.effect.type === "stop")
+        ? r.effect.row
+        : undefined;
+
+    setSelKey(
+      acted?.key ??
+        rows[r.nav.index]?.key ??
+        rows.find((row) => row.key === nav.confirmKey)?.key ??
+        null,
+    );
 
     // Side effects run here, never inside a state updater, so a stop cannot fire twice.
     switch (r.effect?.type) {
