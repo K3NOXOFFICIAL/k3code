@@ -82,6 +82,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixed
 
+- **The input line is visible under the ultracode rainbow outline.** The outline is a border, and the input box was sized for the bare text (one row), so the border took the row and the typed line vanished. The box now grows by the border (the text wraps two columns narrower, mouse selection is offset by it).
 - **`/rename` renames the running session.** `/rename` and the `session.title` RPC changed a fresh copy of the stored row, so the agent view kept showing the first prompt and the next turn's save wrote the old title back; both now rename the live session's own record.
 - **A second k3code window shows running sessions as running.** A plain `k3code` now attaches to the daemon of this home when one answers (`--model`, `--permission`, `--config-dir` and `K3CODE_NO_DAEMON=1` keep a private gateway), so every window sees the same live sessions instead of listing them as Completed.
 - **The agent view opens the session you highlighted.** The selection was pinned by row index, so a poll that re-sorted the rows between the key and the effect sent Enter or Right to another session; it now pins by the row key, and only for effects that act on that row (open, stop).
