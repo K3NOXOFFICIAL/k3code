@@ -132,3 +132,17 @@ async def test_rename_command_and_session_title_rename_the_live_record(tmp_path,
     assert live_record.title == "via rpc"
     await submit_and_wait(server, "third prompt")
     assert server.store.get(sid).title == "via rpc"
+
+
+def test_split_for_compaction_with_keep_zero_does_not_index_past_the_end():
+    # context.keep_messages is user config with no lower bound: 0 used to raise IndexError, and the automatic
+    # compaction swallowed it every turn, so the session was never compacted
+    msgs = [
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b"},
+        {"role": "user", "content": "c"},
+        {"role": "assistant", "content": "d"},
+    ]
+    assert split_for_compaction(msgs, keep=0) == 2
+    assert split_for_compaction(msgs, keep=-3) == 2
+    assert split_for_compaction([], keep=0) == 0

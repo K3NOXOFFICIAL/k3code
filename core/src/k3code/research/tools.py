@@ -12,6 +12,7 @@ import html
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
@@ -305,26 +306,43 @@ async def _read_rendered(browser: BrowserManager, url: str, fetcher: WebFetcher)
     return title or url, _cap_page(text, "the size cap was reached" if page.truncated else "")
 
 
+class _LazyClient:
+    """One AsyncClient per search backend, made on first use inside the running loop and reused for every query
+    (keep-alive, no new TLS handshake per search). A closed client or a different event loop gets a fresh one."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self._kwargs = kwargs
+        self._client: httpx.AsyncClient | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def get(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        if self._client is None or self._client.is_closed or self._loop is not loop:
+            self._client, self._loop = httpx.AsyncClient(**self._kwargs), loop
+        return self._client
+
+
 class SearxngSearch:
     """SearXNG JSON search; probes the instance once and stays disabled (with a reason) if unreachable."""
 
     def __init__(self, url: str | None, *, client: httpx.AsyncClient | None = None) -> None:
         self.url = (url or "").rstrip("/")
         self._client = client
+        self._lazy = _LazyClient(timeout=15.0, headers={"User-Agent": UA})
         self._ok: bool | None = None
+        self._failed_at = 0.0  # monotonic time of the last failed probe: an outage is retried after RETRY_AFTER
         self.reason = ""
 
+    RETRY_AFTER = 60.0
+
     async def _get(self, params: dict[str, str]) -> httpx.Response:
-        own = self._client is None
-        client = self._client or httpx.AsyncClient(timeout=15.0, headers={"User-Agent": UA})
-        try:
-            return await client.get(f"{self.url}/search", params=params)
-        finally:
-            if own:
-                await client.aclose()
+        client = self._client or self._lazy.get()
+        return await client.get(f"{self.url}/search", params=params)
 
     async def available(self) -> bool:
-        if self._ok is not None:
+        if self._ok is True or (
+            self._ok is False and (not self.url or time.monotonic() - self._failed_at < self.RETRY_AFTER)
+        ):
             return self._ok
         if not self.url:
             self._ok, self.reason = False, "no SearXNG URL configured (set research.searxng_url)"
@@ -336,6 +354,7 @@ class SearxngSearch:
             self._ok = True
         except Exception as e:  # noqa: BLE001
             self._ok = False
+            self._failed_at = time.monotonic()
             self.reason = (
                 f"SearXNG at {self.url} is unreachable or not returning JSON ({type(e).__name__}); "
                 "set research.searxng_url to a working instance"
@@ -362,6 +381,7 @@ class DuckDuckGoSearch:
 
     def __init__(self, *, client: httpx.AsyncClient | None = None) -> None:
         self._client = client
+        self._lazy = _LazyClient(timeout=15.0, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"})
 
     @staticmethod
     def _clean(fragment: str) -> str:
@@ -387,15 +407,9 @@ class DuckDuckGoSearch:
         return hits
 
     async def search(self, query: str, n: int = 5) -> list[Hit]:
-        own = self._client is None
-        agent = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"}
-        client = self._client or httpx.AsyncClient(timeout=15.0, headers=agent)
-        try:
-            r = await client.post(self.URL, data={"q": query})
-            r.raise_for_status()
-        finally:
-            if own:
-                await client.aclose()
+        client = self._client or self._lazy.get()
+        r = await client.post(self.URL, data={"q": query})
+        r.raise_for_status()
         return self.parse(r.text, n)
 
 

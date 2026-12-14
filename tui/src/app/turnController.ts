@@ -232,6 +232,7 @@ class TurnController {
   private activeTools: ActiveTool[] = [];
   private activeReasoningText = "";
   private reasoningSegmentIndex: null | number = null;
+  private reasoningSegmentDirty = false;
   private interimBoundaryIndex: null | number = null;
   private activityId = 0;
   private reasoningStreamingTimer: Timer = null;
@@ -266,6 +267,7 @@ class TurnController {
     this.reasoningTimer = clear(this.reasoningTimer);
     this.activeReasoningText = "";
     this.reasoningSegmentIndex = null;
+    this.reasoningSegmentDirty = false;
     this.reasoningText = "";
     this.toolTokenAcc = 0;
     patchTurnState({ reasoning: "", reasoningTokens: 0, toolTokens: 0 });
@@ -495,6 +497,7 @@ class TurnController {
   }
 
   private syncReasoningSegment(live = true) {
+    this.reasoningSegmentDirty = false;
     const thinking = this.activeReasoningText.trim();
 
     if (!thinking) {
@@ -578,7 +581,11 @@ class TurnController {
 
   pulseReasoningStreaming() {
     this.reasoningStreamingTimer = clear(this.reasoningStreamingTimer);
-    patchTurnState({ reasoningActive: true, reasoningStreaming: true });
+    const turn = getTurnState();
+
+    if (!turn.reasoningActive || !turn.reasoningStreaming) {
+      patchTurnState({ reasoningActive: true, reasoningStreaming: true });
+    }
 
     this.reasoningStreamingTimer = setTimeout(() => {
       this.reasoningStreamingTimer = null;
@@ -990,8 +997,16 @@ class TurnController {
       this.reasoningText = this.reasoningText.slice(-60_000);
     }
 
+    // First delta reserves the segment slot now; later deltas only mark it dirty
+    // and the batched reasoning timer syncs it (a full trim + token estimate +
+    // segment rebuild per token is O(n^2) over a long reasoning stream).
+    if (this.reasoningSegmentIndex === null) {
+      this.syncReasoningSegment();
+    } else {
+      this.reasoningSegmentDirty = true;
+    }
+
     this.scheduleReasoning();
-    this.syncReasoningSegment();
     this.pulseReasoningStreaming();
   }
 
@@ -1157,6 +1172,11 @@ class TurnController {
     this.reasoningTimer = setTimeout(
       () => {
         this.reasoningTimer = null;
+
+        if (this.reasoningSegmentDirty && this.reasoningSegmentIndex !== null) {
+          this.syncReasoningSegment();
+        }
+
         patchTurnState({
           reasoning: this.reasoningText,
           reasoningTokens: estimateTokensRough(this.reasoningText),

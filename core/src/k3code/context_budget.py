@@ -141,7 +141,8 @@ def elision_candidates(
     return [
         messages[i]
         for i in old
-        if messages[i].tool_call_id not in keep
+        if messages[i].tool_call_id  # an id-less result is never elided (see elide_old_results): not a candidate
+        and messages[i].tool_call_id not in keep
         and messages[i].tool_call_id not in elided
         and len(messages[i].content or "") > ELIDE_MIN_CHARS
     ]

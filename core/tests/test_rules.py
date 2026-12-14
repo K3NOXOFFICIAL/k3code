@@ -80,3 +80,51 @@ def test_from_config_expands_paths() -> None:
     parsed = rules.from_config({"edit": {"~/proj/**": "allow"}})
     assert len(parsed) == 1
     assert parsed[0].pattern.endswith("/proj/**")
+
+
+def _evaluate_by_regex(tool: str, pattern: str, ruleset: list[rules.Rule]) -> rules.Rule:
+    """rules.evaluate as it was before the exact-tool-name shortcut: every tool name goes through wildcard.match."""
+    from k3code.permissions import wildcard
+
+    best, best_key, vetoes = None, (-1, -1, -1, -1), []
+    for index, rule in enumerate(ruleset):
+        if not wildcard.match(tool, rule.tool):
+            continue
+        if rule.tool == "*" and rule.pattern == "*":
+            specificity = 0
+        elif rule.tool == "*":
+            specificity = len(rule.pattern)
+        else:
+            specificity = 100_000 + len(rule.pattern)
+        if not wildcard.match(pattern, rule.pattern):
+            continue
+        key = (specificity, rule.layer, rules.ACTION_RANK[rule.action], index)
+        if rule.action == "deny" and rule.layer in (rules.USER_LAYER, rules.SESSION_LAYER):
+            vetoes.append((key, rule))
+        if key >= best_key:
+            best, best_key = rule, key
+    if best is None:
+        return rules.Rule(tool=tool, pattern="*", action="ask")
+    if best.action == "allow" and best.layer == rules.PROJECT_LAYER and vetoes:
+        return max(vetoes, key=lambda v: v[0])[1]
+    return best
+
+
+def test_evaluate_tool_fast_path_picks_the_same_rule() -> None:
+    """evaluate's exact-tool-name shortcut picks the rule the wildcard match alone picks: random rulesets of exact,
+    wildcard and catch-all tool names over every layer and action, against tools that equal, match or miss them."""
+    import random
+
+    rng = random.Random(20261214)
+    tools = ["bash", "read", "edit", "mcp__fs__read", "*", "mcp__fs__*", "b?sh", "bash *", "re*", "a\\b"]
+    patterns = ["*", "ls *", "git status*", "ls", "/etc/*", "a?c"]
+    for _ in range(5_000):
+        ruleset = [
+            rules.Rule(rng.choice(tools), rng.choice(patterns), rng.choice(["allow", "ask", "deny"]), rng.randint(0, 3))
+            for _ in range(rng.randint(0, 8))
+        ]
+        tool = rng.choice(["bash", "read", "edit", "mcp__fs__read", "b?sh", "*", "a/b", "bash\n"])
+        value = rng.choice(["ls", "ls -la", "git status", "/etc/x", "abc", "*"])
+        fast = rules.evaluate(tool, value, ruleset)
+        slow = _evaluate_by_regex(tool, value, ruleset)
+        assert (fast, fast.layer) == (slow, slow.layer), (tool, value, ruleset)

@@ -106,7 +106,28 @@ def test_openai_compatible_marks_messages_only_for_claude_ids_and_never_on_opena
     assert msgs[0]["content"] == [{"type": "text", "text": "SYSTEM PROMPT", "cache_control": {"type": "ephemeral"}}]
     assert msgs[-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
     assert "cache_control" not in json.dumps(payload["tools"])  # inside messages only
-    assert breakpoints(payload) == 2
+    # the previous request ended at the message before the newest assistant message (#168)
+    assert msgs[1]["content"] == [{"type": "text", "text": "look at a.py", "cache_control": {"type": "ephemeral"}}]
+    assert breakpoints(payload) == 3
+
+
+def test_openai_relay_keeps_a_breakpoint_where_the_previous_request_ended_after_many_parallel_tool_calls():
+    """#168 on the relay path: 12 tool results land past the ~20-block lookback from the newest breakpoint."""
+    calls = [ToolCall(id=f"c{i}", name="read", arguments={"path": f"{i}.py"}) for i in range(12)]
+    msgs = [
+        *conversation(),
+        Message(role="assistant", content="reading all", tool_calls=calls),
+        *[Message(role="tool", content=f"r{i}", tool_call_id=f"c{i}", name="read") for i in range(12)],
+    ]
+    relay = OpenAICompatProvider(name="o", base_url="https://relay.test/v1", api_key="k")
+    wire = relay._payload(msgs, TOOLS, "claude-test", max_tokens=100, temperature=None)["messages"]
+    newest = max(i for i, m in enumerate(wire) if m["role"] == "assistant")
+    before = wire[newest - 1]
+    assert before["role"] == "tool" and before["tool_call_id"] == "c1"
+    assert before["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert breakpoints({"messages": wire}) == 3  # system, previous request's end, newest message
+    no_turns = relay._payload(msgs[:2], TOOLS, "claude-test", max_tokens=100, temperature=None)
+    assert breakpoints(no_turns) == 2  # no assistant message yet: system and newest only
 
 
 def test_prompt_cache_on_marks_alias_ids_and_cache_models_opts_other_ids_in_under_auto():
@@ -116,13 +137,14 @@ def test_prompt_cache_on_marks_alias_ids_and_cache_models_opts_other_ids_in_unde
         return breakpoints(provider._payload(conversation(), TOOLS, model, max_tokens=100, temperature=None))
 
     relay = "https://relay.test/v1"
+    MARKED = 3  # system, previous request's end, newest message
     on = OpenAICompatProvider(name="o", base_url=relay, api_key="k", prompt_cache="on")
-    assert marks(on, "auto/coding-manual") == 2 and marks(on, "gpt-4o") == 2
+    assert marks(on, "auto/coding-manual") == MARKED and marks(on, "gpt-4o") == MARKED
     auto = OpenAICompatProvider(name="o", base_url=relay, api_key="k")
     assert marks(auto, "auto/coding-manual") == 0  # auto keeps the Claude-id rule
     listed = OpenAICompatProvider(name="o", base_url=relay, api_key="k", cache_models=["Auto/*", "coding-manual"])
-    assert marks(listed, "auto/coding-manual") == 2 and marks(listed, "coding-manual") == 2
-    assert marks(listed, "gpt-4o") == 0 and marks(listed, "claude-test") == 2
+    assert marks(listed, "auto/coding-manual") == MARKED and marks(listed, "coding-manual") == MARKED
+    assert marks(listed, "gpt-4o") == 0 and marks(listed, "claude-test") == MARKED
     off = OpenAICompatProvider(name="o", base_url=relay, api_key="k", prompt_cache="off", cache_models=["*"])
     assert marks(off, "auto/coding-manual") == 0
     openai = OpenAICompatProvider(name="o", base_url="https://api.openai.com/v1", api_key="k", cache_models=["*"])

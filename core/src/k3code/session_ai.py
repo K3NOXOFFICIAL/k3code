@@ -5,6 +5,7 @@ Both run on the ``title`` / ``compaction`` task kinds (cheap tier by default), n
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any
@@ -57,7 +58,7 @@ def split_for_compaction(messages: list[dict[str, Any]], keep: int = 6) -> int:
     Cutting only at a user message keeps assistant tool calls together with their tool results.
     The last COMPACT_KEEP_TOOL_RESULTS tool results are kept even if older than ``keep``.
     """
-    cut = max(0, len(messages) - keep)
+    cut = max(0, min(len(messages) - keep, len(messages) - 1))  # keep <= 0 (config) must not index past the end
     while cut > 0 and messages[cut].get("role") != "user":
         cut -= 1
     tool_idx = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
@@ -139,7 +140,12 @@ async def compact_messages(
         max_tokens=700,
         timeout=90,
     )
-    ref = compaction.archive_messages(archive_dir, messages[:cut]) if archive_dir is not None else None
+    # the archive is written off the event loop: it holds the whole folded history
+    ref = (
+        await asyncio.to_thread(compaction.archive_messages, archive_dir, messages[:cut])
+        if archive_dir is not None
+        else None
+    )
     summary_text = SUMMARY_PREFIX + res.text.strip()
     if ref:
         summary_text += f"\n\n[the full earlier messages are saved in {ref}; read it when a detail is missing]"

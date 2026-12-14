@@ -33,6 +33,9 @@ HEADERS = {
 }
 ROBOTS_TTL = 3600.0
 MAX_REDIRECTS = 10
+MAX_TRACKED_HOSTS = (
+    1024  # robots rules and rate buckets kept at most (a crawl over many hosts must not grow without bound)
+)
 ROBOTS_RETRY = 300.0  # an unreadable robots.txt is retried after this long
 Clock = Callable[[], float]
 Sleep = Callable[[float], Awaitable[Any]]
@@ -185,11 +188,23 @@ class WebFetcher:
             url = nxt
         raise FetchRefused(f"more than {MAX_REDIRECTS} redirects from {url}")
 
+    def _prune(self, now: float) -> None:
+        """Keep the per-host maps bounded: drop expired robots rules first, then the least recently seen entries."""
+        if len(self._robots) > MAX_TRACKED_HOSTS:
+            self._robots = {k: v for k, v in self._robots.items() if v[0] > now}
+            if len(self._robots) > MAX_TRACKED_HOSTS:
+                keep = sorted(self._robots.items(), key=lambda kv: kv[1][0])[-MAX_TRACKED_HOSTS // 2 :]
+                self._robots = dict(keep)
+        if len(self._buckets) > MAX_TRACKED_HOSTS:
+            keep = sorted(self._buckets.items(), key=lambda kv: kv[1][1])[-MAX_TRACKED_HOSTS // 2 :]
+            self._buckets = dict(keep)  # a dropped host starts again with a full bucket: harmless after a long gap
+
     # ── per-domain token bucket ──
 
     async def _throttle(self, host: str) -> None:
         while True:
             now = self._now()
+            self._prune(now)
             tokens, last = self._buckets.get(host, (self.burst, now))
             tokens = min(self.burst, tokens + (now - last) * self.per_host_rate)
             if tokens >= 1:

@@ -492,7 +492,10 @@ def github_token() -> str | None:
     if tok:
         return tok
     if shutil.which("gh"):
-        r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, check=False)
+        try:
+            r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, check=False, timeout=10)
+        except subprocess.TimeoutExpired:  # a stuck keyring prompt must not hang the update check
+            return None
         if r.returncode == 0 and r.stdout.strip():
             return r.stdout.strip()
     return None
