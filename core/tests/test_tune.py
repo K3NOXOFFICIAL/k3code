@@ -929,8 +929,8 @@ async def test_settings_get_reports_the_sandbox_and_the_panel_row_command_turns_
 async def test_settings_get_reports_the_workflow_and_ultracode_limits_and_the_panel_rows_set_them(
     server, tmp_path, monkeypatch
 ):
-    """The panel's two size rows send `/config set autonomy.fanout.max_agents N` and `/config set ultracode.max_agents N`
-    (and the token budgets): each one moves only its own limit, and a bad value is refused without touching the file."""
+    """The panel's size rows send `/config set autonomy.fanout.max_agents N`, `/config set ultracode.max_agents N` and
+    the token budgets: each one moves only its own limit, and a bad value is refused without touching the file."""
     path, _ = _write_config()
     sid = await _session(server, tmp_path)
 
