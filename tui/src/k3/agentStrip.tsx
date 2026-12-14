@@ -1,4 +1,4 @@
-import { Box, stringWidth, Text } from "@k3code/ink";
+import { Box, stringWidth, Text, useStdout } from "@k3code/ink";
 import { useStore } from "@nanostores/react";
 import { useEffect, useMemo, useState } from "react";
 
@@ -293,6 +293,8 @@ export const countOtherSessions = (
 
 export interface AgentStripViewProps {
   cols: number;
+  /** Lines the strip may take (header, rows and footer); fewer rows show when the terminal is short. Default 6. */
+  maxLines?: number;
   others?: OtherSessionCounts;
   rows: readonly SubagentStripRow[];
   /** /strip on: the hint counts every other session; off: only those that need input (they are waiting on the user). */
@@ -348,6 +350,29 @@ const rowText = (row: SubagentStripRow, cols: number) => {
   return { actW, head, tail, titleW };
 };
 
+/** The most lines the strip may take: a quarter of the terminal, between 2 (header and one line) and 6. */
+export const stripLineBudget = (terminalRows: number): number =>
+  Math.max(2, Math.min(6, Math.floor(terminalRows / 4)));
+
+/**
+ * How many sub-agent rows fit `budget` lines. The strip is the header, the rows and, when rows are left out or the
+ * other-sessions hint shows, one footer line. On a small terminal (a phone over SSH, a split pane) six agents used to
+ * take six of fourteen lines and push the prompt up; the rows give way first, the header keeps the counts.
+ */
+export function stripRowsShown(
+  total: number,
+  hint: boolean,
+  budget: number,
+): number {
+  for (let n = Math.min(STRIP_MAX_ROWS, total); n > 0; n--) {
+    if (1 + n + (total > n || hint ? 1 : 0) <= budget) {
+      return n;
+    }
+  }
+
+  return 0;
+}
+
 /**
  * Read-only list under the prompt: this session's sub-agents (≤4 rows, then `+N more`) and one dim line counting the
  * other sessions; hidden when there is neither. At most 6 lines (header, 4 rows, the `+N more` / hint line): the hint
@@ -356,6 +381,7 @@ const rowText = (row: SubagentStripRow, cols: number) => {
  */
 export function AgentStripView({
   cols,
+  maxLines = 6,
   others = { input: 0, total: 0 },
   rows,
   showSessions = true,
@@ -367,10 +393,17 @@ export function AgentStripView({
     return null;
   }
 
-  const shown = rows.slice(0, STRIP_MAX_ROWS);
+  const shown = rows.slice(0, stripRowsShown(rows.length, hint, maxLines));
   const more = rows.length - shown.length;
+  // no room for any row: the header carries what the rows would have said
+  const running = rows.filter(
+    (r) => r.state === "running" || r.state === "queued",
+  ).length;
+  const label = shown.length
+    ? `sub-agents (${rows.length})`
+    : `sub-agents (${rows.length}${running ? `, ${running} running` : ""})`;
   const footer = [
-    more > 0 ? `+${more} more` : "",
+    more > 0 && shown.length ? `+${more} more` : "",
     hint && showSessions
       ? plural(others.total, "other session", "other sessions")
       : "",
@@ -381,9 +414,7 @@ export function AgentStripView({
 
   return (
     <Box flexDirection="column" flexShrink={0} width={cols}>
-      {rows.length ? (
-        <SectionRule cols={cols} label={`sub-agents (${rows.length})`} t={t} />
-      ) : null}
+      {rows.length ? <SectionRule cols={cols} label={label} t={t} /> : null}
       {shown.map((row) => {
         const { actW, head, tail, titleW } = rowText(row, cols);
 
@@ -423,6 +454,7 @@ export function AgentStripView({
 /** Connected strip, mounted directly below the composer. */
 export function AgentStrip({ cols }: { cols: number }) {
   const { sessionStrip, sid, theme } = useStore($uiState);
+  const { stdout } = useStdout();
   const sessions = useStore($stripSessions);
   const subagents = useAgentRoster();
   const [now, setNow] = useState(Date.now);
@@ -455,6 +487,7 @@ export function AgentStrip({ cols }: { cols: number }) {
   return (
     <AgentStripView
       cols={cols}
+      maxLines={stripLineBudget(stdout?.rows ?? 24)}
       others={others}
       rows={rows}
       showSessions={sessionStrip}

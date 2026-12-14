@@ -80,6 +80,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixed
 
+- **The sub-agent strip no longer pushes the prompt up on a short terminal.** The strip under the composer took up to six lines whatever the terminal height, so on a phone over SSH (14 rows) six agents left the prompt in the middle of the screen. It now takes at most a quarter of the terminal (2 to 6 lines): rows give way first, the header keeps the counts (`sub-agents (6, 6 running)`), and the other-sessions hint keeps its line.
 - **Thinking and tool calls follow `display.details_mode` again, and `/details <mode>` survives a restart.** Thinking and tool blocks no longer open by default over a saved `details_mode: collapsed` (live reasoning still opens while it streams and closes when it ends); `/details <mode>` now saves the mode for every section too, so the config reload after the write and the next start keep the same view.
 - **`/advisor on` says when it asks the same model.** With `tiers.strong` (or `models.strong`) equal to the main model the advisor adds no second opinion; `/advisor on` and `/advisor` now say so and name the fix.
 - **The `claude` CLI backend gives the model one date.** The preamble told the model to ignore the date its host reports and supplied none, so a question about today had no source. It now carries `Today's date is YYYY-MM-DD` (day granularity, so the prompt changes at most once a day).
