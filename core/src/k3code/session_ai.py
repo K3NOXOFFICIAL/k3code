@@ -5,6 +5,7 @@ Both run on the ``title`` / ``compaction`` task kinds (cheap tier by default), n
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any
@@ -139,7 +140,12 @@ async def compact_messages(
         max_tokens=700,
         timeout=90,
     )
-    ref = compaction.archive_messages(archive_dir, messages[:cut]) if archive_dir is not None else None
+    # the archive is written off the event loop: it holds the whole folded history
+    ref = (
+        await asyncio.to_thread(compaction.archive_messages, archive_dir, messages[:cut])
+        if archive_dir is not None
+        else None
+    )
     summary_text = SUMMARY_PREFIX + res.text.strip()
     if ref:
         summary_text += f"\n\n[the full earlier messages are saved in {ref}; read it when a detail is missing]"
