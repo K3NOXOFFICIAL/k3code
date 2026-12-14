@@ -310,7 +310,8 @@ def evaluate(tool: str, pattern: str, ruleset: list[Rule], *, default: Action = 
     best_key: tuple[int, ...] = (-1, -1, -1, -1)
     vetoes: list[tuple[tuple[int, ...], Rule]] = []  # user/session denies that a project allow must not override
     for index, rule in enumerate(ruleset):
-        if not wildcard.match(tool, rule.tool):
+        # a pattern matches its own text (each character of it matches itself): most rules name the tool exactly
+        if rule.tool != tool and not wildcard.match(tool, rule.tool):
             continue
         if rule.tool == "*" and rule.pattern == "*":
             specificity = 0

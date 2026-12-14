@@ -91,3 +91,56 @@ def test_all_structured_star_skips() -> None:
     assert wildcard.all_structured(("git", ["commit", "--amend"]), rules) == "ask"
     assert wildcard.all_structured(("git", ["commit", "--amend", "--no-edit"]), rules) == "ask"
     assert wildcard.all_structured(("git", ["commit"]), rules) is None
+
+
+def _reference_match(value: str, pattern: str) -> bool:
+    """wildcard.match as it was before the literal-head fast reject: the regex alone decides."""
+    import re
+
+    escaped = re.sub(r"[.+^${}()|\[\]\\]", r"\\\g<0>", pattern.replace("\\", "/"))
+    escaped = escaped.replace("*", ".*").replace("?", ".")
+    if escaped.endswith(" .*"):
+        escaped = escaped[:-3] + "( .*)?"
+    return re.search("^" + escaped + "$", value.replace("\\", "/"), re.DOTALL) is not None
+
+
+def test_literal_head_reject_matches_the_regex_alone() -> None:
+    """The fast reject on a pattern's literal head never changes an answer: random patterns and values over an alphabet
+    of the characters the translation treats specially (``*``, ``?``, space, backslash, newline, regex metachars), and
+    every builtin bash rule against values built from every builtin rule."""
+    import random
+
+    from k3code.permissions.engine import builtin_defaults
+
+    rng = random.Random(20261214)
+    alphabet = ["a", "b", " ", "*", "?", "\\", "/", "\n", ".", "$", "(", "[", "ls", "git "]
+    for _ in range(20_000):
+        pattern = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 6)))
+        value = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 6)))
+        assert wildcard.match(value, pattern) == _reference_match(value, pattern), (value, pattern)
+    patterns = sorted({r.pattern for r in builtin_defaults("auto")})
+    values = {p.replace("*", fill) for p in patterns for fill in ("", "x", " -la", "\n")}
+    values |= {p[: len(p) // 2] for p in patterns} | {p + "\n" for p in patterns} | {"ls", "ls\n", "git"}
+    for pattern in patterns:
+        for value in values:
+            assert wildcard.match(value, pattern) == _reference_match(value, pattern), (value, pattern)
+
+
+def test_literal_head_reject_skips_the_regex() -> None:
+    """A value that does not start with the pattern's literal head is rejected before the regex runs."""
+    head, _ = wildcard._compiled("git status*")
+    assert head == "git status"
+    assert wildcard._compiled("ls *")[0] == "ls"  # the optional " *" keeps a bare `ls` matching
+    assert wildcard._compiled("a\\b?c")[0] == "a/b"
+
+
+def test_a_pattern_matches_its_own_text() -> None:
+    """rules.evaluate skips the regex when a rule names the tool exactly: that is sound only if every pattern matches
+    its own text (``*`` matches a ``*``, ``?`` a ``?``, an optional trailing ``" *"`` the text ``" *"``)."""
+    import random
+
+    rng = random.Random(1214)
+    alphabet = ["a", " ", "*", "?", "\\", "/", "\n", ".", "$", "(", "[", "]", "{", "|", "+", "^", "mcp__x__y"]
+    for _ in range(20_000):
+        pattern = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 7)))
+        assert wildcard.match(pattern, pattern), pattern
