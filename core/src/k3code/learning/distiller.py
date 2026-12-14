@@ -516,48 +516,58 @@ def store_mem0(
         headers = {"Content-Type": "application/json"}
         if m.api_key_env and os.environ.get(m.api_key_env):
             headers["Authorization"] = f"Token {os.environ[m.api_key_env]}"
+        client = None
         if post is None:
             import httpx
 
-            def post(url: str, body: dict[str, Any], hdrs: dict[str, str]) -> None:  # noqa: F811
-                httpx.post(url, json=body, headers=hdrs, timeout=httpx.Timeout(10, connect=2)).raise_for_status()
+            # one pooled client for the pass: httpx.post opened a new connection (and TLS handshake) per item
+            client = httpx.Client(timeout=httpx.Timeout(10, connect=2))
 
-        n = 0
-        unsent: list[tuple[Preference, dict[str, str] | None]] = []
-        down = False
-        for p, sc in [*queued, *((p, scope) for p in prefs)]:
-            key = _posted_key(m, p.text, sc)
-            if key in seen:
-                continue
-            seen.add(key)  # one try per text and pass, whether it came from the outbox or from prefs
-            if down:
-                unsent.append((p, sc))
-                continue
-            label = f"Project fact ({sc['repo']}, learned by k3code)" if sc else "User preference (learned by k3code)"
-            body = {
-                "messages": [{"role": "user", "content": f"{label}: {p.text}"}],
-                **m.identifiers(),
-                "metadata": {
-                    "confidence": p.confidence,
-                    "evidence": p.evidence,
-                    "source": "k3code-distiller",
-                    **(sc or {}),
-                },
-            }
-            try:
-                post(m.url.rstrip("/") + "/memories", body, headers)
-            except Exception as e:  # noqa: BLE001 - mem0 is best effort; what it did not take waits in the outbox
-                if not _refused(e):
-                    down = True
+            def post(url: str, body: dict[str, Any], hdrs: dict[str, str]) -> None:  # noqa: F811
+                client.post(url, json=body, headers=hdrs).raise_for_status()
+
+        try:
+            n = 0
+            unsent: list[tuple[Preference, dict[str, str] | None]] = []
+            down = False
+            for p, sc in [*queued, *((p, scope) for p in prefs)]:
+                key = _posted_key(m, p.text, sc)
+                if key in seen:
+                    continue
+                seen.add(key)  # one try per text and pass, whether it came from the outbox or from prefs
+                if down:
                     unsent.append((p, sc))
-                continue
-            n += 1
-            done.append(key)
-        if posted is not None and n:
-            _save_posted(posted, done)
-        if outbox is not None and (unsent or queued):
-            _save_outbox(outbox, unsent)
-        return n
+                    continue
+                label = (
+                    f"Project fact ({sc['repo']}, learned by k3code)" if sc else "User preference (learned by k3code)"
+                )
+                body = {
+                    "messages": [{"role": "user", "content": f"{label}: {p.text}"}],
+                    **m.identifiers(),
+                    "metadata": {
+                        "confidence": p.confidence,
+                        "evidence": p.evidence,
+                        "source": "k3code-distiller",
+                        **(sc or {}),
+                    },
+                }
+                try:
+                    post(m.url.rstrip("/") + "/memories", body, headers)
+                except Exception as e:  # noqa: BLE001 - mem0 is best effort; what it did not take waits in the outbox
+                    if not _refused(e):
+                        down = True
+                        unsent.append((p, sc))
+                    continue
+                n += 1
+                done.append(key)
+            if posted is not None and n:
+                _save_posted(posted, done)
+            if outbox is not None and (unsent or queued):
+                _save_outbox(outbox, unsent)
+            return n
+        finally:
+            if client is not None:
+                client.close()
 
 
 async def distill(
