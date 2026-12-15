@@ -751,16 +751,18 @@ class Experiments:
             exp["control"] = per_session
         if "patch" in overlay:
             path = config_path or user_config_path()
-            cur = confio.read_yaml(path)
-            check_patch(overlay["patch"], cur)
-            check_optimizer_patch(overlay["patch"])
-            _check_no_overlap(overlay["patch"], items)
-            merged = merge_patch(cur, overlay["patch"])
-            confio.validate(merged)  # a treatment session must be able to run with it, whichever design
-            exp.update(kind="config", patch=overlay["patch"])
-            if design == "before_after":  # the shared config changes now; a concurrent one only when kept
-                exp["prev"] = _prev_values(cur, overlay["patch"])
-                confio.write_yaml(path, merged)
+            with confio.locked(path):
+                cur = confio.read_yaml(path)
+                check_patch(overlay["patch"], cur)
+                check_optimizer_patch(overlay["patch"])
+                _check_no_overlap(overlay["patch"], items)
+                merged = merge_patch(cur, overlay["patch"])
+                confio.validate(merged)  # a treatment session must be able to run with it, whichever design
+                exp.update(kind="config", patch=overlay["patch"])
+                if design == "before_after":  # the shared config changes now; a concurrent one only when kept
+                    exp["prev"] = _prev_values(cur, overlay["patch"])
+                    confio.write_yaml(path, merged)
+            if design == "before_after":
                 self._sync_live(merged, overlay["patch"])
         else:
             exp.update(kind="prompt", name=overlay["name"])
@@ -779,10 +781,11 @@ class Experiments:
             return False
         if exp["kind"] == "config" and "prev" in exp:  # written to the config (before/after, or a kept concurrent one)
             path = config_path or user_config_path()
-            cur = confio.read_yaml(path)
-            _hand_over(items, exp, cur)
-            restored = _restore(cur, exp["patch"], exp["prev"])
-            confio.write_yaml(path, restored)
+            with confio.locked(path):
+                cur = confio.read_yaml(path)
+                _hand_over(items, exp, cur)
+                restored = _restore(cur, exp["patch"], exp["prev"])
+                confio.write_yaml(path, restored)
             self._sync_live(restored, exp["patch"])
             if self.on_config_rollback is not None:
                 self.on_config_rollback(exp)
@@ -895,13 +898,14 @@ class Experiments:
         exp = next(x for x in items if x["id"] == xid)
         path = config_path or user_config_path()
         try:
-            cur = confio.read_yaml(path)
-            check_patch(exp["patch"], cur)
-            check_optimizer_patch(exp["patch"])
-            merged = merge_patch(cur, exp["patch"])
-            confio.validate(merged)
-            prev = _prev_values(cur, exp["patch"])
-            confio.write_yaml(path, merged)
+            with confio.locked(path):
+                cur = confio.read_yaml(path)
+                check_patch(exp["patch"], cur)
+                check_optimizer_patch(exp["patch"])
+                merged = merge_patch(cur, exp["patch"])
+                confio.validate(merged)
+                prev = _prev_values(cur, exp["patch"])
+                confio.write_yaml(path, merged)
         except Exception as e:  # noqa: BLE001 - the config is left as it was
             exp["status"], exp["adopt_error"] = "not_applied", str(e)[:200]
             self._save(items)

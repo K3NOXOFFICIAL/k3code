@@ -25,23 +25,22 @@ def target_path(cwd: Path, project: bool) -> Path:
 
 def config_set(path: Path, key: str, raw: str) -> Path | None:
     """Validate-then-write ``key=value`` into ``path``; returns the backup path (None if no prior file)."""
-    data = confio.read_yaml(path)
-    confio.set_path(data, key, confio.parse_value(raw))
-    confio.validate(data)
-    return confio.write_yaml(path, data)
+    value = confio.parse_value(raw)
+    return confio.edit_yaml(path, lambda d: confio.set_path(d, key, value) or d)
 
 
 def config_rollback(path: Path) -> Path:
-    bak = confio.latest_backup(path)
-    if bak is None:
-        raise confio.ConfigError(f"no backup of {path.name} to roll back to")
-    # Rolling back is itself reversible: the current file is backed up first.
-    try:
-        data = confio.read_yaml(bak)
-    except confio.ConfigError as e:
-        raise confio.ConfigError(f"Cannot roll back: {e}") from None
-    confio.write_yaml(path, data)
-    bak.unlink()
+    with confio.locked(path):
+        bak = confio.latest_backup(path)
+        if bak is None:
+            raise confio.ConfigError(f"no backup of {path.name} to roll back to")
+        # Rolling back is itself reversible: the current file is backed up first.
+        try:
+            data = confio.read_yaml(bak)
+        except confio.ConfigError as e:
+            raise confio.ConfigError(f"Cannot roll back: {e}") from None
+        confio.write_yaml(path, data)
+        bak.unlink()
     return bak
 
 

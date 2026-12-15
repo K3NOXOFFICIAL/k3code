@@ -515,10 +515,10 @@ def apply_bundle(
                     if accept is None or not accept(item):
                         incoming = _without(incoming, item.path)
                         rep.skipped.append(item.key)
-            merged = merge_settings(confio.read_yaml(target), incoming)
-            confio.validate(merged)
             # the bundle's project settings are its author's: never trusted on the user's behalf (see k3code.trust)
-            bak = confio.write_yaml(target, merged, keep_trust=kind == "user")
+            bak = confio.edit_yaml(
+                target, lambda cur, inc=incoming: merge_settings(cur, inc), keep_trust=kind == "user"
+            )
             rep.settings_written.append(str(target))
             if kind != "user" and trust.decision(cwd) not in (trust.TRUSTED, trust.NONE):
                 rep.untrusted_project = str(target)
