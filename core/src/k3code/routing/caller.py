@@ -55,7 +55,8 @@ class ModelCaller:
         self._last_attempt = last_attempt
         #: session id -> the turn id in flight, so side calls (titles, compaction, judges) join that turn's totals
         self._turn_of = turn_of
-        #: (kind, from, to, reason) -> when this shape last went out to the user (see ESCALATION_EMIT_WINDOW)
+        #: (kind, from, to, reason) -> when this shape last went out to the user (see ESCALATION_EMIT_WINDOW);
+        #: entries older than the window are dropped on the next emit
         self._escalation_emits: dict[tuple[str, str, str, str], float] = {}
 
     async def complete(
@@ -117,6 +118,10 @@ class ModelCaller:
                 now - seen,
             )
         elif self.emit is not None:
+            # an entry past the window suppresses nothing any more: drop it, or the dict grows with each new reason
+            self._escalation_emits = {
+                s: t for s, t in self._escalation_emits.items() if now - t < ESCALATION_EMIT_WINDOW
+            }
             self._escalation_emits[shape] = now
             self.emit(
                 "routing.escalated",
