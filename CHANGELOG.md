@@ -6,6 +6,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- The k3d daemon logs a wrong gateway token only for the first 5 rejections and then at each power of two, with a running count, so a looping client cannot fill stderr (refs #515).
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 
 ### Security
