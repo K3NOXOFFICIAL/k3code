@@ -489,7 +489,7 @@ def _current_home() -> Path:
 
 def _load_yaml(path: Path) -> dict[str, Any]:
     if path.is_file():
-        with path.open() as f:
+        with path.open(encoding="utf-8") as f:
             return yaml.safe_load(f) or {}
     return {}
 

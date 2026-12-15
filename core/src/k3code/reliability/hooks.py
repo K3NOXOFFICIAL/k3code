@@ -383,7 +383,7 @@ class Reliability:
             return None
         try:
             raw: list[Any] = []
-            lines = path.read_text().split("\n")
+            lines = path.read_text(encoding="utf-8").split("\n")
             for i, line in enumerate(lines):
                 if not line:
                     continue
