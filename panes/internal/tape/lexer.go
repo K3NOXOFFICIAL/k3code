@@ -154,9 +154,12 @@ func (l *Lexer) readHexEscape(sb *strings.Builder) bool {
 		return false
 	}
 	if l.ch == 'x' {
+		if v > 0xFF {
+			return false
+		}
 		sb.WriteByte(byte(v))
 	} else {
-		if !utf8.ValidRune(rune(v)) {
+		if v > unicode.MaxRune || !utf8.ValidRune(rune(v)) {
 			return false
 		}
 		sb.WriteRune(rune(v))
