@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -102,6 +103,35 @@ def find_markers(root: Path) -> list[Path]:
 _CACHE_MAX = 256
 _CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], list[Skill]]] = {}
 
+#: #496: root → (the cached marker list, its stamp). The walk itself (find_markers: every directory listing and
+#: stat under the root) is the per-keystroke cost — the slash-completion path calls discover() for every prefix
+#: query — so the walk is cached too and only redone when the root's mtime or its skill count changed.
+#: The stamp is cheap (one stat + one count of the cached list); a wrong answer only delays a new skill by
+#: one call, and a file edit never changes the root's mtime (an edit changes a SKILL.md's own mtime, which the
+#: signature above catches on the next walk).
+_WALK_MAX = 256
+_WALK_CACHE: dict[Path, tuple[tuple[float, int], list[Path]]] = {}
+
+
+def _walk(root: Path) -> list[Path]:
+    """The root's SKILL.md markers, cached per root with a cheap stamp check (#496).
+
+    The stamp is the root's mtime and the marker count of the cached walk: a skill added or removed changes the
+    root's own mtime, so the stamp catches it with one stat; a wrong answer only delays a new skill by one call.
+    """
+    hit = _WALK_CACHE.get(root)
+    try:
+        stamp = (root.stat().st_mtime, len(hit[1]) if hit is not None else 0)
+    except OSError:
+        stamp = (-1.0, len(hit[1]) if hit is not None else 0)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    markers = find_markers(root)
+    _WALK_CACHE[root] = ((stamp[0], len(markers)), markers)
+    while len(_WALK_CACHE) > _WALK_MAX:
+        _WALK_CACHE.pop(next(iter(_WALK_CACHE)))
+    return markers
+
 
 def _signature(markers: list[Path]) -> tuple[tuple[str, int, int], ...]:
     """Each SKILL.md with its mtime and size: an edit in place changes the file's mtime but not its directory's."""
@@ -116,7 +146,7 @@ def _signature(markers: list[Path]) -> tuple[tuple[str, int, int], ...]:
 
 
 def _root_skills(root: Path) -> list[Skill]:
-    markers = find_markers(root)
+    markers = _walk(root)  # #496: the walk itself is cached, not just the parse
     sig = _signature(markers)
     hit = _CACHE.get(root)
     if hit is not None and hit[0] == sig:
@@ -171,7 +201,6 @@ def rank_skills(skills: list[Skill], cwd: str | Path, *, now: float | None = Non
     """Best first: skills that fit the project's detected stacks (or that the user pinned for it), then skills used
     successfully in the last RECENT_USE_DAYS days (curator usage), then by name. Coarse on purpose: a use does not
     reorder anything unless it crosses one of these lines, so the prompt stays cache-stable."""
-    import time
 
     from k3code.learning import projectstate, recipes
     from k3code.learning.curator import load_usage

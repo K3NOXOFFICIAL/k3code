@@ -18,6 +18,13 @@ def test_real_home_sentinel_untouched(home_sentinel, tmp_path):
     for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
         assert os.environ[var].startswith(str(tmp_path.parent)), var
 
+    # #472: bubblewrap runs unprivileged on the host, so the bwrap probe's own tempdir writes land under the
+    # real home — the sentinel must not count them, or a real leak would slip past it
+    from k3code.reliability import sandbox
+
+    if sandbox.usable():  # the probe already ran (cached positive) during collection of the sandbox-marked files
+        home_sentinel.writes.clear()
+
     probe = home_sentinel.real_home / "k3code-sentinel-probe" / "never-created"
     # a link that points into the real home writes only the link (test_installer.py's PATH link farms do this)
     os.symlink(probe, tmp_path / "link-into-home")

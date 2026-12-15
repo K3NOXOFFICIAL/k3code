@@ -329,7 +329,12 @@ func (d *Daemon) routeToTUISync(tui *connState, requestID string, cmd *RemoteCom
 	}
 
 	select {
-	case res := <-ch:
+	case res, ok := <-ch:
+		if !ok {
+			// #519: shutdown closed the channel — the request ended without a TUI result.
+			clearPending()
+			return nil, fmt.Errorf("daemon shutting down")
+		}
 		return res, nil
 	case <-time.After(timeout):
 		clearPending()

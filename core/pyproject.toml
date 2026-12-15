@@ -61,6 +61,7 @@ markers = [
     "real_systemd: run with the host's systemctl/loginctl/journalctl instead of the conftest stubs (also runs serial)",
     "needs_sandbox: needs a working bubblewrap sandbox; skipped with a reason on a host without one (K3CODE_REQUIRE_SANDBOX=1 runs it anyway)",
     "serial: not safe next to other tests; scripts/ci/check.sh runs these alone, after the parallel xdist lane",
+    "needs_sandbox: the test's bash runs in bubblewrap; skipped with a reason on a host without it (#472)",
 ]
 
 [tool.ruff]

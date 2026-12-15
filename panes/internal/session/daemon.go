@@ -1432,6 +1432,21 @@ func (d *Daemon) shutdown() error {
 		d.clients = make(map[string]*connState)
 		d.clientsMu.Unlock()
 
+		// #519: in-flight routed commands end here. Their entries pin the
+		// requester connState (and with it the done channel and broadcast cond);
+		// a client still connected at shutdown time, or a request with no
+		// requester, is otherwise only freed by the TTL sweep — which runs on a
+		// timer and may land after shutdown. Every pending request is dropped,
+		// and a blocked routeToTUISync waiter is released through its resultCh.
+		d.pendingRequestsMu.Lock()
+		for id, pr := range d.pendingRequests {
+			if pr.resultCh != nil {
+				close(pr.resultCh)
+			}
+			delete(d.pendingRequests, id)
+		}
+		d.pendingRequestsMu.Unlock()
+
 		// No goroutine registers with wg from here on. An Add that starts at a
 		// zero count must happen before Wait, and a connection handler that
 		// was still finishing a verb could otherwise start one during it.

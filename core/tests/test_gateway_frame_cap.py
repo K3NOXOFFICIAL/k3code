@@ -43,3 +43,13 @@ def test_many_small_strings_fall_back_to_a_placeholder(monkeypatch) -> None:
     line = protocol.encode_event("blob", {"items": ["y" * 100 for _ in range(500)]})
     assert len(line) <= 1_000
     assert json.loads(line)["params"]["payload"] == {"error": "frame too large to send"}
+
+
+def test_an_oversized_error_data_is_shrunk_too(monkeypatch) -> None:
+    # #515: the error frame is capped like the response frame
+    monkeypatch.setattr(protocol, "MAX_FRAME_CHARS", 100_000)
+    line = protocol.encode_error("r2", -32000, "boom", {"stdout": "x" * 3_000_000})
+    assert len(line) <= 100_000
+    decoded = json.loads(line)
+    assert decoded["id"] == "r2" and decoded["error"]["code"] == -32000 and decoded["error"]["message"] == "boom"
+    assert "characters cut" in decoded["error"]["data"]["stdout"]

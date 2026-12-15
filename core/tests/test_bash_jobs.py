@@ -20,6 +20,8 @@ from k3code.router import Router, build_chain
 from k3code.tools import jobs, tool_bash, tool_bash_kill, tool_bash_output
 from test_permissions_gateway import call, make_server
 
+pytestmark = pytest.mark.needs_sandbox  # #472: skipped with a reason when bubblewrap is unusable here
+
 
 def _job_id(result: dict) -> str:
     m = re.search(r"started (job\d+) \(pid \d+\)", result["content"])

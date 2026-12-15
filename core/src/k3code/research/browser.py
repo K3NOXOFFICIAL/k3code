@@ -331,7 +331,8 @@ class BrowserManager:
     async def _close_site(self, site: str, idle_for: float = 0.0) -> None:
         """Closes a site's context, and so its Chromium, unless it is being read or was used in the last ``idle_for``
         seconds. Under the site's lock, so a new launch on the same profile waits until the old one is gone."""
-        async with self._site_locks.setdefault(site, asyncio.Lock()):
+        lock = self._site_locks.setdefault(site, asyncio.Lock())
+        async with lock:
             if site not in self._contexts or self._busy.get(site):
                 return
             if time.monotonic() - self._used.get(site, 0.0) < idle_for:
@@ -340,6 +341,15 @@ class BrowserManager:
             self._used.pop(site, None)
             with suppress(Exception):  # shielded: an interrupted read must not leave a half-closed Chromium behind
                 await asyncio.shield(ctx.close())
+        # #503: the site is gone, so its lock is dropped too — the dict used to keep one per hostname forever. Only
+        # when idle (no reader waiting behind us); the identity check keeps a concurrent setdefault's lock intact.
+        if (
+            site not in self._contexts
+            and site not in self._busy
+            and not lock.locked()
+            and self._site_locks.get(site) is lock
+        ):
+            self._site_locks.pop(site, None)
 
     async def _evict(self) -> None:
         for site in list(self._contexts):  # the least recently used first; sites being read are skipped
@@ -487,6 +497,7 @@ class BrowserManager:
                 await ctx.close()
         self._contexts.clear()
         self._used.clear()
+        self._site_locks.clear()  # #503: no locks outlive the contexts they guard
         self._cdp = None  # the user's own browser keeps running: only the connection is dropped
         if self._pw is not None:
             with suppress(Exception):

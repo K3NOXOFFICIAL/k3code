@@ -12,6 +12,8 @@ from k3code.commands.review import parse_findings
 from k3code.goals import GoalManager, parse_judge_response
 from m1cmd_helpers import cmd, frames_of, git_repo, make_server, new_session, submit_and_wait
 
+pytestmark = pytest.mark.needs_sandbox  # #472: skipped with a reason when bubblewrap is unusable here
+
 NO_ADVISOR = {"advisor_on_goal": False}
 
 FINDINGS = json.dumps(

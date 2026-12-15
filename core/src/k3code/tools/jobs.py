@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import itertools
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -116,6 +117,12 @@ class JobRegistry:
         self._jobs: dict[str, Job] = {}
         self._ids = itertools.count(1)
         self._foreground: dict[int, Foreground] = {}
+        #: #504: called when the dock's contents change (a job exits, a foreground command starts or ends). Set by
+        #: the gateway; a no-op elsewhere (tests, CLI).
+        self._notify: Callable[[], None] | None = None
+
+    def set_notify(self, notify: Callable[[], None]) -> None:
+        self._notify = notify
 
     def add(
         self, session_id: str, command: str, proc: asyncio.subprocess.Process, *, cwd: str = "", sandboxed: bool = False
@@ -125,6 +132,7 @@ class JobRegistry:
         )
         job.reader = asyncio.ensure_future(self._pump(job))
         self._jobs[job.id] = job
+        self.notify_changed()  # #504: the dock grew
         return job
 
     async def _pump(self, job: Job) -> None:
@@ -134,6 +142,7 @@ class JobRegistry:
                 job.feed(chunk)
         job.exit_code = await job.proc.wait()
         job.exited_at = time.time()
+        self.notify_changed()  # #504: the dock's state changed (the TUI's process.list poll sees the exit)
 
     def get(self, session_id: str, job_id: str) -> Job | None:
         """The job, only for the session that started it."""
@@ -187,9 +196,15 @@ class JobRegistry:
     def track(self, session_id: str, command: str, pid: int, cwd: str = "") -> None:
         """A foreground command of ``session_id`` started (shown by :meth:`processes` until :meth:`untrack`)."""
         self._foreground[pid] = Foreground(session_id=session_id, command=command, pid=pid, cwd=cwd)
+        self.notify_changed()  # #504: the dock grew
 
     def untrack(self, pid: int) -> None:
         self._foreground.pop(pid, None)
+        self.notify_changed()  # #504: the dock shrank
+
+    def notify_changed(self) -> None:
+        if self._notify is not None:
+            self._notify()
 
     def processes(self, session_id: str) -> list[dict[str, Any]]:
         """Foreground commands running now, then the session's background jobs (running and exited)."""

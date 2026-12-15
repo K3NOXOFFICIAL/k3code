@@ -106,6 +106,10 @@ class ModelCaller:
             )
         shape = (kind.value, old.value, new.value, reason)
         now = time.monotonic()
+        # #521: prune on read — an entry older than the window can never suppress anything again, and a
+        # long-lived gateway would otherwise keep one entry per shape that ever escalated
+        for stale in [k for k, t in self._escalation_emits.items() if now - t >= ESCALATION_EMIT_WINDOW]:
+            del self._escalation_emits[stale]
         seen = self._escalation_emits.get(shape)
         if seen is not None and now - seen < ESCALATION_EMIT_WINDOW:
             # the user has this note already: a judge call on every tick repeating it adds nothing

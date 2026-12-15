@@ -303,10 +303,21 @@ class CooldownStore:
     def _live_entry(
         self, provider: str, model: str, base_url: str, fingerprint: str | None, account: str = ""
     ) -> EntryCooldown | None:
-        """The entry's cooldown, or None; an auth cooldown armed for another credential no longer applies."""
+        """The entry's cooldown, or None; an auth cooldown armed for another credential no longer applies.
+
+        An expired entry is dropped here, so every read path prunes (#520): ``reason_of`` and
+        ``remaining_seconds`` used to return the stale reason / a negative left forever, and a 24/7
+        gateway grew one entry per distinct (provider, model, base_url, account) that ever failed.
+        The expiry check follows ``in_cooldown``'s own precedence: the wall clock wins once it has
+        passed the reset, otherwise the monotonic window (which excludes host suspend)."""
         key = _identity(provider, model, base_url, account)
         entry = self.entries.get(key)
         if entry is None:
+            return None
+        now_wall = self.wall()
+        expired = (now_wall >= entry.until_wall) if entry.until_wall else (self._left(entry, None) <= 0)
+        if expired:
+            self.entries.pop(key, None)
             return None
         if entry.reason is FailoverReason.auth and fingerprint is not None and fingerprint != entry.fingerprint:
             # The key was replaced since the rejection: try it at once, and restart the ladder.
