@@ -11,7 +11,7 @@ def _read() -> str:
     core = Path(__file__).resolve().parents[2]  # <repo>/core in a checkout
     f = core.parent / "VERSION"
     if (core / "pyproject.toml").is_file() and f.is_file():
-        return f.read_text().strip()
+        return f.read_text(encoding="utf-8").strip()
     # An installed copy: read the METADATA next to the package. importlib.metadata (email parser included) is
     # ~30 ms of the ~45 ms import, paid on every `k3code --version`; it stays as the fallback.
     for dist_info in sorted(Path(__file__).resolve().parents[1].glob("k3code-*.dist-info")):
@@ -38,7 +38,7 @@ __version__ = _read()
 @cache
 def _recorded(prefix: str) -> str | None:
     try:
-        return (Path(prefix).parent / ".complete").read_text().strip() or None
+        return (Path(prefix).parent / ".complete").read_text(encoding="utf-8").strip() or None
     except OSError:
         return None
 

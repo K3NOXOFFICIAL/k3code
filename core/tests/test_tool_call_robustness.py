@@ -175,6 +175,16 @@ def _cases() -> list[Case]:
             check=has("past the end"),
         )
     )
+    add(
+        Case(
+            "read-offset-past-huge",
+            "read",
+            "offset/limit",
+            {"path": "big.log", "offset": 99999999},
+            OK,
+            check=has("past the end"),
+        )
+    )
     add(Case("read-limit-neg", "read", "offset/limit", {"path": "notes.md", "limit": -1}, OK, check=has("line 1")))
     add(
         Case(

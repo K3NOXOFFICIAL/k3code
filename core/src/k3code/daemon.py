@@ -56,11 +56,11 @@ def record_restart(home: Path | None = None, now: float | None = None) -> int:
     now = time.time() if now is None else now
     stamps: list[float] = []
     with contextlib.suppress(OSError, ValueError):
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         stamps = [float(t) for t in data if now - float(t) < RESTART_WINDOW_S]
     stamps.append(now)
     ensure_private_dir(path.parent)
-    path.write_text(json.dumps(stamps))
+    path.write_text(json.dumps(stamps), encoding="utf-8")
     return len(stamps)
 
 
@@ -70,7 +70,7 @@ def storm_active(count: int) -> bool:
 
 def _stamps(path: Path) -> list[float]:
     with contextlib.suppress(OSError, ValueError, TypeError):
-        return [float(t) for t in json.loads(path.read_text())]
+        return [float(t) for t in json.loads(path.read_text(encoding="utf-8"))]
     return []
 
 
@@ -101,7 +101,7 @@ def maybe_auto_clear(server: Any, home: Path | None = None, now: float | None = 
         return False
     clears.append(now)
     ensure_private_dir(clears_path.parent)  # $K3CODE_HOME: 0700 whatever the umask (issue #163)
-    clears_path.write_text(json.dumps(clears))
+    clears_path.write_text(json.dumps(clears), encoding="utf-8")
     server.background_paused = False
     server.safe_mode_notice = ""
     server.emit("notification.clear", {"key": "k3.safe_mode"}, importance="essential")
@@ -187,8 +187,12 @@ def acquire_instance_lock(sock: Path) -> int:
     except OSError:
         os.close(fd)
         raise DaemonAlreadyRunning(f"another k3code daemon is already running ({sock})") from None
-    os.ftruncate(fd, 0)
-    os.write(fd, f"{os.getpid()}\n".encode())
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+    except BaseException:
+        os.close(fd)
+        raise
     return fd
 
 
@@ -207,55 +211,79 @@ async def run_daemon(
     home = home or k3_home()
     sock = sock or socket_path(home)
     lock_fd = acquire_instance_lock(sock)  # refuses to start a second daemon on this home (held until we exit)
-    count = record_restart(home)
-    server = GatewayServer()
-    # The socket is resolved: no child of the daemon (git, an MCP server, the claude CLI, a hook) learns where it is.
-    for var in GATEWAY_ENV_VARS:
-        os.environ.pop(var, None)
-    if server_out is not None:
-        server_out.append(server)
-    if storm_active(count):
-        server.background_paused = True
-        server.safe_mode_notice = SAFE_MODE_NOTICE
-        logger.warning("restart storm (%d starts in 10 min): safe mode, background work paused", count)
-    if install_signals:
-        loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, server.request_stop)
-    serve = asyncio.create_task(server.serve(stdio=False, socket_path=sock))
-    # Wait for the socket before telling systemd we are ready.
-    for _ in range(200):
-        if sock.exists() or serve.done():
-            break
-        await asyncio.sleep(0.05)
-    if serve.done():
-        serve.result()  # the server failed to come up: raise its error instead of announcing READY=1
-    await server.ensure_automation()  # resume loops, start the cron scheduler and triggers
-    await server.resume_goals()  # goals that were active (or paused by a graceful stop) continue
-    sdnotify.ready()
-    logger.info("daemon ready on %s", sock)
-    if ready_event is not None:
-        ready_event.set()
-    interval = sdnotify.watchdog_interval(WATCHDOG_INTERVAL_S) if watchdog_interval is None else watchdog_interval
-    dog = asyncio.create_task(sdnotify.watchdog_loop(interval))
-    housekeeping = asyncio.create_task(_housekeeping(server, home))
-    sweep = asyncio.create_task(_sweep_empty_sessions(server))  # after READY: a large store must not delay startup
+    server = None
+    serve: asyncio.Task | None = None
+    dog = housekeeping = sweep = None
+    announced_ready = False
+    signals_installed: list[signal.Signals] = []
     try:
+        count = record_restart(home)
+        server = GatewayServer()
+        # The socket is resolved: no child of the daemon (git, an MCP server, the claude CLI, a hook) learns
+        # where it is.
+        for var in GATEWAY_ENV_VARS:
+            os.environ.pop(var, None)
+        if server_out is not None:
+            server_out.append(server)
+        if storm_active(count):
+            server.background_paused = True
+            server.safe_mode_notice = SAFE_MODE_NOTICE
+            logger.warning("restart storm (%d starts in 10 min): safe mode, background work paused", count)
+        if install_signals:
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.add_signal_handler(sig, server.request_stop)
+                signals_installed.append(sig)
+        serve = asyncio.create_task(server.serve(stdio=False, socket_path=sock))
+        # Wait for the socket before telling systemd we are ready.
+        for _ in range(200):
+            if sock.exists() or serve.done():
+                break
+            await asyncio.sleep(0.05)
+        if serve.done():
+            serve.result()  # the server failed to come up: raise its error instead of announcing READY=1
+        await server.ensure_automation()  # resume loops, start the cron scheduler and triggers
+        await server.resume_goals()  # goals that were active (or paused by a graceful stop) continue
+        sdnotify.ready()
+        announced_ready = True
+        logger.info("daemon ready on %s", sock)
+        if ready_event is not None:
+            ready_event.set()
+        interval = sdnotify.watchdog_interval(WATCHDOG_INTERVAL_S) if watchdog_interval is None else watchdog_interval
+        dog = asyncio.create_task(sdnotify.watchdog_loop(interval))
+        housekeeping = asyncio.create_task(_housekeeping(server, home))
+        sweep = asyncio.create_task(_sweep_empty_sessions(server))  # after READY: a large store must not delay startup
         await serve
     finally:
-        sdnotify.stopping()
-        dog.cancel()
-        housekeeping.cancel()
-        sweep.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await sweep
-        with contextlib.suppress(asyncio.CancelledError):
-            await dog
-        with contextlib.suppress(asyncio.CancelledError):
-            await housekeeping
-        await server.close()
-        with contextlib.suppress(OSError):
-            os.close(lock_fd)
+        try:
+            if announced_ready:
+                sdnotify.stopping()
+            for task in (dog, housekeeping, sweep):
+                if task is not None:
+                    task.cancel()
+            for task in (sweep, dog, housekeeping):
+                if task is not None:
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+            serve_cancelled = False
+            if serve is not None and not serve.done():
+                serve_cancelled = True
+                serve.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await serve
+            if signals_installed:
+                loop = asyncio.get_running_loop()
+                for sig in signals_installed:
+                    with contextlib.suppress(Exception):
+                        loop.remove_signal_handler(sig)
+            if server is not None:
+                if serve_cancelled:  # the cancelled serve() skipped its own socket cleanup
+                    with contextlib.suppress(Exception):
+                        await server.stop_socket()
+                await server.close()
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(lock_fd)
 
 
 async def attach_bridge(sock: Path | None = None, *, readonly: bool = False) -> int:
