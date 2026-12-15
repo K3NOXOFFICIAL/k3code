@@ -105,6 +105,24 @@ async def test_read_of_a_huge_file_is_refused_or_streamed_as_a_range(temp_dir, m
     assert "error" in await tool_read({"path": str(f), "start": 1, "end": 1}, cwd=temp_dir)
 
 
+async def test_read_past_the_end_of_a_huge_file_says_so(temp_dir, monkeypatch):
+    import k3code.tools as tools
+
+    monkeypatch.setattr(tools, "MAX_READ_BYTES", 100)
+    f = temp_dir / "big.log"
+    f.write_text("".join(f"line{i}\n" for i in range(1, 51)))
+    for offset in (99, 51):
+        result = await tool_read({"path": str(f), "offset": offset}, cwd=temp_dir)
+        assert result["last"] == result["first"] - 1
+        assert result["total"] == 50
+        text = tools._format_tool_result(result)
+        assert "past the end" in text and "50 lines" in text
+    result = await tool_read({"path": str(f), "offset": 50}, cwd=temp_dir)
+    assert "line50" in result["content"]
+    text = tools._format_tool_result(result)
+    assert "elided" not in text and "continue" not in text
+
+
 async def test_write_file(temp_dir):
     f = temp_dir / "new.txt"
     result = await tool_write({"path": str(f), "content": "hello"}, cwd=temp_dir)
