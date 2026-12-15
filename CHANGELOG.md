@@ -10,6 +10,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- `usage.db` is now compacted at daemon start after retention pruning, as `sessions.db` is, so the file no longer keeps its peak size; `events` also gets an index on `ts` so the prune does not scan the table.
 - Two regexes could stall a turn on crafted input: the reviewer-reply findings parser (`autonomy/ultra.py`) now scans with a bounded JSON decoder, and the commit detector for bash commands (`gamify/engine.py`) no longer backtracks exponentially on long option lists.
 - A kitty graphics `f=` value above 255 no longer wraps into a valid format (356 was read as PNG); it now leaves the default format.
 - `confio.read_yaml` no longer lets `yaml.YAMLError` (or a non-UTF-8 or over-nested file) escape: a config file that cannot be parsed raises `ConfigSyntaxError` (a `ConfigError`) with its path, line, column and PyYAML's problem text, and none of the file's own text. `/config set` on a hand-edited broken file now replies "Invalid config: ..." and leaves it untouched, and `/config rollback` with a broken backup replies "Cannot roll back: ...". The setup wizard, bundle and optimizer reads still do not handle a broken file; they now fail with a `ConfigError` instead of a `YAMLError`.

@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import sys
 import time
 import urllib.parse
@@ -3571,9 +3572,20 @@ class GatewayServer:
             "checkpoints": cps,
         }
 
-    def compact_storage(self) -> int:
-        """Daemon start: return the pages that deleted transcripts left in ``sessions.db`` to the filesystem."""
-        return self.store.compact()
+    def compact_storage(self) -> dict[str, int]:
+        """Daemon start: return the pages that deleted rows left in ``sessions.db`` and ``usage.db`` to the filesystem.
+
+        Returns the bytes freed per file. Each store is compacted on its own, so one that fails (a locked
+        database) is logged and counted as 0 without stopping the other.
+        """
+        freed: dict[str, int] = {}
+        for name, compact in (("sessions.db", self.store.compact), ("usage.db", self.usage.compact)):
+            try:
+                freed[name] = compact()
+            except (sqlite3.Error, OSError):
+                logger.exception("compacting %s failed", name)
+                freed[name] = 0
+        return freed
 
     async def resume_goals(self) -> int:
         """Boot: continue each goal that was active, or paused by a graceful stop, when the daemon last ran.

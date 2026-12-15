@@ -263,3 +263,26 @@ def test_decision_prune_drops_rows_older_than_a_year(tmp_path):
     assert log.prune() == 1
     assert [r["subject"] for r in log.query("approval")] == ["recent"]
     log.close()
+
+
+async def test_compact_storage_covers_the_usage_db(tmp_path, monkeypatch):
+    server = await _server(tmp_path, monkeypatch)
+    old = time.time() - 400 * DAY
+    server.usage._db.executemany(
+        "INSERT INTO events (ts, day, session, kind, detail) VALUES (?, 'old', 's', 'call', ?)",
+        [(old, "x" * 500)] * 8000,
+    )
+    server.usage._db.commit()
+    server.prune_retention()
+    assert server.compact_storage()["usage.db"] > 0
+
+
+async def test_a_locked_usage_db_does_not_stop_the_sessions_compaction(tmp_path, monkeypatch):
+    server = await _server(tmp_path, monkeypatch)
+
+    def locked():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(server.usage, "compact", locked)
+    freed = server.compact_storage()
+    assert "sessions.db" in freed and freed["usage.db"] == 0
