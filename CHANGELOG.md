@@ -11,6 +11,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- `/optimizer status` no longer fails with `KeyError: 'n_treatment'` once an experiment started before the A/B design has been judged.
 - `usage.db` is now compacted at daemon start after retention pruning, as `sessions.db` is, so the file no longer keeps its peak size; `events` also gets an index on `ts` so the prune does not scan the table.
 - Two regexes could stall a turn on crafted input: the reviewer-reply findings parser (`autonomy/ultra.py`) now scans with a bounded JSON decoder, and the commit detector for bash commands (`gamify/engine.py`) no longer backtracks exponentially on long option lists.
 - A kitty graphics `f=` value above 255 no longer wraps into a valid format (356 was read as PNG); it now leaves the default format.

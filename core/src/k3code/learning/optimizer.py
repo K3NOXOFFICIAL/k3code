@@ -954,9 +954,9 @@ class Experiments:
         for x in items:
             if x["status"] == "active":
                 extra = ""
-            elif x.get("result"):
+            elif "n_treatment" in (x.get("result") or {}):
                 extra = f"  {_describe(x['result'])}"
-            else:  # judged before the per-session A/B
+            else:  # judged by the baseline rule (no design field): the result holds only the decision
                 extra = f"  score {x['baseline_score']} → {x.get('after_score', '?')}"
             lines.append(
                 f"{x['id']} [{x['status']}] {x['title']}  ({x['sessions_done']}/{x['target_sessions']} sessions; "

@@ -569,6 +569,25 @@ def test_an_experiment_without_a_design_field_is_judged_by_the_old_baseline_rule
     json.dumps(xp.all())  # the stored record stays serializable
 
 
+def test_format_status_shows_the_score_line_for_a_judged_experiment_without_a_design(tmp_path):
+    for after, status in ((0.9, "rolled_back"), (0.1, "kept")):
+        cfg = tmp_path / f"{status}.yaml"
+        xp = optimizer.Experiments(tmp_path / status, FakeClock())
+        xp.start(
+            {"title": "t", "patch": {"router": {"max_inline_wait": 40}}}, metrics_for(0.1), sessions=1, config_path=cfg
+        )
+        items = xp.all()
+        for x in items:
+            del x["design"]
+            del x["control"]
+        xp._save(items)
+        xp.session_done(lambda since, a=after: metrics_for(a), lambda n: None, cfg)
+        x = xp.get("x1")
+        out = xp.format_status()
+        assert f"[{status}]" in out and "baseline score (legacy)" in out
+        assert f"score {x['baseline_score']} → {x['after_score']}" in out
+
+
 def test_an_overlay_that_cannot_be_shown_no_worse_is_inconclusive():
     noisy = [0.3, -0.3] * 6  # the same mean in both arms, but far too noisy to rule out a loss beyond the margin
     r = optimizer.decide(noisy, noisy, seed=1)
