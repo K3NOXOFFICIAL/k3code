@@ -3805,7 +3805,8 @@ def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
     ``~/.cache/huggingface/token``) that a root at or above ``$HOME`` covers, i.e. not one inside a project root below
     it (``.gitignore`` there is ordinary). Credential stores live in such folders and no denylist names them all, so
     the builtin read-only allowlist does not cover these reads. Checked on the path as written and on its realpath (a
-    symlink in ``$HOME`` into a dot folder); a short option with a dot (``-f.config/x``) may attach such a path."""
+    symlink in ``$HOME`` into a dot folder); ``$HOME``/``${HOME}`` spellings count like ``~/``; a short option with a
+    dot (``-f.config/x``) may attach such a path."""
     home = os.path.normpath(os.path.expanduser("~"))
     homes = list(dict.fromkeys((home, _real(home))))
     if not _inside(home, roots):
@@ -3822,6 +3823,8 @@ def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
             if "=" not in t:
                 continue
             t = t.split("=", 1)[1]
+        if t and "$" in t:
+            t = _var_resolved(t, sub, cwd) or ""  # `$HOME/.config/x` counts like `~/.config/x`; unknown: skipped
         if not t or t.startswith("$"):
             continue
         lexical = _abs(t, cwd)

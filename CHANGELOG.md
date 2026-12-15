@@ -11,6 +11,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- **A `$HOME` spelling no longer skips the home dot-folder guard.** `cat $HOME/.config/git/credentials` and `cat ${HOME}/.cache/huggingface/token` are now treated like `~/...`: ask and needs a person, also in auto mode (they used to be allowed there). Fixes #578.
 - A provider that refuses the connection (nothing is listening, there is no route, the name does not resolve) now fails over to the next one at once instead of retrying it with backoff first: a local server that is down no longer costs every turn its 2 s and 4 s waits.
 - `/optimizer status` no longer fails with `KeyError: 'n_treatment'` once an experiment started before the A/B design has been judged.
 - **Optimizer suggests "Plan more often" at a scope accuracy of exactly 0.** `suggest` read `0.0` as missing (`x or 1`), so the worst-measured scope gate never got its fix; it now checks for `None`. Fixes #567.
