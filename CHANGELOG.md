@@ -6,6 +6,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- `/learned purge --all` now also deletes the per-turn outcome rows (`turn_outcomes` in `learning/decisions.db`), and `/learned purge` deletes those of the sessions that have decision rows in the project. The decision id sequence is kept. `learning/replay/turns.jsonl` is not touched yet.
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 
 ### Security
