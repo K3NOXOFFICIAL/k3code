@@ -538,6 +538,7 @@ export interface SessionUndoResponse {
 export interface SessionUsageResponse {
   active_subagents?: number;
   avg_latency_s?: number;
+  autocompact_at?: number | null;
   avg_tps?: number;
   cache_hit_pct?: number;
   cache_read?: number;

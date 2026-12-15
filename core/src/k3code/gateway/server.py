@@ -70,7 +70,9 @@ from k3code.config import (
     session_archive_days,
 )
 from k3code.context_budget import (
+    AutoCompact,
     TokenCalibration,
+    autocompact_policy,
     compact_threshold,
     context_window,
     overhead_tokens,
@@ -2451,6 +2453,10 @@ class GatewayServer:
             session.emit("status.update", {"kind": "status", "text": "", "state": session.state})
             raise
 
+    def autocompact_policy(self, session: LiveSession) -> AutoCompact:
+        """When ``session`` is compacted on its own: its own /autocompact --session setting, else the config's."""
+        return autocompact_policy(self.config, session.stored.meta.get("autocompact"))
+
     def _active_model(self, session: LiveSession) -> str:
         """The model id the session's main tier sends to first (what its context window is looked up by)."""
         specs = tier_model_specs(self.config, Tier.MAIN, key=session.stored.model or self.config.default_model)
@@ -3001,7 +3007,10 @@ class GatewayServer:
         messages = session.stored.messages
         # compared in the provider's units: the estimate is bytes/4, which the session's own reports have corrected
         estimate = session.calibration.correct(self._request_tokens(session))
-        if not force and estimate < compact_threshold(self.config, self._active_model(session)):
+        policy = self.autocompact_policy(session)
+        if not force and not policy.enabled:
+            return 0  # /autocompact off: the user runs /compact
+        if not force and estimate < compact_threshold(self.config, self._active_model(session), policy):
             return 0
         last = session.stored.meta.get("compaction") or {}
         if not force and len(messages) < int(last.get("messages_after", 0)) + compaction.MIN_NEW_MESSAGES:
@@ -3060,7 +3069,7 @@ class GatewayServer:
         model = self._active_model(session)
         budget = {
             "tokens": self._request_tokens(session),
-            "threshold": compact_threshold(self.config, model),
+            "threshold": compact_threshold(self.config, model, self.autocompact_policy(session)),
             "window": context_window(self.config, model),
         }
         return compaction.build_state_block(goal=goal, jobs=tool_jobs.list_jobs(session.session_id), budget=budget)
@@ -6019,14 +6028,19 @@ async def _session_usage(server: GatewayServer, params: dict[str, Any]) -> dict[
     reported = session.last_prompt_tokens > 0
     used = session.last_prompt_tokens if reported else server._request_tokens(session)
     ctx = _context_fields(used, server._context_max(session))
+    meta = getattr(session.stored, "meta", None) or {}
+    policy = autocompact_policy(server.config, meta.get("autocompact"))
     if ctx:
         ctx["context_estimated"] = not reported
+    model = session.stored.model or server.config.default_model
     return {
-        "model": session.stored.model or server.config.default_model,
+        "model": model,
         "input": t_in,
         "output": t_out,
         "total": t_in + t_out,
         "calls": int(row.get("calls") or 0),
+        # tokens at which this session compacts on its own; null when /autocompact is off
+        "autocompact_at": (compact_threshold(server.config, model, policy) if policy.enabled else None),
         **ctx,
     }
 

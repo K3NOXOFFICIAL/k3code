@@ -545,6 +545,15 @@ export const sessionCommands: SlashCommand[] = [
             });
           }
 
+          if (r.autocompact_at !== undefined) {
+            sections.push({
+              text:
+                r.autocompact_at === null
+                  ? "Auto-compact: off (run /compact yourself)"
+                  : `Auto-compact: at ${f(r.autocompact_at)} tokens`,
+            });
+          }
+
           if (r.compressions) {
             sections.push({ text: `Compressions: ${r.compressions}` });
           }
