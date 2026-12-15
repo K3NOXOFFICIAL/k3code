@@ -198,6 +198,16 @@ def test_answering_in_the_pane_cancels_the_hold(tuios):
     assert injected == []  # the pane's own answer won; the Inbox answer is dropped
 
 
+def test_finished_approval_threads_are_dropped(tuios):
+    tuios.answers["request-approval"] = lambda p: {"request_id": "", "decision": "", "reason": "viewed"}
+    link = PaneLink.from_env(lambda *a: None, environ=tuios.env())
+    for i in range(5):
+        link.on_server_line(approval_frame(f"approval-{i}"))
+        link.join()
+    assert len(link._threads) <= 1
+    assert link._holds == {}
+
+
 # ── new panes ────────────────────────────────────────────────────────
 
 

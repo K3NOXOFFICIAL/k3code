@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -141,3 +142,45 @@ def test_compact_leaves_a_mostly_full_database_alone(tmp_path):
     db.executemany("INSERT INTO t VALUES (?)", [("z" * 1000,) for _ in range(2000)])
     db.commit()
     assert sqlstore.compact(db) == 0
+
+
+def _fat_usage(path, old_rows: int = 8000):
+    from k3code.usage import UsageDB
+
+    db = UsageDB(path)
+    old = time.time() - 200 * 86400
+    db._db.executemany(
+        "INSERT INTO events (ts, day, session, kind, detail) VALUES (?, 'old', 's', 'call', ?)",
+        [(old, "x" * 500)] * old_rows,
+    )
+    db._db.commit()
+    return db
+
+
+def test_pruning_usage_rows_then_compacting_shrinks_the_file(tmp_path):
+    db = _fat_usage(tmp_path / "usage.db")
+    db.record("call", session="keep")
+    before = (tmp_path / "usage.db").stat().st_size
+    assert db.prune(180) == 8000
+    freed = db.compact()
+    after = (tmp_path / "usage.db").stat().st_size
+    assert freed > 0 and after < before / 2, (before, after)
+    assert db._db.execute("PRAGMA freelist_count").fetchone()[0] == 0
+    assert len(db.rows()) == 1
+
+
+def test_a_new_usage_db_has_the_ts_index(tmp_path):
+    from k3code.usage import UsageDB
+
+    def names(db):
+        return {r[1] for r in db.execute("PRAGMA index_list(events)")}
+
+    assert "events_ts" in names(UsageDB(tmp_path / "new.db")._db)
+    old = sqlite3.connect(tmp_path / "old.db")
+    old.execute(
+        "CREATE TABLE events (ts REAL NOT NULL, day TEXT NOT NULL, session TEXT NOT NULL DEFAULT '', "
+        "kind TEXT NOT NULL)"
+    )
+    old.commit()
+    old.close()
+    assert "events_ts" in names(UsageDB(tmp_path / "old.db")._db)

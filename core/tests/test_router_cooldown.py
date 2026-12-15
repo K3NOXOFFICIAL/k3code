@@ -225,6 +225,34 @@ def test_expired_cooldowns_are_dropped_on_load(tmp_path):
     assert not CooldownStore(path=path, wall=lambda: wall["t"]).in_cooldown(provider="a", model="m")
 
 
+def test_arming_an_entry_drops_the_expired_windows_of_other_keys():
+    wall = {"t": 1_000_000.0}
+    store = CooldownStore(wall=lambda: wall["t"])
+    store.arm(FailoverReason.quota, provider="a", model="old-model", retry_after=100)
+    wall["t"] += 101
+    store.arm(FailoverReason.quota, provider="a", model="m", retry_after=100)
+    assert list(store.entries) == [("a", "m", "", "")]
+
+
+def test_remaining_seconds_drops_an_expired_window():
+    wall = {"t": 1_000_000.0}
+    store = CooldownStore(wall=lambda: wall["t"])
+    store.arm(FailoverReason.quota, provider="a", model="m", retry_after=100)
+    wall["t"] += 101
+    assert store.remaining_seconds(provider="a", model="m") == 0.0
+    assert store.entries == {}
+
+
+def test_a_window_still_open_survives_the_sweep_on_arm():
+    wall = {"t": 1_000_000.0}
+    store = CooldownStore(wall=lambda: wall["t"])
+    store.arm(FailoverReason.quota, provider="a", model="m", retry_after=1000)
+    wall["t"] += 101
+    store.arm(FailoverReason.quota, provider="b", model="m", retry_after=1000)
+    assert store.in_cooldown(provider="a", model="m")
+    assert store.in_cooldown(provider="b", model="m")
+
+
 # ── a host that sleeps: the monotonic clock stops, the wall clock does not ──
 
 

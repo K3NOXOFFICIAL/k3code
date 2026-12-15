@@ -265,6 +265,23 @@ async def test_k3nox_repeats_of_the_same_outage_emit_the_note_once(tmp_path):
     assert len(outage_rows) == 3
 
 
+def test_escalation_notes_older_than_the_window_are_forgotten(monkeypatch):
+    from k3code.routing import caller as caller_mod
+    from k3code.routing.tiers import Tier
+
+    clock = [1000.0]
+    monkeypatch.setattr(caller_mod.time, "monotonic", lambda: clock[0])
+    events = []
+    caller = ModelCaller(lambda: _Routers(), Settings(), None, emit=lambda when, payload: events.append(when))
+    caller.note_escalation(TaskKind.TITLE, Tier.CHEAP, Tier.MAIN, "reason 1")
+    clock[0] += caller_mod.ESCALATION_EMIT_WINDOW + 1
+    caller.note_escalation(TaskKind.TITLE, Tier.CHEAP, Tier.MAIN, "reason 2")
+    assert len(caller._escalation_emits) == 1
+    assert len(events) == 2
+    caller.note_escalation(TaskKind.TITLE, Tier.CHEAP, Tier.MAIN, "reason 2")
+    assert len(events) == 2
+
+
 def test_scope_accuracy_is_scored_from_the_verifier_outcome(tmp_path):
     scope = []
     for h, verdict_scope, outcome in (
@@ -929,3 +946,44 @@ async def test_a_treatment_session_builds_with_the_patch_and_a_control_session_w
     # default permission mode: the gate runs there only with the patch's gate_modes
     assert built == {"treatment": (4321, False, True), "control": (10000, True, False)}
     await server.close()
+
+
+def _start_prompt(xp, n):
+    return xp.start({"title": f"p{n}", "name": f"n{n}", "prompt": "Be brief."}, metrics_for(0.1), sessions=1)
+
+
+def test_finished_experiments_beyond_the_bound_are_dropped_and_ids_are_not_reused(tmp_path, monkeypatch):
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path))
+    monkeypatch.setattr(optimizer, "MAX_FINISHED_EXPERIMENTS", 2)
+    xp = optimizer.Experiments(tmp_path, FakeClock())
+    for n in range(1, 5):
+        assert _start_prompt(xp, n)["id"] == f"x{n}"
+        assert xp.rollback(f"x{n}")
+    assert _start_prompt(xp, 5)["id"] == "x5"
+    assert [x["id"] for x in xp.all()] == ["x3", "x4", "x5"]
+
+
+def test_kept_and_active_experiments_are_never_dropped(tmp_path, monkeypatch):
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path))
+    monkeypatch.setattr(optimizer, "MAX_FINISHED_EXPERIMENTS", 1)
+    cfg = tmp_path / "config.yaml"
+    xp = optimizer.Experiments(tmp_path, FakeClock())
+    xp.start(
+        {"title": "t", "patch": {"router": {"max_inline_wait": 40}}}, metrics_for(0.5), sessions=1, config_path=cfg
+    )
+    xp.session_done(lambda since: metrics_for(0.1), lambda m: None, cfg)
+    assert xp.get("x1")["status"] == "kept"
+    for n in range(2, 5):
+        _start_prompt(xp, n)
+        xp.rollback(f"x{n}")
+    _start_prompt(xp, 5)
+    ids = [x["id"] for x in xp.all()]
+    assert "x1" in ids and ids[-1] == "x5" and len(ids) == 3
+    assert xp.rollback("x1", config_path=cfg) and "router" not in confio.read_yaml(cfg)
+
+
+def test_ids_continue_from_the_highest_id(tmp_path, monkeypatch):
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path))
+    xp = optimizer.Experiments(tmp_path, FakeClock())
+    xp._save([{"id": "x7", "status": "rolled_back", "started": 0}])
+    assert _start_prompt(xp, 1)["id"] == "x8"

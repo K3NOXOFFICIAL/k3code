@@ -112,6 +112,7 @@ async def test_ultraplan_refuses_while_a_turn_runs_and_needs_task(tmp_path, monk
     assert "Usage" in out["output"]
 
 
+@pytest.mark.needs_sandbox
 async def test_go_executes_ultraplan_with_fanout(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     steps = [
@@ -189,6 +190,7 @@ def code_steps(*extra):
     ]
 
 
+@pytest.mark.needs_sandbox
 async def test_ultracode_accepts_only_findings_both_reviewers_agree_on(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     server = make(
@@ -227,6 +229,7 @@ async def test_ultracode_accepts_only_findings_both_reviewers_agree_on(tmp_path,
     assert git(repo, "status", "--porcelain").strip() == ""
 
 
+@pytest.mark.needs_sandbox
 async def test_ultracode_no_agreement_means_no_fix(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     vote_c = {
@@ -256,6 +259,7 @@ DEAD_LENSES = [
 ]
 
 
+@pytest.mark.needs_sandbox
 async def test_ultracode_lenses_without_an_answer_are_not_a_clean_review(tmp_path, monkeypatch):
     # issue #97: a lens that dies or replies without the findings array used to read as "review panel found nothing"
     repo = git_repo(tmp_path / "repo")
@@ -277,6 +281,7 @@ async def test_ultracode_lenses_without_an_answer_are_not_a_clean_review(tmp_pat
     assert len(lens_runs) == 4  # each lens was asked once more
 
 
+@pytest.mark.needs_sandbox
 @pytest.mark.parametrize("max_agents", [12, 10], ids=["retry-refused", "second-lens-refused"])
 async def test_a_budget_stop_in_the_review_panel_still_says_the_review_is_incomplete(tmp_path, monkeypatch, max_agents):
     # the budget ran out inside the panel (a lens retry, or a lens that never started): the report said

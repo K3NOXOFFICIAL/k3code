@@ -16,6 +16,10 @@ import {
 import { __resetLinkTitleCache, fetchLinkTitle } from "../lib/externalLink.js";
 import { DEFAULT_THEME, LIGHT_THEME } from "../theme.js";
 
+vi.mock("node:dns/promises", () => ({
+  lookup: vi.fn().mockResolvedValue([{ address: "93.184.216.34", family: 4 }]),
+}));
+
 afterEach(() => {
   __resetLinkTitleCache();
   vi.unstubAllGlobals();

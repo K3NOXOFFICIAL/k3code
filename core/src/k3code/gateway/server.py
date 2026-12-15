@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import sys
 import time
 import urllib.parse
@@ -797,7 +798,7 @@ class GatewayServer:
         self.artifacts = ArtifactStore(self._home() / "artifacts.db")
         self._tiers: TierRouters | None = None
         self._router_cache: dict[Any, TierRouters] = {}  # one TierRouters per model key [and first block]
-        self._side_tasks: set[asyncio.Task[Any]] = set()  # fire-and-forget work (titles)
+        self._side_tasks: set[asyncio.Task[Any]] = set()  # fire-and-forget work (titles, hooks); close() cancels these
         self._idle_sweeper: asyncio.Task[None] | None = None
         #: (provider, model) of the most recent router attempt on any task (side calls read it).
         self.last_attempt: tuple[str, str] = ("", "")
@@ -1523,7 +1524,20 @@ class GatewayServer:
                 live.turn_task.cancel()
                 cancelled.append(live.turn_task)
         if cancelled:  # let each turn persist what it has (its finally block) before the store is closed below
-            await asyncio.wait(cancelled, timeout=5.0)
+            _done, late = await asyncio.wait(cancelled, timeout=self.CLOSE_TURN_WAIT_S)
+            if late:
+                logger.warning(
+                    "%d turn(s) still unwinding after %.0f s; closing anyway", len(late), self.CLOSE_TURN_WAIT_S
+                )
+        # after the turns: a turn that just ended may have started a title or a hook
+        me = asyncio.current_task()
+        side = [t for t in self._side_tasks if t is not me and not t.done()]
+        for task in side:
+            task.cancel()
+        if side:
+            _done, late = await asyncio.wait(side, timeout=self.CLOSE_SIDE_WAIT_S)
+            if late:
+                logger.warning("%d side task(s) ignored the cancellation; closing anyway", len(late))
         with contextlib.suppress(Exception):
             await tool_jobs.REGISTRY.reap_all()  # no background bash job outlives the daemon
         for live in self.live.values():
@@ -1778,6 +1792,9 @@ class GatewayServer:
     #: A replaced provider is closed once no turn is in flight (after PROVIDER_DRAIN_S at most); polled this often.
     PROVIDER_DRAIN_S = 900.0
     PROVIDER_DRAIN_POLL_S = 2.0
+    #: close() waits this long for cancelled turns to persist, then for cancelled side tasks (titles, hooks).
+    CLOSE_TURN_WAIT_S = 5.0
+    CLOSE_SIDE_WAIT_S = 2.0
 
     def _retire_providers(self, providers: list[Any]) -> None:
         """Close replaced providers in the background once the turns that may hold them are done.
@@ -2776,6 +2793,7 @@ class GatewayServer:
             and not prompt_blocked
             and not session.stored.title
             and autonomy_cfg(self.config)["auto_title"]
+            and not self.stopping
         ):
             task = asyncio.create_task(self._auto_title(session, text))
             self._side_tasks.add(task)
@@ -3559,8 +3577,8 @@ class GatewayServer:
         compaction.remove_archive(home, sid)
 
     def prune_retention(self, *, now: float | None = None) -> dict[str, int]:
-        """Daemon start: usage rows past ``retention.usage_days``, journal files of sessions that are not live and not
-        written for ``retention.journal_days`` (the oldest ones beyond ``retention.journal_mb`` too),
+        """Daemon start and once a day: usage rows past ``retention.usage_days``, journal files of sessions that are not
+        live and not written for ``retention.journal_days`` (the oldest ones beyond ``retention.journal_mb`` too),
         compaction archives by ``retention.compaction_days`` / ``compaction_mb`` the same way, learning decisions past
         ``retention.decisions_days`` (debug bundles are pruned as each is written)."""
         keep = retention(self.config)
@@ -3590,9 +3608,20 @@ class GatewayServer:
             "checkpoints": cps,
         }
 
-    def compact_storage(self) -> int:
-        """Daemon start: return the pages that deleted transcripts left in ``sessions.db`` to the filesystem."""
-        return self.store.compact()
+    def compact_storage(self) -> dict[str, int]:
+        """Daemon start and once a day: return the pages that deleted rows left in ``sessions.db`` and ``usage.db``.
+
+        Returns the bytes freed per file. Each store is compacted on its own, so one that fails (a locked
+        database) is logged and counted as 0 without stopping the other.
+        """
+        freed: dict[str, int] = {}
+        for name, compact in (("sessions.db", self.store.compact), ("usage.db", self.usage.compact)):
+            try:
+                freed[name] = compact()
+            except (sqlite3.Error, OSError):
+                logger.exception("compacting %s failed", name)
+                freed[name] = 0
+        return freed
 
     async def resume_goals(self) -> int:
         """Boot: continue each goal that was active, or paused by a graceful stop, when the daemon last ran.
@@ -5261,7 +5290,7 @@ async def _provider_add(server: GatewayServer, params: dict[str, Any]) -> dict[s
         with confio.locked(path):
             try:
                 on_disk = confio.read_yaml(path).get("providers") or []
-            except yaml.YAMLError:
+            except confio.ConfigSyntaxError:
                 raise _InvalidParams(f"cannot read {path}: not valid YAML") from None  # its text may hold anything
             except (confio.ConfigError, OSError) as e:
                 raise _InvalidParams(f"cannot read {path}: {e}") from None
@@ -5468,7 +5497,7 @@ async def _provider_edit(server: GatewayServer, params: dict[str, Any]) -> dict[
         with confio.locked(path):
             try:
                 data = confio.read_yaml(path)
-            except yaml.YAMLError:
+            except confio.ConfigSyntaxError:
                 raise _InvalidParams(f"cannot read {path}: not valid YAML") from None
             except (confio.ConfigError, OSError) as e:
                 raise _InvalidParams(f"cannot read {path}: {e}") from None
