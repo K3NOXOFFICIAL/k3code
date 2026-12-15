@@ -6,6 +6,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- A workspace glob no longer finds no members when one entry of the directory cannot be stat'ed (a symlink loop, or `pagefile.sys` on a Windows drive seen from WSL); only that entry is skipped.
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 
 ### Security
