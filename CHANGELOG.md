@@ -4,6 +4,10 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ## Unreleased
 
+### Added
+
+- **`/view` pins the goal line and the live To-Do together.** The live To-Do now sits in the dock under the goal / auto-goal line instead of under the last prompt, so it no longer scrolls away; `/view pin off` restores the old place. `/view collapse` hides the whole block (zero rows, so the output gets them back; `/view expand` or `/view toggle` brings it back), `/view goal|todo|pin on|off` switches each element, and `/view rows 3|5|8|all` limits the pinned To-Do (the rest shows as `+N more`). Bare `/view` opens `/settings` on its `Pinned view` rows. Saved as `display.tui_goal_bar`, `tui_todo_view`, `tui_todo_pin`, `tui_view_collapsed` and `tui_todo_rows`.
+
 ### Fixes
 
 - `/learned purge --all` now also deletes the per-turn outcome rows (`turn_outcomes` in `learning/decisions.db`), and `/learned purge` deletes those of the sessions that have decision rows in the project. The decision id sequence is kept. `learning/replay/turns.jsonl` is not touched yet.

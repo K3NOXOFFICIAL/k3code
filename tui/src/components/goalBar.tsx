@@ -1,8 +1,6 @@
 import { stringWidth, Text } from "@k3code/ink";
-import { useStore } from "@nanostores/react";
 
-import { type GoalLine, useGoalLine } from "../app/goalStatus.js";
-import { $uiState } from "../app/uiStore.js";
+import type { GoalLine } from "../app/goalStatus.js";
 import { compactPreview } from "../lib/text.js";
 import type { Theme } from "../theme.js";
 
@@ -33,10 +31,4 @@ export function GoalBarView({
       </Text>
     </Text>
   );
-}
-
-export function GoalBar({ cols }: { cols: number }) {
-  const { theme } = useStore($uiState);
-
-  return <GoalBarView cols={cols} line={useGoalLine()} t={theme} />;
 }
