@@ -265,6 +265,23 @@ async def test_k3nox_repeats_of_the_same_outage_emit_the_note_once(tmp_path):
     assert len(outage_rows) == 3
 
 
+def test_escalation_notes_older_than_the_window_are_forgotten(monkeypatch):
+    from k3code.routing import caller as caller_mod
+    from k3code.routing.tiers import Tier
+
+    clock = [1000.0]
+    monkeypatch.setattr(caller_mod.time, "monotonic", lambda: clock[0])
+    events = []
+    caller = ModelCaller(lambda: _Routers(), Settings(), None, emit=lambda when, payload: events.append(when))
+    caller.note_escalation(TaskKind.TITLE, Tier.CHEAP, Tier.MAIN, "reason 1")
+    clock[0] += caller_mod.ESCALATION_EMIT_WINDOW + 1
+    caller.note_escalation(TaskKind.TITLE, Tier.CHEAP, Tier.MAIN, "reason 2")
+    assert len(caller._escalation_emits) == 1
+    assert len(events) == 2
+    caller.note_escalation(TaskKind.TITLE, Tier.CHEAP, Tier.MAIN, "reason 2")
+    assert len(events) == 2
+
+
 def test_scope_accuracy_is_scored_from_the_verifier_outcome(tmp_path):
     scope = []
     for h, verdict_scope, outcome in (
