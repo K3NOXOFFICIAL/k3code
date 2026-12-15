@@ -417,6 +417,7 @@ async def test_gateway_attach_without_daemon_fails_clearly(tmp_path):
     assert proc.returncode == 1 and b"Start it with `k3code daemon`" in err
 
 
+@pytest.mark.needs_sandbox
 async def test_in_flight_turn_survives_client_disconnect(tmp_path, monkeypatch):
     """The turn is still inside a slow bash call when the only client goes away."""
     home = tmp_path / "home"
