@@ -9,6 +9,7 @@ import {
   normalizeIndicatorStyle,
   normalizeMouseTracking,
   normalizeStatusBar,
+  normalizeTodoRows,
   syncMcpReload,
 } from "../app/useConfigSync.js";
 
@@ -501,5 +502,59 @@ describe("hydrateFullConfig", () => {
     // display flags (round-2 / round-8 invariant).
     await expect(hydrateFullConfig(gw, setBell)).resolves.toBeTruthy();
     expect(setBell).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("pinned view display fields", () => {
+  beforeEach(() => {
+    resetUiState();
+  });
+
+  it("defaults when absent and takes explicit values", () => {
+    applyDisplay({ config: { display: {} } }, vi.fn());
+
+    const d = $uiState.get();
+
+    expect([
+      d.viewCollapsed,
+      d.viewGoal,
+      d.viewTodo,
+      d.viewTodoPin,
+      d.viewTodoRows,
+    ]).toEqual([false, true, true, true, 5]);
+
+    applyDisplay(
+      {
+        config: {
+          display: {
+            tui_goal_bar: false,
+            tui_todo_pin: false,
+            tui_todo_rows: "all",
+            tui_todo_view: false,
+            tui_view_collapsed: true,
+          },
+        },
+      },
+      vi.fn(),
+    );
+
+    const s = $uiState.get();
+
+    expect([
+      s.viewCollapsed,
+      s.viewGoal,
+      s.viewTodo,
+      s.viewTodoPin,
+      s.viewTodoRows,
+    ]).toEqual([true, false, false, false, 0]);
+  });
+
+  it("normalizeTodoRows", () => {
+    expect(normalizeTodoRows("all")).toBe(0);
+    expect(normalizeTodoRows(0)).toBe(0);
+    expect(normalizeTodoRows("8")).toBe(8);
+    expect(normalizeTodoRows(8)).toBe(8);
+    expect(normalizeTodoRows("7")).toBe(5);
+    expect(normalizeTodoRows(undefined)).toBe(5);
   });
 });

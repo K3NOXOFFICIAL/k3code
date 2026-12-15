@@ -96,11 +96,31 @@ def _audit(event: str, args: tuple) -> None:
 sys.addaudithook(_audit)
 
 
+def _sandbox_usable() -> bool:
+    """The product's own probe: is bubblewrap installed and does the sandbox work on this host?"""
+    import shutil
+
+    from k3code.reliability import sandbox
+
+    return bool(shutil.which("bwrap") and sandbox.usable())
+
+
 def pytest_collection_modifyitems(items):
-    """A test on the host's real systemd programs runs in the serial lane (``-m serial``), not next to the others."""
+    """A test on the host's real systemd programs runs in the serial lane (``-m serial``), not next to the others.
+
+    A ``needs_sandbox`` test is skipped, with the reason, on a host without a usable bubblewrap
+    (``K3CODE_REQUIRE_SANDBOX=1``, set by ``scripts/ci/check.sh``, runs it anyway).
+    """
+    sandbox_ok = None
     for item in items:
         if item.get_closest_marker("real_systemd") is not None:
             item.add_marker(pytest.mark.serial)
+        if item.get_closest_marker("needs_sandbox") is None or os.environ.get("K3CODE_REQUIRE_SANDBOX") == "1":
+            continue
+        if sandbox_ok is None:
+            sandbox_ok = _sandbox_usable()
+        if not sandbox_ok:
+            item.add_marker(pytest.mark.skip(reason="bubblewrap is not usable on this host"))
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from k3code.config import ProviderEntry, Settings
 from k3code.gateway.server import GatewayServer
 from k3code.gateway.sessions import SessionStore
@@ -572,6 +574,7 @@ async def test_background_turn_escalates_after_repeated_tool_errors(tmp_path, mo
     assert rows["by_tier"]["cheap"]["calls"] == 1 and rows["by_tier"]["main"]["calls"] == 1
 
 
+@pytest.mark.needs_sandbox
 async def test_background_turn_escalates_when_the_loop_guard_fires(tmp_path, monkeypatch):
     from k3code.reliability import sandbox
 

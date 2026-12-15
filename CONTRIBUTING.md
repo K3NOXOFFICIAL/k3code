@@ -9,7 +9,7 @@ k3code has three parts. You only need the toolchain for the part you change.
 ```sh
 # core: Python 3.12+ with uv
 cd core && uv sync
-uv run pytest -q
+uv run pytest -q   # without bubblewrap the sandbox tests are skipped (with the reason); scripts/ci/check.sh needs it
 uv run ruff check src tests
 uv run python scripts/eval_score.py   # offline evals: pass rate and steps per scripted task
 uv run python ../scripts/dev/bench_turn.py --table   # harness overhead per turn (fake provider, no network); --latency-ms N adds model delay

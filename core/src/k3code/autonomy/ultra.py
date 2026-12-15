@@ -118,16 +118,33 @@ def parse_judge(text: str) -> tuple[dict[str, float], str]:
     return scores, body.strip()
 
 
+_ARRAY_START = re.compile(r"\[\s*[\]{]")  # an array that opens with an object, or an empty one
+_JSON = json.JSONDecoder()
+
+
 def findings_list(text: str) -> list[dict[str, Any]] | None:
     """The last JSON array of objects in a reviewer's reply; None when it has none (no answer is not "no findings")."""
-    for m in reversed(list(re.finditer(r"\[\s*(?:\{.*?\}\s*,?\s*)*\]", text or "", re.S))):
+    text = text or ""
+    last: list[dict[str, Any]] | None = None
+    pos = 0
+    budget = 4 * len(text) + 100_000  # characters failed parses may read in total: keeps the scan linear
+    while budget > 0 and (m := _ARRAY_START.search(text, pos)):
+        start = m.start()
         try:
-            data = json.loads(m.group(0))
-        except ValueError:
+            data, end = _JSON.raw_decode(text, start)
+        except json.JSONDecodeError as e:
+            budget -= e.pos - start + 1
+            pos = start + 1
             continue
-        if isinstance(data, list):
-            return [d for d in data if isinstance(d, dict) and d.get("issue")]
-    return None
+        except RecursionError:
+            budget -= 100_000
+            pos = start + 1
+            continue
+        if isinstance(data, list) and all(isinstance(d, dict) for d in data):
+            last, pos = data, end
+        else:
+            pos = start + 1
+    return None if last is None else [d for d in last if d.get("issue")]
 
 
 def parse_findings(text: str) -> list[dict[str, Any]]:

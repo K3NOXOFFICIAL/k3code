@@ -159,3 +159,25 @@ def test_an_older_database_gets_the_signature_index_when_it_is_opened(tmp_path):
     log = DecisionLog(tmp_path)
     names = {r[1] for r in log._db.execute("PRAGMA index_list(decisions)")}
     assert "decisions_kind_project_subject_ts" in names
+
+
+def test_the_project_id_cache_is_capped(tmp_path, monkeypatch):
+    from k3code.learning import decisions
+
+    calls: list[str] = []
+
+    def fake_project_id(cwd):
+        calls.append(cwd)
+        return f"path:{cwd}"
+
+    monkeypatch.setattr(decisions, "PID_CACHE_MAX", 3)
+    monkeypatch.setattr(decisions, "project_id", fake_project_id)
+    log = DecisionLog(tmp_path)
+    for i in range(5):
+        log.record("tool_error", subject=f"s{i}", choice="c", cwd=f"/w/{i}")
+    assert list(log._pid_cache) == ["/w/2", "/w/3", "/w/4"]
+    rows = log._db.execute("SELECT project FROM decisions ORDER BY id").fetchall()
+    assert [r[0] for r in rows] == [f"path:/w/{i}" for i in range(5)]
+    n = len(calls)
+    log.record("tool_error", subject="again", choice="c", cwd="/w/4")
+    assert len(calls) == n

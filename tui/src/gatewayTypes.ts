@@ -117,6 +117,12 @@ export interface ConfigDisplayConfig {
   tui_compact?: boolean;
   /** Other sessions in the strip below the composer (/strip); false keeps only sessions that need input. */
   tui_session_strip?: boolean;
+  /** Pinned view (/view): goal line, live To-Do, pinning, collapse, To-Do row limit. */
+  tui_goal_bar?: boolean;
+  tui_todo_view?: boolean;
+  tui_todo_pin?: boolean;
+  tui_view_collapsed?: boolean;
+  tui_todo_rows?: number | string;
   /** Legacy alias for display.mouse_tracking. */
   tui_mouse?: boolean | null | number | string;
   // Forward-compat: backend may send styles this client doesn't know yet —
@@ -532,6 +538,7 @@ export interface SessionUndoResponse {
 export interface SessionUsageResponse {
   active_subagents?: number;
   avg_latency_s?: number;
+  autocompact_at?: number | null;
   avg_tps?: number;
   cache_hit_pct?: number;
   cache_read?: number;

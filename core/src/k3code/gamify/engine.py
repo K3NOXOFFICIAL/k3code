@@ -57,7 +57,7 @@ CHECKIN_TEXT = (
     "{m} min in. What is the smallest piece left?",
 )
 
-_COMMIT_RE = re.compile(r"(?:^|[;&|(]\s*)git\s+(?:-\S+\s+(?:\S+\s+)?)*commit\b")
+_COMMIT_RE = re.compile(r"(?:^|[;&|(]\s*)git\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*commit\b")
 
 
 @dataclass(frozen=True)

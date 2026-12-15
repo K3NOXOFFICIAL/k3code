@@ -24,6 +24,7 @@ const buildOverlayState = (): OverlayState => ({
   sessions: false,
   sudo: null,
   settingsPanel: false,
+  settingsQuery: "",
   tunePicker: false,
 });
 
@@ -171,12 +172,12 @@ export const patchOverlayState = (
 export const resetOverlayState = () => $overlayState.set(buildOverlayState());
 
 /** Open the /settings panel; false while a prompt is waiting for an answer. */
-export const openSettingsPanel = (): boolean => {
+export const openSettingsPanel = (query = ""): boolean => {
   if (tuneLocked($overlayState.get())) {
     return false;
   }
 
-  patchOverlayState({ settingsPanel: true });
+  patchOverlayState({ settingsPanel: true, settingsQuery: query });
 
   return true;
 };
