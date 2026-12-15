@@ -13,7 +13,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -54,7 +54,7 @@ def locked(path: Path) -> Iterator[None]:
     Serialises k3code processes and threads that edit the same config file, so two edits do not each read the old
     file and the second one drop the first one's change. Reentrant within a thread (``write_yaml`` takes it again
     under an outer ``with locked(path)``). A best effort: where ``fcntl`` is missing (Windows) it does nothing, and a
-    lock file that cannot be opened is skipped rather than failing the edit.
+    lock file that cannot be opened is skipped rather than failing the edit. :func:`edit_yaml` is the normal way in.
     """
     key = str(path.absolute())
     held: set[str] = _held.__dict__.setdefault("paths", set())
@@ -155,6 +155,25 @@ def _write_text(path: Path, text: str, backup: bool = True, keep_trust: bool = T
         else:
             atomic_write_text(path, text)
     return bak
+
+
+def edit_yaml(
+    path: Path,
+    fn: Callable[[dict[str, Any]], dict[str, Any] | None],
+    *,
+    validate_it: bool = True,
+    backup: bool = True,
+    keep_trust: bool = True,
+) -> Path | None:
+    """Read-modify-write ``path`` under its lock; ``fn`` gets the current dict and returns the new one (or None after
+    changing it in place). Returns the backup, like :func:`write_yaml`. Keep ``fn`` quick: no awaits, no prompts."""
+    with locked(path):
+        data = read_yaml(path)
+        out = fn(data)
+        data = data if out is None else out
+        if validate_it:
+            validate(data)
+        return write_yaml(path, data, backup=backup, keep_trust=keep_trust)
 
 
 def set_in_place(path: Path, key: str, value: Any) -> Path | None:

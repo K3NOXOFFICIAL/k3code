@@ -6,6 +6,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- Config edits no longer lose a concurrent change: `/config set` and `rollback`, `/update-config` (re-checked against the file as it is when you confirm), optimizer start/rollback/adopt, hook and auto-mode recipes, `/vibe` and display settings, setup and bundle import now read, change and write under one lock (new `confio.edit_yaml`).
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 
 ### Security

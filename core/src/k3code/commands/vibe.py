@@ -14,9 +14,7 @@ USAGE = "Usage: /vibe [on|off|level off|gentle|full|stats|achievements|focus [st
 
 def _persist(path: str, value: Any) -> None:
     cfg = user_config_path()
-    data = confio.read_yaml(cfg)
-    confio.set_path(data, path, value)
-    confio.write_yaml(cfg, data, backup=False)
+    confio.edit_yaml(cfg, lambda d: confio.set_path(d, path, value) or d, validate_it=False, backup=False)
 
 
 def _bar(done: int, total: int) -> str:

@@ -172,7 +172,14 @@ async def run(ctx: Any, session_id: str | None, request: str, path: Path) -> str
     answer = await ctx.clarify(f"Apply this config change?\n{diff}", ["apply", "cancel"], session_id)
     if str(answer.get("choice") or answer.get("answer") or "").lower() not in ("apply", "yes", "y"):
         return "Cancelled; config unchanged.\n" + diff
-    bak = confio.write_yaml(path, merged)
+    # the config may have changed while the user was deciding: re-validate the patch against the file as it is now
+    # and write that, never the previewed ``merged``. The lock is not held across the prompt above.
+    try:
+        with confio.locked(path):
+            current, merged, diff = prepare(patch, path)
+            bak = confio.write_yaml(path, merged)
+    except PatchRejected as e:
+        return f"Rejected: {e}"
     if getattr(ctx, "learning", None) is not None:
         live = ctx.sessions.get(session_id) if session_id else None
         ctx.learning.record("config", live, subject="update-config", choice="apply", detail={"keys": sorted(patch)})

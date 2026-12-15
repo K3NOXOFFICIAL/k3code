@@ -342,13 +342,14 @@ def apply(payload: dict[str, Any]) -> str:
 
         event, entry = str(payload.get("event") or "PostToolUse"), dict(payload.get("entry") or {})
         path = user_config_path()
-        data = confio.read_yaml(path)
-        hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
-        entries = hooks.get(event) if isinstance(hooks.get(event), list) else []
-        if any(isinstance(e, dict) and e.get("command") == entry.get("command") for e in entries):
-            return "this hook is already configured"
-        hooks[event] = [*entries, entry]
-        data["hooks"] = hooks
-        confio.write_yaml(path, data)
+        with confio.locked(path):
+            data = confio.read_yaml(path)
+            hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+            entries = hooks.get(event) if isinstance(hooks.get(event), list) else []
+            if any(isinstance(e, dict) and e.get("command") == entry.get("command") for e in entries):
+                return "this hook is already configured"
+            hooks[event] = [*entries, entry]
+            data["hooks"] = hooks
+            confio.write_yaml(path, data)
         return f"{event} hook added to {path} (runs in {entry.get('project')} only)"
     return "noted"
