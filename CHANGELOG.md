@@ -18,6 +18,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - A workspace glob no longer finds no members when one entry of the directory cannot be stat'ed (a symlink loop, or `pagefile.sys` on a Windows drive seen from WSL); only that entry is skipped.
 - Stopping the daemon now cancels and waits for a title or hook still in flight before the stores close, and logs a turn that is still unwinding after 5 s.
 - The storage pass (empty-session sweep, retention pruning, `sessions.db` compaction) now repeats every 24 h while the daemon runs, not only at start; later passes skip compaction while a turn is in flight.
+- The gateway no longer freezes every session while it saves a large transcript: the fan-out summary, compaction, auto-title, undo, session create/title/workspace-move/reasoning and handoff saves now run on the session writer thread instead of the event loop.
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 
 ### Security

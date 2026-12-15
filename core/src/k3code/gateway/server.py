@@ -100,7 +100,13 @@ from k3code.gateway.protocol import (
     encode_server_request,
     next_request_id,
 )
-from k3code.gateway.sessions import EMPTY_SESSION_MAX_AGE_S, SessionStore, SessionSummary, summarize_messages
+from k3code.gateway.sessions import (
+    EMPTY_SESSION_MAX_AGE_S,
+    SessionStore,
+    SessionSummary,
+    StoredSession,
+    summarize_messages,
+)
 from k3code.goals import MAX_KICKS_PER_WINDOW, GoalManager, TurnEvidence, make_judge, turn_evidence
 from k3code.halt import Halt, clear_halt, load_halt, set_halt
 from k3code.learning import optimizer
@@ -2627,7 +2633,7 @@ class GatewayServer:
                         {"role": "user", "content": text},
                         {"role": "assistant", "content": gate.message},
                     ]
-                    self.store.save(session.stored)
+                    await self._save_stored(session.stored, session=session)
                 elif fan is not None:
                     prompt = fan.escalation_prompt(text)  # the parent finishes what the children could not
             if not gate.proceed:
@@ -2821,6 +2827,25 @@ class GatewayServer:
     #: Minimum seconds between mid-turn checkpoints (each one rewrites the session's message list).
     CHECKPOINT_EVERY_S = 3.0
 
+    async def _save_stored(self, stored: StoredSession, *, session: LiveSession | None = None) -> None:
+        """Write ``stored`` to the session store off the event loop (JSON encoding and SQLite write run on the
+        store's writer thread). Waits for a mid-turn checkpoint still in flight, so it cannot land after this
+        write. Hands the writer a snapshot (callers assign new lists to ``stored.messages``, never mutate in place).
+        If a synchronous ``store.save`` of the same session ran while the snapshot was queued, it queues a fresh one,
+        so the older snapshot cannot overwrite newer meta or title."""
+        if session is not None:
+            pending = session.checkpoint_task
+            if pending is not None and not pending.done():
+                await asyncio.wait({pending})
+        while True:
+            generation = self.store.save_generation(stored.session_id)
+            snapshot = dataclasses.replace(stored, meta=copy.deepcopy(stored.meta), usage=copy.deepcopy(stored.usage))
+            await asyncio.shield(self.store.save_async(snapshot))
+            stored.updated_at = snapshot.updated_at
+            stored.created_at = stored.created_at or snapshot.created_at
+            if self.store.save_generation(stored.session_id) == generation:
+                return
+
     async def _persist_turn(self, session: LiveSession, loop: AgentLoop) -> None:
         """Write the loop's conversation so far to the session store. Never raises: it runs in ``finally``.
 
@@ -2829,17 +2854,11 @@ class GatewayServer:
         (``/stop``, shutdown) must not drop the write."""
         try:
             session.last_checkpoint = time.monotonic()
-            pending = session.checkpoint_task
-            if pending is not None and not pending.done():
-                await asyncio.wait({pending})  # its write is queued first, so it cannot land after this one
             if loop.turn_messages:
                 stored = session.stored
                 stored.messages = _serialize_messages(loop.turn_messages)
                 stored.model = stored.model or self.config.default_model  # keyless: runs on default
-                snapshot = dataclasses.replace(
-                    stored, meta=copy.deepcopy(stored.meta), usage=copy.deepcopy(stored.usage)
-                )
-                await asyncio.shield(self.store.save_async(snapshot))
+                await self._save_stored(stored, session=session)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a failed checkpoint must not mask the turn's own outcome
@@ -3010,7 +3029,7 @@ class GatewayServer:
             self.learning.settle_turns(session.session_id)
             await asyncio.to_thread(checkpoints.drop, session.session_id)
             session.refresh_prompt_inputs()  # the old prefix is no longer cached anyway: show what was learned
-            self.store.save(session.stored)
+            await self._save_stored(session.stored, session=session)
             logger.info("compacted %d messages of session %s (%d left)", folded, session.session_id, len(new))
             session.emit(
                 "notification.show",
@@ -3071,7 +3090,7 @@ class GatewayServer:
         title = await make_title(self.model_caller, first_message, session_id=session.session_id)
         if title and not session.stored.title:
             session.stored.title = title
-            self.store.save(session.stored)
+            await self._save_stored(session.stored, session=session)
             session.emit("session.title", {"session_id": session.session_id, "title": title})
 
     def _announce_tool(self, session: LiveSession, tc: ToolCall) -> None:
@@ -3855,7 +3874,7 @@ class GatewayServer:
             raise _InvalidParams("a turn is still running in this session: wait for it or /stop it, then /jobs bg")
         if self.automation is not None and self.automation.bound_to(sid):
             raise _InvalidParams("a loop or automation is bound to this session: stop it first, then /jobs bg")
-        self.store.save(live.stored)
+        await self._save_stored(live.stored, session=live)
         fresh = self.fresh_for_client(live, client)
         self.live.pop(sid, None)
         self.learning.settle_turns(sid)
@@ -4197,10 +4216,10 @@ async def _session_create(server: GatewayServer, params: dict[str, Any]) -> dict
     )
     if params.get("background"):
         stored.meta["background"] = True
-        server.store.save(stored)
     if ultra == "ultracode":  # kept in the meta, so a resume and a /fork of this session have it
         stored.meta["ultra_mode"] = ultra
-        server.store.save(stored)
+    if params.get("background") or ultra == "ultracode":
+        await server._save_stored(stored)
     live = LiveSession(stored.session_id, stored, server)
     live.reasoning_effort = params.get("effort")
     server.session = live
@@ -4489,7 +4508,7 @@ async def _session_title(server: GatewayServer, params: dict[str, Any]) -> dict[
     if stored is None:
         raise _InvalidParams(f"unknown session: {sid}")
     stored.title = str(title)
-    server.store.save(stored)
+    await server._save_stored(stored, session=live)
     return {"ok": True}
 
 
@@ -4547,7 +4566,7 @@ async def _session_workspace_move(server: GatewayServer, params: dict[str, Any])
     session.perms.reload()
     session._tools_cache = session._skills_cache = None
     session.refresh_prompt_inputs()  # the new project's memory and notes, not the old one's
-    server.store.save(session.stored)
+    await server._save_stored(session.stored, session=session)
     return {"ok": True, "cwd": str(path)}
 
 
@@ -5673,7 +5692,7 @@ async def _config_set_reasoning(server: GatewayServer, params: dict[str, Any]) -
         live.stored.meta.pop("reasoning_effort", None)
     else:
         live.stored.meta["reasoning_effort"] = live.reasoning_effort
-    server.store.save(live.stored)
+    await server._save_stored(live.stored, session=live)
     live.emit("session.info", live.live_info())
     return {"ok": True, "key": "reasoning", "value": value}
 
@@ -5982,7 +6001,7 @@ async def _session_undo(server: GatewayServer, params: dict[str, Any]) -> dict[s
     shell, delegated = "bash" in called, "task" in called  # neither's changes on disk are checkpointed
     session.messages = messages[:last_user]
     session.last_prompt_tokens = 0
-    server.store.save(session.stored)
+    await server._save_stored(session.stored, session=session)
     out: dict[str, Any] = {"removed": len(messages) - last_user}
     if rewind or shell or delegated:
         out.update(rewind.report(shell=shell, delegated=delegated))
