@@ -6,6 +6,8 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- Two regexes could stall a turn on crafted input: the reviewer-reply findings parser (`autonomy/ultra.py`) now scans with a bounded JSON decoder, and the commit detector for bash commands (`gamify/engine.py`) no longer backtracks exponentially on long option lists.
+- A kitty graphics `f=` value above 255 no longer wraps into a valid format (356 was read as PNG); it now leaves the default format.
 - `/learned purge --all` now also deletes the per-turn outcome rows (`turn_outcomes` in `learning/decisions.db`), and `/learned purge` deletes those of the sessions that have decision rows in the project. The decision id sequence is kept. `learning/replay/turns.jsonl` is not touched yet.
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 

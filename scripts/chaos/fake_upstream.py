@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -46,6 +45,19 @@ def pairing_error(msgs: list[dict]) -> str | None:
 
 def sse(obj: dict) -> bytes:
     return f"data: {json.dumps(obj)}\n\n".encode()
+
+
+def _run_commands(text: str) -> list[str]:
+    """Text between each ``RUN[`` and the next ``]``; linear time (no regex backtracking)."""
+    out: list[str] = []
+    i = text.find("RUN[")
+    while i != -1:
+        j = text.find("]", i + 4)
+        if j == -1:
+            break
+        out.append(text[i + 4 : j])
+        i = text.find("RUN[", j + 1)
+    return out
 
 
 class H(BaseHTTPRequestHandler):
@@ -103,7 +115,7 @@ class H(BaseHTTPRequestHandler):
             return self._reject(400, {}, {"error": {"message": bad, "type": "invalid_request_error"}})
         self._log(200)
         first = next((m["content"] for m in msgs if m["role"] == "user"), "") or ""
-        cmds = re.findall(r"RUN\[(.*?)\]", first, re.S)
+        cmds = _run_commands(first)
         tools = [m for m in msgs if m["role"] == "tool"]
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
