@@ -159,6 +159,9 @@ def project_id(cwd: str | Path) -> str:
 #: Decisions older than this are deleted by :meth:`DecisionLog.prune` (``retention.decisions_days``).
 MAX_AGE_DAYS = 365
 
+#: Most working directories whose project id is kept in memory (one ``git config`` call each to look up again).
+PID_CACHE_MAX = 512
+
 
 class ToolErrorSightings(NamedTuple):
     """What :meth:`DecisionLog.tool_error_sightings` found for one failure signature."""
@@ -240,6 +243,7 @@ class DecisionLog:
         """Delete every row of every project (``/learned purge --all``); returns how many. The ``decisions.jsonl``
         an old version left behind (``.migrated``, read by nothing) holds decisions too and goes with them."""
         (self.home / "decisions.jsonl.migrated").unlink(missing_ok=True)
+        self._pid_cache.clear()
         with self._db:
             return self._db.execute("DELETE FROM decisions").rowcount
 
@@ -250,6 +254,8 @@ class DecisionLog:
         if not cwd:
             return ""
         if cwd not in self._pid_cache:
+            if len(self._pid_cache) >= PID_CACHE_MAX:
+                del self._pid_cache[next(iter(self._pid_cache))]
             self._pid_cache[cwd] = project_id(cwd)
         return self._pid_cache[cwd]
 
