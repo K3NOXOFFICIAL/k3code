@@ -488,6 +488,37 @@ def test_a_second_daemon_on_the_same_home_is_refused(tmp_path):
     os.close(acquire_instance_lock(sock))  # released: a new daemon can start
 
 
+@pytest.mark.parametrize("failing", ["ensure_automation", "init", "serve"])
+async def test_a_failed_startup_releases_the_instance_lock(tmp_path, monkeypatch, failing):
+    """run_daemon() used to leak the flock fd (and the serve task) when startup raised before its try block."""
+    from k3code.gateway.server import GatewayServer
+
+    home = tmp_path / "home"
+    _write_fake_config(home, [])
+    monkeypatch.setenv("K3CODE_HOME", str(home))
+    monkeypatch.setenv("K3CODE_FAKE_PROVIDER", str(home / "fake.json"))
+    monkeypatch.setenv("FAKE_KEY", "x")
+    sock = daemon.socket_path(home)
+
+    async def boom(*a, **k):
+        raise RuntimeError("startup boom")
+
+    if failing == "ensure_automation":
+        monkeypatch.setattr(GatewayServer, "ensure_automation", boom)
+    elif failing == "serve":
+        monkeypatch.setattr(GatewayServer, "serve", boom)
+    else:
+        monkeypatch.setattr(daemon, "record_restart", lambda h: (_ for _ in ()).throw(RuntimeError("startup boom")))
+
+    with pytest.raises(RuntimeError, match="startup boom"):
+        await daemon.run_daemon(home=home, install_signals=False)
+
+    os.close(daemon.acquire_instance_lock(sock))  # DaemonAlreadyRunning before the fix
+    assert not sock.exists()
+    pending = [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+    assert not [t for t in pending if "serve" in repr(t.get_coro())]
+
+
 async def test_start_socket_refuses_a_live_socket_and_stop_leaves_foreign_sockets_alone(tmp_path, monkeypatch):
     import contextlib
 
