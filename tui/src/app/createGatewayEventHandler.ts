@@ -565,7 +565,8 @@ export function createGatewayEventHandler(
   const forgetPersistedClarify = () => {
     const { clarify } = getOverlayState();
     for (const id of [...persistedAbandonedClarify]) {
-      if (!clarify || clarify.requestId !== id) persistedAbandonedClarify.delete(id);
+      if (!clarify || clarify.requestId !== id)
+        persistedAbandonedClarify.delete(id);
     }
   };
 
