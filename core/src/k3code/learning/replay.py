@@ -24,10 +24,13 @@ is what the auto-apply gate reads.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import functools
 import json
 import math
+import os
+import secrets
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -88,13 +91,32 @@ class ReplayStore:
         with private_file(self.path).open("a", encoding="utf-8") as f:
             f.write(line + "\n")
         if self.path.stat().st_size > MAX_FILE_BYTES:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
-            self.path.write_text("\n".join(lines[len(lines) // 2 :]) + "\n", encoding="utf-8")
+            self._trim()
         return True
+
+    def _trim(self) -> None:
+        """Cut the file back to its newest half: written beside it and moved over it, so a crash in the middle leaves
+        the old file whole (a write in place lost every record not yet written)."""
+        data = self.path.read_bytes()
+        cut = data.find(b"\n", len(data) // 2) + 1  # the first line start past the middle
+        if cut <= 0 or cut >= len(data):
+            return  # one line, or nothing after the cut: nothing to drop
+        tmp = self.path.with_name(f".{self.path.name}.tmp-{secrets.token_hex(4)}")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data[cut:])
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
 
     def load(self) -> list[dict[str, Any]]:
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            lines = self.path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             return []
         out = []
