@@ -16,6 +16,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - `confio.read_yaml` no longer lets `yaml.YAMLError` (or a non-UTF-8 or over-nested file) escape: a config file that cannot be parsed raises `ConfigSyntaxError` (a `ConfigError`) with its path, line, column and PyYAML's problem text, and none of the file's own text. `/config set` on a hand-edited broken file now replies "Invalid config: ..." and leaves it untouched, and `/config rollback` with a broken backup replies "Cannot roll back: ...". The setup wizard, bundle and optimizer reads still do not handle a broken file; they now fail with a `ConfigError` instead of a `YAMLError`.
 - `/learned purge --all` now also deletes the per-turn outcome rows (`turn_outcomes` in `learning/decisions.db`), and `/learned purge` deletes those of the sessions that have decision rows in the project. The decision id sequence is kept. `learning/replay/turns.jsonl` is not touched yet.
 - A workspace glob no longer finds no members when one entry of the directory cannot be stat'ed (a symlink loop, or `pagefile.sys` on a Windows drive seen from WSL); only that entry is skipped.
+- Stopping the daemon now cancels and waits for a title or hook still in flight before the stores close, and logs a turn that is still unwinding after 5 s.
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 
 ### Security

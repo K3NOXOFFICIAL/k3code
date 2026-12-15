@@ -146,3 +146,75 @@ def test_split_for_compaction_with_keep_zero_does_not_index_past_the_end():
     assert split_for_compaction(msgs, keep=0) == 2
     assert split_for_compaction(msgs, keep=-3) == 2
     assert split_for_compaction([], keep=0) == 0
+
+
+async def test_close_cancels_a_title_still_in_flight(tmp_path, monkeypatch):
+    started = asyncio.Event()
+
+    async def hang(*a, **k):
+        started.set()
+        await asyncio.Event().wait()
+
+    server, _ = make_server(
+        tmp_path, monkeypatch, replies=["done"], autonomy={"auto_title": True, "advisor_on_goal": False}
+    )
+    monkeypatch.setattr("k3code.gateway.server.make_title", hang)
+    await new_session(server, tmp_path)
+    await submit_and_wait(server, "please refactor the parser")
+    await asyncio.wait_for(started.wait(), 5)
+    task = next(iter(server._side_tasks))
+    await server.close()
+    assert task.cancelled()
+    assert not server._side_tasks
+
+
+async def test_close_lets_a_side_task_clean_up_before_the_store_closes(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path, monkeypatch, replies=["done"])
+    order: list[str] = []
+
+    async def side():
+        try:
+            await asyncio.sleep(60)
+        finally:
+            await asyncio.sleep(0)
+            order.append("side")
+
+    task = asyncio.create_task(side())
+    server._side_tasks.add(task)
+    task.add_done_callback(server._side_tasks.discard)
+    await asyncio.sleep(0)
+    real = server.store.close
+    monkeypatch.setattr(server.store, "close", lambda: (order.append("store"), real())[1])
+    await server.close()
+    assert order == ["side", "store"]
+
+
+async def test_close_does_not_hang_on_a_side_task_that_ignores_cancellation(tmp_path, monkeypatch, caplog):
+    server, _ = make_server(tmp_path, monkeypatch, replies=["done"])
+    server.CLOSE_SIDE_WAIT_S = 0.05
+
+    async def stubborn():
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await asyncio.sleep(60)
+
+    task = asyncio.create_task(stubborn())
+    server._side_tasks.add(task)
+    await asyncio.sleep(0)
+    with caplog.at_level("WARNING", logger="k3code.gateway"):
+        await asyncio.wait_for(server.close(), 5)
+    assert "ignored the cancellation" in caplog.text
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_no_title_is_started_while_stopping(tmp_path, monkeypatch):
+    server, _ = make_server(
+        tmp_path, monkeypatch, replies=["done"], autonomy={"auto_title": True, "advisor_on_goal": False}
+    )
+    await new_session(server, tmp_path)
+    server.stopping = True
+    await submit_and_wait(server, "hello")
+    assert not server._side_tasks
+    await server.close()
