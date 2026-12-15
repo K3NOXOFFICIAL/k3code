@@ -1009,3 +1009,154 @@ def test_ids_continue_from_the_highest_id(tmp_path, monkeypatch):
     xp = optimizer.Experiments(tmp_path, FakeClock())
     xp._save([{"id": "x7", "status": "rolled_back", "started": 0}])
     assert _start_prompt(xp, 1)["id"] == "x8"
+
+
+# --- experiments.json is shared by several k3code processes: every read-modify-write holds the ledger lock ---
+
+needs_flock = pytest.mark.skipif(confio.fcntl is None, reason="needs fcntl file locks")
+
+
+def _prompt_xp(tmp_path, sessions=50):
+    a = optimizer.Experiments(tmp_path, FakeClock())
+    a.start({"title": "p", "name": "p1", "prompt": "Be brief."}, metrics_for(0.1), sessions=sessions)
+    return a, optimizer.Experiments(tmp_path, FakeClock())  # a second instance stands for a second process
+
+
+def _interleave(a, during):
+    """Make ``a``'s next ``_save`` run ``during()`` in another thread first; return the thread and a blocked flag."""
+    import threading
+
+    real, out = a._save, {}
+
+    def save(items):
+        t = threading.Thread(target=during)
+        t.start()
+        t.join(timeout=0.3)
+        out["blocked"] = t.is_alive()  # the other thread waits for the lock held by this one
+        out["thread"] = t
+        a._save = real
+        real(items)
+
+    a._save = save
+    return out
+
+
+def _window(since):
+    return metrics_for(0.1)
+
+
+@needs_flock
+def test_concurrent_session_count_is_not_lost(tmp_path):
+    a, b = _prompt_xp(tmp_path)
+    out = _interleave(a, lambda: b.session_done(_window))
+    a.session_done(_window)
+    out["thread"].join()
+    assert out["blocked"] and a.get("x1")["sessions_done"] == 2
+
+
+@needs_flock
+def test_session_counts_across_processes(tmp_path):
+    import multiprocessing
+
+    _prompt_xp(tmp_path, sessions=1000)
+    ctx = multiprocessing.get_context("fork")
+    procs = [ctx.Process(target=_count_sessions, args=(tmp_path, 25)) for _ in range(4)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join()
+    assert optimizer.Experiments(tmp_path, FakeClock()).get("x1")["sessions_done"] == 100
+
+
+def _count_sessions(home_, n):
+    xp = optimizer.Experiments(home_, FakeClock())
+    for _ in range(n):
+        xp.session_done(_window)
+
+
+@needs_flock
+def test_rolled_back_stays_rolled_back_under_a_concurrent_count(tmp_path):
+    a, b = _prompt_xp(tmp_path)
+    out = _interleave(a, lambda: b.rollback("x1"))
+    a.session_done(_window)
+    out["thread"].join()
+    x = a.get("x1")
+    assert out["blocked"] and x["status"] == "rolled_back" and x["sessions_done"] == 1
+
+
+def test_an_experiment_rolled_back_meanwhile_is_not_judged(tmp_path):
+    a, b = _prompt_xp(tmp_path, sessions=1)
+    notes: list[str] = []
+
+    def metrics(since):
+        assert b.rollback("x1")  # another process rolls it back after the count, before the verdict is stored
+        return ab_window("x1", treatment_esc=0.1, control_esc=0.7)
+
+    assert a.session_done(metrics, notes.append) == []
+    x = a.get("x1")
+    assert x["status"] == "rolled_back" and "result" not in x and not notes
+
+
+def test_metrics_and_notify_run_with_the_lock_released(tmp_path):
+    import threading
+
+    a, b = _prompt_xp(tmp_path, sessions=1)
+    seen: list[bool] = []
+
+    def free():
+        done = threading.Event()
+
+        def grab():
+            with b._locked():
+                done.set()
+
+        t = threading.Thread(target=grab)
+        t.start()
+        t.join(timeout=2)
+        seen.append(done.is_set())
+
+    a.session_done(lambda since: (free(), ab_window("x1", treatment_esc=0.7, control_esc=0.1))[1], lambda msg: free())
+    assert seen == [True, True]
+
+
+def test_adopt_never_replaces_the_true_old_value(tmp_path):
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("context:\n  compact_input_chars: 7000\n")
+    xp = optimizer.Experiments(tmp_path, FakeClock())
+    xp.start(
+        {"title": "t", "patch": {"context": {"compact_input_chars": 9000}}},
+        metrics_for(0.1),
+        sessions=2,
+        config_path=cfg,
+    )
+    x = xp.get("x1")
+    assert x["design"] == "concurrent" and "prev" not in x
+    xp._store_result({**x, "after": {}, "after_score": 0.0, "result": {"decision": "kept"}}, "kept")
+    assert xp._adopt("x1", cfg) == ""
+    assert confio.read_yaml(cfg)["context"]["compact_input_chars"] == 9000
+    assert xp._adopt("x1", cfg) == ""  # a second adopt (another process) must not store 9000 as the old value
+    assert xp.get("x1")["prev"] == {"context": {"compact_input_chars": 7000}}
+    assert xp.rollback("x1", config_path=cfg)
+    assert confio.read_yaml(cfg)["context"]["compact_input_chars"] == 7000
+
+
+@needs_flock
+def test_start_is_one_at_a_time_across_instances(tmp_path):
+    a, b = _prompt_xp(tmp_path)
+    with pytest.raises(optimizer.ExperimentBusy):
+        b.start({"title": "q", "name": "p2", "prompt": "x"}, metrics_for(0.1))
+    ids = [x["id"] for x in a.all()]
+    assert ids == ["x1"] and len(set(ids)) == len(ids)
+
+
+def test_second_rollback_is_a_no_op(tmp_path):
+    a, b = _prompt_xp(tmp_path)
+    assert a.rollback("x1") is True
+    assert b.rollback("x1") is False
+
+
+@needs_flock
+def test_ledger_lock_file_is_private(tmp_path):
+    _prompt_xp(tmp_path)
+    lock = tmp_path / "learning" / ".experiments.json.lock"
+    assert lock.exists() and (lock.stat().st_mode & 0o777) == 0o600
