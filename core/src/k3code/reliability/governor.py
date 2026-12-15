@@ -58,7 +58,7 @@ def parse_pressure(text: str) -> dict[str, float]:
 def read_psi(path: str) -> dict[str, float]:
     """Read a PSI file, e.g. ``/proc/pressure/io``; {} when unavailable."""
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return parse_pressure(f.read())
     except OSError:
         return {}
@@ -198,7 +198,7 @@ class Governor:
     def thermal_hot(self) -> bool:
         """True only when a fresh k3power reading says hot; unknown never blocks."""
         try:
-            data = json.loads(Path(self.config.thermal_path).expanduser().read_text())
+            data = json.loads(Path(self.config.thermal_path).expanduser().read_text(encoding="utf-8"))
             return bool(data["hot"]) and time.time() - float(data["ts"]) <= self.config.thermal_max_age_s
         except (OSError, ValueError, KeyError, TypeError):
             return False

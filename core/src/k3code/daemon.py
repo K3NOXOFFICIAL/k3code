@@ -56,11 +56,11 @@ def record_restart(home: Path | None = None, now: float | None = None) -> int:
     now = time.time() if now is None else now
     stamps: list[float] = []
     with contextlib.suppress(OSError, ValueError):
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         stamps = [float(t) for t in data if now - float(t) < RESTART_WINDOW_S]
     stamps.append(now)
     ensure_private_dir(path.parent)
-    path.write_text(json.dumps(stamps))
+    path.write_text(json.dumps(stamps), encoding="utf-8")
     return len(stamps)
 
 
@@ -70,7 +70,7 @@ def storm_active(count: int) -> bool:
 
 def _stamps(path: Path) -> list[float]:
     with contextlib.suppress(OSError, ValueError, TypeError):
-        return [float(t) for t in json.loads(path.read_text())]
+        return [float(t) for t in json.loads(path.read_text(encoding="utf-8"))]
     return []
 
 
@@ -101,7 +101,7 @@ def maybe_auto_clear(server: Any, home: Path | None = None, now: float | None = 
         return False
     clears.append(now)
     ensure_private_dir(clears_path.parent)  # $K3CODE_HOME: 0700 whatever the umask (issue #163)
-    clears_path.write_text(json.dumps(clears))
+    clears_path.write_text(json.dumps(clears), encoding="utf-8")
     server.background_paused = False
     server.safe_mode_notice = ""
     server.emit("notification.clear", {"key": "k3.safe_mode"}, importance="essential")
