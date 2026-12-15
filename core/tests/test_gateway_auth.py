@@ -129,6 +129,41 @@ async def test_an_unauthenticated_peer_cannot_answer_a_pending_request(gw, tmp_p
     assert (await asyncio.wait_for(fut, 5)) == {"choice": "once"}
 
 
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        ("denied", "denied"),
+        (["a", "b"], "['a', 'b']"),
+        (42, "42"),
+        (None, "client error"),
+        ({}, "client error"),
+        ({"message": "nope"}, "nope"),
+    ],
+)
+async def test_a_malformed_error_frame_still_fails_the_pending_request(gw, error, text):
+    server, sock = gw
+    fut = asyncio.get_running_loop().create_future()
+    server._server_request_futures["approval-1"] = fut
+    server._open_requests["approval-1"] = object()
+    owner = await Peer.connect(sock)
+    owner.writer.write((json.dumps({"jsonrpc": "2.0", "id": "approval-1", "error": error}) + "\n").encode())
+    with pytest.raises(RuntimeError) as exc:
+        await asyncio.wait_for(fut, 5)
+    assert str(exc.value) == text
+    assert "approval-1" not in server._server_request_futures and "approval-1" not in server._open_requests
+    assert "result" in await _call(owner, "session.most_recent", {})
+
+
+async def test_a_non_object_result_fails_the_pending_request(gw):
+    server, sock = gw
+    fut = asyncio.get_running_loop().create_future()
+    server._server_request_futures["approval-1"] = fut
+    owner = await Peer.connect(sock)
+    owner.writer.write((json.dumps({"jsonrpc": "2.0", "id": "approval-1", "result": "once"}) + "\n").encode())
+    with pytest.raises(RuntimeError):
+        await asyncio.wait_for(fut, 5)
+
+
 async def test_run_dir_is_private_and_the_token_file_0600(tmp_path, monkeypatch):
     server, _ = make_server(tmp_path, monkeypatch, ["ok"])
     monkeypatch.setenv("K3CODE_HOME", str(tmp_path))

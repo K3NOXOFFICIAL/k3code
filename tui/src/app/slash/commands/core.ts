@@ -30,7 +30,8 @@ import {
 import type { Msg, PanelSection } from "../../../types.js";
 import type { StatusBarMode } from "../../interfaces.js";
 import { patchOverlayState } from "../../overlayStore.js";
-import { patchUiState } from "../../uiStore.js";
+import { getUiState, patchUiState } from "../../uiStore.js";
+import { saveConfig } from "./setConfig.js";
 import type { SlashCommand } from "../types.js";
 
 const flagFromArg = (arg: string, current: boolean): boolean | null => {
@@ -178,12 +179,21 @@ export const coreCommands: SlashCommand[] = [
         );
       }
 
-      patchUiState({ mouseTracking: next });
-      ctx.gateway
-        .rpc<ConfigSetResponse>("config.set", { key: "mouse", value: next })
-        .catch(() => {});
+      const prev = current;
 
-      queueMicrotask(() => ctx.transcript.sys(`mouse tracking ${next}`));
+      patchUiState({ mouseTracking: next });
+      void saveConfig(
+        ctx,
+        { key: "mouse", value: next },
+        {
+          onSaved: () => ctx.transcript.sys(`mouse tracking ${next}`),
+          rollback: () => {
+            if (getUiState().mouseTracking === next) {
+              patchUiState({ mouseTracking: prev });
+            }
+          },
+        },
+      );
     },
   },
 
@@ -314,16 +324,20 @@ export const coreCommands: SlashCommand[] = [
         return ctx.transcript.sys("usage: /density [on|off|toggle]");
       }
 
-      patchUiState({ compact: next });
-      ctx.gateway
-        .rpc<ConfigSetResponse>("config.set", {
-          key: "density",
-          value: next ? "on" : "off",
-        })
-        .catch(() => {});
+      const prev = ctx.ui.compact;
 
-      queueMicrotask(() =>
-        ctx.transcript.sys(`density ${next ? "on" : "off"}`),
+      patchUiState({ compact: next });
+      void saveConfig(
+        ctx,
+        { key: "density", value: next ? "on" : "off" },
+        {
+          onSaved: () => ctx.transcript.sys(`density ${next ? "on" : "off"}`),
+          rollback: () => {
+            if (getUiState().compact === next) {
+              patchUiState({ compact: prev });
+            }
+          },
+        },
       );
     },
   },
@@ -338,16 +352,21 @@ export const coreCommands: SlashCommand[] = [
         return ctx.transcript.sys("usage: /strip [on|off|toggle]");
       }
 
-      patchUiState({ sessionStrip: next });
-      ctx.gateway
-        .rpc<ConfigSetResponse>("config.set", {
-          key: "session_strip",
-          value: next ? "on" : "off",
-        })
-        .catch(() => {});
+      const prev = ctx.ui.sessionStrip;
 
-      queueMicrotask(() =>
-        ctx.transcript.sys(`session strip ${next ? "on" : "off"}`),
+      patchUiState({ sessionStrip: next });
+      void saveConfig(
+        ctx,
+        { key: "session_strip", value: next ? "on" : "off" },
+        {
+          onSaved: () =>
+            ctx.transcript.sys(`session strip ${next ? "on" : "off"}`),
+          rollback: () => {
+            if (getUiState().sessionStrip === next) {
+              patchUiState({ sessionStrip: prev });
+            }
+          },
+        },
       );
     },
   },
@@ -433,14 +452,23 @@ export const coreCommands: SlashCommand[] = [
 
         const { [first]: _drop, ...rest } = ui.sections;
 
-        patchUiState({ sections: mode ? { ...rest, [first]: mode } : rest });
-        gateway
-          .rpc<ConfigSetResponse>("config.set", {
-            key: `details_mode.${first}`,
-            value: mode ?? "",
-          })
-          .catch(() => {});
-        transcript.sys(`details ${first}: ${mode ?? "reset"}`);
+        const prevSections = ui.sections;
+        const nextSections = mode ? { ...rest, [first]: mode } : rest;
+
+        patchUiState({ sections: nextSections });
+        void saveConfig(
+          ctx,
+          { key: `details_mode.${first}`, value: mode ?? "" },
+          {
+            onSaved: () =>
+              transcript.sys(`details ${first}: ${mode ?? "reset"}`),
+            rollback: () => {
+              if (getUiState().sections === nextSections) {
+                patchUiState({ sections: prevSections });
+              }
+            },
+          },
+        );
 
         return;
       }
@@ -457,29 +485,38 @@ export const coreCommands: SlashCommand[] = [
         SECTION_NAMES.map((section) => [section, next]),
       );
 
+      const prev = {
+        detailsMode: ui.detailsMode,
+        detailsModeCommandOverride: ui.detailsModeCommandOverride,
+        sections: ui.sections,
+      };
+
       patchUiState({
         detailsMode: next,
         detailsModeCommandOverride: true,
         sections,
       });
-      gateway
-        .rpc<ConfigSetResponse>("config.set", {
-          key: "details_mode",
-          value: next,
-        })
-        .catch(() => {});
       // Save each section too: the config sync after this write (and the next
       // start) rebuilds `sections` from display.sections, so the view this
       // command sets must be on disk, not only in this session.
-      for (const section of SECTION_NAMES) {
-        gateway
-          .rpc<ConfigSetResponse>("config.set", {
+      void saveConfig(
+        ctx,
+        [
+          { key: "details_mode", value: next },
+          ...SECTION_NAMES.map((section) => ({
             key: `details_mode.${section}`,
             value: next,
-          })
-          .catch(() => {});
-      }
-      transcript.sys(`details: ${next}`);
+          })),
+        ],
+        {
+          onSaved: () => transcript.sys(`details: ${next}`),
+          rollback: () => {
+            if (getUiState().sections === sections) {
+              patchUiState(prev);
+            }
+          },
+        },
+      );
     },
   },
 
@@ -734,20 +771,25 @@ export const coreCommands: SlashCommand[] = [
       // Display-only: Python owns the tool_progress stash/restore so /focus off
       // returns to whatever /verbose mode the user had. Optimistically patch the
       // badge so the status bar flips on the same frame.
-      patchUiState({ focusView: next });
-      ctx.gateway
-        .rpc<ConfigSetResponse>("config.set", {
-          key: "focus",
-          value: next ? "on" : "off",
-        })
-        .catch(() => {});
+      const prev = ctx.ui.focusView;
 
-      queueMicrotask(() =>
-        ctx.transcript.sys(
-          next
-            ? "focus view enabled — just your prompt and the final response"
-            : "focus view disabled",
-        ),
+      patchUiState({ focusView: next });
+      void saveConfig(
+        ctx,
+        { key: "focus", value: next ? "on" : "off" },
+        {
+          onSaved: () =>
+            ctx.transcript.sys(
+              next
+                ? "focus view enabled — just your prompt and the final response"
+                : "focus view disabled",
+            ),
+          rollback: () => {
+            if (getUiState().focusView === next) {
+              patchUiState({ focusView: prev });
+            }
+          },
+        },
       );
     },
   },
@@ -775,12 +817,21 @@ export const coreCommands: SlashCommand[] = [
         );
       }
 
-      patchUiState({ statusBar: next });
-      ctx.gateway
-        .rpc<ConfigSetResponse>("config.set", { key: "statusbar", value: next })
-        .catch(() => {});
+      const prev = ctx.ui.statusBar;
 
-      queueMicrotask(() => ctx.transcript.sys(`status bar ${next}`));
+      patchUiState({ statusBar: next });
+      void saveConfig(
+        ctx,
+        { key: "statusbar", value: next },
+        {
+          onSaved: () => ctx.transcript.sys(`status bar ${next}`),
+          rollback: () => {
+            if (getUiState().statusBar === next) {
+              patchUiState({ statusBar: prev });
+            }
+          },
+        },
+      );
     },
   },
 
@@ -825,16 +876,24 @@ export const coreCommands: SlashCommand[] = [
         return ctx.transcript.sys("usage: /battery [on|off|status]");
       }
 
-      patchUiState({ battery: next, ...(next ? {} : { batteryStatus: null }) });
-      ctx.gateway
-        .rpc<ConfigSetResponse>("config.set", {
-          key: "battery",
-          value: next ? "on" : "off",
-        })
-        .catch(() => {});
+      const prev = {
+        battery: ctx.ui.battery,
+        batteryStatus: ctx.ui.batteryStatus,
+      };
 
-      queueMicrotask(() =>
-        ctx.transcript.sys(`battery indicator ${next ? "on" : "off"}`),
+      patchUiState({ battery: next, ...(next ? {} : { batteryStatus: null }) });
+      void saveConfig(
+        ctx,
+        { key: "battery", value: next ? "on" : "off" },
+        {
+          onSaved: () =>
+            ctx.transcript.sys(`battery indicator ${next ? "on" : "off"}`),
+          rollback: () => {
+            if (getUiState().battery === next) {
+              patchUiState(prev);
+            }
+          },
+        },
       );
     },
   },
