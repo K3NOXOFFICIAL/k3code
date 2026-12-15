@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   __resetLinkTitleCache,
@@ -8,6 +8,16 @@ import {
   normalizeExternalUrl,
   urlSlugTitleLabel,
 } from "../lib/externalLink.js";
+
+const lookupMock = vi.hoisted(() => vi.fn());
+vi.mock("node:dns/promises", () => ({ lookup: lookupMock }));
+
+const PUBLIC = [{ address: "93.184.216.34", family: 4 }];
+
+beforeEach(() => {
+  lookupMock.mockReset();
+  lookupMock.mockResolvedValue(PUBLIC);
+});
 
 afterEach(() => {
   __resetLinkTitleCache();
@@ -175,5 +185,106 @@ describe("external link helpers", () => {
     await expect(fetchLinkTitle("mailto:hello@example.com")).resolves.toBe("");
     await expect(fetchLinkTitle("file:///tmp/demo.html")).resolves.toBe("");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("treats IPv4-mapped IPv6 hex literals as private", () => {
+    expect(isTitleFetchable("http://[::ffff:127.0.0.1]/")).toBe(false);
+    expect(isTitleFetchable("http://[::ffff:a9fe:a9fe]/")).toBe(false);
+  });
+
+  it("does not follow a redirect to a private host", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: "http://127.0.0.1/" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchLinkTitle("https://example.com/a")).resolves.toBe("");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]![1].redirect).toBe("manual");
+  });
+
+  it("follows a public redirect and reads the title", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, { status: 301, headers: { location: "/final" } }),
+      )
+      .mockResolvedValueOnce(
+        new Response("<html><head><title>Final</title></head></html>", {
+          headers: { "content-type": "text/html" },
+          status: 200,
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchLinkTitle("https://example.com/a")).resolves.toBe(
+      "Final",
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]![0]).toBe("https://example.com/final");
+  });
+
+  it.each([
+    ["private", [{ address: "127.0.0.1", family: 4 }]],
+    [
+      "mixed",
+      [
+        { address: "93.184.216.34", family: 4 },
+        { address: "10.0.0.5", family: 4 },
+      ],
+    ],
+    ["mapped", [{ address: "::ffff:127.0.0.1", family: 6 }]],
+    ["empty", []],
+  ])("rejects a name resolving to %s addresses", async (_n, answer) => {
+    lookupMock.mockResolvedValue(answer);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchLinkTitle("https://127.0.0.1.nip.io/")).resolves.toBe("");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a name whose lookup fails", async () => {
+    lookupMock.mockRejectedValue(new Error("ENOTFOUND"));
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchLinkTitle("https://example.com/")).resolves.toBe("");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a redirect whose target resolves to a private address", async () => {
+    lookupMock.mockImplementation(async (host: string) =>
+      host === "example.com"
+        ? PUBLIC
+        : [{ address: "169.254.169.254", family: 4 }],
+    );
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://metadata.example.org/" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchLinkTitle("https://example.com/a")).resolves.toBe("");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after 5 redirects", async () => {
+    const fetchMock = vi.fn().mockImplementation(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://example.com/next" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchLinkTitle("https://example.com/a")).resolves.toBe("");
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(6);
   });
 });
