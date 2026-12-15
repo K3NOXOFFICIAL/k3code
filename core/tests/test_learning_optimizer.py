@@ -463,6 +463,28 @@ def test_gate_widening_is_accepted_only_when_the_planning_cost_is_small(tmp_path
     assert not any("Plan more often" in c["title"] for c in optimizer.suggest(dear, Settings()))
 
 
+def test_zero_scope_accuracy_still_suggests_planning_more(tmp_path):
+    def metrics(rows_):
+        return optimizer.collect(
+            tiered(0, 0, 0, 0, 0, plan_tok=50)
+            + [{**ev(1, "call", "s1", "main", "other"), "tokens_in": 950, "tokens_out": 0, "turn": "o"}],
+            DecisionLog(tmp_path),
+            rows_,
+            since=0,
+        )
+
+    m = metrics(scope_rows(10, 0))
+    assert m["scope_judged"] == 10 and m["scope_accuracy"] == 0.0
+    found = [c for c in optimizer.suggest(m, Settings()) if "Plan more often" in c["title"]]
+    assert len(found) == 1
+    assert found[0]["patch"] == {"autonomy": {"gate_modes": ["auto", "default"]}}
+    assert found[0]["evidence"]["scope_accuracy"] == 0.0
+    assert found[0]["evidence"]["quality_gain"] == 1.0
+    none = metrics([])  # nothing judged: accuracy is None, no suggestion
+    assert none["scope_accuracy"] is None
+    assert not any("Plan more often" in c["title"] for c in optimizer.suggest(none, Settings()))
+
+
 def token_window(escalations, tokens_per_call, n=12):
     """``n`` fresh sessions of 100 calls (one turn each), ``escalations`` of them escalated, at the given tokens."""
     out = []
