@@ -197,11 +197,20 @@ def test_learned_purge_all_clears_every_project_and_preferences_but_keeps_confir
     distiller.write_auto_section(user_md, prefs)
     user_md.write_text(user_md.read_text(encoding="utf-8") + "- added after the block\n", encoding="utf-8")
 
+    from k3code.learning.decisions import DecisionLog
+
+    log = DecisionLog(home)
+    log.record_turn("t1", ts=log.clock(), session="s1", msg_start=0, msg_end=4, status="done")
+    log.close()
+
     prompt = run("purge --all")
-    assert "every project's decision log rows" in prompt and "--all --yes" in prompt
+    assert "every project's decision log rows and per-turn outcome rows" in prompt and "--all --yes" in prompt
     assert len(_rows(home)) == 3 and distiller.load_preferences(home)  # negative gate: nothing without --yes
     out = run("purge --all --yes")
-    assert "3 decision log row(s)" in out and "2 learned preference(s)" in out
+    assert "4 decision log row(s)" in out and "2 learned preference(s)" in out
+    log = DecisionLog(home)
+    assert log.turn_outcomes() == []
+    log.close()
     assert _rows(home) == [] and not (home / "decisions.jsonl.migrated").exists()
     assert not (home / "learning" / "preferences.json").exists()
     assert distiller.read_auto_section(user_md) == []
