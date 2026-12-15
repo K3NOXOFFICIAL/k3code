@@ -6,6 +6,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- `usage.db` is now compacted at daemon start after retention pruning, as `sessions.db` is, so the file no longer keeps its peak size; `events` also gets an index on `ts` so the prune does not scan the table.
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 
 ### Security
