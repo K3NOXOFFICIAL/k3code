@@ -282,6 +282,7 @@ class CooldownStore:
         else:
             seconds = min(_BASE_COOLDOWN_SECONDS * (2 ** min(backoff_count or 0, 16)), _MAX_COOLDOWN_SECONDS)
         monotonic_now = time.monotonic() if now is None else now
+        self._drop_expired(monotonic_now)
         self.entries[key] = EntryCooldown(
             until=monotonic_now + seconds,
             seconds=seconds,
@@ -291,6 +292,13 @@ class CooldownStore:
         )
         self._save()
         return seconds
+
+    def _drop_expired(self, monotonic_now: float) -> None:
+        """Drop every window that is over, so keys that are never read again (an old model override, a rotated key)
+        do not stay for the life of the process."""
+        wall = self.wall()
+        for key in [k for k, e in self.entries.items() if e.remaining_at(monotonic_now, wall) <= 0]:
+            del self.entries[key]
 
     def _live_entry(
         self, provider: str, model: str, base_url: str, fingerprint: str | None, account: str = ""
@@ -346,7 +354,11 @@ class CooldownStore:
         entry = self._live_entry(provider, model, base_url, fingerprint, account)
         if entry is None:
             return 0.0
-        return self._left(entry, now)
+        left = self._left(entry, now)
+        if left <= 0:
+            self.entries.pop(_identity(provider, model, base_url, account), None)
+            return 0.0
+        return left
 
     def reason_of(
         self, *, provider: str, model: str, base_url: str = "", account: str = "", fingerprint: str | None = None
