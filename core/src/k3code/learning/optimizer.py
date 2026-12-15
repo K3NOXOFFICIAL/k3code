@@ -547,18 +547,19 @@ def suggest(m: dict[str, Any], config: Any) -> list[dict[str, Any]]:
                 "evidence": {"accept_rate": m["proposal_accept_rate"], "decided": m["proposals_decided"]},
             }
         )
-    if m["scope_judged"] >= 10 and (m["scope_accuracy"] or 1) < 0.7:
-        gain = 1.0 - float(m["scope_accuracy"])  # share of judged verdicts the gate got wrong
+    acc = m["scope_accuracy"]
+    if m["scope_judged"] >= 10 and acc is not None and acc < 0.7:
+        gain = 1.0 - float(acc)  # share of judged verdicts the gate got wrong
         cost_pct = _planning_cost_pct(m)  # planning tokens today; widening the gate roughly adds that much again
         if cost_pct is not None and accept_change(gain, cost_pct):
             out.append(
                 {
                     "title": "Plan more often: also run the scope gate in default mode "
-                    f"(scope verdict accuracy {m['scope_accuracy']}; quality +{gain:.0%} for "
+                    f"(scope verdict accuracy {acc}; quality +{gain:.0%} for "
                     f"+{cost_pct:.0f}% tokens)",
                     "patch": {"autonomy": {"gate_modes": ["auto", "default"]}},
                     "evidence": {
-                        "scope_accuracy": m["scope_accuracy"],
+                        "scope_accuracy": acc,
                         "judged": m["scope_judged"],
                         "quality_gain": round(gain, 3),
                         "token_increase_pct": round(cost_pct, 1),
