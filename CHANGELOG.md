@@ -6,6 +6,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- `confio.read_yaml` no longer lets `yaml.YAMLError` (or a non-UTF-8 or over-nested file) escape: a config file that cannot be parsed raises `ConfigSyntaxError` (a `ConfigError`) with its path, line, column and PyYAML's problem text, and none of the file's own text. `/config set` on a hand-edited broken file now replies "Invalid config: ..." and leaves it untouched, and `/config rollback` with a broken backup replies "Cannot roll back: ...". The setup wizard, bundle and optimizer reads still do not handle a broken file; they now fail with a `ConfigError` instead of a `YAMLError`.
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 
 ### Security
