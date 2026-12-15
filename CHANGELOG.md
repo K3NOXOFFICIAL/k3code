@@ -6,6 +6,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- The gateway no longer freezes every session while it saves a large transcript: the fan-out summary, compaction, auto-title, undo, session create/title/workspace-move/reasoning and handoff saves now run on the session writer thread instead of the event loop.
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 
 ### Security

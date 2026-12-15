@@ -107,6 +107,7 @@ class SessionStore:
         self.path = Path(path)
         self._executor: ThreadPoolExecutor | None = None
         self._writer: SessionStore | None = None
+        self._saves: dict[str, int] = {}  # per session: how many synchronous save() calls this connection made
         ensure_private_dir(self.path.parent)  # $K3CODE_HOME: 0700 whatever the umask (issue #163)
         self._db = sqlstore.connect(self.path)
         self._db.execute(_SCHEMA)
@@ -378,6 +379,7 @@ class SessionStore:
         sweep removed it: then its tombstone is there and the row is restored from ``sess`` (another process, such
         as a standalone stdio TUI, may hold the session open past the sweep's age limit)."""
         sess.updated_at = time.time()
+        self._saves[sess.session_id] = self._saves.get(sess.session_id, 0) + 1
         count, preview = summarize_messages(sess.messages)
         messages = dump_messages(sess.messages)
         with self._db:
@@ -406,6 +408,11 @@ class SessionStore:
             sess.created_at = sess.created_at or sess.updated_at
             self._insert_row(sess)
         logger.info("restored stored session %s removed by the empty-session sweep", sess.session_id)
+
+    def save_generation(self, session_id: str) -> int:
+        """How many synchronous :meth:`save` calls ran for the session: a change means a newer write may have
+        landed while a queued :meth:`save_async` snapshot was still waiting."""
+        return self._saves.get(session_id, 0)
 
     def checkpoint(self, session_id: str, messages: list[dict[str, Any]], model: str = "") -> None:
         """Write only the transcript (and the model, when the row has none): a mid-turn checkpoint must not carry the
@@ -445,6 +452,7 @@ class SessionStore:
 
     def delete(self, session_id: str) -> bool:
         """Delete the row and any sweep tombstone for it, so no later save brings the session back."""
+        self._saves.pop(session_id, None)
         with self._db:
             cur = self._db.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
             self._db.execute("DELETE FROM swept_sessions WHERE session_id = ?", (session_id,))
