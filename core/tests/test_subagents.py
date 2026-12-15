@@ -459,6 +459,7 @@ async def test_escape_git_in_a_sub_agent_worktree_reads_but_cannot_write_the_sha
     assert not (repo / ".git" / "hooks" / "post-commit").exists()
 
 
+@pytest.mark.needs_sandbox
 async def test_a_sub_agent_stops_at_its_own_cap_when_the_global_cap_is_unlimited(tmp_path, monkeypatch):
     """max_turns defaults to 0 (unlimited); a sub-agent nobody watches still gets subagents.max_turns, and the
     parent's result says the cap stopped it."""

@@ -43,3 +43,37 @@ def test_a_real_systemd_test_is_in_the_serial_lane() -> None:
     real, plain = Item("real_systemd"), Item()
     conftest.pytest_collection_modifyitems([real, plain])
     assert real.added == ["serial"] and plain.added == []
+
+
+def test_a_needs_sandbox_test_is_skipped_with_a_reason_without_bubblewrap(monkeypatch: pytest.MonkeyPatch) -> None:
+    import conftest
+
+    class Item:
+        def __init__(self, *names: str) -> None:
+            self.names, self.added = set(names), []
+
+        def get_closest_marker(self, name: str):
+            return object() if name in self.names else None
+
+        def add_marker(self, marker) -> None:
+            self.added.append(marker)
+
+    def run(usable: bool, require: bool):
+        calls: list[bool] = []
+        monkeypatch.setattr(conftest, "_sandbox_usable", lambda: calls.append(True) or usable)
+        if require:
+            monkeypatch.setenv("K3CODE_REQUIRE_SANDBOX", "1")
+        else:
+            monkeypatch.delenv("K3CODE_REQUIRE_SANDBOX", raising=False)
+        marked, plain = Item("needs_sandbox"), Item()
+        conftest.pytest_collection_modifyitems([marked, plain])
+        return marked.added, plain.added, calls
+
+    marked, plain, _ = run(usable=False, require=False)
+    assert [m.name for m in marked] == ["skip"] and marked[0].kwargs[
+        "reason"
+    ] == "bubblewrap is not usable on this host"
+    assert plain == []
+    assert run(usable=True, require=False)[:2] == ([], [])
+    marked, plain, calls = run(usable=False, require=True)
+    assert marked == [] and plain == [] and calls == []
