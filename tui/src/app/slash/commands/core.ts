@@ -29,7 +29,7 @@ import {
 } from "../../../lib/terminalSetup.js";
 import type { Msg, PanelSection } from "../../../types.js";
 import type { StatusBarMode } from "../../interfaces.js";
-import { patchOverlayState } from "../../overlayStore.js";
+import { openSettingsPanel, patchOverlayState } from "../../overlayStore.js";
 import { getUiState, patchUiState } from "../../uiStore.js";
 import { saveConfig } from "./setConfig.js";
 import type { SlashCommand } from "../types.js";
@@ -368,6 +368,101 @@ export const coreCommands: SlashCommand[] = [
           },
         },
       );
+    },
+  },
+
+  {
+    help: "pinned goal and To-Do block above the input: show, hide, pin, collapse",
+    name: "view",
+    run: (arg, ctx) => {
+      const usage =
+        "usage: /view [collapse|expand|toggle | goal|todo|pin [on|off|toggle] | rows 3|5|8|all]";
+      const [word = "", rest = ""] = arg.trim().toLowerCase().split(/\s+/, 2);
+      const save = (
+        key: string,
+        value: string,
+        msg: string,
+        rollback: () => void,
+      ) =>
+        void saveConfig(
+          ctx,
+          { key, value },
+          { onSaved: () => ctx.transcript.sys(msg), rollback },
+        );
+
+      if (!word) {
+        if (!openSettingsPanel("pinned view")) {
+          ctx.transcript.sys("finish the pending prompt first");
+        }
+
+        return;
+      }
+
+      if (word === "collapse" || word === "expand" || word === "toggle") {
+        const prev = ctx.ui.viewCollapsed;
+        const next = word === "toggle" ? !prev : word === "collapse";
+
+        patchUiState({ viewCollapsed: next });
+        save(
+          "view_collapsed",
+          next ? "on" : "off",
+          next
+            ? "pinned view collapsed (/view expand shows it)"
+            : "pinned view expanded",
+          () => {
+            if (getUiState().viewCollapsed === next) {
+              patchUiState({ viewCollapsed: prev });
+            }
+          },
+        );
+
+        return;
+      }
+
+      if (word === "goal" || word === "todo" || word === "pin") {
+        const field =
+          word === "goal"
+            ? "viewGoal"
+            : word === "todo"
+              ? "viewTodo"
+              : "viewTodoPin";
+        const prev = ctx.ui[field];
+        const next = flagFromArg(rest, prev);
+
+        if (next === null) {
+          return ctx.transcript.sys(usage);
+        }
+
+        patchUiState({ [field]: next });
+        save(
+          `view_${word}`,
+          next ? "on" : "off",
+          `pinned view ${word} ${next ? "on" : "off"}`,
+          () => {
+            if (getUiState()[field] === next) {
+              patchUiState({ [field]: prev });
+            }
+          },
+        );
+
+        return;
+      }
+
+      if (word === "rows" && ["3", "5", "8", "all"].includes(rest)) {
+        const prev = ctx.ui.viewTodoRows;
+        const next = rest === "all" ? 0 : Number(rest);
+
+        patchUiState({ viewTodoRows: next });
+        save("view_rows", rest, `pinned To-Do rows: ${rest}`, () => {
+          if (getUiState().viewTodoRows === next) {
+            patchUiState({ viewTodoRows: prev });
+          }
+        });
+
+        return;
+      }
+
+      ctx.transcript.sys(usage);
     },
   },
 

@@ -165,3 +165,24 @@ func TestCloseWindowWithAttachedTUIRunsOnTheDaemon(t *testing.T) {
 		t.Fatal("the attached client was never told the window closed")
 	}
 }
+
+func TestShutdownDropsPendingRequests(t *testing.T) {
+	d, _ := startTestDaemon(t)
+
+	d.pendingRequestsMu.Lock()
+	d.pendingRequests["stuck-requester"] = &pendingRequest{
+		requester: &connState{conn: newDiscardConn(t), clientID: "ctl", done: make(chan struct{})},
+		created:   time.Now(),
+	}
+	d.pendingRequests["no-requester"] = &pendingRequest{
+		resultCh: make(chan *CommandResultPayload, 1),
+		created:  time.Now(),
+	}
+	d.pendingRequestsMu.Unlock()
+
+	d.Stop()
+
+	if n := pendingCount(d); n != 0 {
+		t.Fatalf("pending requests after shutdown = %d, want 0", n)
+	}
+}

@@ -1453,6 +1453,14 @@ func (d *Daemon) shutdown() error {
 			log.Println("Warning: goroutine shutdown timed out after 5s, forcing shutdown")
 		}
 
+		// Anything still waiting for a client's answer is waiting on a daemon
+		// that is gone. The handlers remove their own on the way out; this is
+		// for one that did not finish in time. The sweep in cleanupLoop has
+		// stopped with the context.
+		d.pendingRequestsMu.Lock()
+		clear(d.pendingRequests)
+		d.pendingRequestsMu.Unlock()
+
 		// Stopping the manager stops every session, and each session's Stop
 		// writes its final resurrection state synchronously. When this returns,
 		// everything that will be persisted has been persisted.

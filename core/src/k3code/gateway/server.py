@@ -5254,7 +5254,7 @@ async def _provider_add(server: GatewayServer, params: dict[str, Any]) -> dict[s
         with confio.locked(path):
             try:
                 on_disk = confio.read_yaml(path).get("providers") or []
-            except yaml.YAMLError:
+            except confio.ConfigSyntaxError:
                 raise _InvalidParams(f"cannot read {path}: not valid YAML") from None  # its text may hold anything
             except (confio.ConfigError, OSError) as e:
                 raise _InvalidParams(f"cannot read {path}: {e}") from None
@@ -5461,7 +5461,7 @@ async def _provider_edit(server: GatewayServer, params: dict[str, Any]) -> dict[
         with confio.locked(path):
             try:
                 data = confio.read_yaml(path)
-            except yaml.YAMLError:
+            except confio.ConfigSyntaxError:
                 raise _InvalidParams(f"cannot read {path}: not valid YAML") from None
             except (confio.ConfigError, OSError) as e:
                 raise _InvalidParams(f"cannot read {path}: {e}") from None

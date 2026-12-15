@@ -56,6 +56,20 @@ export const normalizeStatusBarFields = (
   return cleaned.length ? new Set(cleaned) : null;
 };
 
+// `display.tui_todo_rows` — rows of the pinned To-Do: 3, 5, 8 or "all" (0). Anything else = 5.
+export const normalizeTodoRows = (raw: unknown): number => {
+  if (
+    raw === 0 ||
+    (typeof raw === "string" && raw.trim().toLowerCase() === "all")
+  ) {
+    return 0;
+  }
+
+  const n = Number(raw);
+
+  return n === 3 || n === 5 || n === 8 ? n : 5;
+};
+
 const BUSY_MODES = new Set<BusyInputMode>(["interrupt", "queue", "steer"]);
 
 // TUI defaults to `queue` even though the framework default
@@ -335,6 +349,11 @@ export const applyDisplay = (
     pasteCollapseChars: _pasteCollapseCharsFromConfig(cfg),
     sections: resolveSections(d.sections),
     sessionStrip: d.tui_session_strip !== false,
+    viewCollapsed: d.tui_view_collapsed === true,
+    viewGoal: d.tui_goal_bar !== false,
+    viewTodo: d.tui_todo_view !== false,
+    viewTodoPin: d.tui_todo_pin !== false,
+    viewTodoRows: normalizeTodoRows(d.tui_todo_rows),
     showReasoning: !!d.show_reasoning,
     statusBar: normalizeStatusBar(d.tui_statusbar),
     statusBarFields: normalizeStatusBarFields(d.status_bar?.fields),
