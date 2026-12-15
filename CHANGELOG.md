@@ -7,6 +7,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 ### Added
 
 - **`/view` pins the goal line and the live To-Do together.** The live To-Do now sits in the dock under the goal / auto-goal line instead of under the last prompt, so it no longer scrolls away; `/view pin off` restores the old place. `/view collapse` hides the whole block (zero rows, so the output gets them back; `/view expand` or `/view toggle` brings it back), `/view goal|todo|pin on|off` switches each element, and `/view rows 3|5|8|all` limits the pinned To-Do (the rest shows as `+N more`). Bare `/view` opens `/settings` on its `Pinned view` rows. Saved as `display.tui_goal_bar`, `tui_todo_view`, `tui_todo_pin`, `tui_view_collapsed` and `tui_todo_rows`.
+- `scripts/dev/bench_turn.py` times one turn through the real gateway against a scripted provider (time to first event, turn time, tool round trip, provider calls, tokens). The fake provider takes an optional `delay_ms` per step, and `K3CODE_LOOP_LAG_LOG=1` makes the gateway log every time its event loop is blocked for 50 ms or more. Part of #538.
 
 ### Fixes
 
