@@ -51,6 +51,13 @@ export interface SettingsSnapshot {
   providers: string[];
   /** The other-sessions line in the strip below the composer (display.tui_session_strip). */
   sessionStrip: boolean;
+  /** Pinned view (/view): goal line, live To-Do, pinning, collapse, To-Do row limit. */
+  viewCollapsed: boolean;
+  viewGoal: boolean;
+  viewTodo: boolean;
+  viewTodoPin: boolean;
+  /** Rows of the pinned To-Do; 0 = all. */
+  viewTodoRows: number;
   /** The sandbox is on (settings.get `sandbox_enabled`); absent = on. */
   sandbox?: boolean;
   /** Size limits of a dynamic workflow and of /ultracode (settings.get `limits`); absent = core's defaults. */
@@ -323,6 +330,55 @@ export function buildSettingsItems(s: SettingsSnapshot): SettingItem[] {
       "bool",
     ),
     item(
+      "Pinned view",
+      "view_collapsed",
+      "Collapse block",
+      onoff(s.viewCollapsed),
+      ONOFF,
+      (v) => `/view ${v === "on" ? "collapse" : "expand"}`,
+      "Hide the whole goal + To-Do block; its rows go back to the output",
+      "bool",
+    ),
+    item(
+      "Pinned view",
+      "view_goal",
+      "Goal line",
+      onoff(s.viewGoal),
+      ONOFF,
+      (v) => `/view goal ${v}`,
+      "Show the /goal and auto-goal line in the block",
+      "bool",
+    ),
+    item(
+      "Pinned view",
+      "view_todo",
+      "Live To-Do",
+      onoff(s.viewTodo),
+      ONOFF,
+      (v) => `/view todo ${v}`,
+      "Show the live To-Do list while a turn runs",
+      "bool",
+    ),
+    item(
+      "Pinned view",
+      "view_pin",
+      "Pin To-Do",
+      onoff(s.viewTodoPin),
+      ONOFF,
+      (v) => `/view pin ${v}`,
+      "On: To-Do sits under the goal line; off: under the last prompt",
+      "bool",
+    ),
+    item(
+      "Pinned view",
+      "view_rows",
+      "To-Do rows",
+      s.viewTodoRows > 0 ? String(s.viewTodoRows) : "all",
+      ["3", "5", "8", "all"],
+      (v) => `/view rows ${v}`,
+      "Most To-Do rows the pinned list may take",
+    ),
+    item(
       "Display",
       "indicator",
       "Busy indicator",
@@ -384,11 +440,14 @@ export interface SettingsState {
   tab: SettingsTab;
 }
 
-export function initSettingsState(snap: SettingsSnapshot): SettingsState {
+export function initSettingsState(
+  snap: SettingsSnapshot,
+  query = "",
+): SettingsState {
   return {
     cursor: 0,
     items: buildSettingsItems(snap),
-    query: "",
+    query,
     searching: false,
     statusLines: snap.statusLines,
     statusScroll: 0,
@@ -646,6 +705,12 @@ export function settingsSnapshot(
     | "showReasoning"
     | "statusBar"
   > & {
+    /** Pinned view values (display.tui_*); absent = the defaults. */
+    viewCollapsed?: boolean;
+    viewGoal?: boolean;
+    viewTodo?: boolean;
+    viewTodoPin?: boolean;
+    viewTodoRows?: number;
     /** The saved `retention.session_archive_days` (config.get); absent or unreadable = core's default. */
     archiveDays?: number;
     effort?: string;
@@ -669,6 +734,11 @@ export function settingsSnapshot(
         : ARCHIVE_DAYS_DEFAULT,
     retryForever: !!local.retryForever,
     sessionStrip: local.sessionStrip !== false,
+    viewCollapsed: local.viewCollapsed === true,
+    viewGoal: local.viewGoal !== false,
+    viewTodo: local.viewTodo !== false,
+    viewTodoPin: local.viewTodoPin !== false,
+    viewTodoRows: local.viewTodoRows ?? 5,
     sandbox: v.sandbox_enabled !== false,
     limits: readLimits(v.limits),
     effort: str(v.effort, local.effort ?? "default"),

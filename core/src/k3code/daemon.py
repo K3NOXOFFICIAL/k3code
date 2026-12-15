@@ -157,11 +157,11 @@ async def _sweep_empty_sessions(server: Any, *, compact: bool = True) -> None:
     if not compact:
         return
     try:
-        freed = server.compact_storage()
-        if freed:
-            logger.info("compacted sessions.db: %d MB returned to the filesystem", freed // (1 << 20))
+        for name, freed in server.compact_storage().items():
+            if freed:
+                logger.info("compacted %s: %d MB returned to the filesystem", name, freed // (1 << 20))
     except Exception:
-        logger.exception("sessions.db compaction failed")
+        logger.exception("storage compaction failed")
 
 
 async def _storage_sweep_loop(server: Any, every: float | None = None) -> None:

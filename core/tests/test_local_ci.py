@@ -94,6 +94,12 @@ def _gh_calls(tmp: Path) -> list[str]:
 # --- check.sh ------------------------------------------------------------------------------------------------------
 
 
+def test_the_full_core_check_never_skips_the_sandbox_tests() -> None:
+    text = CHECK.read_text()
+    assert "export K3CODE_REQUIRE_SANDBOX=1" in text
+    assert text.index("export K3CODE_REQUIRE_SANDBOX=1") < text.index("pytest -q -n ")
+
+
 def test_full_plan_runs_every_former_ci_job(tmp_path: Path) -> None:
     """ci.yml ran core, tui, panes and vendor_check, gitleaks.yml the secret scan: check.sh runs the same commands."""
     out = _run(["bash", str(CHECK), "--plan"], REPO, _env(tmp_path)).stdout

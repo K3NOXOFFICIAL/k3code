@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
+
 from k3code.autonomy import fanout as fan_mod
 from k3code.goals import TurnEvidence
 from k3code.reliability import sandbox
@@ -66,6 +68,7 @@ def _fan_server(tmp_path, monkeypatch, steps: list[dict], **autonomy):
     return server, repo, seen, runs
 
 
+@pytest.mark.needs_sandbox
 async def test_a_goal_turn_that_fans_out_is_judged_on_the_childrens_tests_and_edits(tmp_path, monkeypatch):
     subs = SUBS[:2]
     steps = [classify(subs), *PLANNER, *worker_with_test(1, "f1.txt"), *worker_with_test(2, "f2.txt")]
@@ -89,6 +92,7 @@ async def test_a_goal_turn_that_fans_out_is_judged_on_the_childrens_tests_and_ed
     assert str(repo) not in digest  # the workers' worktree paths read as the project's
 
 
+@pytest.mark.needs_sandbox
 async def test_the_parent_finishing_a_partial_fan_out_is_judged_with_the_merged_childs_work(tmp_path, monkeypatch):
     """One child merges, the other changes nothing: the parent finishes the task in the same turn, and the implicit
     goal's judge sees the merged child's work and tests before the parent's own calls."""

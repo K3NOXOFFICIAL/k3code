@@ -5,8 +5,11 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import os
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 from k3code import mcpjson, paths, userhooks
@@ -364,6 +367,51 @@ def _node_dirs(repo: Path) -> list[str]:
 
 def _members(names: list[str]) -> dict[str, str]:
     return {f"{n}/package.json": json.dumps({"scripts": {"test": "vitest"}}) for n in names}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs symlinks")
+def test_a_symlink_loop_does_not_hide_the_other_workspace_members(tmp_path):
+    make(tmp_path, {"pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n", **_members(["packages/a", "packages/b"])})
+    os.symlink("loop", tmp_path / "packages" / "loop")
+    assert _node_dirs(tmp_path) == ["packages/a", "packages/b"]
+
+
+@pytest.mark.parametrize("follow_links", [True, False])
+@pytest.mark.parametrize("failing", ["is_dir", "is_symlink"])
+def test_an_entry_that_refuses_stat_does_not_hide_its_siblings(tmp_path, monkeypatch, follow_links, failing):
+    for n in ("a", "b", "pagefile.sys"):
+        (tmp_path / n).mkdir()
+    real = os.scandir
+
+    class Entry:
+        def __init__(self, e):
+            self._e, self.name, self.path = e, e.name, e.path
+
+        def is_dir(self):
+            if failing == "is_dir" and self.name == "pagefile.sys":
+                raise PermissionError(errno.EACCES, "denied")
+            return self._e.is_dir()
+
+        def is_symlink(self):
+            if failing == "is_symlink" and self.name == "pagefile.sys":
+                raise PermissionError(errno.EACCES, "denied")
+            return self._e.is_symlink()
+
+    class Scan:
+        def __init__(self, path):
+            self._i = real(path)
+
+        def __enter__(self):
+            return (Entry(e) for e in self._i)
+
+        def __exit__(self, *exc):
+            self._i.close()
+
+    monkeypatch.setattr(stacks.os, "scandir", Scan)
+    got = stacks._subdirs(tmp_path, [5], follow_links)
+    # with follow_links, is_symlink is never asked, so pagefile.sys is an ordinary directory there
+    expected = ["a", "b", "pagefile.sys"] if (failing == "is_symlink" and follow_links) else ["a", "b"]
+    assert [p.name for p in got] == expected
 
 
 def test_a_workspace_glob_reads_a_bounded_number_of_directories(tmp_path, monkeypatch):

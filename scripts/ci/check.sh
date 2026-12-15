@@ -175,6 +175,7 @@ area_core() {
   need uv
   if full; then
     need bwrap
+    export K3CODE_REQUIRE_SANDBOX=1 # the sandbox tests must run here, never skip
     step "bubblewrap works" . bwrap --ro-bind / / --unshare-all true
   fi
   step "ruff check" core uv run ruff check . ../scripts

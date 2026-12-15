@@ -70,11 +70,11 @@ import { FloatingOverlays, PromptZone } from "./appOverlays.js";
 import { Banner, Panel, SessionPanel } from "./branding.js";
 import { FpsOverlay } from "./fpsOverlay.js";
 import { GamifyToast } from "./gamifyToast.js";
-import { GoalBar } from "./goalBar.js";
 import { HelpHint } from "./helpHint.js";
 import { MessageLine } from "./messageLine.js";
 import { QueuedMessages } from "./queuedMessages.js";
 import { SectionRule } from "./sectionRule.js";
+import { PinnedView } from "./pinnedView.js";
 import { LiveTodoPanel, StreamingAssistant } from "./streamingAssistant.js";
 import {
   type InputCursorSnapshot,
@@ -127,8 +127,8 @@ const TranscriptPane = memo(function TranscriptPane({
     petColumnWidth(petEnabled, composer.cols, petParty);
   const bodyCols = Math.max(28, composer.cols - railCols);
 
-  // LiveTodoPanel rides as a child of the latest user-message row so it
-  // visually belongs to the prompt and follows it during scroll. -1 when
+  // With /view pin off, LiveTodoPanel rides as a child of the latest user-message row so it
+  // visually belongs to the prompt and follows it during scroll (pinned: PinnedView in the dock). -1 when
   // empty → row.index === -1 is always false → no render.
   const lastUserIdx = useMemo(() => {
     const items = transcript.historyItems;
@@ -237,7 +237,10 @@ const TranscriptPane = memo(function TranscriptPane({
               />
             )}
 
-            {row.index === lastUserIdx && !focusKeep && <LiveTodoPanel />}
+            {row.index === lastUserIdx &&
+              !focusKeep &&
+              ui.viewTodo &&
+              !ui.viewTodoPin && <LiveTodoPanel />}
           </Box>
         ))}
 
@@ -485,7 +488,7 @@ const ComposerPane = memo(function ComposerPane({
         <GamifyToast t={ui.theme} />
       </Box>
 
-      <GoalBar cols={Math.max(1, composer.cols - 2)} />
+      <PinnedView cols={Math.max(1, composer.cols - 2)} />
       <StatusRulePane
         at="top"
         composer={composer}

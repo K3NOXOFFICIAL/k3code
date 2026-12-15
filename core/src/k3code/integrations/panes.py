@@ -349,7 +349,8 @@ class PaneLink:
             job()
         else:
             t = threading.Thread(target=job, name="k3-panes-approval", daemon=True)
-            self._threads.append(t)
+            # finished holds are dropped here, so the list holds only the ones still waiting (plus this one)
+            self._threads = [x for x in self._threads if x.is_alive()] + [t]
             t.start()
 
     def approval_params(self, params: dict[str, Any], summary: str) -> dict[str, Any]:
