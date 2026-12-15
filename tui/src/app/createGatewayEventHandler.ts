@@ -94,6 +94,9 @@ import {
   stderrProblemActivity,
 } from "./userMessages.js";
 
+// Bound for the per-handler set of already-persisted abandoned clarify ids.
+export const ABANDONED_CLARIFY_MAX = 64;
+
 const NO_PROVIDER_RE = /\bNo (?:LLM|inference) provider configured\b/i;
 
 const NOTICE_LEVELS: readonly NoticeLevel[] = [
@@ -550,8 +553,9 @@ export function createGatewayEventHandler(
   let startupPromptSubmitted = false;
 
   // Request IDs of clarify prompts we've already flushed to the transcript as
-  // an abandoned-prompt record, so the tool.complete and message.complete
-  // paths can't both persist the same prompt twice.
+  // an abandoned-prompt record, so a duplicate tool.complete (or a replayed
+  // request) can't persist the same prompt twice.  Bounded to the newest
+  // ABANDONED_CLARIFY_MAX ids so it can't grow for the life of the process.
   const persistedAbandonedClarify = new Set<string>();
 
   // When a clarify prompt is dismissed without an answer (the backend request
@@ -571,6 +575,17 @@ export function createGatewayEventHandler(
     }
 
     persistedAbandonedClarify.add(clarify.requestId);
+
+    while (persistedAbandonedClarify.size > ABANDONED_CLARIFY_MAX) {
+      const oldest = persistedAbandonedClarify.values().next().value;
+
+      if (oldest === undefined) {
+        break;
+      }
+
+      persistedAbandonedClarify.delete(oldest);
+    }
+
     appendMessage({
       role: "system",
       text: clarify.questions?.length

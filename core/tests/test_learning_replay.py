@@ -278,3 +278,57 @@ def test_a_record_in_the_old_format_still_replays():
     _, legacy = _old_format(3)
     result = evaluate_sync([legacy], Candidate("clip", clip_chars=1000))
     assert result["requests"] == 2 and result["tokens_after"] < result["tokens_before"]
+
+
+def _fill(store, n: int) -> None:
+    for i in range(n):
+        assert store.append(turn(i))
+
+
+def test_the_trim_keeps_the_newest_records_whole(tmp_path, monkeypatch):
+    monkeypatch.setattr(replay, "MAX_FILE_BYTES", 4_000)
+    store = ReplayStore(tmp_path)
+    _fill(store, 60)
+    loaded = store.load()
+    assert loaded and loaded[-1]["turn"] == "t59" and all(r["turn"] != "t0" for r in loaded)
+    assert store.path.stat().st_size <= 4_000 + 1_000
+    assert store.path.read_bytes().endswith(b"\n")
+
+
+def test_a_failed_trim_leaves_the_file_as_it_was(tmp_path, monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(replay, "MAX_FILE_BYTES", 4_000)
+    store = ReplayStore(tmp_path)
+    _fill(store, 10)
+    assert store.path.stat().st_size <= 4_000
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(replay.os, "replace", boom)
+    with pytest.raises(OSError):
+        for i in range(10, 60):
+            store.append(turn(i))
+    monkeypatch.undo()
+    loaded = store.load()
+    assert loaded and loaded[0]["turn"] == "t0"  # nothing was dropped or torn
+    assert not [p for p in store.path.parent.iterdir() if ".tmp-" in p.name]
+
+
+def test_a_line_torn_inside_a_character_does_not_block_the_trim_or_the_load(tmp_path, monkeypatch):
+    monkeypatch.setattr(replay, "MAX_FILE_BYTES", 4_000)
+    store = ReplayStore(tmp_path)
+    store.append(turn(0))
+    with store.path.open("ab") as f:
+        f.write(b'{"x":"\xc3' + b"\n")
+    _fill(store, 60)
+    loaded = store.load()
+    assert loaded and loaded[-1]["turn"] == "t59"
+
+
+def test_the_file_is_still_private_after_a_trim(tmp_path, monkeypatch):
+    monkeypatch.setattr(replay, "MAX_FILE_BYTES", 4_000)
+    store = ReplayStore(tmp_path)
+    _fill(store, 60)
+    assert store.path.stat().st_mode & 0o777 == 0o600

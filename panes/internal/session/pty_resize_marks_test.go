@@ -85,3 +85,42 @@ func TestRolledCatchUpStartsAtTheRingsWidth(t *testing.T) {
 		t.Errorf("rolled catch-up did not begin with the resync prefix")
 	}
 }
+
+func TestResizesWithNoOutputKeepOneMark(t *testing.T) {
+	p := newResizablePTY(t)
+	p.vtWriteChan = make(chan vtChunk, 256)
+	p.appendAndBroadcast([]byte("line\r\n"))
+	for i := 0; i < 20; i++ {
+		if err := p.Resize(80+i, 24+i); err != nil {
+			t.Fatalf("resize %d: %v", i, err)
+		}
+	}
+	p.outputMu.Lock()
+	defer p.outputMu.Unlock()
+	if len(p.resizeMarks) != 1 {
+		t.Fatalf("len(resizeMarks) = %d, want 1", len(p.resizeMarks))
+	}
+	if m := p.resizeMarks[0]; m.width != 99 || m.height != 43 {
+		t.Errorf("mark = %dx%d, want 99x43", m.width, m.height)
+	}
+}
+
+func TestResizeMarksAreCapped(t *testing.T) {
+	p := newResizablePTY(t)
+	p.vtWriteChan = make(chan vtChunk, 256)
+	rounds := maxResizeMarks + 10
+	for i := 0; i < rounds; i++ {
+		p.appendAndBroadcast([]byte("x"))
+		if err := p.Resize(80+i, 24); err != nil {
+			t.Fatalf("resize %d: %v", i, err)
+		}
+	}
+	p.outputMu.Lock()
+	defer p.outputMu.Unlock()
+	if len(p.resizeMarks) != maxResizeMarks {
+		t.Fatalf("len(resizeMarks) = %d, want %d", len(p.resizeMarks), maxResizeMarks)
+	}
+	if m := p.resizeMarks[len(p.resizeMarks)-1]; m.width != 80+rounds-1 {
+		t.Errorf("newest mark width = %d, want %d", m.width, 80+rounds-1)
+	}
+}

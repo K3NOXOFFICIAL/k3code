@@ -800,7 +800,8 @@ type PTY struct {
 	// resizeMarks are the stream positions resizes took effect at, oldest
 	// first, kept while the ring still holds bytes either side of them plus
 	// the newest one behind the ring, which is the width the ring's first
-	// byte was laid out at.
+	// byte was laid out at. Capped at maxResizeMarks; a resize with no output
+	// since the previous one replaces that mark.
 	resizeMarks []resizeMark
 
 	// Subscribers for raw output streaming.
@@ -3272,11 +3273,19 @@ func (c ptyChunk) size() int64 {
 // resizeMark records the stream position a resize took effect at. The ring
 // holds bytes only, so without the marks a subscriber resumed across a resize
 // was handed the whole span at one width and laid out at that width lines the
-// daemon had wrapped at another. Guarded by outputMu and pruned with the ring.
+// daemon had wrapped at another. Guarded by outputMu. Pruned with the ring,
+// and on append: see maxResizeMarks.
 type resizeMark struct {
 	seq           int64
 	width, height int
 }
+
+// maxResizeMarks caps resizeMarks independent of output, so a pane resized
+// often but writing little cannot grow it without bound. The cost, only when
+// more than this many resizes fall inside the ring: a replay starting before
+// the oldest kept mark gets no width for its first segment and the client lays
+// that segment out at its current width.
+const maxResizeMarks = 64
 
 func (c ptyChunk) isResize() bool { return c.width > 0 && c.height > 0 }
 
@@ -3640,7 +3649,16 @@ func (p *PTY) Resize(width, height int) error {
 		// from the ring later replays it between the same two bytes every
 		// subscriber of this moment saw it between.
 		p.outputMu.Lock()
-		p.resizeMarks = append(p.resizeMarks, resizeMark{seq: p.outputSeq, width: width, height: height})
+		mark := resizeMark{seq: p.outputSeq, width: width, height: height}
+		if n := len(p.resizeMarks); n > 0 && p.resizeMarks[n-1].seq == mark.seq {
+			// Nothing was written since the last resize: it separates no bytes.
+			p.resizeMarks[n-1] = mark
+		} else {
+			p.resizeMarks = append(p.resizeMarks, mark)
+		}
+		if over := len(p.resizeMarks) - maxResizeMarks; over > 0 {
+			p.resizeMarks = append(p.resizeMarks[:0], p.resizeMarks[over:]...)
+		}
 		p.outputMu.Unlock()
 		p.broadcast(ptyChunk{width: width, height: height}, 0)
 		select {
