@@ -670,7 +670,15 @@ def check_vendor() -> Check:
     script = root / "scripts" / "vendor_check.py" if root else None
     if script is None or not script.is_file():
         return Check("vendor", OK, "not a repo checkout; skipped")
-    r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False)
+    try:
+        r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False, timeout=60)
+    except subprocess.TimeoutExpired:
+        return Check(
+            "vendor",
+            WARN,
+            "scripts/vendor_check.py timed out after 60 s",
+            "run `python scripts/vendor_check.py` yourself to see where it stops",
+        )
     if r.returncode == 0:
         return Check("vendor", OK, "VENDOR.toml consistent")
     last = (r.stdout.strip().splitlines() or ["failed"])[-1]

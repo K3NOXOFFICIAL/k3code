@@ -961,7 +961,12 @@ def git_pull_command(checkout: Path) -> list[str]:
     GitHub credentials. WSL's own git has none and cannot pull a private repository, so use ``git.exe`` there."""
     path = str(checkout)
     if _in_wsl() and re.match(r"^/mnt/[a-z]/", path) and (exe := shutil.which("git.exe")):
-        win = subprocess.run(["wslpath", "-w", path], capture_output=True, text=True, check=False).stdout.strip()
+        try:
+            win = subprocess.run(
+                ["wslpath", "-w", path], capture_output=True, text=True, check=False, timeout=PROBE_TIMEOUT
+            ).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            win = ""  # WSL interop can hang; fall through to the WSL git command
         if win:
             return [exe, "-C", win, "pull", "--ff-only"]
     # safe.directory: a checkout owned by another user is "dubious" and git refuses it (install.sh trusts it alike)
@@ -971,9 +976,26 @@ def git_pull_command(checkout: Path) -> list[str]:
 
 
 def pull_checkout(checkout: Path) -> None:
-    """``git pull --ff-only`` in ``checkout``; fails with advice instead of a traceback or a hung credential prompt."""
+    """``git pull --ff-only`` in ``checkout``; fails with advice instead of a traceback, a hung credential prompt or a
+    stalled network."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    r = subprocess.run(git_pull_command(checkout), capture_output=True, text=True, check=False, env=env)
+    try:
+        r = subprocess.run(
+            git_pull_command(checkout),
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            timeout=FETCH_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise SourceUpdateError(
+            f"git pull in {checkout} timed out after {FETCH_TIMEOUT:.0f} s: check the network, or pull the "
+            f"checkout yourself and run `k3code update --from-source --no-pull`"
+        ) from None
+    except OSError as e:
+        raise SourceUpdateError(f"could not run git in {checkout}: {e}") from None
     if r.returncode == 0:
         return
     err = (r.stderr or r.stdout or "").strip()
@@ -1125,6 +1147,8 @@ def update_from_source(checkout: Path, *, pull: bool = True, progress: Callable[
 
 LS_REMOTE_TIMEOUT = 30.0
 FETCH_TIMEOUT = 300.0
+#: Cap for the small local probes (``wslpath``), which should answer at once.
+PROBE_TIMEOUT = 10.0
 
 #: What git prints when the network is down (the same patterns install.sh uses to tell offline from private).
 _OFFLINE_HINTS = re.compile(
