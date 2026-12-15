@@ -1278,12 +1278,18 @@ def _voids_allow(
     stays theirs. Before, an "always allow git commit" also
     allowed ``git commit > ~/.bashrc`` and ``git commit -m "$(evil)"``, and an "always allow echo" ``echo >(rm x)``.
     The substitutions in the body of an unquoted heredoc (``cat <<EOF``) run too: they count like those on the command
-    line (``sub`` has no body). ``where``: the directories a ``cd`` on the line can move the command to (a redirect is
-    judged from each); without it, ``cwd`` alone. ``dirs``: the directories this command may run in (_sub_dirs), from
-    each of which its paths are judged; without it, ``cwd`` alone."""
+    line (``sub`` has no body). A glob that can expand to a file named ``-x`` voids every layer (_glob_option_word): the
+    program reads that name as an option. ``where``: the directories a ``cd`` on the line can move the command to (a
+    redirect is judged from each); without it, ``cwd`` alone. ``dirs``: the directories this command may run in
+    (_sub_dirs), from each of which its paths are judged; without it, ``cwd`` alone."""
     # the shell expands `$X`, `${X:-y}`, `$IFS` and `{a,b}` after the rule matched the words as written: `cat a$x` and
     # `cat {x,/etc/passwd}` read what no rule saw, so no allow covers a word the shell expands (in double quotes too)
     if hardline.shell_expands(sub):
+        return True
+    # a glob word can expand to a file named `-x` or `--opt=value`, which the program reads as an option (`sort *` with
+    # a file `--compress-program=sh` runs sh): the rule approved the words as written, so no layer covers such a glob
+    option_globs = _GlobBudget()
+    if any(_glob_option_word(a, d, option_globs) for d in dirs or [cwd] for a in _path_args(sub)):
         return True
     plain, mask = _operator_view(sub)
     has_redirect = bool(_REDIRECT.search(mask))
@@ -1311,7 +1317,7 @@ def _voids_allow(
         args = _path_args(sub)
         # the shell matches a glob on disk: `cat l*` reads where an in-project link `l-out -> /etc/x` points, which the
         # word as written does not show (`cat l-out` asks); a glob too large to resolve is no builtin allow either
-        globs = _GlobBudget()
+        globs = option_globs
         hits = [_glob_hits(a, d, globs) for d in bases for a in args if not _arg_outside(a, roots, d)]
         if any(h is None or not all(_inside(p, roots) for p in h) for h in hits):
             return True
@@ -1862,7 +1868,8 @@ _SYSTEMCTL_SAFE_PROPS = frozenset(
     | {"Restart", "WantedBy", "After", "Before", "Requires", "Wants"}
 )
 #: The builtin process, hardware and journal viewers: a word of theirs the shell expands may become an option
-#: (``journalctl *`` with a file ``-f`` follows forever, ``lsblk *`` with ``-H``), so none of them allows one.
+#: (``journalctl *`` with a file ``-f`` follows forever, ``lsblk *`` with ``-H``), so none of them allows one. Every
+#: other program is covered by _glob_option_word: a glob asks only where a file named ``-x`` matches it.
 _GLOB_GUARDED = frozenset({"free", "uptime", "ps", "top", "lscpu", "lsusb", "lspci", "sensors", "hostname", "ip"})
 _GLOB_GUARDED |= frozenset({"ss", "nvidia-smi", "lsblk", "systemctl", "journalctl", "findmnt"})
 #: hexdump too: with a file ``-f.env``, ``hexdump *`` reads ``.env`` as its format file and prints it in the error.
@@ -3152,6 +3159,28 @@ def _unknown_tilde(arg: str) -> bool:
     relative path (``~+/../../x``) it looked inside the project, so it is an unknown path, as an unknown variable is.
     (A ``~user`` is looked up: hardline.expand_user.)"""
     return bool(_SHELL_TILDE.match(arg))
+
+
+def _glob_option_word(arg: str, cwd: str, budget: _GlobBudget) -> bool:
+    """The glob ``arg`` may expand to a word that starts with ``-`` (the shell hands a file named ``--pre=sh`` to the
+    program as an option): ``arg`` is relative, its first component holds a glob character, and an entry of ``cwd``
+    named ``-...`` matches that component. Judged by the name as the shell passes it, never by the resolved path (a link
+    ``-S1k -> data`` is still ``-S1k``). True too when ``budget`` runs out: the matches are unknown."""
+    if not _GLOB_CHARS & set(arg) or arg.startswith(("/", "~")) or "$" in arg or "`" in arg:
+        return False
+    first = _fnmatch_glob(arg).split("/")[0]
+    if not _GLOB_CHARS & set(first):
+        return False
+    try:
+        with os.scandir(cwd) as it:
+            for entry in it:
+                if not budget.charge():
+                    return True
+                if entry.name.startswith("-") and fnmatch.fnmatchcase(entry.name, first):
+                    return True
+    except OSError:
+        return False
+    return False
 
 
 def _glob_hits(arg: str, cwd: str, budget: _GlobBudget) -> list[str] | None:

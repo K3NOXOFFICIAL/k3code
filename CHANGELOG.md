@@ -11,6 +11,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- **A glob that expands to a dash-named file no longer rides a command allow as an option (issue #577).** `sort *` in a directory with `--compress-program=sh` ran `sh` with no prompt (`rg x *` with `--pre=sh`, `find *` with `-delete`, `date *` with `-s` likewise), because the allow only checked that the matches lie inside the project. A glob whose first component can match a name starting with `-` in the directory the command runs in (links by their own name) now asks, for builtin and user rules alike; `sort ./*`, `sub/*` and globs with no dash-named match stay allowed.
 - A provider that refuses the connection (nothing is listening, there is no route, the name does not resolve) now fails over to the next one at once instead of retrying it with backoff first: a local server that is down no longer costs every turn its 2 s and 4 s waits.
 - `/optimizer status` no longer fails with `KeyError: 'n_treatment'` once an experiment started before the A/B design has been judged.
 - **Optimizer suggests "Plan more often" at a scope accuracy of exactly 0.** `suggest` read `0.0` as missing (`x or 1`), so the worst-measured scope gate never got its fix; it now checks for `None`. Fixes #567.
