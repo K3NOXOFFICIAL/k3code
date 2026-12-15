@@ -2,7 +2,7 @@ import { Box, Text } from "@k3code/ink";
 import { memo, useState } from "react";
 
 import { countPendingTodos } from "../lib/liveProgress.js";
-import { todoGlyph, todoTone, todoTree } from "../lib/todo.js";
+import { todoGlyph, todoTone, todoTree, todoWindow } from "../lib/todo.js";
 import type { Theme } from "../theme.js";
 import type { TodoItem } from "../types.js";
 
@@ -20,13 +20,19 @@ export const TodoPanel = memo(function TodoPanel({
   collapsed,
   defaultCollapsed = false,
   incomplete = false,
+  maxRows = 0,
   onToggle,
+  pinned = false,
   t,
   todos,
 }: {
   collapsed?: boolean;
   defaultCollapsed?: boolean;
   incomplete?: boolean;
+  /** Most rows shown (0 = all); the rest become "+N more" in the header. */
+  maxRows?: number;
+  /** Pinned in the dock: no bottom margin. */
+  pinned?: boolean;
   onToggle?: () => void;
   t: Theme;
   todos: TodoItem[];
@@ -56,9 +62,10 @@ export const TodoPanel = memo(function TodoPanel({
 
   const done = todos.filter((todo) => todo.status === "completed").length;
   const pending = countPendingTodos(todos);
+  const win = todoWindow(todoTree(todos), maxRows);
 
   return (
-    <Box flexDirection="column" marginBottom={1}>
+    <Box flexDirection="column" marginBottom={pinned ? 0 : 1}>
       <Box onClick={handleToggle}>
         <Text color={t.color.muted}>
           <Text color={t.color.accent}>{effectiveCollapsed ? "▸ " : "▾ "}</Text>
@@ -68,6 +75,12 @@ export const TodoPanel = memo(function TodoPanel({
           <Text color={t.color.statusFg} dim>
             ({done}/{todos.length})
           </Text>
+          {win.hidden > 0 && (
+            <Text color={t.color.muted} dim>
+              {" "}
+              · +{win.hidden} more
+            </Text>
+          )}
           {incomplete && pending > 0 && (
             <Text color={t.color.muted} dim>
               {" "}
@@ -80,7 +93,7 @@ export const TodoPanel = memo(function TodoPanel({
 
       {!effectiveCollapsed && (
         <Box flexDirection="column" marginLeft={2}>
-          {todoTree(todos).map(([todo, depth]) => {
+          {win.rows.map(([todo, depth]) => {
             const tone = todoTone(todo.status);
             const color = rowColor(t, todo.status);
 
