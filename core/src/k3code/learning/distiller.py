@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -23,6 +24,11 @@ from k3code.paths import ensure_private_dir, private_file
 from k3code.providers.types import Message
 from k3code.redact import scrub_text
 from k3code.routing.tiers import TaskKind
+
+logger = logging.getLogger(__name__)
+
+_POLISH_WARN_INTERVAL = 60.0
+_last_polish_warn: float | None = None
 
 HEADING = "## Learned preferences (auto)"
 _NOTE = "<!-- managed by k3code; rewritten automatically, edit outside this section -->"
@@ -257,8 +263,19 @@ DISTILL_SYSTEM = (
 )
 
 
+def _warn_polish_failed(reason: str, exc: BaseException | None = None) -> None:
+    """One warning per ``_POLISH_WARN_INTERVAL`` so a daily distill with a broken provider does not spam the log.
+    Only the stage and exception type are logged (plus the traceback), never the raw model reply."""
+    global _last_polish_warn
+    now = time.monotonic()
+    if _last_polish_warn is not None and now - _last_polish_warn < _POLISH_WARN_INTERVAL:
+        return
+    _last_polish_warn = now
+    logger.warning("preference polish failed, keeping deterministic text: %s", reason, exc_info=exc)
+
+
 async def polish(caller: Any, prefs: list[Preference], *, session_id: str = "") -> list[Preference]:
-    """Optional cheap-tier rewording; any failure keeps the deterministic text."""
+    """Optional cheap-tier rewording; any failure keeps the deterministic text and logs one warning per minute."""
     if caller is None or not prefs:
         return prefs
     payload = json.dumps([{"key": p.key, "text": p.text, "evidence": p.evidence} for p in prefs])
@@ -270,9 +287,19 @@ async def polish(caller: Any, prefs: list[Preference], *, session_id: str = "") 
             max_tokens=700,
             timeout=30,
         )
-        m = re.search(r"\[.*\]", res.text or "", re.S)
-        items = json.loads(m.group(0)) if m else []
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _warn_polish_failed(f"model call: {type(exc).__name__}", exc)
+        return prefs
+    m = re.search(r"\[.*\]", res.text or "", re.S)
+    if not m:
+        _warn_polish_failed("no JSON array in reply")
+        return prefs
+    try:
+        items = json.loads(m.group(0))
+        if not isinstance(items, list):
+            raise TypeError("reply is not a JSON list")
+    except Exception as exc:  # noqa: BLE001
+        _warn_polish_failed(f"malformed JSON: {type(exc).__name__}", exc)
         return prefs
     new = {str(i.get("key")): scrub_text(str(i.get("text", "")).strip()) for i in items if isinstance(i, dict)}
     for p in prefs:
