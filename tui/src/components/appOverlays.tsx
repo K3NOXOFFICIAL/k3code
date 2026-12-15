@@ -312,12 +312,20 @@ export function FloatingOverlays({
               mouse: ui.mouseTracking !== "off",
               retryForever: false,
               sessionStrip: ui.sessionStrip,
+              viewCollapsed: ui.viewCollapsed,
+              viewGoal: ui.viewGoal,
+              viewTodo: ui.viewTodo,
+              viewTodoPin: ui.viewTodoPin,
+              viewTodoRows: ui.viewTodoRows,
               showReasoning: ui.showReasoning,
               statusBar: ui.statusBar,
             }}
             maxWidth={width}
             onApply={onSettingsApply}
-            onClose={() => patchOverlayState({ settingsPanel: false })}
+            initialQuery={overlay.settingsQuery}
+            onClose={() =>
+              patchOverlayState({ settingsPanel: false, settingsQuery: "" })
+            }
             sessionId={sid}
             t={theme}
           />

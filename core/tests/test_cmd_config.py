@@ -382,3 +382,24 @@ async def test_all_m1_commands_registered_with_help(tmp_path, monkeypatch):
     res = (await rpc(server, "command.dispatch", {"name": "help"}))["result"]
     assert "/goal" in res["output"] and "/review" in res["output"]
     await server.close()
+
+
+async def test_config_set_on_broken_user_config(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path, monkeypatch)
+    sid = await new_session(server, tmp_path)
+    cfg = home() / "config.yaml"
+    cfg.write_text('providers:\n  - name: x\n    api_key: "SNIPPETMARK\n')
+    before = cfg.read_bytes()
+    res = await cmd(server, "/config set max_turns 5", sid)
+    assert res["output"].startswith("Invalid config:") and "SNIPPETMARK" not in res["output"]
+    assert cfg.read_bytes() == before and not list(home().glob("config.yaml.bak-*"))
+
+
+async def test_config_rollback_with_broken_backup(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path, monkeypatch)
+    sid = await new_session(server, tmp_path)
+    cfg = home() / "config.yaml"
+    cfg.write_text("max_turns: 5\n")
+    (home() / "config.yaml.bak-20260101T000000000000").write_text('a: "SNIPPETMARK\n')
+    res = await cmd(server, "/config rollback", sid)
+    assert res["output"].startswith("Cannot roll back:") and "SNIPPETMARK" not in res["output"]
