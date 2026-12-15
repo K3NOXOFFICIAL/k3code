@@ -272,3 +272,32 @@ async def test_the_users_stop_is_recorded_as_interrupted(tmp_path, monkeypatch):
     assert server.learning.log.turn_outcomes(since=0)[0]["passed"] is False
     await server.learning.drain()
     await server.close()
+
+
+# ── purge (issue #533) ──
+
+
+def test_delete_all_clears_decisions_and_turn_outcomes_and_keeps_the_id_sequence(tmp_path):
+    log = DecisionLog(tmp_path, FakeClock())
+    first = log.record("approval", session="s1", cwd=str(tmp_path))
+    outcome(log, "t1")
+    outcome(log, "t2")
+    assert log.delete_all() == 3
+    assert log.count() == 0 and log.turn_outcomes() == []
+    assert log.record("approval", session="s1", cwd=str(tmp_path)) > first  # a stale id never matches a new row
+
+
+def test_delete_project_removes_the_turn_outcomes_of_its_sessions_only(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for d in (a, b):
+        (d / ".git").mkdir(parents=True)
+    log = DecisionLog(tmp_path / "home", FakeClock())
+    log.record("approval", session="sa", cwd=str(a))
+    log.record("approval", session="sb", cwd=str(b))
+    outcome(log, "t1", session="sa")
+    outcome(log, "t2", session="sa", start=4, end=8)
+    outcome(log, "t3", session="sb")
+    outcome(log, "t4", session="sq")  # a session with no decision row
+    assert log.delete_project(a) == 3  # the decision plus two turn rows
+    assert {r["session"] for r in log.turn_outcomes()} == {"sb", "sq"}
+    assert log.count() == 1

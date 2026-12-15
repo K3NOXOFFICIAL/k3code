@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_day ON events(day);
 CREATE INDEX IF NOT EXISTS events_session ON events(session);
+CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 """
 
 #: Event kinds written to the table (every ``record`` call uses one of these; a test greps the sources for it).
@@ -150,6 +151,10 @@ class UsageDB:
         with self._db:
             cur = self._db.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
         return cur.rowcount
+
+    def compact(self) -> int:
+        """Return the pages of pruned events to the filesystem; bytes freed (see :func:`sqlstore.compact`)."""
+        return sqlstore.compact(self._db)
 
     def rows(self, since: float = 0.0) -> list[dict[str, Any]]:
         """Raw events with ``ts >= since`` as dicts (for the self-optimizer)."""

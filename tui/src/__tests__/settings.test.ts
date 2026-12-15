@@ -32,6 +32,11 @@ const snap: SettingsSnapshot = {
   permissionModes: ["default", "plan"],
   providers: ["p1", "p2"],
   sessionStrip: true,
+  viewCollapsed: false,
+  viewGoal: true,
+  viewTodo: true,
+  viewTodoPin: true,
+  viewTodoRows: 5,
   showReasoning: false,
   statusBar: "top",
   statusLines: ["x", "y"],
@@ -401,5 +406,68 @@ describe("settings panel archive row", () => {
       type: "apply",
       value: "30 days",
     });
+  });
+});
+
+describe("settings panel pinned view rows", () => {
+  const ids = [
+    "view_collapsed",
+    "view_goal",
+    "view_todo",
+    "view_pin",
+    "view_rows",
+  ];
+
+  it("has the five Pinned view rows with their /view commands", () => {
+    const items = buildSettingsItems(snap).filter(
+      (i) => i.section === "Pinned view",
+    );
+
+    expect(items.map((i) => i.id)).toEqual(ids);
+
+    const by = Object.fromEntries(items.map((i) => [i.id, i]));
+
+    expect(by.view_collapsed!.command("on")).toBe("/view collapse");
+    expect(by.view_collapsed!.command("off")).toBe("/view expand");
+    expect(by.view_goal!.command("off")).toBe("/view goal off");
+    expect(by.view_todo!.command("on")).toBe("/view todo on");
+    expect(by.view_pin!.command("off")).toBe("/view pin off");
+    expect(by.view_rows!.command("all")).toBe("/view rows all");
+    expect(by.view_rows!.options).toEqual(["3", "5", "8", "all"]);
+    expect(
+      buildSettingsItems({ ...snap, viewTodoRows: 0 }).find(
+        (i) => i.id === "view_rows",
+      )!.value,
+    ).toBe("all");
+  });
+
+  it("defaults the values when absent from the local state", () => {
+    const local = {
+      agentsView: false,
+      busy: "queue",
+      compact: false,
+      details: "expanded",
+      indicator: "kaomoji",
+      indicators: ["kaomoji"],
+      mouse: true,
+      retryForever: false,
+      showReasoning: false,
+      statusBar: "top",
+    };
+    const s = settingsSnapshot({}, local);
+
+    expect([
+      s.viewCollapsed,
+      s.viewGoal,
+      s.viewTodo,
+      s.viewTodoPin,
+      s.viewTodoRows,
+    ]).toEqual([false, true, true, true, 5]);
+  });
+
+  it("opens filtered to exactly those rows when given the query", () => {
+    const st = initSettingsState(snap, "pinned view");
+
+    expect(visibleItems(st).map((i) => i.id)).toEqual(ids);
   });
 });

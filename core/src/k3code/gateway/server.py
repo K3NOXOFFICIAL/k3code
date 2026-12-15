@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import sys
 import time
 import urllib.parse
@@ -3588,9 +3589,20 @@ class GatewayServer:
             "checkpoints": cps,
         }
 
-    def compact_storage(self) -> int:
-        """Daemon start: return the pages that deleted transcripts left in ``sessions.db`` to the filesystem."""
-        return self.store.compact()
+    def compact_storage(self) -> dict[str, int]:
+        """Daemon start: return the pages that deleted rows left in ``sessions.db`` and ``usage.db`` to the filesystem.
+
+        Returns the bytes freed per file. Each store is compacted on its own, so one that fails (a locked
+        database) is logged and counted as 0 without stopping the other.
+        """
+        freed: dict[str, int] = {}
+        for name, compact in (("sessions.db", self.store.compact), ("usage.db", self.usage.compact)):
+            try:
+                freed[name] = compact()
+            except (sqlite3.Error, OSError):
+                logger.exception("compacting %s failed", name)
+                freed[name] = 0
+        return freed
 
     async def resume_goals(self) -> int:
         """Boot: continue each goal that was active, or paused by a graceful stop, when the daemon last ran.
@@ -5259,7 +5271,7 @@ async def _provider_add(server: GatewayServer, params: dict[str, Any]) -> dict[s
         with confio.locked(path):
             try:
                 on_disk = confio.read_yaml(path).get("providers") or []
-            except yaml.YAMLError:
+            except confio.ConfigSyntaxError:
                 raise _InvalidParams(f"cannot read {path}: not valid YAML") from None  # its text may hold anything
             except (confio.ConfigError, OSError) as e:
                 raise _InvalidParams(f"cannot read {path}: {e}") from None
@@ -5466,7 +5478,7 @@ async def _provider_edit(server: GatewayServer, params: dict[str, Any]) -> dict[
         with confio.locked(path):
             try:
                 data = confio.read_yaml(path)
-            except yaml.YAMLError:
+            except confio.ConfigSyntaxError:
                 raise _InvalidParams(f"cannot read {path}: not valid YAML") from None
             except (confio.ConfigError, OSError) as e:
                 raise _InvalidParams(f"cannot read {path}: {e}") from None

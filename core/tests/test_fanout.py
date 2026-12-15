@@ -119,6 +119,7 @@ def steps_for(
     return steps
 
 
+@pytest.mark.needs_sandbox
 async def test_fanout_runs_children_in_parallel_reviews_merges_and_tests_each_merge(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     # the test command runs sandboxed: it may write only inside the project, and .k3code/ is git-ignored
@@ -147,6 +148,7 @@ async def test_fanout_runs_children_in_parallel_reviews_merges_and_tests_each_me
     assert git(repo, "status", "--porcelain").strip() == ""
 
 
+@pytest.mark.needs_sandbox
 async def test_fanout_cap_limits_parallelism(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     subs = ["SUB-A one", "SUB-B two", "SUB-C three", "SUB-D four"]
@@ -158,6 +160,7 @@ async def test_fanout_cap_limits_parallelism(tmp_path, monkeypatch):
     assert events(server, "fanout.done")[0]["merged"] == 4
 
 
+@pytest.mark.needs_sandbox
 async def test_fanout_io_heavy_subtasks_capped_at_two(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     subs = ["SUB-A install deps", "SUB-B add docs", "SUB-C more docs"]
@@ -169,6 +172,7 @@ async def test_fanout_io_heavy_subtasks_capped_at_two(tmp_path, monkeypatch):
     assert concurrency(server) <= 2
 
 
+@pytest.mark.needs_sandbox
 async def test_reviewer_rejection_sends_work_back_once(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     subs = ["SUB-ONE add f1", "SUB-TWO add f2"]
@@ -216,6 +220,7 @@ async def test_reviewer_rejection_sends_work_back_once(tmp_path, monkeypatch):
     assert "retrying" in states and states[-1] == "merged"
 
 
+@pytest.mark.needs_sandbox
 async def test_a_reviewer_without_a_verdict_escalates_instead_of_passing(tmp_path, monkeypatch):
     # issue #97: a review with no VERDICT line (a crash, a stop, a ramble) used to count as a pass and was merged
     repo = git_repo(tmp_path / "repo")
@@ -243,6 +248,7 @@ async def test_a_reviewer_without_a_verdict_escalates_instead_of_passing(tmp_pat
     assert "k3/" in git(repo, "branch")  # the escalated child's branch survives
 
 
+@pytest.mark.needs_sandbox
 async def test_failing_tests_are_sent_back_once_then_pass(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     subs = ["SUB-ONE add f1", "SUB-TWO add bad"]
@@ -274,6 +280,7 @@ async def test_failing_tests_are_sent_back_once_then_pass(tmp_path, monkeypatch)
     assert git(repo, "log", "--oneline", "--merges").count("Merge k3/") == 2
 
 
+@pytest.mark.needs_sandbox
 async def test_work_reworked_after_failing_tests_is_reviewed_again_before_it_merges(tmp_path, monkeypatch):
     # the rework after a failed test run (or a conflict) went straight back to the merge: what it added was never
     # reviewed
@@ -312,6 +319,7 @@ async def test_work_reworked_after_failing_tests_is_reviewed_again_before_it_mer
     assert "k3/" in git(repo, "branch")  # the escalated child's branch survives
 
 
+@pytest.mark.needs_sandbox
 async def test_persistent_failure_escalates_to_parent_and_keeps_branch(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     subs = ["SUB-ONE add f1", "SUB-TWO add bad"]
@@ -372,6 +380,7 @@ async def test_uncommitted_changes_skip_fanout_and_run_normally(tmp_path, monkey
     assert git(repo, "status", "--porcelain").startswith("M " if staged else " M")  # the user's edit is untouched
 
 
+@pytest.mark.needs_sandbox
 async def test_checkout_dirtied_during_fanout_is_not_a_conflict_and_not_reworked(tmp_path, monkeypatch):
     """#98: a merge git refuses to start (the checkout's own changes are in the way) was reported as a 'merge
     conflict with what was already merged' and sent back to the worker, who cannot fix the user's checkout."""
@@ -427,6 +436,7 @@ def starts(server, agent_type: str | None = None) -> int:
     return sum(1 for p in events(server, "subagent.start") if agent_type in (None, p.get("agent_type")))
 
 
+@pytest.mark.needs_sandbox
 async def test_auto_fanout_stops_starting_children_at_max_agents(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     # one at a time, so the stop point is exact: t1's worker and reviewer are the two agents, t2 and t3 never start
@@ -445,6 +455,7 @@ async def test_auto_fanout_stops_starting_children_at_max_agents(tmp_path, monke
     assert server.session.stored.messages[-1]["content"] == "parent handled it"
 
 
+@pytest.mark.needs_sandbox
 async def test_auto_fanout_keeps_a_reviewer_slot_for_every_worker(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     # 3 agents: t1's worker + reviewer use two; t2's worker would start with one slot left and have no reviewer
@@ -460,6 +471,7 @@ async def test_auto_fanout_keeps_a_reviewer_slot_for_every_worker(tmp_path, monk
     assert {p["subtask_id"] for p in skipped} == {"t2", "t3"}
 
 
+@pytest.mark.needs_sandbox
 async def test_auto_fanout_keeps_a_reviewer_slot_for_every_parallel_worker(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     # 3 workers at once with 4 agents: a third worker would leave one slot for two finished workers, whose results
@@ -477,6 +489,7 @@ async def test_auto_fanout_keeps_a_reviewer_slot_for_every_parallel_worker(tmp_p
     assert (repo / "f1.txt").exists() and (repo / "f2.txt").exists() and not (repo / "f3.txt").exists()
 
 
+@pytest.mark.needs_sandbox
 async def test_auto_fanout_token_cap_stops_it(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     # t1's worker would spend 2 calls x 350 tokens; with a 300-token cap it is stopped after its first call (it used
@@ -495,6 +508,7 @@ async def test_auto_fanout_token_cap_stops_it(tmp_path, monkeypatch):
     assert server.session.stored.messages[-1]["content"] == "parent handled it"
 
 
+@pytest.mark.needs_sandbox
 async def test_fanout_stops_starting_children_once_the_session_budget_is_spent(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     # no fan-out cap: the parent's reliability.session_tokens (children are charged to it) is what stops it. Each of
@@ -582,6 +596,7 @@ def fake_python(root: Path, *, has_pytest: bool) -> None:
     py.chmod(0o755)
 
 
+@pytest.mark.needs_sandbox
 async def test_detected_pytest_uses_the_project_venv_inside_the_sandbox(tmp_path):
     """Issue #96: `python -m pytest` exited 127 in the sandbox (no `python`, the venv not on PATH)."""
     project = tmp_path / "proj"
@@ -593,6 +608,7 @@ async def test_detected_pytest_uses_the_project_venv_inside_the_sandbox(tmp_path
     assert await run_tests(cmd, project, 60) == (True, "")
 
 
+@pytest.mark.needs_sandbox
 async def test_fanout_skipped_when_the_detected_test_runner_is_missing_in_the_sandbox(tmp_path, monkeypatch):
     """Issue #96: every merge would fail its tests, rework and escalate; the parent runs the task instead."""
     repo = git_repo(tmp_path / "repo")
@@ -625,6 +641,7 @@ async def test_fanout_skipped_when_the_sandbox_is_unusable(tmp_path, monkeypatch
     assert server.session.stored.messages[-1]["content"] == "did it sequentially"
 
 
+@pytest.mark.needs_sandbox
 async def test_merge_conflict_between_children_is_resolved_by_the_child(tmp_path, monkeypatch):
     repo = git_repo(tmp_path / "repo")
     subs = ["SUB-ONE shared A", "SUB-TWO shared B"]

@@ -148,3 +148,12 @@ func TestKittyHeaderLeavesThePayloadAlone(t *testing.T) {
 		t.Errorf("parsing the control keys of a 4 KB chunk allocated %d bytes, want at most 512", got)
 	}
 }
+
+func TestKittyHeaderFormatOutOfRangeKeepsDefault(t *testing.T) {
+	if c, _ := vt.ParseKittyCommand([]byte("a=t,f=356;")); c.Format != vt.KittyFormatRGBA {
+		t.Fatalf("f=356 gave format %d, want the default", c.Format)
+	}
+	if c, _ := vt.ParseKittyCommand([]byte("a=t,f=100;")); c.Format != vt.KittyFormatPNG {
+		t.Fatalf("f=100 gave format %d, want PNG", c.Format)
+	}
+}
