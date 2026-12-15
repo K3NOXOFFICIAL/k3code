@@ -1627,9 +1627,15 @@ class GatewayServer:
         if fut is None or fut.done():
             return
         if "error" in obj:
-            fut.set_exception(RuntimeError(str(obj["error"].get("message", "client error"))))
+            err = obj["error"]
+            msg = err.get("message") if isinstance(err, dict) else err
+            fut.set_exception(RuntimeError(str(msg or "client error")))
         else:
-            fut.set_result(obj.get("result") or {})
+            result = obj.get("result") or {}
+            if not isinstance(result, dict):
+                fut.set_exception(RuntimeError("client sent a malformed result"))
+            else:
+                fut.set_result(result)
 
     # ── server→client requests ────────────────────────────────────────
 
