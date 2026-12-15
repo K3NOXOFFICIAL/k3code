@@ -287,8 +287,8 @@ def install(dry_run: bool = False) -> list[str]:
             "run `k3code daemon` directly instead"
         )
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(unit)
-    recover.write_text(render_recover_unit())
+    path.write_text(unit, encoding="utf-8")
+    recover.write_text(render_recover_unit(), encoding="utf-8")
     out = [f"wrote {path}", f"wrote {recover}"]
     for args in (("daemon-reload",), ("enable", "--now", UNIT_NAME)):
         r = _systemctl(*args)

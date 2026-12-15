@@ -29,7 +29,7 @@ def halt_path(home: Path) -> Path:
 def load_halt(home: Path) -> Halt | None:
     """The persisted halt, or None when the daemon is not halted (or the file is unreadable)."""
     try:
-        data = json.loads(halt_path(home).read_text())
+        data = json.loads(halt_path(home).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or not data.get("active", True):
@@ -42,7 +42,7 @@ def set_halt(home: Path, reason: str, now: float | None = None) -> Halt:
     halt = Halt(reason=reason, since=time.time() if now is None else now)
     ensure_private_dir(home)  # $K3CODE_HOME: 0700 whatever the umask (issue #163)
     tmp = halt_path(home).with_suffix(".json.tmp")
-    tmp.write_text(json.dumps({"active": True, **asdict(halt)}))
+    tmp.write_text(json.dumps({"active": True, **asdict(halt)}), encoding="utf-8")
     os.replace(tmp, halt_path(home))
     return halt
 

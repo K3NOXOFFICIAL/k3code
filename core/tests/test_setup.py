@@ -804,3 +804,53 @@ def test_wizard_does_not_send_the_vendor_key_to_an_edited_preset_url(
     for answers in ({"entries": [{"preset": "openai", "base_url": local}]}, _custom(local, "", prompted=True)):
         [prov] = _setup_providers(env, answers)
         assert prov.api_key_env != "OPENAI_API_KEY" and prov.api_key != openai_key
+
+
+@pytest.fixture
+def cp1252_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make any text I/O without an explicit encoding behave like a Windows cp1252 locale."""
+    import io
+
+    real_read, real_write = Path.read_text, Path.write_text
+    real_fdopen = os.fdopen
+
+    def read_text(self, encoding=None, errors=None):  # type: ignore[no-untyped-def]
+        return real_read(self, encoding=encoding or "cp1252", errors=errors)
+
+    def write_text(self, data, encoding=None, errors=None, newline=None):  # type: ignore[no-untyped-def]
+        return real_write(self, data, encoding=encoding or "cp1252", errors=errors, newline=newline)
+
+    def fdopen(fd, mode="r", *a, **kw):  # type: ignore[no-untyped-def]
+        if "b" not in mode and "encoding" not in kw:
+            kw["encoding"] = "cp1252"
+        return real_fdopen(fd, mode, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "write_text", write_text)
+    monkeypatch.setattr(os, "fdopen", fdopen)
+    assert io  # keep import used
+
+
+def test_env_file_non_ascii_is_utf8(env: Path, cp1252_default: None) -> None:
+    p = st.set_env_var("X_KEY", "sk-ключ-ü")
+    assert st.read_env_file()["X_KEY"] == "sk-ключ-ü"
+    assert "sk-ключ-ü".encode() in p.read_bytes()
+
+
+def test_state_non_ascii_round_trips(env: Path, cp1252_default: None) -> None:
+    st.save_state({"completed": ["about"], "data": {"about": {"name": "Jürgen Ä"}}})
+    said: list[str] = []
+    state = st.load_state(said.append)
+    assert state["data"]["about"]["name"] == "Jürgen Ä"
+    assert not said
+    assert not st.state_path().with_name(st.state_path().name + ".bad").exists()
+
+
+def test_state_written_by_another_tool_loads(env: Path, cp1252_default: None) -> None:
+    path = st.state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(json.dumps({"completed": [], "data": {"n": "Zoë €"}}, ensure_ascii=False).encode("utf-8"))
+    said: list[str] = []
+    assert st.load_state(said.append)["data"]["n"] == "Zoë €"
+    assert not said
+    assert not path.with_name(path.name + ".bad").exists()
