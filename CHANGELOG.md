@@ -6,6 +6,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- The storage pass (empty-session sweep, retention pruning, `sessions.db` compaction) now repeats every 24 h while the daemon runs, not only at start; later passes skip compaction while a turn is in flight.
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 
 ### Security

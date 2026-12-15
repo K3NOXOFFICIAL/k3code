@@ -31,6 +31,7 @@ SAFE_MODE_QUIET_S = 1800.0
 SAFE_MODE_MAX_AUTO_CLEARS = 3
 SAFE_MODE_CLEAR_WINDOW_S = 86400.0
 HOUSEKEEPING_EVERY_S = 60.0
+STORAGE_SWEEP_EVERY_S = 86400.0
 
 
 def k3_home() -> Path:
@@ -133,8 +134,8 @@ async def _housekeeping(server: Any, home: Path) -> None:
             await server.learning.optimizer_tick()
 
 
-async def _sweep_empty_sessions(server: Any) -> None:
-    """Once, after readiness: drop old empty stored sessions (rows a loop or automation points at stay), then prune
+async def _sweep_empty_sessions(server: Any, *, compact: bool = True) -> None:
+    """One storage pass: drop old empty stored sessions (rows a loop or automation points at stay), then prune
     old usage rows and closed sessions' journal files (``retention``)."""
     if server.stopping:
         return
@@ -153,12 +154,24 @@ async def _sweep_empty_sessions(server: Any) -> None:
         )
     except Exception:
         logger.exception("retention pruning failed")
+    if not compact:
+        return
     try:
         freed = server.compact_storage()
         if freed:
             logger.info("compacted sessions.db: %d MB returned to the filesystem", freed // (1 << 20))
     except Exception:
         logger.exception("sessions.db compaction failed")
+
+
+async def _storage_sweep_loop(server: Any, every: float | None = None) -> None:
+    """The storage pass after readiness, then again every ``STORAGE_SWEEP_EVERY_S`` while the daemon runs."""
+    first = True
+    while not server.stopping:
+        busy = any(getattr(s, "turn_in_flight", False) for s in getattr(server, "live", {}).values())
+        await _sweep_empty_sessions(server, compact=first or not busy)
+        first = False
+        await asyncio.sleep(STORAGE_SWEEP_EVERY_S if every is None else every)
 
 
 SAFE_MODE_NOTICE = (
@@ -252,7 +265,7 @@ async def run_daemon(
         interval = sdnotify.watchdog_interval(WATCHDOG_INTERVAL_S) if watchdog_interval is None else watchdog_interval
         dog = asyncio.create_task(sdnotify.watchdog_loop(interval))
         housekeeping = asyncio.create_task(_housekeeping(server, home))
-        sweep = asyncio.create_task(_sweep_empty_sessions(server))  # after READY: a large store must not delay startup
+        sweep = asyncio.create_task(_storage_sweep_loop(server))  # after READY: a large store must not delay startup
         await serve
     finally:
         try:
