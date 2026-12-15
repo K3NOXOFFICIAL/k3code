@@ -364,6 +364,7 @@ class _HelpCommand(CommandDef):
 
 def build_registry() -> CommandRegistry:
     from k3code.commands.artifacts_cmd import ArtifactsCommand
+    from k3code.commands.autocompact_cmd import AutoCompactCommand
     from k3code.commands.automations_cmd import AutomationsCommand
     from k3code.commands.bg import BgCommand
     from k3code.commands.branch import BranchCommand
@@ -430,6 +431,7 @@ def build_registry() -> CommandRegistry:
         PermissionsCommand(),
         FocusCommand(),
         ContextCommand(),
+        AutoCompactCommand(),
         UpdateConfigCommand(),
         OptimizerCommand(),
         SelfImproveCommand(),
