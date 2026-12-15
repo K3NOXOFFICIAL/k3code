@@ -18,5 +18,5 @@ class StatsCommand(CommandDef):
         parts = arg.split()
         by = parts[0] if parts and parts[0] in ("session", "day", "turn") else "day"
         days = next((int(p) for p in parts if p.isdigit()), 7 if by == "day" else None)
-        rows = ctx.usage.aggregate(by, days=days)
+        rows = await ctx.usage.aggregate_async(by, days=days)
         return {"type": "message", "message": format_stats(rows, by)}

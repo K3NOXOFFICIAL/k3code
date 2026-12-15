@@ -365,8 +365,9 @@ class Settings(BaseModel):
     # the exact origin of research.searxng_url is always allowed. While the guard is on, web_fetch connects directly
     # and ignores HTTP(S)_PROXY/ALL_PROXY (a proxy would resolve names again). See k3code.net_guard.
     web: dict[str, Any] = Field(default_factory=dict)
-    # Context management: {compact_at_ratio: 0.7, compact_at_tokens: <absolute override>, keep_messages: 8}; see
-    # GatewayServer._maybe_compact and k3code.context_budget. decision_model: {enabled: false, provider: "", model: "",
+    # Context management: {autocompact: true, compact_at_ratio: 0.7, compact_at_tokens: <absolute override>,
+    # keep_messages: 8}; /autocompact edits the first three. See GatewayServer._maybe_compact and
+    # k3code.context_budget. decision_model: {enabled: false, provider: "", model: "",
     # at_ratio: 0.5}: a small model picks which old tool results the main model still needs (k3code.context_select)
     context: dict[str, Any] = Field(default_factory=dict)
     # Per model id: {<model id>: {context_window: 200000}}; ids without an entry use k3code.context_budget's defaults
@@ -410,6 +411,25 @@ class Settings(BaseModel):
                 research["searxng_url"] = legacy["url"]
             data["research"] = research
         return data
+
+    @field_validator("context")
+    @classmethod
+    def _validate_context(cls, v: dict[str, Any]) -> dict[str, Any]:
+        """The /autocompact keys are checked at load: a bad value would otherwise be ignored without a word."""
+        flag = v.get("autocompact")
+        if flag is not None and not isinstance(flag, bool):
+            raise ValueError(f"context.autocompact must be true or false (got {flag!r})")
+        tokens = v.get("compact_at_tokens")
+        if tokens is not None and (isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0):
+            raise ValueError(f"context.compact_at_tokens must be a whole number of tokens (got {tokens!r})")
+        ratio = v.get("compact_at_ratio")
+        if ratio is not None and (isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0 < ratio <= 1):
+            raise ValueError(f"context.compact_at_ratio must be a share of the window above 0 up to 1 (got {ratio!r})")
+        for key in ("keep_messages", "compact_input_chars"):
+            n = v.get(key)
+            if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 1):
+                raise ValueError(f"context.{key} must be a whole number >= 1 (got {n!r})")
+        return v
 
     @field_validator("ultracode")
     @classmethod

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -367,7 +368,7 @@ func (sv *sessionView) workspaceOf(ref string) (int, error) {
 	ref = strings.TrimPrefix(ref, "=")
 	if num, ok := strings.CutPrefix(ref, "@"); ok {
 		n, err := strconv.ParseUint(num, 10, 32)
-		if err != nil {
+		if err != nil || n > math.MaxInt32 {
 			return 0, fmt.Errorf("can't find window: %s", ref)
 		}
 		ws := int(n)

@@ -72,6 +72,7 @@ describe("/usage slash command", () => {
   it("renders the token/call usage panel (billing balance panel is cut)", async () => {
     const { panel, run } = buildCtx({
       "session.usage": baseUsage({
+        autocompact_at: 140_000,
         calls: 12,
         compressions: 2,
         context_estimated: true,
@@ -94,6 +95,13 @@ describe("/usage slash command", () => {
     expect(body).toContain("Total tokens: 1,500");
     expect(body).toContain("API calls: 12");
     expect(body).toContain("Context: ~80,000 / 200,000 (~40%)");
+    expect(body).toContain("Auto-compact: at 140,000 tokens");
     expect(body).toContain("Compressions: 2");
+  });
+
+  it("says when auto-compact is off", async () => {
+    const { panel, run } = buildCtx({ "session.usage": baseUsage({ autocompact_at: null, calls: 1 }) });
+    await run("");
+    expect(usagePanel(panel)).toContain("Auto-compact: off");
   });
 });

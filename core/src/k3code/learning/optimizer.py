@@ -42,6 +42,7 @@ import copy
 import hashlib
 import json
 import random
+import re
 import time
 import zlib
 from collections.abc import Callable
@@ -81,6 +82,9 @@ COST_WEIGHT = 0.5
 #: An experiment still active after this many days is rolled back as ``expired``: its A/B window never filled, and
 #: it must not block every later experiment (one runs at a time).
 EXPERIMENT_MAX_DAYS = 14.0
+#: Finished experiments (rolled back, inconclusive, expired, not applied) kept in experiments.json; older ones are
+#: dropped when a new one starts. Active and kept ones are never dropped: a kept one holds what its rollback restores.
+MAX_FINISHED_EXPERIMENTS = 200
 
 
 def call_cost(row: dict[str, Any], prices: dict[str, Any] | None) -> float | None:
@@ -665,6 +669,9 @@ class Experiments:
 
     ``live`` is the running :class:`~k3code.config.Settings`: a config overlay changes it when it starts and the
     rollback restores it, so the running process and the YAML never disagree (before, only the YAML was restored).
+
+    The file is bounded: when a new experiment starts, finished ones beyond :data:`MAX_FINISHED_EXPERIMENTS` (oldest
+    first) are dropped; active and kept ones never are, and ids continue from the highest one (never reused).
     """
 
     def __init__(self, home_: Path | None = None, clock: Callable[[], float] = time.time, live: Any = None) -> None:
@@ -724,7 +731,7 @@ class Experiments:
                 f"not enough history for a before/after test: {len(per_session)} control sessions, "
                 f"{MIN_SESSIONS_PER_ARM} needed"
             )
-        xid = f"x{len(items) + 1}"
+        xid = _next_id(items)
         exp: dict[str, Any] = {
             "id": xid,
             "title": overlay.get("title", ""),
@@ -764,7 +771,7 @@ class Experiments:
                 overlay["prompt"].strip() + "\n", encoding="utf-8"
             )
         items.append(exp)
-        self._save(items)
+        self._save(_trim_finished(items))
         return exp
 
     def rollback(self, xid: str, *, status: str = "rolled_back", config_path: Path | None = None) -> bool:
@@ -987,6 +994,23 @@ def _restore(cur: dict[str, Any], patch: dict[str, Any], prev: dict[str, Any]) -
         else:
             out[k] = old
     return out
+
+
+def _next_id(items: list[dict[str, Any]]) -> str:
+    """``x<n+1>`` where n is the highest numeric id in ``items`` (ids stay unique after old entries are dropped)."""
+    nums = [int(m.group(1)) for x in items if (m := re.fullmatch(r"x(\d+)", str(x.get("id", ""))))]
+    return f"x{max(nums, default=0) + 1}"
+
+
+def _trim_finished(items: list[dict[str, Any]], keep: int | None = None) -> list[dict[str, Any]]:
+    """``items`` without the oldest finished entries beyond ``keep`` (default :data:`MAX_FINISHED_EXPERIMENTS`);
+    active and kept entries are never dropped."""
+    keep = MAX_FINISHED_EXPERIMENTS if keep is None else keep
+    finished = [x for x in items if x["status"] not in ("active", "kept")]
+    if len(finished) <= keep:
+        return items
+    drop = {id(x) for x in finished[: len(finished) - keep]}
+    return [x for x in items if id(x) not in drop]
 
 
 def _paths_overlap(a: str, b: str) -> bool:

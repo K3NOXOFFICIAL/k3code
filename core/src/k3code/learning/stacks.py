@@ -344,6 +344,15 @@ def _workspace_globs(root: Path, names: set[str]) -> list[str]:
     return [g for g in globs if g and not g.startswith("!")]
 
 
+def _entry_is_subdir(e: os.DirEntry[str], follow_links: bool) -> bool:
+    """``e`` is a directory ``_subdirs`` may list. An entry that cannot be stat'ed (``pagefile.sys`` on a Windows
+    drive root under WSL, a symlink loop) is not one; it must not hide its siblings."""
+    try:
+        return (follow_links or not e.is_symlink()) and e.is_dir()
+    except OSError:
+        return False
+
+
 def _subdirs(d: Path, budget: list[int], follow_links: bool) -> list[Path]:
     """Visible subdirectories of ``d``, sorted, minus SKIP_DIRS; each call spends one directory read of ``budget``."""
     if budget[0] <= 0:
@@ -354,10 +363,7 @@ def _subdirs(d: Path, budget: list[int], follow_links: bool) -> list[Path]:
             found = [
                 Path(e.path)
                 for e in it
-                if not e.name.startswith(".")
-                and e.name not in SKIP_DIRS
-                and (follow_links or not e.is_symlink())
-                and e.is_dir()
+                if not e.name.startswith(".") and e.name not in SKIP_DIRS and _entry_is_subdir(e, follow_links)
             ]
     except OSError:
         return []

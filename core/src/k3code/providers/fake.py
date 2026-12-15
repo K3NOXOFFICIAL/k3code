@@ -24,6 +24,9 @@ Any step may carry ``"when": "first"`` (only before a tool result is in the conv
 ``"turn_first"`` / ``"turn_after_tool"`` do the same relative to the latest user message, so one script
 can serve several user turns.
 
+A step may carry ``"delay_ms": N``: the stream sleeps N ms before that step (a model's first-token latency), so a
+benchmark can read harness overhead with a realistic delay. Absent or 0, nothing waits.
+
 ``text``/``tool_call``/``usage`` accumulate into one assistant turn (a final
 done event); ``error`` aborts the stream with a ProviderError so the router
 classifies and fails over. This makes full agent-loop runs testable with zero
@@ -33,6 +36,7 @@ gateway really streams — only the model is canned.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -100,6 +104,9 @@ class FakeProvider(Provider):
                 continue
             if (when == "turn_first" and turn_tool_result) or (when == "turn_after_tool" and not turn_tool_result):
                 continue  # same, but relative to the latest user message (multi-turn scripts)
+            delay_ms = float(step.get("delay_ms") or 0)
+            if delay_ms > 0:
+                await asyncio.sleep(delay_ms / 1000)
             kind = step.get("type")
             if kind == "text":
                 text = str(step.get("text", ""))

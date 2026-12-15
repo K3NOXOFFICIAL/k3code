@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createGatewayEventHandler } from "../app/createGatewayEventHandler.js";
+import {
+  ABANDONED_CLARIFY_MAX,
+  createGatewayEventHandler,
+} from "../app/createGatewayEventHandler.js";
 import { createServerRequestHandler } from "../app/createServerRequestHandler.js";
 import {
   getOverlayState,
@@ -2149,6 +2152,42 @@ describe("createGatewayEventHandler", () => {
       (msg) => msg.role === "system" && msg.text.startsWith("ask Pick?"),
     );
     expect(records).toHaveLength(1);
+  });
+
+  it("forgets the oldest abandoned clarify ids beyond the cap", () => {
+    const appended: Msg[] = [];
+    const onEvent = createGatewayEventHandler(buildCtx(appended));
+    const complete = (id: string, q: string) => {
+      patchOverlayState({
+        clarify: { choices: ["A"], question: q, requestId: id },
+      });
+      onEvent({
+        payload: { name: "clarify", tool_id: "clar-1" },
+        type: "tool.complete",
+      } as any);
+    };
+
+    for (let i = 0; i <= ABANDONED_CLARIFY_MAX; i++) {
+      complete(`req-cap-${i}`, `Q${i}?`);
+    }
+
+    // Oldest id was evicted, so a replay of it is persisted again.
+    complete("req-cap-0", "Q0?");
+    expect(
+      appended.filter(
+        (msg) => msg.role === "system" && msg.text.startsWith("ask Q0?"),
+      ),
+    ).toHaveLength(2);
+    expect(getOverlayState().clarify).toBeNull();
+
+    // Newest id is still deduped inside the cap.
+    const last = `Q${ABANDONED_CLARIFY_MAX}?`;
+    complete(`req-cap-${ABANDONED_CLARIFY_MAX}`, last);
+    expect(
+      appended.filter(
+        (msg) => msg.role === "system" && msg.text.startsWith(`ask ${last}`),
+      ),
+    ).toHaveLength(1);
   });
 
   it("does not flush the clarify overlay when a non-clarify tool completes", () => {

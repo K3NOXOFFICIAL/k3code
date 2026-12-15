@@ -35,7 +35,10 @@ def config_rollback(path: Path) -> Path:
         if bak is None:
             raise confio.ConfigError(f"no backup of {path.name} to roll back to")
         # Rolling back is itself reversible: the current file is backed up first.
-        data = confio.read_yaml(bak)
+        try:
+            data = confio.read_yaml(bak)
+        except confio.ConfigError as e:
+            raise confio.ConfigError(f"Cannot roll back: {e}") from None
         confio.write_yaml(path, data)
         bak.unlink()
     return bak
