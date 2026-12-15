@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
 import { useEffect, useMemo, useState } from "react";
@@ -10,6 +11,7 @@ const TITLE_CACHE_LIMIT = 500;
 const TITLE_MAX_LENGTH = 240;
 const TITLE_BYTE_BUDGET = 96 * 1024;
 const TITLE_TIMEOUT_MS = 5000;
+const TITLE_MAX_REDIRECTS = 5;
 
 const TITLE_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
@@ -215,10 +217,35 @@ function isPrivateIpv6(value: string): boolean {
   }
 
   if (normalized.startsWith("::ffff:")) {
-    return isPrivateIpv4(normalized.slice("::ffff:".length));
+    const tail = normalized.slice("::ffff:".length);
+    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+
+    if (hex) {
+      const hi = parseInt(hex[1]!, 16);
+      const lo = parseInt(hex[2]!, 16);
+
+      return isPrivateIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+    }
+
+    return isPrivateIpv4(tail);
   }
 
   return false;
+}
+
+function isPrivateAddress(address: string): boolean {
+  const normalized = normalizeHostname(address);
+  const version = isIP(normalized);
+
+  if (version === 4) {
+    return isPrivateIpv4(normalized);
+  }
+
+  if (version === 6) {
+    return isPrivateIpv6(normalized);
+  }
+
+  return true;
 }
 
 function normalizeHostname(value: string): string {
@@ -269,6 +296,29 @@ export function isTitleFetchable(value: string): boolean {
     /^https?:$/.test(url.protocol) &&
     !isPrivateOrLocalHost(url.hostname),
   );
+}
+
+// Known limit: this check and the connection resolve the name separately, so
+// a DNS server answering differently within milliseconds (rebinding) can still
+// slip through. Closing that needs the connection pinned to the checked
+// address; do it when a caller is wired in.
+async function resolvesToPublicHost(hostname: string): Promise<boolean> {
+  try {
+    const host = normalizeHostname(hostname);
+
+    if (isIP(host)) {
+      return !isPrivateAddress(host);
+    }
+
+    const addresses = await lookup(host, { all: true });
+
+    return (
+      addresses.length > 0 &&
+      addresses.every((a) => !isPrivateAddress(a.address))
+    );
+  } catch {
+    return false;
+  }
 }
 
 function decodeHtmlEntities(value: string): string {
@@ -367,15 +417,51 @@ async function fetchHtmlTitle(normalizedUrl: string): Promise<string> {
   const timeout = setTimeout(() => controller.abort(), TITLE_TIMEOUT_MS);
 
   try {
-    const response = await fetch(normalizedUrl, {
-      headers: {
-        Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
-        "Accept-Language": "en-US,en;q=0.7",
-        "User-Agent": TITLE_USER_AGENT,
-      },
-      redirect: "follow",
-      signal: controller.signal,
-    });
+    let current = normalizedUrl;
+    let response: Response | undefined;
+
+    for (let hop = 0; hop <= TITLE_MAX_REDIRECTS; hop += 1) {
+      if (
+        !isTitleFetchable(current) ||
+        !(await resolvesToPublicHost(new URL(current).hostname))
+      ) {
+        return "";
+      }
+
+      const res = await fetch(current, {
+        headers: {
+          Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+          "Accept-Language": "en-US,en;q=0.7",
+          "User-Agent": TITLE_USER_AGENT,
+        },
+        redirect: "manual",
+        signal: controller.signal,
+      });
+
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        const location = res.headers.get("location");
+
+        try {
+          await res.body?.cancel();
+        } catch {
+          // ignore
+        }
+
+        if (!location) {
+          return "";
+        }
+
+        current = new URL(location, current).href;
+        continue;
+      }
+
+      response = res;
+      break;
+    }
+
+    if (!response) {
+      return "";
+    }
 
     if (!response.ok) {
       return "";

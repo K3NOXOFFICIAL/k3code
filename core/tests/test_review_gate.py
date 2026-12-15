@@ -175,3 +175,21 @@ def test_a_lens_reply_without_a_findings_array_is_not_an_empty_review() -> None:
     assert findings_list("") is None and parse_findings("") == []
     found = findings_list('notes [{"file": "a", "line": 1, "severity": "high", "issue": "bug"}]')
     assert found is not None and found[0]["issue"] == "bug"
+
+
+def test_findings_list_is_linear_on_unclosed_object_runs() -> None:
+    import threading
+
+    out: list[object] = []
+    t = threading.Thread(target=lambda: out.append(findings_list("[" + "{}" * 40 + "x")), daemon=True)
+    t.start()
+    t.join(2)
+    assert not t.is_alive(), "findings_list did not return in 2 s"
+    assert out == [None]
+
+
+def test_findings_list_plain_cases() -> None:
+    a = '[{"issue": "x", "tags": [{"k": 1}]}]'
+    assert findings_list("see [1] and " + a) == [{"issue": "x", "tags": [{"k": 1}]}]
+    assert findings_list('[{"issue": "a"}] then [{"issue": "b"}]') == [{"issue": "b"}]
+    assert findings_list('[{"issue": "a"}, broken] [{"issue": "ok"}]') == [{"issue": "ok"}]

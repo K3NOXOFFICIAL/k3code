@@ -106,6 +106,15 @@ def test_classify_tool_reads_commits_and_test_runs():
     assert bash('git commit -m "x"', "[main abc] x")["commit"]
     assert not bash("git commit -m x", "boom\n[exit code 1]")["commit"]
     assert not bash("echo git commit", "git commit")["commit"]
+    assert bash("git -C /p commit -m x", "[main abc] x")["commit"]
+    assert bash("git -c a=b commit", "[main abc] x")["commit"]
+    import threading
+
+    res: list[object] = []
+    t = threading.Thread(target=lambda: res.append(bash("git " + "-a " * 60 + "x", "ok")["commit"]), daemon=True)
+    t.start()
+    t.join(2)
+    assert not t.is_alive() and res == [False]
     assert bash("pytest -q", "3 passed")["test"] == "pass"
     assert bash("pytest -q", "1 failed\n[exit code 1]")["test"] == "fail"
     assert bash("ls", "a")["test"] is None

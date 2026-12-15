@@ -174,6 +174,7 @@ def _record_jobs(monkeypatch) -> list:
     return started
 
 
+@pytest.mark.needs_sandbox
 async def test_a_finished_sub_agent_reaps_its_background_jobs(tmp_path, monkeypatch, clean_jobs):
     from k3code.subagents import runner
     from test_autonomy_gateway import make, run_turn, start
