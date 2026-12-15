@@ -238,6 +238,35 @@ def test_classifier_network():
     exc = httpx.ConnectError("Connection refused")
     result = classify_api_error(exc, provider="test", model="m1")
     assert result.reason == FailoverReason.network
+    # nothing is listening: the router fails over instead of retrying the same entry
+    assert result.connect_failed
+
+
+def test_classifier_network_midstream_is_not_a_connect_failure():
+    # a reset or a dropped stream is worth a retry: only a connect failure is not
+    for exc in (httpx.ReadError("connection reset by peer"), httpx.RemoteProtocolError("server disconnected")):
+        assert not classify_api_error(exc, provider="test", model="m1").connect_failed, exc
+    assert classify_api_error(httpx.ReadError("reset"), provider="test", model="m1").reason == FailoverReason.network
+
+
+async def test_router_connect_failure_fails_over_without_retrying(sample_messages, sample_tools, provider_factory):
+    """A refused connection is not a blip: one attempt on that entry, then the next one, no backoff."""
+    events: list[RouterEvent] = []
+    primary, _ = provider_factory([httpx.ConnectError("Connection refused")])
+    success_chunk = 'data: {"choices":[{"delta":{"content":"Hi"}}]}\ndata: {"choices":[{"delta":{}}]}\ndata: [DONE]\n'
+    secondary, _ = provider_factory(
+        [httpx.Response(200, text=success_chunk, headers={"content-type": "text/event-stream"})]
+    )
+    chain = build_chain([primary, secondary], [["model-1"], ["model-2"]])
+    # A long base delay proves no retry sleep happens: a retry would take 10 s.
+    router = Router(chain, max_retries=2, base_delay=10.0, max_delay=10.0, on_event=events.append)
+
+    result = await router.complete(sample_messages, sample_tools)
+
+    assert result.content == "Hi"
+    assert not [e for e in events if e.kind == "router.retry"]
+    attempts = [(e.provider, e.attempt) for e in events if e.kind == "router.attempt"]
+    assert attempts == [("test", 1), ("test", 1)]
 
 
 # ── Cooldown tests ─────────────────────────────────────────────────────
