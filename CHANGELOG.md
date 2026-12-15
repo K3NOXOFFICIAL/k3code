@@ -11,6 +11,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- The gate-widening suggestion ("Plan more often") now adds `default` to the configured `autonomy.gate_modes` instead of replacing the list with `["auto", "default"]`, and is not made when `default` is already listed or `autonomy.plan_first` is off (issue #568).
 - `usage.db` is now compacted at daemon start after retention pruning, as `sessions.db` is, so the file no longer keeps its peak size; `events` also gets an index on `ts` so the prune does not scan the table.
 - Two regexes could stall a turn on crafted input: the reviewer-reply findings parser (`autonomy/ultra.py`) now scans with a bounded JSON decoder, and the commit detector for bash commands (`gamify/engine.py`) no longer backtracks exponentially on long option lists.
 - A kitty graphics `f=` value above 255 no longer wraps into a valid format (356 was read as PNG); it now leaves the default format.

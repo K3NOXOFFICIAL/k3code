@@ -463,6 +463,38 @@ def test_gate_widening_is_accepted_only_when_the_planning_cost_is_small(tmp_path
     assert not any("Plan more often" in c["title"] for c in optimizer.suggest(dear, Settings()))
 
 
+def test_gate_widening_adds_default_to_the_configured_modes(tmp_path):
+    from k3code.learning.optimizer import check_optimizer_patch
+    from k3code.learning.updateconfig import check_patch
+
+    m = optimizer.collect(
+        tiered(0, 0, 0, 0, 0, plan_tok=50)
+        + [{**ev(1, "call", "s1", "main", "other"), "tokens_in": 950, "tokens_out": 0, "turn": "o"}],
+        DecisionLog(tmp_path),
+        scope_rows(4, 6),
+        since=0,
+    )
+
+    def patches(**autonomy):
+        return [
+            c["patch"]["autonomy"]["gate_modes"]
+            for c in optimizer.suggest(m, Settings(autonomy=autonomy) if autonomy else Settings())
+            if "Plan more often" in c["title"]
+        ]
+
+    assert patches() == [["auto", "default"]]
+    assert patches(gate_modes=["plan"]) == [["plan", "default"]]
+    assert patches(gate_modes=["auto", "plan"]) == [["auto", "plan", "default"]]
+    assert patches(gate_modes=["auto", "default"]) == []
+    assert patches(gate_modes=["default", "auto"]) == []
+    assert patches(plan_first=False) == []
+    assert patches(gate_modes=[]) == [["default"]]
+    assert patches(gate_modes="auto") == []
+    cand = next(c for c in optimizer.suggest(m, Settings()) if "Plan more often" in c["title"])
+    check_patch(cand["patch"], {})
+    check_optimizer_patch(cand["patch"])
+
+
 def token_window(escalations, tokens_per_call, n=12):
     """``n`` fresh sessions of 100 calls (one turn each), ``escalations`` of them escalated, at the given tokens."""
     out = []

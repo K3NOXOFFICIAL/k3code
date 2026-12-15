@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from k3code import confio
+from k3code.autonomy import autonomy_cfg
 from k3code.autonomy.proposals import Proposal, ProposalStore, dedup_key
 from k3code.learning import learning_cfg
 from k3code.learning.decisions import DecisionLog
@@ -550,13 +551,21 @@ def suggest(m: dict[str, Any], config: Any) -> list[dict[str, Any]]:
     if m["scope_judged"] >= 10 and (m["scope_accuracy"] or 1) < 0.7:
         gain = 1.0 - float(m["scope_accuracy"])  # share of judged verdicts the gate got wrong
         cost_pct = _planning_cost_pct(m)  # planning tokens today; widening the gate roughly adds that much again
-        if cost_pct is not None and accept_change(gain, cost_pct):
+        acfg = autonomy_cfg(config)
+        modes = acfg["gate_modes"]
+        if (
+            cost_pct is not None
+            and accept_change(gain, cost_pct)
+            and acfg["plan_first"]
+            and isinstance(modes, list)
+            and "default" not in modes
+        ):
             out.append(
                 {
                     "title": "Plan more often: also run the scope gate in default mode "
                     f"(scope verdict accuracy {m['scope_accuracy']}; quality +{gain:.0%} for "
                     f"+{cost_pct:.0f}% tokens)",
-                    "patch": {"autonomy": {"gate_modes": ["auto", "default"]}},
+                    "patch": {"autonomy": {"gate_modes": [*modes, "default"]}},
                     "evidence": {
                         "scope_accuracy": m["scope_accuracy"],
                         "judged": m["scope_judged"],
