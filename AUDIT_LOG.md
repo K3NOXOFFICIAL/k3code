@@ -53,6 +53,11 @@ Running log of issues filed by the 24/7 audit loop. Each entry: issue number, ti
 - #566 [learning][low] session_done expires an experiment before counting this session: one session short of the target, the A/B data is discarded and the patch is latched as rolled back
 - #567 [learning][low] scope_accuracy of exactly 0 is read as missing ((x or 1) < 0.7): the worst-measured gate never gets its fix suggested
 - #568 [learning][low] The gate-widening suggestion patches a constant gate_modes list instead of merging into the current one: other configured modes are lost while the experiment runs, and kept after it
+- #575 [permissions][security] An unmatched user deny/ask rule on an MCP tool becomes allow in auto mode: _unmatched_stop_rule's ask carries no needs_human, so _finish converts it
+- #576 [permissions][security] _words only takes a glued value from a short cluster's first letter: grep -vf.env notes never checks .env as a credential read (unlike grep -f.env)
+- #577 [permissions][security] A glob-expanded word can become an option of a builtin-allowed command: sort * runs --compress-program, because _voids_allow only checks that matches are inside the roots
+- #578 [permissions][security] _home_dot_path skips every $-prefixed word: cat $HOME/.config/git/credentials misses the home-dot guard that the relative and ~/ spellings hit
+- #579 [permissions][security] _SENSITIVE_TARGET misses redirect targets protected_path guards (.envrc, .husky, .gitconfig): echo x > .envrc is allowed while editing the same file always asks
 
 ## Standing directions from Keno
 
@@ -69,7 +74,6 @@ Running log of issues filed by the 24/7 audit loop. Each entry: issue number, ti
 - tui/src/lib/* (mathUnicode.ts) — partial (externalLink, memory, subagentTree, widgetGrid, terminalSetup, text done)
 - core/src/k3code/learning/hub.py (722 lines) — partial (_last_failure, _tasks)
 - core/src/k3code/gateway/server.py — partial (pump, close, _side_tasks, _send_raw)
-- core/src/k3code/permissions/engine.py (5905 lines) — not started
 - core/src/k3code/permissions/hardline.py (4469 lines) — not started
 - scripts/chaos/* — not started
 - scripts/ci/* — not started
