@@ -279,9 +279,11 @@ def _read_range(f: Any, start: int, end: int) -> dict[str, Any]:
     total = used = 0
     too_big = {"error": f"Lines {start}-{end} exceed {MAX_READ_BYTES // (1024 * 1024)} MB: request a smaller range"}
     number = 1  # only \n ends a line here; a huge file is not re-split on \r
+    at_end = False  # readline returned b"": the loop counted every line, so the file's length is number - 1
     while number <= end:
         raw = f.readline(MAX_READ_BYTES + 1)  # bounded: one endless line must not be loaded whole either
         if not raw:
+            at_end = True
             break
         if b"\x00" in raw:  # binary range read (#171): same refusal as the whole-file path, without U+FFFD noise
             return {"error": "that range looks like a binary file (NUL byte): not shown. Use bash (file/xxd/strings)."}
@@ -300,16 +302,23 @@ def _read_range(f: Any, start: int, end: int) -> dict[str, Any]:
                 break  # the char budget is spent: the model continues with offset
             selected.append(line)
         number += 1
-    if not selected:
-        return {"content": "", "lines": f"{start}-{start} (past the end of the file)"}
+    if not selected:  # end of file before `start`: the loop counted every line, so the length is known here
+        return {
+            "content": "",
+            "lines": f"{start}-{start} (past the end of the file)",
+            "first": start,
+            "last": start - 1,
+            "total": number - 1,
+            "wanted_last": end,
+        }
     last = start + len(selected) - 1
     return {
         "content": "\n".join(selected),
         "lines": f"{start}-{last}",
         "first": start,
         "last": last,
-        "total": None,
-        "wanted_last": end,
+        "total": number - 1 if at_end else None,
+        "wanted_last": last if at_end else end,
     }
 
 
