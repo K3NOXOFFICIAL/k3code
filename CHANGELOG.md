@@ -4,6 +4,10 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ## Unreleased
 
+### Added
+
+- `scripts/dev/bench_turn.py` times one turn through the real gateway against a scripted provider (time to first event, turn time, tool round trip, provider calls, tokens). The fake provider takes an optional `delay_ms` per step, and `K3CODE_LOOP_LAG_LOG=1` makes the gateway log every time its event loop is blocked for 50 ms or more. Part of #538.
+
 ### Fixes
 
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.

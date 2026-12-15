@@ -6257,6 +6257,34 @@ _HANDLERS: dict[str, Any] = {
 _HANDLERS["session.branch_stored"] = _session_resume  # M1: fork == resume the source
 
 
+LOOP_LAG_ENV = "K3CODE_LOOP_LAG_LOG"
+LOOP_LAG_TICK_S = 0.01
+LOOP_LAG_MIN_S = 0.05
+
+
+async def _loop_lag_heartbeat(tick: float, threshold: float) -> None:
+    loop = asyncio.get_running_loop()
+    expected = loop.time() + tick
+    while True:
+        await asyncio.sleep(tick)
+        now = loop.time()
+        late = now - expected
+        if late >= threshold:
+            logger.warning("loop-lag: event loop blocked %.0f ms", late * 1000)
+        expected = now + tick
+
+
+def start_loop_lag_log() -> asyncio.Task[None] | None:
+    """Opt-in (``K3CODE_LOOP_LAG_LOG=1``): log a ``loop-lag:`` line each time the event loop is blocked 50 ms or more.
+
+    A 10 ms heartbeat measures its own lateness, so any synchronous sqlite/file/subprocess call in a handler shows."""
+    if os.environ.get(LOOP_LAG_ENV, "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return None
+    return asyncio.get_running_loop().create_task(
+        _loop_lag_heartbeat(LOOP_LAG_TICK_S, LOOP_LAG_MIN_S), name="k3-loop-lag"
+    )
+
+
 async def main() -> None:
     """Entry point for ``k3code gateway --stdio``."""
     logging.basicConfig(
@@ -6265,7 +6293,10 @@ async def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     server = GatewayServer()
+    lag_task = start_loop_lag_log()
     try:
         await server.serve()
     finally:
+        if lag_task is not None:
+            lag_task.cancel()
         await server.close()
