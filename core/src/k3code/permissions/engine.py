@@ -1186,7 +1186,8 @@ def _operator_targets(regex: re.Pattern[str], plain: str, mask: str) -> list[str
     return [plain[m.start(1) : m.end(1)] for m in regex.finditer(mask)]
 
 
-#: Redirect targets that are code or credentials even inside the project.
+#: Redirect targets that are code or credentials even inside the project, in addition to what :func:`protected_path`
+#: guards (``_redirects_ok`` calls both): names in _PROTECTED or _HOME_PROTECTED need no entry here.
 _SENSITIVE_TARGET = re.compile(
     r"(?:^|/)(?:\.ssh|\.gnupg|\.git/(?:hooks|config)|\.k3code|\.aws|\.bash_?(?:rc|_profile)|"
     r"\.zsh(?:rc|env)|\.profile|\.zprofile|authorized_keys|\.netrc|\.npmrc|\.env)(?:/|$)",
@@ -1255,7 +1256,11 @@ def _redirects_ok(plain: str, mask: str, roots: list[str], dirs: list[str]) -> b
             return False  # a variable or glob: unknown target
         for cwd in dirs:
             for path in _abs_forms(target, cwd):  # `> hl/../y` writes next to where hl points
-                if not _inside(path, roots) or any(_SENSITIVE_TARGET.search(p) for p in (path, _real(path))):
+                if (
+                    not _inside(path, roots)
+                    or protected_path(path)
+                    or any(_SENSITIVE_TARGET.search(p) for p in (path, _real(path)))
+                ):
                     return False
     return True
 

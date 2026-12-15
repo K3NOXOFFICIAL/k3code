@@ -562,3 +562,70 @@ async def test_harness_diff_runs_neither_a_textconv_nor_an_external_diff_program
             assert not marker.exists(), f"harness git ran the program of {key}"
         finally:
             git("config", "--unset", key)
+
+
+# --- bash redirects into protected files (#579) ---------------------------------------------------------------
+
+_ECHO = Rule(tool="bash", pattern="echo *", action="allow")
+
+
+def _redirect(cmd: str, cwd: Path, mode: str = "default"):
+    return decide(mode=mode, tool="bash", args={"command": cmd}, cwd=cwd, user_rules=[_ECHO])
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo x > .envrc",
+        "echo x >> .envrc",
+        "echo x > .husky/pre-commit",
+        "echo x > .gitattributes",
+        "echo x > .gitmodules",
+        "echo x > .git/HEAD",
+        "echo x > .git/info/attributes",
+        "echo x > sub/.envrc",
+        "echo x > .ENVRC",
+    ],
+)
+def test_a_redirect_into_a_protected_project_file_is_not_allowed(tmp_path: Path, cmd: str) -> None:
+    (tmp_path / "sub").mkdir()
+    assert _redirect(cmd, tmp_path).action != "allow", cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo x > ~/.gitconfig",
+        "echo x > ~/.config/git/config",
+        "echo x > ~/.config/fish/config.fish",
+        "echo x >> ~/.bash_login",
+        "echo x > ~/.zlogin",
+    ],
+)
+def test_a_redirect_into_a_protected_home_file_is_not_allowed(cmd: str) -> None:
+    home = _home()
+    assert _redirect(cmd, home).action != "allow", cmd
+
+
+def test_a_redirect_through_a_link_to_a_protected_file_is_not_allowed(tmp_path: Path) -> None:
+    (tmp_path / ".envrc").write_text("")
+    _symlink(tmp_path / "link", tmp_path / ".envrc")
+    assert _redirect("echo x > link", tmp_path).action != "allow"
+
+
+def test_ordinary_redirects_keep_their_decisions(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    assert _redirect("echo x > notes", tmp_path).action == "allow"
+    assert _redirect("echo x > sub/out.txt", tmp_path).action == "allow"
+    assert _redirect("echo x > .env", tmp_path).action != "allow"
+
+
+def test_redirects_ok_agrees_with_protected_path(tmp_path: Path) -> None:
+    home = _home()
+    roots = [str(tmp_path), str(home)]
+    for rel in (".git/HEAD", ".gitattributes", ".gitmodules", ".envrc", ".husky/pre-commit"):
+        cmd = f"echo x > {rel}"
+        assert not engine._redirects_ok(cmd, cmd, roots, [str(tmp_path)]), rel
+    for rel in engine._HOME_PROTECTED:
+        cmd = f"echo x > ~/{rel}"
+        assert not engine._redirects_ok(cmd, cmd, roots, [str(home)]), rel

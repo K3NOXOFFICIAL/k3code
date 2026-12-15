@@ -11,6 +11,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- **A bash redirect into a file the edit tools protect is no longer allowed by a broad rule.** With an allow rule such as `echo *`, `echo x > .envrc`, `> .husky/pre-commit`, `> .gitattributes`, `> .gitmodules`, `> .git/HEAD` and (with a root at `$HOME`) `> ~/.gitconfig` or `> ~/.config/git/config` ran with no prompt, while `write` to the same paths always asks. `_redirects_ok` now also calls `protected_path`, so the two lists cannot drift. Fixes #579.
 - A provider that refuses the connection (nothing is listening, there is no route, the name does not resolve) now fails over to the next one at once instead of retrying it with backoff first: a local server that is down no longer costs every turn its 2 s and 4 s waits.
 - `/optimizer status` no longer fails with `KeyError: 'n_treatment'` once an experiment started before the A/B design has been judged.
 - **Optimizer suggests "Plan more often" at a scope accuracy of exactly 0.** `suggest` read `0.0` as missing (`x or 1`), so the worst-measured scope gate never got its fix; it now checks for `None`. Fixes #567.
