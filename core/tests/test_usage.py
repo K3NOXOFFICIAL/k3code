@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import re
 from pathlib import Path
 
@@ -115,3 +116,182 @@ async def test_gateway_call_rows_carry_the_turn_id(tmp_path, monkeypatch):
     turns = {r["turn"] for r in rows}
     assert len(turns) == 2 and "" not in turns
     assert {g["key"] for g in server.usage.aggregate("turn")} == turns
+
+
+# --- aggregate(): SQL version against the original Python loop (issue #544) ---------------------------------------
+
+
+def _reference_aggregate(db, by, session=None, days=None):
+    """The aggregation as it was before it moved into SQL: one pass over every row."""
+    import time as _time
+    from collections import defaultdict
+
+    where, args = [], []
+    if session:
+        where.append("session = ?")
+        args.append(session)
+    if days:
+        where.append("ts >= ?")
+        args.append(_time.time() - days * 86400)
+    sql = (
+        "SELECT ts, day, session, kind, provider, model, tokens_in, tokens_out, cost_usd, seconds, tier,"
+        " task_kind, turn, cache_read, cache_write FROM events"
+    )
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    groups, calls = {}, defaultdict(lambda: defaultdict(int))
+    for (
+        ts,
+        day,
+        sess,
+        kind,
+        provider,
+        model,
+        t_in,
+        t_out,
+        cost,
+        secs,
+        tier,
+        task_kind,
+        turn,
+        c_read,
+        c_write,
+    ) in db._db.execute(sql + " ORDER BY ts", args):
+        key = {"day": day, "session": sess, "turn": turn}[by]
+        g = groups.setdefault(
+            key,
+            {
+                "key": key, "session": sess if by == "turn" else None, "tokens_in": 0, "tokens_out": 0,
+                "cache_read": 0, "cache_write": 0, "cost_usd": None, "calls": 0, "failovers": 0, "retries": 0,
+                "pauses": 0, "paused_seconds": 0.0, "tool_calls": 0, "approvals": 0, "escalations": 0,
+                "outages": 0, "loop_guards": 0, "last_ts": 0.0, "by_model": {}, "by_tier": {}, "by_kind": {},
+                "tokens_by_kind": {},
+            },
+        )  # fmt: skip
+        g["last_ts"] = max(g["last_ts"], ts)
+        g["tokens_in"] += t_in
+        g["tokens_out"] += t_out
+        g["cache_read"] += c_read
+        g["cache_write"] += c_write
+        if cost is not None:
+            g["cost_usd"] = (g["cost_usd"] or 0.0) + cost
+        if kind == "call":
+            g["calls"] += 1
+            calls[key][f"{provider}/{model}"] += 1
+            if tier:
+                t = g["by_tier"].setdefault(tier, {"calls": 0, "tokens_in": 0, "tokens_out": 0})
+                t["calls"] += 1
+                t["tokens_in"] += t_in
+                t["tokens_out"] += t_out
+                if cost is not None:
+                    t["cost_usd"] = t.get("cost_usd", 0.0) + cost
+            if task_kind:
+                g["by_kind"][task_kind] = g["by_kind"].get(task_kind, 0) + 1
+                k = g["tokens_by_kind"].setdefault(task_kind, {"calls": 0, "tokens_in": 0, "tokens_out": 0})
+                k["calls"] += 1
+                k["tokens_in"] += t_in
+                k["tokens_out"] += t_out
+        else:
+            field = {
+                "failover": "failovers", "retry": "retries", "pause": "pauses", "tool": "tool_calls",
+                "approval": "approvals", "escalated": "escalations", "outage": "outages",
+                "loop_guard": "loop_guards",
+            }.get(kind)  # fmt: skip
+            if field:
+                g[field] += 1
+            if kind == "pause":
+                g["paused_seconds"] += secs
+    for key, g in groups.items():
+        g["by_model"] = dict(calls[key])
+    return sorted(groups.values(), key=lambda g: g["last_ts"], reverse=True)
+
+
+def _canon(rows):
+    """Order-insensitive within equal ``last_ts`` (the tie order differs on purpose)."""
+    return sorted(rows, key=lambda g: (-g["last_ts"], g["key"]))
+
+
+def _approx_equal(a, b):
+    assert len(a) == len(b)
+    for x, y in zip(_canon(a), _canon(b), strict=True):
+        assert x.keys() == y.keys()
+        for k, v in x.items():
+            if k == "by_tier":
+                assert v.keys() == y[k].keys()
+                for tier, entry in v.items():
+                    assert entry == pytest.approx(y[k][tier])
+                    assert entry.keys() == y[k][tier].keys()
+            elif isinstance(v, float) or v is None:
+                assert v == pytest.approx(y[k]) if v is not None else y[k] is None
+            else:
+                assert v == y[k], k
+
+
+def _fixture_db(tmp_path):
+    import time as _time
+
+    db = UsageDB(tmp_path / "usage.db")
+    now = _time.time()
+    n = 0
+    for s, sess in enumerate(("s1", "s2", "")):
+        for d in range(4):
+            ts = now - d * 86400 * 3 - s
+            for kind in KINDS:
+                n += 1
+                db.record(
+                    kind,
+                    session=sess,
+                    provider="p" + str(n % 2),
+                    model="m" + str(n % 3),
+                    tokens_in=n,
+                    tokens_out=n * 2,
+                    cost_usd=0.01 * n if n % 4 == 0 else None,
+                    seconds=0.5 * n,
+                    tier=("fast", "deep", "")[n % 3],
+                    task_kind=("code", "", "chat")[n % 3],
+                    turn=("t1", "t2", "")[(n + s) % 3],
+                    cache_read=n % 5,
+                    cache_write=n % 7,
+                    ts=ts,
+                )
+    db.record("call", session="s1", ts=now - 1000, turn="same", tokens_in=1)  # two groups sharing a last_ts
+    db.record("call", session="s2", ts=now - 1000, turn="same2", tokens_in=1)
+    return db
+
+
+@pytest.mark.parametrize("by", ["session", "day", "turn"])
+@pytest.mark.parametrize("session", [None, "s1", ""])
+@pytest.mark.parametrize("days", [None, 5])
+def test_sql_aggregate_matches_the_python_loop(tmp_path, by, session, days):
+    db = _fixture_db(tmp_path)
+    _approx_equal(db.aggregate(by, session=session, days=days), _reference_aggregate(db, by, session, days))
+
+
+def test_aggregate_rejects_unknown_grouping(tmp_path):
+    with pytest.raises(ValueError):
+        UsageDB(tmp_path / "u.db").aggregate("detail; DROP TABLE events")
+
+
+def test_unknown_cost_stays_none_and_tier_has_no_cost_key(tmp_path):
+    db = UsageDB(tmp_path / "u.db")
+    db.record("call", session="a", tier="fast", tokens_in=3)
+    db.record("call", session="b", tier="fast", tokens_in=3, cost_usd=0.5)
+    by = {g["key"]: g for g in db.aggregate("session")}
+    assert by["a"]["cost_usd"] is None and "cost_usd" not in by["a"]["by_tier"]["fast"]
+    assert by["b"]["cost_usd"] == 0.5 and by["b"]["by_tier"]["fast"]["cost_usd"] == 0.5
+
+
+def test_unfiltered_totals_skip_the_session_index(tmp_path):
+    db = UsageDB(tmp_path / "u.db")
+    plan = lambda sql, *a: " ".join(r[3] for r in db._db.execute("EXPLAIN QUERY PLAN " + sql, a))  # noqa: E731
+    assert "events_session" not in plan("SELECT session, MAX(ts) FROM events NOT INDEXED GROUP BY session")
+    assert "events_session" in plan("SELECT session, MAX(ts) FROM events WHERE session = ? GROUP BY session", "x")
+
+
+async def test_aggregate_async_matches_and_tolerates_concurrent_writes(tmp_path):
+    db = _fixture_db(tmp_path)
+    task = asyncio.ensure_future(db.aggregate_async("session"))
+    db.record("call", session="late", tokens_in=1)  # a write on the loop while the reader thread runs
+    rows = await task
+    assert {g["key"] for g in rows} >= {"s1", "s2", ""}
+    assert {g["key"] for g in await db.aggregate_async("session")} == {g["key"] for g in db.aggregate("session")}
