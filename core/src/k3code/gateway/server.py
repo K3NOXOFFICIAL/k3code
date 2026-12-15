@@ -3558,8 +3558,8 @@ class GatewayServer:
         compaction.remove_archive(home, sid)
 
     def prune_retention(self, *, now: float | None = None) -> dict[str, int]:
-        """Daemon start: usage rows past ``retention.usage_days``, journal files of sessions that are not live and not
-        written for ``retention.journal_days`` (the oldest ones beyond ``retention.journal_mb`` too),
+        """Daemon start and once a day: usage rows past ``retention.usage_days``, journal files of sessions that are not
+        live and not written for ``retention.journal_days`` (the oldest ones beyond ``retention.journal_mb`` too),
         compaction archives by ``retention.compaction_days`` / ``compaction_mb`` the same way, learning decisions past
         ``retention.decisions_days`` (debug bundles are pruned as each is written)."""
         keep = retention(self.config)
@@ -3590,7 +3590,7 @@ class GatewayServer:
         }
 
     def compact_storage(self) -> dict[str, int]:
-        """Daemon start: return the pages that deleted rows left in ``sessions.db`` and ``usage.db`` to the filesystem.
+        """Daemon start and once a day: return the pages that deleted rows left in ``sessions.db`` and ``usage.db``.
 
         Returns the bytes freed per file. Each store is compacted on its own, so one that fails (a locked
         database) is logged and counted as 0 without stopping the other.
