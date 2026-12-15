@@ -6,6 +6,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixes
 
+- `/stats` no longer stalls the gateway loop on a large `usage.db` (issue #544). `UsageDB.aggregate` now groups in SQL (four grouped queries instead of a Python pass over every event, about 2-3x faster: 200k events 620 ms -> 230 ms for `by="session"`), reads without the `session` index when no session is given, and `/stats` runs it in a worker thread on its own read connection (`aggregate_async`), so the loop's longest gap during `/stats session` is about 12 ms instead of 256 ms. `/usage` (one session, about 1.5 ms) and `k3code stats` stay synchronous. The output is unchanged; `by_model`, `by_tier` and `by_kind` are now in a stable order, and groups with the same `last_ts` are ordered by key.
 - `/learned purge --all` now also deletes the per-turn outcome rows (`turn_outcomes` in `learning/decisions.db`), and `/learned purge` deletes those of the sessions that have decision rows in the project. The decision id sequence is kept. `learning/replay/turns.jsonl` is not touched yet.
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 

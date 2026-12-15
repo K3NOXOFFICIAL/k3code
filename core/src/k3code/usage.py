@@ -9,11 +9,11 @@ unknown instead of inventing a number.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import sqlite3
 import time
-from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +64,100 @@ KINDS = (
     "subagent",
     "cache_regression",
 )
+
+
+_GROUP_COLUMNS = {"day": "day", "session": "session", "turn": "turn"}
+
+_TOTALS_COLUMNS = (
+    "MAX(ts), SUM(tokens_in), SUM(tokens_out), SUM(cache_read), SUM(cache_write), SUM(cost_usd),"
+    " SUM(kind = 'call'), SUM(kind = 'failover'), SUM(kind = 'retry'), SUM(kind = 'pause'),"
+    " SUM(CASE WHEN kind = 'pause' THEN seconds ELSE 0 END), SUM(kind = 'tool'), SUM(kind = 'approval'),"
+    " SUM(kind = 'escalated'), SUM(kind = 'outage'), SUM(kind = 'loop_guard')"
+)
+
+
+def _aggregate(db: sqlite3.Connection, by: str, session: str | None, days: int | None) -> list[dict[str, Any]]:
+    """The aggregation behind :meth:`UsageDB.aggregate`, as four grouped queries instead of one Python pass."""
+    if by not in _GROUP_COLUMNS:
+        raise ValueError("by must be 'session', 'day' or 'turn'")
+    col = _GROUP_COLUMNS[by]  # from the fixed dict, never the argument string
+    where: list[str] = []
+    args: list[Any] = []
+    if session:
+        where.append("session = ?")
+        args.append(session)
+    if days:
+        where.append("ts >= ?")
+        args.append(time.time() - days * 86400)
+    # Without a session filter the planner walks events_session in index order and looks up every row; a plain
+    # scan with a temporary b-tree is about twice as fast.
+    src = "events" if session else "events NOT INDEXED"
+
+    def clause(extra: str = "") -> str:
+        conds = where + ([extra] if extra else [])
+        return " WHERE " + " AND ".join(conds) if conds else ""
+
+    groups: dict[str, dict[str, Any]] = {}
+    for key, *t in db.execute(
+        f"SELECT {col}, {_TOTALS_COLUMNS} FROM {src}{clause()} GROUP BY {col} ORDER BY MAX(ts) DESC, {col}", args
+    ):
+        groups[key] = {
+            "key": key,
+            "session": None,
+            "tokens_in": int(t[1]),
+            "tokens_out": int(t[2]),
+            "cache_read": int(t[3]),
+            "cache_write": int(t[4]),
+            "cost_usd": t[5],
+            "calls": int(t[6]),
+            "failovers": int(t[7]),
+            "retries": int(t[8]),
+            "pauses": int(t[9]),
+            "paused_seconds": float(t[10]),
+            "tool_calls": int(t[11]),
+            "approvals": int(t[12]),
+            "escalations": int(t[13]),
+            "outages": int(t[14]),
+            "loop_guards": int(t[15]),
+            "last_ts": float(t[0]),
+            "by_model": {},
+            "by_tier": {},
+            "by_kind": {},
+            "tokens_by_kind": {},
+        }
+    if not groups:
+        return []
+    if by == "turn":  # the session of the group's earliest row (a bare column beside a lone MIN comes from that row)
+        for key, sess, _ in db.execute(f"SELECT turn, session, MIN(ts) FROM {src}{clause()} GROUP BY turn", args):
+            groups[key]["session"] = sess
+    calls = clause("kind = 'call'")
+    call_tier = "kind = 'call' AND tier <> ''"
+    call_task_kind = "kind = 'call' AND task_kind <> ''"
+    for key, provider, model, n in db.execute(
+        f"SELECT {col}, provider, model, COUNT(*) FROM {src}{calls} GROUP BY {col}, provider, model"
+        " ORDER BY provider, model",
+        args,
+    ):
+        groups[key]["by_model"][f"{provider}/{model}"] = int(n)
+    for key, tier, n, t_in, t_out, cost in db.execute(
+        f"SELECT {col}, tier, COUNT(*), SUM(tokens_in), SUM(tokens_out), SUM(cost_usd) FROM {src}"
+        f"{clause(call_tier)}"
+        f" GROUP BY {col}, tier ORDER BY tier",
+        args,
+    ):
+        entry = {"calls": int(n), "tokens_in": int(t_in), "tokens_out": int(t_out)}
+        if cost is not None:  # only providers that report a cost (claude-cli) add this key
+            entry["cost_usd"] = cost
+        groups[key]["by_tier"][tier] = entry
+    for key, task_kind, n, t_in, t_out in db.execute(
+        f"SELECT {col}, task_kind, COUNT(*), SUM(tokens_in), SUM(tokens_out) FROM {src}"
+        f"{clause(call_task_kind)}"
+        f" GROUP BY {col}, task_kind ORDER BY task_kind",
+        args,
+    ):
+        groups[key]["by_kind"][task_kind] = int(n)
+        groups[key]["tokens_by_kind"][task_kind] = {"calls": int(n), "tokens_in": int(t_in), "tokens_out": int(t_out)}
+    return list(groups.values())
 
 
 class UsageDB:
@@ -169,112 +263,23 @@ class UsageDB:
         ``by="turn"`` groups by turn id (rows written without one are grouped under ``""``); the turn totals of a
         session add up to that session's totals.
         """
-        if by not in ("session", "day", "turn"):
+        return _aggregate(self._db, by, session, days)
+
+    async def aggregate_async(
+        self, by: str = "day", *, session: str | None = None, days: int | None = None
+    ) -> list[dict[str, Any]]:
+        """:meth:`aggregate` in a worker thread on its own read connection, so a large table does not stall the loop."""
+        if by not in _GROUP_COLUMNS:
             raise ValueError("by must be 'session', 'day' or 'turn'")
-        where, args = [], []
-        if session:
-            where.append("session = ?")
-            args.append(session)
-        if days:
-            where.append("ts >= ?")
-            args.append(time.time() - days * 86400)
-        sql = (
-            "SELECT ts, day, session, kind, provider, model, tokens_in, tokens_out, cost_usd, seconds, tier,"
-            " task_kind, turn, cache_read, cache_write FROM events"
-        )
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        groups: dict[str, dict[str, Any]] = {}
-        calls: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-        rows = self._db.execute(sql + " ORDER BY ts", args)
-        for (
-            ts,
-            day,
-            sess,
-            kind,
-            provider,
-            model,
-            t_in,
-            t_out,
-            cost,
-            secs,
-            tier,
-            task_kind,
-            turn,
-            c_read,
-            c_write,
-        ) in rows:
-            key = {"day": day, "session": sess, "turn": turn}[by]
-            g = groups.setdefault(
-                key,
-                {
-                    "key": key,
-                    "session": sess if by == "turn" else None,
-                    "tokens_in": 0,
-                    "tokens_out": 0,
-                    "cache_read": 0,
-                    "cache_write": 0,
-                    "cost_usd": None,
-                    "calls": 0,
-                    "failovers": 0,
-                    "retries": 0,
-                    "pauses": 0,
-                    "paused_seconds": 0.0,
-                    "tool_calls": 0,
-                    "approvals": 0,
-                    "escalations": 0,
-                    "outages": 0,
-                    "loop_guards": 0,
-                    "last_ts": 0.0,
-                    "by_model": {},
-                    "by_tier": {},
-                    "by_kind": {},
-                    "tokens_by_kind": {},
-                },
-            )
-            g["last_ts"] = max(g["last_ts"], ts)
-            g["tokens_in"] += t_in
-            g["tokens_out"] += t_out
-            g["cache_read"] += c_read
-            g["cache_write"] += c_write
-            if cost is not None:
-                g["cost_usd"] = (g["cost_usd"] or 0.0) + cost
-            if kind == "call":
-                g["calls"] += 1
-                calls[key][f"{provider}/{model}"] += 1
-                if tier:
-                    t = g["by_tier"].setdefault(tier, {"calls": 0, "tokens_in": 0, "tokens_out": 0})
-                    t["calls"] += 1
-                    t["tokens_in"] += t_in
-                    t["tokens_out"] += t_out
-                    if cost is not None:  # only providers that report a cost (claude-cli) add this key
-                        t["cost_usd"] = t.get("cost_usd", 0.0) + cost
-                if task_kind:
-                    g["by_kind"][task_kind] = g["by_kind"].get(task_kind, 0) + 1
-                    k = g["tokens_by_kind"].setdefault(task_kind, {"calls": 0, "tokens_in": 0, "tokens_out": 0})
-                    k["calls"] += 1
-                    k["tokens_in"] += t_in
-                    k["tokens_out"] += t_out
-            elif kind == "failover":
-                g["failovers"] += 1
-            elif kind == "retry":
-                g["retries"] += 1
-            elif kind == "pause":
-                g["pauses"] += 1
-                g["paused_seconds"] += secs
-            elif kind == "tool":
-                g["tool_calls"] += 1
-            elif kind == "approval":
-                g["approvals"] += 1
-            elif kind == "escalated":
-                g["escalations"] += 1
-            elif kind == "outage":
-                g["outages"] += 1
-            elif kind == "loop_guard":
-                g["loop_guards"] += 1
-        for key, g in groups.items():
-            g["by_model"] = dict(calls[key])
-        return sorted(groups.values(), key=lambda g: g["last_ts"], reverse=True)
+
+        def run() -> list[dict[str, Any]]:
+            db = sqlstore.connect(self.path)
+            try:
+                return _aggregate(db, by, session, days)
+            finally:
+                db.close()
+
+        return await asyncio.to_thread(run)
 
     def turn_tokens(self, turn: str) -> tuple[int, int]:
         """(tokens in, tokens out) of every model call written for one turn id."""
