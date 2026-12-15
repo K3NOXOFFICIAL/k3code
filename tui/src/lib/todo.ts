@@ -63,3 +63,19 @@ export function todoTree(todos: readonly TodoItem[]): [TodoItem, number][] {
 
   return out;
 }
+
+/** At most `max` consecutive rows of a todo tree, starting at the first open (not completed) row and
+ *  moved back so the window stays full. `max` 0 = all. `hidden` counts the rows left out. */
+export function todoWindow<T extends { 0: TodoItem }>(
+  rows: readonly T[],
+  max: number,
+): { hidden: number; rows: readonly T[] } {
+  if (max <= 0 || rows.length <= max) {
+    return { hidden: 0, rows };
+  }
+
+  const firstOpen = rows.findIndex((r) => r[0].status !== "completed");
+  const start = firstOpen < 0 ? 0 : Math.min(firstOpen, rows.length - max);
+
+  return { hidden: rows.length - max, rows: rows.slice(start, start + max) };
+}

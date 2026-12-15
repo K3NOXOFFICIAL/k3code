@@ -23,6 +23,8 @@ type Local = Parameters<typeof settingsSnapshot>[1];
 
 interface SettingsPanelProps {
   gw: GatewayClient;
+  /** Search text to open on ("" = none). */
+  initialQuery?: string;
   /** TUI-held values the backend view doesn't know. */
   local: Local;
   maxWidth?: number;
@@ -39,6 +41,7 @@ interface SettingsPanelProps {
  */
 export function SettingsPanel({
   gw,
+  initialQuery = "",
   local,
   maxWidth,
   onApply,
@@ -92,7 +95,7 @@ export function SettingsPanel({
           theme,
         });
 
-        live.current = initSettingsState(snap);
+        live.current = initSettingsState(snap, initialQuery);
         setState(live.current);
       })
       .catch((e: unknown) => current && setErr(rpcErrorMessage(e)));
@@ -100,7 +103,7 @@ export function SettingsPanel({
     return () => {
       current = false;
     };
-  }, [gw, sessionId]);
+  }, [gw, initialQuery, sessionId]);
 
   useInput((ch, key) => {
     if (locked) {

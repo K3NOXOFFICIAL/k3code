@@ -4,9 +4,14 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ## Unreleased
 
+### Added
+
+- **`/view` pins the goal line and the live To-Do together.** The live To-Do now sits in the dock under the goal / auto-goal line instead of under the last prompt, so it no longer scrolls away; `/view pin off` restores the old place. `/view collapse` hides the whole block (zero rows, so the output gets them back; `/view expand` or `/view toggle` brings it back), `/view goal|todo|pin on|off` switches each element, and `/view rows 3|5|8|all` limits the pinned To-Do (the rest shows as `+N more`). Bare `/view` opens `/settings` on its `Pinned view` rows. Saved as `display.tui_goal_bar`, `tui_todo_view`, `tui_todo_pin`, `tui_view_collapsed` and `tui_todo_rows`.
+
 ### Fixes
 
-- The k3d daemon logs a wrong gateway token only for the first 5 rejections and then at each power of two, with a running count, so a looping client cannot fill stderr (refs #515).
+- `confio.read_yaml` no longer lets `yaml.YAMLError` (or a non-UTF-8 or over-nested file) escape: a config file that cannot be parsed raises `ConfigSyntaxError` (a `ConfigError`) with its path, line, column and PyYAML's problem text, and none of the file's own text. `/config set` on a hand-edited broken file now replies "Invalid config: ..." and leaves it untouched, and `/config rollback` with a broken backup replies "Cannot roll back: ...". The setup wizard, bundle and optimizer reads still do not handle a broken file; they now fail with a `ConfigError` instead of a `YAMLError`.
+- `/learned purge --all` now also deletes the per-turn outcome rows (`turn_outcomes` in `learning/decisions.db`), and `/learned purge` deletes those of the sessions that have decision rows in the project. The decision id sequence is kept. `learning/replay/turns.jsonl` is not touched yet.
 - A `read` past the end of a file over 10 MB now says how many lines the file has, as it does for a smaller file, and a read up to the real end no longer claims lines were elided.
 
 ### Security

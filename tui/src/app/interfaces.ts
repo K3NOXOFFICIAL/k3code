@@ -148,6 +148,8 @@ export interface OverlayState {
   sudo: null | SudoReq;
   /** /tune popup: model list + effort slider + ultracode (bare /tune, /model, /effort, Ctrl+O). */
   settingsPanel: boolean;
+  /** Search text the /settings panel opens with ("" = none; /view opens it on "pinned view"). */
+  settingsQuery: string;
   /** /provider popup: provider-block switcher (bare /provider). */
   providerPicker: boolean;
   /** The provider block `/provider edit <name>` opened the popup on, straight into its edit form ("" = the list). */
@@ -202,6 +204,16 @@ export interface UiState {
   sections: SectionVisibility;
   /** The other-sessions line in the strip below the composer (/strip, display.tui_session_strip); off counts only needs-input ones. */
   sessionStrip: boolean;
+  /** Pinned view (/view): show the goal line in the dock (display.tui_goal_bar). */
+  viewGoal: boolean;
+  /** Pinned view: show the live To-Do list at all (display.tui_todo_view). */
+  viewTodo: boolean;
+  /** Pinned view: live To-Do sits in the dock, not under the last prompt (display.tui_todo_pin). */
+  viewTodoPin: boolean;
+  /** Pinned view: whole block hidden, zero rows (display.tui_view_collapsed). */
+  viewCollapsed: boolean;
+  /** Pinned view: max To-Do rows in the dock; 0 = all (display.tui_todo_rows). */
+  viewTodoRows: number;
   sessionTitle: string;
   showReasoning: boolean;
   indicatorStyle: IndicatorStyle;
