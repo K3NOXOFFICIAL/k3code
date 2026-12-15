@@ -11,6 +11,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 use k3_rpc::{Frame, INVALID_REQUEST, Id, METHOD_NOT_FOUND, UNAUTHORIZED, decode_frame, encode_error, encode_response};
@@ -21,6 +22,15 @@ use crate::reader::{Line, MAX_FRAME_BYTES, read_line};
 
 /// The methods k3d serves in this stage.
 const METHODS: [&str; 2] = ["k3d.ping", "k3d.version"];
+
+/// Rejected `gateway.auth` frames since start; only the first few and then every power of two are logged.
+static WRONG_TOKENS: AtomicU64 = AtomicU64::new(0);
+const WRONG_TOKEN_LOG_FIRST: u64 = 5;
+
+/// Whether the `nth` rejected token (1-based) gets a log line.
+fn logs_wrong_token(nth: u64) -> bool {
+    nth <= WRONG_TOKEN_LOG_FIRST || nth.is_power_of_two()
+}
 
 fn call(method: &str) -> Value {
     match method {
@@ -52,7 +62,7 @@ impl<'a> Connection<'a> {
         let (id, method, params) = match decode_frame(text) {
             Err(e) => return Some(encode_error(None, e.code, &e.message, None)),
             Ok(Frame::Request { id, method, params }) => (id, method, params),
-            // a notification, or an answer to a server request k3d never sends
+            // a notification, or an answer: k3d sends no server request yet, so there is nothing to match it to (#515)
             Ok(_) => return None,
         };
         if method == AUTH_METHOD {
@@ -81,7 +91,10 @@ impl<'a> Connection<'a> {
             self.authenticated = true;
             return encode_response(id, &json!({"ok": true}));
         }
-        eprintln!("k3d: a client sent a wrong or missing gateway token");
+        let nth = WRONG_TOKENS.fetch_add(1, Ordering::Relaxed) + 1;
+        if logs_wrong_token(nth) {
+            eprintln!("k3d: a client sent a wrong or missing gateway token ({nth} so far)");
+        }
         encode_error(Some(id), UNAUTHORIZED, "wrong or missing gateway token", None)
     }
 }
@@ -228,6 +241,29 @@ mod tests {
 
     fn reply(conn: &mut Connection, line: &str) -> Value {
         serde_json::from_str(&conn.handle(line).expect("a reply")).unwrap()
+    }
+
+    #[test]
+    fn the_wrong_token_log_is_limited() {
+        for n in [1, 2, 3, 4, 5, 8, 16, 1024] {
+            assert!(logs_wrong_token(n), "{n}");
+        }
+        for n in [6, 7, 9, 1000] {
+            assert!(!logs_wrong_token(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_token_is_counted() {
+        let token = token();
+        let mut conn = Connection::new(&token);
+        let before = WRONG_TOKENS.load(Ordering::Relaxed);
+        let r = reply(
+            &mut conn,
+            r#"{"jsonrpc":"2.0","id":1,"method":"gateway.auth","params":{"token":"nope"}}"#,
+        );
+        assert_eq!(r["error"]["code"], UNAUTHORIZED);
+        assert!(WRONG_TOKENS.load(Ordering::Relaxed) > before);
     }
 
     #[test]

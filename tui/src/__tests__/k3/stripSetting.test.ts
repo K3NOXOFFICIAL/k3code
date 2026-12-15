@@ -30,9 +30,10 @@ describe("session strip setting", () => {
 
   it("/strip off and on set the flag and save display.tui_session_strip", () => {
     patchUiState({ sessionStrip: true });
-    const rpc = vi.fn(() => Promise.resolve({}));
+    const rpc = vi.fn(() => Promise.resolve({ value: "ok" }));
     const sys = vi.fn();
     const ctx = {
+      stale: () => false,
       gateway: { rpc },
       transcript: { sys },
       get ui() {

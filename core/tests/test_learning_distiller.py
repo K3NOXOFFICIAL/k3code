@@ -1,4 +1,7 @@
 import json
+import logging
+
+import pytest
 
 from k3code.autonomy.proposals import ProposalStore
 from k3code.config import Mem0Config, Settings
@@ -241,3 +244,62 @@ def test_duplicate_preference_text_is_deduped_keeping_higher_confidence(tmp_path
     assert [p.key for p in distiller.dedupe_preferences(tie)] == ["new"]
     distiller.write_preferences_json(tmp_path, prefs)
     assert [p.key for p in distiller.load_preferences(tmp_path)] == ["b", "c"]
+
+
+# ── polish(): failures keep the deterministic text but are no longer silent ──
+
+
+class _RaisingCaller:
+    async def complete(self, *a, **k):
+        raise TimeoutError("slow")
+
+
+def _prefs():
+    return [distiller.Preference(key="k", text="orig", confidence=0.8, evidence=3)]
+
+
+def _polish_records(caplog):
+    return [r for r in caplog.records if r.name == "k3code.learning.distiller" and r.levelno == logging.WARNING]
+
+
+@pytest.fixture(autouse=False)
+def _fresh_warn(monkeypatch):
+    monkeypatch.setattr(distiller, "_last_polish_warn", None)
+
+
+async def test_polish_model_failure_is_logged(caplog, _fresh_warn):
+    with caplog.at_level(logging.WARNING, logger="k3code.learning.distiller"):
+        out = await distiller.polish(_RaisingCaller(), _prefs())
+    assert out[0].text == "orig"
+    (rec,) = _polish_records(caplog)
+    assert "TimeoutError" in rec.getMessage() and rec.exc_info
+
+
+@pytest.mark.parametrize("reply,needle", [("garbage", "no JSON array"), ("[not json]", "malformed JSON")])
+async def test_polish_bad_reply_is_logged(caplog, _fresh_warn, reply, needle):
+    with caplog.at_level(logging.WARNING, logger="k3code.learning.distiller"):
+        out = await distiller.polish(FakeCaller(reply), _prefs())
+    assert out[0].text == "orig"
+    (rec,) = _polish_records(caplog)
+    assert needle in rec.getMessage() and reply not in rec.getMessage()
+
+
+async def test_polish_warning_is_rate_limited(caplog, monkeypatch, _fresh_warn):
+    now = [1000.0]
+    monkeypatch.setattr(distiller.time, "monotonic", lambda: now[0])
+    with caplog.at_level(logging.WARNING, logger="k3code.learning.distiller"):
+        await distiller.polish(FakeCaller("garbage"), _prefs())
+        now[0] += 10
+        await distiller.polish(FakeCaller("garbage"), _prefs())
+        assert len(_polish_records(caplog)) == 1
+        now[0] += 61
+        await distiller.polish(FakeCaller("garbage"), _prefs())
+    assert len(_polish_records(caplog)) == 2
+
+
+async def test_polish_success_and_noop_do_not_log(caplog, _fresh_warn):
+    with caplog.at_level(logging.WARNING, logger="k3code.learning.distiller"):
+        out = await distiller.polish(FakeCaller(json.dumps([{"key": "k", "text": "new"}])), _prefs())
+        await distiller.polish(None, _prefs())
+        await distiller.polish(FakeCaller("garbage"), [])
+    assert out[0].text == "new" and not _polish_records(caplog)

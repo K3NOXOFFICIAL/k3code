@@ -367,6 +367,7 @@ def test_a_rewritten_conversation_drops_the_checkpoints(tmp_path: Path, _home: P
     assert not rewind and f.read_bytes() == b"after\n"
 
 
+@pytest.mark.needs_sandbox
 async def test_every_loop_of_a_turn_files_its_edits_under_where_the_turn_starts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

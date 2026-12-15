@@ -28,6 +28,7 @@ import {
 } from "../../petStore.js";
 import { patchUiState } from "../../uiStore.js";
 import type { SlashCommand } from "../types.js";
+import { saveConfig } from "./setConfig.js";
 
 import { openTunePopup } from "./tune.js";
 
@@ -272,6 +273,12 @@ export const sessionCommands: SlashCommand[] = [
         party: $petParty.get(),
       });
 
+      const prev = {
+        enabled: $petEnabled.get(),
+        name: $petName.get(),
+        party: $petParty.get(),
+      };
+
       if (result.enabled !== undefined) {
         setPetEnabled(result.enabled);
       }
@@ -284,6 +291,18 @@ export const sessionCommands: SlashCommand[] = [
         setPetParty(result.party);
       }
 
+      const printStatus = () => {
+        const narrow =
+          $petEnabled.get() && (process.stdout.columns ?? 0) < PET_MIN_COLS;
+        const hint = $petParty.get()
+          ? `two or three pets at ${PET_MIN_COLS}+ columns`
+          : `shown at ${PET_MIN_COLS}+ columns`;
+
+        ctx.transcript.sys(
+          narrow ? `${result.message} (${hint})` : result.message,
+        );
+      };
+
       // Party is a session choice and is not saved; the saved value keeps the pinned pet.
       if (
         (result.enabled !== undefined || result.name !== undefined) &&
@@ -294,21 +313,34 @@ export const sessionCommands: SlashCommand[] = [
           $petEnabled.get(),
           word === result.name ? result.name : null,
         );
+        const written = {
+          enabled: $petEnabled.get(),
+          name: $petName.get(),
+        };
 
-        ctx.gateway
-          .rpc<ConfigSetResponse>("config.set", { key: "pet", value })
-          .catch(() => {});
+        void saveConfig(
+          ctx,
+          { key: "pet", value },
+          {
+            onSaved: printStatus,
+            rollback: () => {
+              // Only undo if no later /pet changed the pet since.
+              if (
+                $petEnabled.get() === written.enabled &&
+                $petName.get() === written.name
+              ) {
+                setPetEnabled(prev.enabled);
+                setPetName(prev.name);
+                setPetParty(prev.party);
+              }
+            },
+          },
+        );
+
+        return;
       }
 
-      const narrow =
-        $petEnabled.get() && (process.stdout.columns ?? 0) < PET_MIN_COLS;
-      const hint = $petParty.get()
-        ? `two or three pets at ${PET_MIN_COLS}+ columns`
-        : `shown at ${PET_MIN_COLS}+ columns`;
-
-      ctx.transcript.sys(
-        narrow ? `${result.message} (${hint})` : result.message,
-      );
+      printStatus();
     },
   },
 

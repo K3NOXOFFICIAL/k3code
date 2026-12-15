@@ -781,3 +781,20 @@ def test_k3d_fix_fits_the_install_origin(monkeypatch, tmp_path):
         assert ("k3code update" in fix) is update, (name, fix)
         from_source = "install/install.sh --from-source" in fix and "release installs never build k3d" in fix
         assert from_source is not update, (name, fix)
+
+
+def test_check_vendor_warns_when_the_script_times_out(monkeypatch, tmp_path):
+    import subprocess
+
+    from k3code import doctor
+
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "vendor_check.py").write_text("")
+    monkeypatch.setattr(doctor, "find_repo_root", lambda: tmp_path)
+
+    def run(argv, **k):
+        raise subprocess.TimeoutExpired(argv, k["timeout"])
+
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    c = doctor.check_vendor()
+    assert c.status == doctor.WARN and "timed out" in c.detail

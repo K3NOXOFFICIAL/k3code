@@ -84,7 +84,7 @@ def current_version() -> str | None:
 
 def previous_version() -> str | None:
     try:
-        v = previous_file().read_text().strip()
+        v = previous_file().read_text(encoding="utf-8").strip()
     except OSError:
         return None
     return v if is_version_name(v) and (versions_dir() / v).is_dir() else None
@@ -141,7 +141,7 @@ def switch_to(version: str) -> None:
     tmp.symlink_to(target)
     os.replace(tmp, link)
     if old and old != version:
-        previous_file().write_text(old + "\n")
+        previous_file().write_text(old + "\n", encoding="utf-8")
 
 
 def version_key(v: str) -> tuple[Any, ...]:
@@ -596,7 +596,7 @@ def verify_checksums(files: dict[str, Path]) -> None:
     if "SHA256SUMS" not in files:
         raise IntegrityError("the release has no SHA256SUMS: refusing to install files that cannot be verified")
     sums = {}
-    for line in files["SHA256SUMS"].read_text().splitlines():
+    for line in files["SHA256SUMS"].read_text(encoding="utf-8").splitlines():
         parts = line.split()
         if len(parts) == 2:
             sums[parts[1].lstrip("*")] = parts[0].lower()
@@ -683,7 +683,7 @@ def _remove_recorded_tmp(lock: Path) -> None:
     tmp = Path(os.environ.get("TMPDIR") or "/tmp")
     for kind in RECORDED_TMP_KINDS:
         try:
-            recorded = Path((lock / f"{kind}_tmp").read_text().rstrip("\n"))
+            recorded = Path((lock / f"{kind}_tmp").read_text(encoding="utf-8").rstrip("\n"))
         except OSError:
             continue
         prefix = f"k3code-{kind}."
@@ -703,7 +703,7 @@ def _take_over_stale_lock(lock: Path) -> None:
     A pid is reused, so a live pid is still the lock's owner only if it started when the lock says. A lock without a
     start time (an older installer), or a start time that cannot be read here, trusts the pid alone."""
     try:
-        pid = int((lock / "pid").read_text().strip())
+        pid = int((lock / "pid").read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         raise InstallLockHeld(
             f"an install lock without a pid is in {lock} (an install that is just starting?): if no other "
@@ -711,7 +711,7 @@ def _take_over_stale_lock(lock: Path) -> None:
         ) from None
     if _pid_running(pid):
         try:
-            started = (lock / "start").read_text().strip()
+            started = (lock / "start").read_text(encoding="utf-8").strip()
         except OSError:
             started = ""
         now = _process_start(pid) if started else ""
@@ -749,8 +749,8 @@ def install_lock() -> Iterator[None]:
     try:
         # the start time first: a kill between the two writes must not leave a pid without it (a recycled pid would
         # then keep the lock alive)
-        (lock / "start").write_text(f"{_process_start(os.getpid())}\n")
-        (lock / "pid").write_text(f"{os.getpid()}\n")
+        (lock / "start").write_text(f"{_process_start(os.getpid())}\n", encoding="utf-8")
+        (lock / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
         yield
     finally:
         shutil.rmtree(lock, ignore_errors=True)
@@ -822,7 +822,7 @@ def _build_release(rel: Release, token: str | None, uv: str | None, *, allow_unp
             shutil.copy2(k3, vdir / "bin" / "k3")
             (vdir / "bin" / "k3").chmod(0o755)
         shutil.rmtree(dl)
-        (vdir / ".complete").write_text(rel.version + "\n")
+        (vdir / ".complete").write_text(rel.version + "\n", encoding="utf-8")
     except BaseException:
         shutil.rmtree(vdir, ignore_errors=True)
         raise
@@ -918,7 +918,7 @@ def source_checkout() -> Path | None:
     if s:
         return Path(s).expanduser()
     f = data_dir() / "source_path"
-    return Path(f.read_text().strip()) if f.is_file() else None
+    return Path(f.read_text(encoding="utf-8").strip()) if f.is_file() else None
 
 
 class SourceUpdateError(RuntimeError):
@@ -940,7 +940,7 @@ def _in_wsl() -> bool:
     if os.environ.get("WSL_DISTRO_NAME"):
         return True
     try:
-        return "microsoft" in Path("/proc/version").read_text().lower()
+        return "microsoft" in Path("/proc/version").read_text(encoding="utf-8").lower()
     except OSError:
         return False
 
@@ -961,7 +961,12 @@ def git_pull_command(checkout: Path) -> list[str]:
     GitHub credentials. WSL's own git has none and cannot pull a private repository, so use ``git.exe`` there."""
     path = str(checkout)
     if _in_wsl() and re.match(r"^/mnt/[a-z]/", path) and (exe := shutil.which("git.exe")):
-        win = subprocess.run(["wslpath", "-w", path], capture_output=True, text=True, check=False).stdout.strip()
+        try:
+            win = subprocess.run(
+                ["wslpath", "-w", path], capture_output=True, text=True, check=False, timeout=PROBE_TIMEOUT
+            ).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            win = ""  # WSL interop can hang; fall through to the WSL git command
         if win:
             return [exe, "-C", win, "pull", "--ff-only"]
     # safe.directory: a checkout owned by another user is "dubious" and git refuses it (install.sh trusts it alike)
@@ -971,9 +976,26 @@ def git_pull_command(checkout: Path) -> list[str]:
 
 
 def pull_checkout(checkout: Path) -> None:
-    """``git pull --ff-only`` in ``checkout``; fails with advice instead of a traceback or a hung credential prompt."""
+    """``git pull --ff-only`` in ``checkout``; fails with advice instead of a traceback, a hung credential prompt or a
+    stalled network."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    r = subprocess.run(git_pull_command(checkout), capture_output=True, text=True, check=False, env=env)
+    try:
+        r = subprocess.run(
+            git_pull_command(checkout),
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            timeout=FETCH_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise SourceUpdateError(
+            f"git pull in {checkout} timed out after {FETCH_TIMEOUT:.0f} s: check the network, or pull the "
+            f"checkout yourself and run `k3code update --from-source --no-pull`"
+        ) from None
+    except OSError as e:
+        raise SourceUpdateError(f"could not run git in {checkout}: {e}") from None
     if r.returncode == 0:
         return
     err = (r.stderr or r.stdout or "").strip()
@@ -1029,7 +1051,8 @@ def vet_staged(version: str) -> list[str]:
         return []
     try:
         failed = any(
-            line.startswith("k3:") for line in (versions_dir() / version / DEGRADED_FILE).read_text().splitlines()
+            line.startswith("k3:")
+            for line in (versions_dir() / version / DEGRADED_FILE).read_text(encoding="utf-8").splitlines()
         )
     except OSError:
         failed = False
@@ -1124,6 +1147,8 @@ def update_from_source(checkout: Path, *, pull: bool = True, progress: Callable[
 
 LS_REMOTE_TIMEOUT = 30.0
 FETCH_TIMEOUT = 300.0
+#: Cap for the small local probes (``wslpath``), which should answer at once.
+PROBE_TIMEOUT = 10.0
 
 #: What git prints when the network is down (the same patterns install.sh uses to tell offline from private).
 _OFFLINE_HINTS = re.compile(
@@ -1136,7 +1161,7 @@ _OFFLINE_HINTS = re.compile(
 def git_ref() -> str | None:
     """The ref the active version was built from (``install.sh --from-git``); None for any other install."""
     try:
-        ref = (current_link() / ".ref").read_text().strip()
+        ref = (current_link() / ".ref").read_text(encoding="utf-8").strip()
     except OSError:
         return None
     return ref or None
@@ -1145,7 +1170,7 @@ def git_ref() -> str | None:
 def git_url() -> str | None:
     """The remote the active version was built from (``install.sh --from-git``); None when it was not recorded."""
     try:
-        url = (current_link() / ".url").read_text().strip()
+        url = (current_link() / ".url").read_text(encoding="utf-8").strip()
     except OSError:
         return None
     return url or None
@@ -1253,7 +1278,7 @@ def _staging_dir_is_stale(d: Path) -> bool:
     A directory without an owner file (made before the file existed, or by an update killed before writing it) is
     stale once it is older than STAGING_GRACE."""
     try:
-        pid_line, _, started = (d / STAGING_OWNER).read_text().partition("\n")
+        pid_line, _, started = (d / STAGING_OWNER).read_text(encoding="utf-8").partition("\n")
         pid = int(pid_line)
     except (OSError, ValueError):
         try:
@@ -1292,7 +1317,7 @@ def update_from_git(url: str, ref: str, *, progress: Callable[[str], None] = _sh
     _sweep_stale_staging_dirs()
     tmp = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=data_dir()))
     try:
-        (tmp / STAGING_OWNER).write_text(f"{os.getpid()}\n{_process_start(os.getpid())}\n")
+        (tmp / STAGING_OWNER).write_text(f"{os.getpid()}\n{_process_start(os.getpid())}\n", encoding="utf-8")
         src = tmp / "src"
         _git(["-c", "init.defaultBranch=main", "init", "-q", str(src)], LS_REMOTE_TIMEOUT, "git init")
         _git(["-C", str(src), "fetch", "-q", "--depth", "1", url, ref], FETCH_TIMEOUT, f"git fetch {ref} from {url}")

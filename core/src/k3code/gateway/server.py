@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import sys
 import time
 import urllib.parse
@@ -101,7 +102,13 @@ from k3code.gateway.protocol import (
     encode_server_request,
     next_request_id,
 )
-from k3code.gateway.sessions import EMPTY_SESSION_MAX_AGE_S, SessionStore, SessionSummary, summarize_messages
+from k3code.gateway.sessions import (
+    EMPTY_SESSION_MAX_AGE_S,
+    SessionStore,
+    SessionSummary,
+    StoredSession,
+    summarize_messages,
+)
 from k3code.goals import MAX_KICKS_PER_WINDOW, GoalManager, TurnEvidence, make_judge, turn_evidence
 from k3code.halt import Halt, clear_halt, load_halt, set_halt
 from k3code.learning import optimizer
@@ -793,7 +800,7 @@ class GatewayServer:
         self.artifacts = ArtifactStore(self._home() / "artifacts.db")
         self._tiers: TierRouters | None = None
         self._router_cache: dict[Any, TierRouters] = {}  # one TierRouters per model key [and first block]
-        self._side_tasks: set[asyncio.Task[Any]] = set()  # fire-and-forget work (titles)
+        self._side_tasks: set[asyncio.Task[Any]] = set()  # fire-and-forget work (titles, hooks); close() cancels these
         self._idle_sweeper: asyncio.Task[None] | None = None
         #: (provider, model) of the most recent router attempt on any task (side calls read it).
         self.last_attempt: tuple[str, str] = ("", "")
@@ -1519,7 +1526,20 @@ class GatewayServer:
                 live.turn_task.cancel()
                 cancelled.append(live.turn_task)
         if cancelled:  # let each turn persist what it has (its finally block) before the store is closed below
-            await asyncio.wait(cancelled, timeout=5.0)
+            _done, late = await asyncio.wait(cancelled, timeout=self.CLOSE_TURN_WAIT_S)
+            if late:
+                logger.warning(
+                    "%d turn(s) still unwinding after %.0f s; closing anyway", len(late), self.CLOSE_TURN_WAIT_S
+                )
+        # after the turns: a turn that just ended may have started a title or a hook
+        me = asyncio.current_task()
+        side = [t for t in self._side_tasks if t is not me and not t.done()]
+        for task in side:
+            task.cancel()
+        if side:
+            _done, late = await asyncio.wait(side, timeout=self.CLOSE_SIDE_WAIT_S)
+            if late:
+                logger.warning("%d side task(s) ignored the cancellation; closing anyway", len(late))
         with contextlib.suppress(Exception):
             await tool_jobs.REGISTRY.reap_all()  # no background bash job outlives the daemon
         for live in self.live.values():
@@ -1629,9 +1649,15 @@ class GatewayServer:
         if fut is None or fut.done():
             return
         if "error" in obj:
-            fut.set_exception(RuntimeError(str(obj["error"].get("message", "client error"))))
+            err = obj["error"]
+            msg = err.get("message") if isinstance(err, dict) else err
+            fut.set_exception(RuntimeError(str(msg or "client error")))
         else:
-            fut.set_result(obj.get("result") or {})
+            result = obj.get("result") or {}
+            if not isinstance(result, dict):
+                fut.set_exception(RuntimeError("client sent a malformed result"))
+            else:
+                fut.set_result(result)
 
     # ── server→client requests ────────────────────────────────────────
 
@@ -1768,6 +1794,9 @@ class GatewayServer:
     #: A replaced provider is closed once no turn is in flight (after PROVIDER_DRAIN_S at most); polled this often.
     PROVIDER_DRAIN_S = 900.0
     PROVIDER_DRAIN_POLL_S = 2.0
+    #: close() waits this long for cancelled turns to persist, then for cancelled side tasks (titles, hooks).
+    CLOSE_TURN_WAIT_S = 5.0
+    CLOSE_SIDE_WAIT_S = 2.0
 
     def _retire_providers(self, providers: list[Any]) -> None:
         """Close replaced providers in the background once the turns that may hold them are done.
@@ -2610,7 +2639,7 @@ class GatewayServer:
                         {"role": "user", "content": text},
                         {"role": "assistant", "content": gate.message},
                     ]
-                    self.store.save(session.stored)
+                    await self._save_stored(session.stored, session=session)
                 elif fan is not None:
                     prompt = fan.escalation_prompt(text)  # the parent finishes what the children could not
             if not gate.proceed:
@@ -2770,6 +2799,7 @@ class GatewayServer:
             and not prompt_blocked
             and not session.stored.title
             and autonomy_cfg(self.config)["auto_title"]
+            and not self.stopping
         ):
             task = asyncio.create_task(self._auto_title(session, text))
             self._side_tasks.add(task)
@@ -2803,6 +2833,25 @@ class GatewayServer:
     #: Minimum seconds between mid-turn checkpoints (each one rewrites the session's message list).
     CHECKPOINT_EVERY_S = 3.0
 
+    async def _save_stored(self, stored: StoredSession, *, session: LiveSession | None = None) -> None:
+        """Write ``stored`` to the session store off the event loop (JSON encoding and SQLite write run on the
+        store's writer thread). Waits for a mid-turn checkpoint still in flight, so it cannot land after this
+        write. Hands the writer a snapshot (callers assign new lists to ``stored.messages``, never mutate in place).
+        If a synchronous ``store.save`` of the same session ran while the snapshot was queued, it queues a fresh one,
+        so the older snapshot cannot overwrite newer meta or title."""
+        if session is not None:
+            pending = session.checkpoint_task
+            if pending is not None and not pending.done():
+                await asyncio.wait({pending})
+        while True:
+            generation = self.store.save_generation(stored.session_id)
+            snapshot = dataclasses.replace(stored, meta=copy.deepcopy(stored.meta), usage=copy.deepcopy(stored.usage))
+            await asyncio.shield(self.store.save_async(snapshot))
+            stored.updated_at = snapshot.updated_at
+            stored.created_at = stored.created_at or snapshot.created_at
+            if self.store.save_generation(stored.session_id) == generation:
+                return
+
     async def _persist_turn(self, session: LiveSession, loop: AgentLoop) -> None:
         """Write the loop's conversation so far to the session store. Never raises: it runs in ``finally``.
 
@@ -2811,17 +2860,11 @@ class GatewayServer:
         (``/stop``, shutdown) must not drop the write."""
         try:
             session.last_checkpoint = time.monotonic()
-            pending = session.checkpoint_task
-            if pending is not None and not pending.done():
-                await asyncio.wait({pending})  # its write is queued first, so it cannot land after this one
             if loop.turn_messages:
                 stored = session.stored
                 stored.messages = _serialize_messages(loop.turn_messages)
                 stored.model = stored.model or self.config.default_model  # keyless: runs on default
-                snapshot = dataclasses.replace(
-                    stored, meta=copy.deepcopy(stored.meta), usage=copy.deepcopy(stored.usage)
-                )
-                await asyncio.shield(self.store.save_async(snapshot))
+                await self._save_stored(stored, session=session)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a failed checkpoint must not mask the turn's own outcome
@@ -2995,7 +3038,7 @@ class GatewayServer:
             self.learning.settle_turns(session.session_id)
             await asyncio.to_thread(checkpoints.drop, session.session_id)
             session.refresh_prompt_inputs()  # the old prefix is no longer cached anyway: show what was learned
-            self.store.save(session.stored)
+            await self._save_stored(session.stored, session=session)
             logger.info("compacted %d messages of session %s (%d left)", folded, session.session_id, len(new))
             session.emit(
                 "notification.show",
@@ -3056,7 +3099,7 @@ class GatewayServer:
         title = await make_title(self.model_caller, first_message, session_id=session.session_id)
         if title and not session.stored.title:
             session.stored.title = title
-            self.store.save(session.stored)
+            await self._save_stored(session.stored, session=session)
             session.emit("session.title", {"session_id": session.session_id, "title": title})
 
     def _announce_tool(self, session: LiveSession, tc: ToolCall) -> None:
@@ -3543,8 +3586,8 @@ class GatewayServer:
         compaction.remove_archive(home, sid)
 
     def prune_retention(self, *, now: float | None = None) -> dict[str, int]:
-        """Daemon start: usage rows past ``retention.usage_days``, journal files of sessions that are not live and not
-        written for ``retention.journal_days`` (the oldest ones beyond ``retention.journal_mb`` too),
+        """Daemon start and once a day: usage rows past ``retention.usage_days``, journal files of sessions that are not
+        live and not written for ``retention.journal_days`` (the oldest ones beyond ``retention.journal_mb`` too),
         compaction archives by ``retention.compaction_days`` / ``compaction_mb`` the same way, learning decisions past
         ``retention.decisions_days`` (debug bundles are pruned as each is written)."""
         keep = retention(self.config)
@@ -3574,9 +3617,20 @@ class GatewayServer:
             "checkpoints": cps,
         }
 
-    def compact_storage(self) -> int:
-        """Daemon start: return the pages that deleted transcripts left in ``sessions.db`` to the filesystem."""
-        return self.store.compact()
+    def compact_storage(self) -> dict[str, int]:
+        """Daemon start and once a day: return the pages that deleted rows left in ``sessions.db`` and ``usage.db``.
+
+        Returns the bytes freed per file. Each store is compacted on its own, so one that fails (a locked
+        database) is logged and counted as 0 without stopping the other.
+        """
+        freed: dict[str, int] = {}
+        for name, compact in (("sessions.db", self.store.compact), ("usage.db", self.usage.compact)):
+            try:
+                freed[name] = compact()
+            except (sqlite3.Error, OSError):
+                logger.exception("compacting %s failed", name)
+                freed[name] = 0
+        return freed
 
     async def resume_goals(self) -> int:
         """Boot: continue each goal that was active, or paused by a graceful stop, when the daemon last ran.
@@ -3829,7 +3883,7 @@ class GatewayServer:
             raise _InvalidParams("a turn is still running in this session: wait for it or /stop it, then /jobs bg")
         if self.automation is not None and self.automation.bound_to(sid):
             raise _InvalidParams("a loop or automation is bound to this session: stop it first, then /jobs bg")
-        self.store.save(live.stored)
+        await self._save_stored(live.stored, session=live)
         fresh = self.fresh_for_client(live, client)
         self.live.pop(sid, None)
         self.learning.settle_turns(sid)
@@ -4171,10 +4225,10 @@ async def _session_create(server: GatewayServer, params: dict[str, Any]) -> dict
     )
     if params.get("background"):
         stored.meta["background"] = True
-        server.store.save(stored)
     if ultra == "ultracode":  # kept in the meta, so a resume and a /fork of this session have it
         stored.meta["ultra_mode"] = ultra
-        server.store.save(stored)
+    if params.get("background") or ultra == "ultracode":
+        await server._save_stored(stored)
     live = LiveSession(stored.session_id, stored, server)
     live.reasoning_effort = params.get("effort")
     server.session = live
@@ -4463,7 +4517,7 @@ async def _session_title(server: GatewayServer, params: dict[str, Any]) -> dict[
     if stored is None:
         raise _InvalidParams(f"unknown session: {sid}")
     stored.title = str(title)
-    server.store.save(stored)
+    await server._save_stored(stored, session=live)
     return {"ok": True}
 
 
@@ -4521,7 +4575,7 @@ async def _session_workspace_move(server: GatewayServer, params: dict[str, Any])
     session.perms.reload()
     session._tools_cache = session._skills_cache = None
     session.refresh_prompt_inputs()  # the new project's memory and notes, not the old one's
-    server.store.save(session.stored)
+    await server._save_stored(session.stored, session=session)
     return {"ok": True, "cwd": str(path)}
 
 
@@ -5245,7 +5299,7 @@ async def _provider_add(server: GatewayServer, params: dict[str, Any]) -> dict[s
         with confio.locked(path):
             try:
                 on_disk = confio.read_yaml(path).get("providers") or []
-            except yaml.YAMLError:
+            except confio.ConfigSyntaxError:
                 raise _InvalidParams(f"cannot read {path}: not valid YAML") from None  # its text may hold anything
             except (confio.ConfigError, OSError) as e:
                 raise _InvalidParams(f"cannot read {path}: {e}") from None
@@ -5452,7 +5506,7 @@ async def _provider_edit(server: GatewayServer, params: dict[str, Any]) -> dict[
         with confio.locked(path):
             try:
                 data = confio.read_yaml(path)
-            except yaml.YAMLError:
+            except confio.ConfigSyntaxError:
                 raise _InvalidParams(f"cannot read {path}: not valid YAML") from None
             except (confio.ConfigError, OSError) as e:
                 raise _InvalidParams(f"cannot read {path}: {e}") from None
@@ -5647,7 +5701,7 @@ async def _config_set_reasoning(server: GatewayServer, params: dict[str, Any]) -
         live.stored.meta.pop("reasoning_effort", None)
     else:
         live.stored.meta["reasoning_effort"] = live.reasoning_effort
-    server.store.save(live.stored)
+    await server._save_stored(live.stored, session=live)
     live.emit("session.info", live.live_info())
     return {"ok": True, "key": "reasoning", "value": value}
 
@@ -5956,7 +6010,7 @@ async def _session_undo(server: GatewayServer, params: dict[str, Any]) -> dict[s
     shell, delegated = "bash" in called, "task" in called  # neither's changes on disk are checkpointed
     session.messages = messages[:last_user]
     session.last_prompt_tokens = 0
-    server.store.save(session.stored)
+    await server._save_stored(session.stored, session=session)
     out: dict[str, Any] = {"removed": len(messages) - last_user}
     if rewind or shell or delegated:
         out.update(rewind.report(shell=shell, delegated=delegated))

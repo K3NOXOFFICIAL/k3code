@@ -82,14 +82,14 @@ def remove_token(sock: Path, token: str) -> None:
     """Remove the token file if it still holds ``token`` (a newer daemon's file stays)."""
     path = token_path(sock)
     with contextlib.suppress(OSError):
-        if path.read_text().strip() == token:
+        if path.read_text(encoding="utf-8").strip() == token:
             path.unlink()
 
 
 def read_token(sock: Path) -> str | None:
     """The token of the daemon serving ``sock``, or None when it cannot be read."""
     try:
-        return token_path(sock).read_text().strip() or None
+        return token_path(sock).read_text(encoding="utf-8").strip() or None
     except OSError:
         return None
 

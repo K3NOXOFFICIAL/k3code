@@ -20,10 +20,12 @@ USAGE = "/learned | /learned forget <id> | /learned edit <id> <new text> | /lear
 #: Exactly what each purge removes and keeps; the help, the confirmation prompt and the README say the same.
 PURGE = (
     "/learned purge removes this project's auto gotchas (gotchas.auto.md), learned notes (learned.md) and decision "
-    "log rows (learning/decisions.db), and every overlay not in an active experiment"
+    "log rows (learning/decisions.db) with the per-turn outcome rows of their sessions, and every overlay not in "
+    "an active experiment"
 )
 PURGE_ALL = (
-    "/learned purge --all also removes every project's decision log rows and the learned preferences "
+    "/learned purge --all also removes every project's decision log rows and per-turn outcome rows and the learned "
+    "preferences "
     "(learning/preferences.json and the auto section of USER.md)"
 )
 PURGE_KEEPS = "Both keep what you confirmed: accepted gotchas (gotchas.md, machine gotchas) and your own USER.md lines"

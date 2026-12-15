@@ -270,6 +270,79 @@ async def test_daemon_does_not_sweep_when_already_stopping(tmp_path, monkeypatch
     await server.close()
 
 
+async def test_storage_sweep_loop_runs_again_after_the_interval(monkeypatch):
+    from types import SimpleNamespace
+
+    count = []
+
+    async def stub(server, *, compact=True):
+        count.append(compact)
+
+    monkeypatch.setattr(daemon, "_sweep_empty_sessions", stub)
+    task = asyncio.create_task(daemon._storage_sweep_loop(SimpleNamespace(stopping=False, live={}), every=0.01))
+    try:
+        await _wait_until(lambda: len(count) >= 3, "three storage passes")
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+async def test_storage_sweep_loop_ends_when_the_server_is_stopping(monkeypatch):
+    from types import SimpleNamespace
+
+    server = SimpleNamespace(stopping=False, live={})
+    count = []
+
+    async def stub(srv, *, compact=True):
+        count.append(1)
+        if len(count) == 2:
+            srv.stopping = True
+
+    monkeypatch.setattr(daemon, "_sweep_empty_sessions", stub)
+    await asyncio.wait_for(daemon._storage_sweep_loop(server, every=0.01), 5)
+    assert len(count) == 2
+
+
+async def test_a_later_pass_skips_compaction_while_a_turn_is_in_flight(monkeypatch):
+    from types import SimpleNamespace
+
+    server = SimpleNamespace(stopping=False, live={"s": SimpleNamespace(turn_in_flight=True)})
+    seen = []
+
+    async def stub(srv, *, compact=True):
+        seen.append(compact)
+        if len(seen) == 2:
+            srv.stopping = True
+
+    monkeypatch.setattr(daemon, "_sweep_empty_sessions", stub)
+    await asyncio.wait_for(daemon._storage_sweep_loop(server, every=0.01), 5)
+    assert seen == [True, False]
+
+
+async def test_daemon_sweeps_again_while_it_runs(tmp_path, monkeypatch):
+    from k3code.gateway.server import GatewayServer
+
+    home = _daemon_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(daemon, "STORAGE_SWEEP_EVERY_S", 0.05)
+    calls = []
+
+    async def spy(self, **kw):
+        calls.append(1)
+        return 0
+
+    monkeypatch.setattr(GatewayServer, "sweep_empty_sessions_async", spy)
+    ready, holder = asyncio.Event(), []
+    task = asyncio.create_task(
+        daemon.run_daemon(home=home, install_signals=False, ready_event=ready, server_out=holder, watchdog_interval=5)
+    )
+    try:
+        await asyncio.wait_for(ready.wait(), 10)
+        await _wait_until(lambda: len(calls) >= 2, "a second storage pass")
+    finally:
+        await _stop_daemon(holder[0] if holder else None, task)
+
+
 # --- tombstones: a process that still holds a swept session (a standalone stdio TUI) gets it back on its next save
 
 

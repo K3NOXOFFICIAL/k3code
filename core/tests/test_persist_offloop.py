@@ -144,3 +144,83 @@ async def test_cancelling_the_turn_does_not_drop_the_final_write(tmp_path):
     again = SessionStore(tmp_path / "s.db")
     assert [m["content"] for m in again.get(live.session_id).messages] == ["one", "before the stop"]
     again.close()
+
+
+async def test_save_stored_runs_off_the_loop_and_keeps_the_fan_out_summary(tmp_path):
+    srv = _server(tmp_path)
+    live = _live(srv)
+    seen: list[int] = []
+    real = SessionStore.save
+
+    def spy(self, s):
+        seen.append(threading.get_ident())
+        real(self, s)
+
+    SessionStore.save = spy  # type: ignore[method-assign]
+    try:
+        live.stored.messages = [
+            *live.stored.messages,
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": "fan-out summary"},
+        ]
+        await srv._save_stored(live.stored, session=live)
+    finally:
+        SessionStore.save = real  # type: ignore[method-assign]
+    assert seen and threading.get_ident() not in seen
+    assert [m["content"] for m in srv.store.get(live.session_id).messages][-2:] == ["go", "fan-out summary"]
+    srv.store.close()
+
+
+async def test_compaction_save_lands_after_a_slow_checkpoint_and_stores_meta(tmp_path):
+    srv = _server(tmp_path)
+    live = _live(srv)
+    real = SessionStore.checkpoint
+
+    def slow_checkpoint(self, session_id, messages, model=""):
+        threading.Event().wait(0.2)
+        real(self, session_id, messages, model)
+
+    SessionStore.checkpoint = slow_checkpoint  # type: ignore[method-assign]
+    try:
+        srv._checkpoint_turn(live)
+        live.stored.messages = [{"role": "user", "content": "folded"}]
+        live.stored.meta["compaction"] = {"messages_after": 1, "count": 1}
+        await srv._save_stored(live.stored, session=live)
+    finally:
+        SessionStore.checkpoint = real  # type: ignore[method-assign]
+    row = srv.store.get(live.session_id)
+    assert [m["content"] for m in row.messages] == ["folded"]
+    assert row.meta["compaction"]["count"] == 1
+    srv.store.close()
+
+
+async def test_a_sync_save_during_a_queued_write_is_not_lost(tmp_path):
+    srv = _server(tmp_path)
+    live = _live(srv)
+    real = SessionStore.save
+
+    def slow_save(self, s):
+        if self is not srv.store:  # the writer thread's store
+            threading.Event().wait(0.2)
+        real(self, s)
+
+    SessionStore.save = slow_save  # type: ignore[method-assign]
+    try:
+        task = asyncio.create_task(srv._save_stored(live.stored))
+        await asyncio.sleep(0.05)
+        live.stored.meta["newer"] = True
+        srv.store.save(live.stored)
+        await task
+    finally:
+        SessionStore.save = real  # type: ignore[method-assign]
+    assert srv.store.get(live.session_id).meta.get("newer") is True
+    srv.store.close()
+
+
+async def test_save_stored_advances_updated_at_on_the_live_object(tmp_path):
+    srv = _server(tmp_path)
+    live = _live(srv)
+    live.stored.updated_at = 0.0
+    await srv._save_stored(live.stored)
+    assert live.stored.updated_at > 0
+    srv.store.close()

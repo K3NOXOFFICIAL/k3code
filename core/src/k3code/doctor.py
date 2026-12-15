@@ -422,7 +422,7 @@ def check_env_file() -> Check:
         problems.append(f"mode is {mode:04o}, expected 0600")
         fixes.append(f"chmod 600 {path}")
     try:
-        lines = path.read_text(errors="replace").splitlines()
+        lines = path.read_text(errors="replace", encoding="utf-8").splitlines()
     except OSError as e:
         return Check("env-file", WARN, f"cannot read {path}: {e}", f"chmod 600 {path}")
     exported = [n for n, ln in enumerate(lines, 1) if ln.lstrip().startswith("export ")]
@@ -504,7 +504,7 @@ def check_install_links() -> Check:
         )
     previous = data / "previous"
     try:
-        prev_name = previous.read_text().strip() if previous.is_file() else ""
+        prev_name = previous.read_text(encoding="utf-8").strip() if previous.is_file() else ""
     except OSError:
         prev_name = ""
     if prev_name and not (data / "versions" / prev_name).is_dir():
@@ -670,7 +670,15 @@ def check_vendor() -> Check:
     script = root / "scripts" / "vendor_check.py" if root else None
     if script is None or not script.is_file():
         return Check("vendor", OK, "not a repo checkout; skipped")
-    r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False)
+    try:
+        r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False, timeout=60)
+    except subprocess.TimeoutExpired:
+        return Check(
+            "vendor",
+            WARN,
+            "scripts/vendor_check.py timed out after 60 s",
+            "run `python scripts/vendor_check.py` yourself to see where it stops",
+        )
     if r.returncode == 0:
         return Check("vendor", OK, "VENDOR.toml consistent")
     last = (r.stdout.strip().splitlines() or ["failed"])[-1]
@@ -684,7 +692,7 @@ _APPARMOR_USERNS = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
 
 def _unusable_bwrap_fix(bwrap: str) -> str:
     try:
-        restricted = _APPARMOR_USERNS.read_text().strip() == "1"
+        restricted = _APPARMOR_USERNS.read_text(encoding="utf-8").strip() == "1"
     except OSError:
         restricted = False
     if restricted:
