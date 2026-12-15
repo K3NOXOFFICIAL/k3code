@@ -123,27 +123,6 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.skip(reason="bubblewrap is not usable on this host"))
 
 
-def pytest_configure(config):
-    """#472: the sandbox probe runs once per session; a host without bubblewrap skips the marked tests with the
-    reason instead of 33 red ones (the probe itself writes under the real home — see test_zz_home_hygiene)."""
-    from k3code.reliability import sandbox
-
-    ok = sandbox.usable()
-    config._k3_sandbox_ok = ok  # type: ignore[attr-defined]
-    if ok:
-        return
-
-    def _skip(items, plugin_config):
-        for item in items:
-            if item.get_closest_marker("needs_sandbox") is not None:
-                item.add_marker(pytest.mark.skip(reason="bubblewrap is not usable on this host"))
-
-    config.pluginmanager.register(
-        type("_K3SandboxSkip", (), {"pytest_collection_modifyitems": staticmethod(_skip)})(),
-        "k3-sandbox-skip",
-    )
-
-
 @pytest.fixture(scope="session", autouse=True)
 def home_sentinel(tmp_path_factory):
     """Suite-level sentinel: every test's writes are checked against the real home (see ``_audit``)."""

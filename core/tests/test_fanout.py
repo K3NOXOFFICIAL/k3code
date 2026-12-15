@@ -13,8 +13,6 @@ from k3code.autonomy.scope import ScopeVerdict
 from m1cmd_helpers import git_repo
 from test_autonomy_gateway import PLAN, call, events, make, run_turn
 
-pytestmark = pytest.mark.needs_sandbox  # #472: skipped with a reason when bubblewrap is unusable here
-
 
 def classify(subs: list[str]) -> dict:
     return {

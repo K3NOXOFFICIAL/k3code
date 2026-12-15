@@ -13,8 +13,6 @@ from k3code.config import ProviderEntry, Settings
 from k3code.gateway.server import GatewayServer
 from k3code.gateway.sessions import SessionStore
 
-pytestmark = pytest.mark.needs_sandbox  # #472: skipped with a reason when bubblewrap is unusable here
-
 PLAN = (
     "## Goal\nAdd flag\n## Steps\n1. edit\n## Files\na.py\n## Risks\nnone\n## Verification\npytest\n## Estimate\nsmall"
 )

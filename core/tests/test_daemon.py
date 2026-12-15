@@ -15,8 +15,6 @@ from daemon_helpers import _stop_daemon
 from k3code import daemon, sdnotify, service
 from k3code.gateway.auth import authenticate
 
-pytestmark = pytest.mark.needs_sandbox  # #472: skipped with a reason when bubblewrap is unusable here
-
 
 def _write_fake_config(home: Path, script: list[dict]) -> None:
     (home).mkdir(parents=True, exist_ok=True)

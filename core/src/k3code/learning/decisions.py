@@ -211,24 +211,15 @@ class DecisionLog:
 
     def prune(self, max_age_days: float = MAX_AGE_DAYS) -> int:
         """Delete decisions and turn outcomes older than ``max_age_days`` (the daemon calls it at start); returns
-        rows deleted.
-
-        #523: ``_pid_cache`` is pruned with it — a cwd whose rows are all gone no longer needs its project id
-        cached, and a 24/7 gateway that touches many cwds would otherwise grow the cache forever."""
+        rows deleted."""
         cutoff = self.clock() - max_age_days * 86400
         with self._db:
             cur = self._db.execute("DELETE FROM decisions WHERE ts < ?", (cutoff,))
             outcomes = self._db.execute("DELETE FROM turn_outcomes WHERE ts < ?", (cutoff,))
-        if self._pid_cache:
-            live = {r[0] for r in self._db.execute("SELECT DISTINCT cwd FROM decisions WHERE cwd != ''")}
-            for cwd in [c for c in self._pid_cache if c not in live]:
-                del self._pid_cache[cwd]
         return cur.rowcount + outcomes.rowcount
 
     def delete_project(self, cwd: str | Path) -> int:
         """Delete the rows of the project ``cwd`` is in (``/learned purge``); returns how many.
-
-        #523: the deleted cwds leave ``_pid_cache`` too (a purge of the current project must not keep its id).
 
         A row is filed under ``project_id`` of the directory it was recorded in: the git remote when there is one,
         else a hash of that directory. So the project's rows are those filed under its id plus those recorded
@@ -261,8 +252,6 @@ class DecisionLog:
             n += self._db.execute("DELETE FROM decisions WHERE project = ?", (project_id(cwd),)).rowcount
             for c in cwds:
                 n += self._db.execute("DELETE FROM decisions WHERE cwd = ?", (c,)).rowcount
-        for c in cwds:  # #523: the purged cwds leave the cache too
-            self._pid_cache.pop(c, None)
         return n
 
     def delete_all(self) -> int:

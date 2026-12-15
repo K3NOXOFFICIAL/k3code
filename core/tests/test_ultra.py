@@ -16,8 +16,6 @@ from m1cmd_helpers import git_repo
 from test_autonomy_gateway import call, events, make
 from test_fanout import git, reviewer, worker
 
-pytestmark = pytest.mark.needs_sandbox  # #472: skipped with a reason when bubblewrap is unusable here
-
 FINAL_PLAN = (
     "## Goal\nAdd three files\n## Steps\n1. STEP-ONE add f1 (parallel)\n2. STEP-TWO add f2 (parallel)\n"
     "3. STEP-THREE add f3 (parallel)\n## Files\nf1.txt f2.txt f3.txt\n## Risks\nnone\n## Verification\nfiles exist\n"

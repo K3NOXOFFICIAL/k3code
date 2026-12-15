@@ -18,8 +18,6 @@ from k3code.tools import tool_bash
 from m1cmd_helpers import git_repo
 from test_autonomy_gateway import call, events, make, models_called, run_turn, start
 
-pytestmark = pytest.mark.needs_sandbox  # #472: skipped with a reason when bubblewrap is unusable here
-
 NO_GATE = {"autonomy": {"plan_first": False, "proposals": False}}
 
 

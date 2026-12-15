@@ -731,20 +731,7 @@ class Experiments:
         (too few sessions), and one experiment at a time means it would otherwise block every later one. The old
         value comes back through :meth:`rollback`. Returns the experiments expired."""
         stale = [x for x in self.active() if self.clock() - x["started"] > self.max_age_days * 86400.0]
-        made = [x for x in stale if self.rollback(x["id"], status="expired", config_path=config_path)]
-        self.prune_finished()
-        return made
-
-    def prune_finished(self, max_age_days: float = 90.0) -> int:
-        """#524: delete experiments that ended (rolled_back/expired/kept) more than ``max_age_days`` ago — the file
-        used to grow by one entry per experiment for the lifetime of the home. Active experiments are kept."""
-        cutoff = self.clock() - max_age_days * 86400.0
-        items = self.all()
-        keep = [x for x in items if x["status"] == "active" or (x.get("ended") or 0.0) > cutoff]
-        if len(keep) == len(items):
-            return 0
-        self._save(keep)
-        return len(items) - len(keep)
+        return [x for x in stale if self.rollback(x["id"], status="expired", config_path=config_path)]
 
     def start(
         self, overlay: dict[str, Any], baseline: dict[str, Any], *, sessions: int = 20, config_path: Path | None = None

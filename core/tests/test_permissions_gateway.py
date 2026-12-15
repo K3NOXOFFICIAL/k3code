@@ -16,8 +16,6 @@ from k3code.permissions.state import PermissionState, persist_rules, project_con
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
 from k3code.router import Router, build_chain
 
-pytestmark = pytest.mark.needs_sandbox  # #472: skipped with a reason when bubblewrap is unusable here
-
 
 class ScriptedProvider:
     """Each stream() call plays the next scripted turn: a tool call or final text."""

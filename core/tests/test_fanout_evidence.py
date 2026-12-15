@@ -16,8 +16,6 @@ from m1cmd_helpers import git_repo
 from test_autonomy_gateway import events, run_turn
 from test_fanout import PLANNER, SUBS, classify, make_fan, reviewer, start_in
 
-pytestmark = pytest.mark.needs_sandbox  # #472: skipped with a reason when bubblewrap is unusable here
-
 
 def worker_with_test(i: int, name: str) -> list[dict]:
     """A worker that writes its file with bash and runs the project's tests in its worktree, then reports."""

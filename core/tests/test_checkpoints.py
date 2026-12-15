@@ -13,8 +13,6 @@ import pytest
 
 from test_autonomy_gateway import call, make, run_turn, start
 
-pytestmark = pytest.mark.needs_sandbox  # #472: skipped with a reason when bubblewrap is unusable here
-
 NO_GATE = {"autonomy": {"plan_first": False, "proposals": False}}
 
 
