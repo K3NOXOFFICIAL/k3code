@@ -21,7 +21,17 @@ TOOLCHAINS = {
 def _git(key: str) -> str:
     if not shutil.which("git"):
         return ""
-    r = subprocess.run(["git", "config", "--global", key], capture_output=True, text=True, check=False)
+    try:
+        r = subprocess.run(
+            ["git", "config", "--global", key],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
     return r.stdout.strip()
 
 

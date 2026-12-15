@@ -350,3 +350,47 @@ async def test_slash_update_with_a_release_still_compares_versions(git_install, 
     out = await _slash("")
     assert "latest:  9.9.9" in out and "notes" in out
     assert "Update started" in await _slash("now") and applied == ["applied"]
+
+
+def _expire(argv, **k):
+    raise upd.subprocess.TimeoutExpired(argv, k.get("timeout"))
+
+
+def test_a_stalled_pull_times_out_with_advice(checkout, monkeypatch):
+    seen = {}
+
+    def run(argv, **k):
+        seen.update(k)
+        _expire(argv, **k)
+
+    monkeypatch.setattr(upd.subprocess, "run", run)
+    monkeypatch.setattr(upd, "_in_wsl", lambda: False)
+    with pytest.raises(upd.SourceUpdateError) as exc:
+        upd.pull_checkout(checkout)
+    assert seen["timeout"] == upd.FETCH_TIMEOUT
+    assert "timed out after 300 s" in str(exc.value) and "--no-pull" in str(exc.value)
+
+
+def test_a_missing_git_is_an_update_error_not_a_traceback(checkout, monkeypatch):
+    def run(argv, **k):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(upd.subprocess, "run", run)
+    monkeypatch.setattr(upd, "_in_wsl", lambda: False)
+    with pytest.raises(upd.SourceUpdateError):
+        upd.pull_checkout(checkout)
+
+
+def test_a_hung_wslpath_falls_back_to_the_plain_git(monkeypatch):
+    seen = {}
+
+    def run(argv, **k):
+        seen.update(k)
+        _expire(argv, **k)
+
+    monkeypatch.setattr(upd, "_in_wsl", lambda: True)
+    monkeypatch.setattr(upd.shutil, "which", lambda name: "/x/" + name)
+    monkeypatch.setattr(upd.subprocess, "run", run)
+    cmd = upd.git_pull_command(Path("/mnt/c/Users/someone/k3code"))
+    assert cmd[0] == "git" and cmd[-2:] == ["pull", "--ff-only"]
+    assert seen["timeout"] == upd.PROBE_TIMEOUT

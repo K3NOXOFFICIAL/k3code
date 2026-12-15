@@ -87,6 +87,8 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ### Fixed
 
+- **`k3code update` no longer hangs on a stalled `git pull`.** The pull is bounded (300 s) and reports `timed out after N s` with the `--no-pull` advice; a missing git is an update error, not a traceback. `wslpath` (10 s, falls back to the WSL git), the setup wizard's `git config` probe (10 s) and `doctor`'s vendor check (60 s, a warning) are bounded too.
+
 - **Audit fixes (2026-12-10 findings M4, L3, L11, re-checked on Main).** A write to a gateway child that already died (EPIPE on its stdin) was an uncaught exception that took the TUI down; it is now a transport exit like the child's own exit. The automation store's table and column allow-lists were `assert`s, which `python -O` strips although the names go into SQL; they raise `ValueError` now and column names are checked too. An empty or blank `K3CODE_HOME` made the prompt history and the theme cache land in the current directory; it now means the default home.
 - **The sub-agent strip no longer pushes the prompt up on a short terminal.** The strip under the composer took up to six lines whatever the terminal height, so on a phone over SSH (14 rows) six agents left the prompt in the middle of the screen. It now takes at most a quarter of the terminal (2 to 6 lines): rows give way first, the header keeps the counts (`sub-agents (6, 6 running)`), and the other-sessions hint keeps its line.
 - **The input line is visible under the ultracode rainbow outline.** The outline is a border, and the input box was sized for the bare text (one row), so the border took the row and the typed line vanished. The box now grows by the border (the text wraps two columns narrower, mouse selection is offset by it).
