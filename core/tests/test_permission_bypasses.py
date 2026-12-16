@@ -2112,3 +2112,34 @@ def test_a_quote_operator_with_any_delimiter_or_a_ternary_list_run_is_refused(
 @pytest.mark.parametrize(("cmd", "default", "auto"), R15_KEEP, ids=[c[:30] for c, _, _ in R15_KEEP])
 def test_round_15_keeps_the_decisions_of_ordinary_commands(tmp_path: Path, cmd: str, default: str, auto: str) -> None:
     assert (_decide(cmd, "default", tmp_path).action, _decide(cmd, "auto", tmp_path).action) == (default, auto)
+
+
+# ── a value glued to a later letter of a short cluster (#576) ──
+
+
+@pytest.mark.parametrize("mode", ["default", "auto", "yolo"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -f.env notes",
+        "grep -vf .env notes",
+        "grep -vf.env notes",
+        "grep -ivf.env notes",
+        "sed -nf.env notes",
+        "grep -vf~/.ssh/id_rsa notes",
+    ],
+)
+def test_glued_cluster_value_is_a_credential_read(secrets_project: Path, mode: str, command: str) -> None:
+    assert decide(mode=mode, tool="bash", args={"command": command}, cwd=secrets_project).action == "deny"
+
+
+@pytest.mark.parametrize("command", ["ls -la", "grep -rn x notes", "sort -k2 notes", "head -c5 notes"])
+def test_plain_clusters_still_allowed(secrets_project: Path, command: str) -> None:
+    assert decide(mode="yolo", tool="bash", args={"command": command}, cwd=secrets_project).action == "allow"
+
+
+def test_words_glued_suffixes() -> None:
+    from k3code.permissions.engine import _words
+
+    assert ".env" in _words(["-vf.env", "notes"])
+    assert len(_words(["-e" + "a" * 10000])) <= 16

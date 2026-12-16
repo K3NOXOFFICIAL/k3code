@@ -4284,10 +4284,28 @@ def _options(args: list[str], short_val: str, long_val: frozenset[str]) -> tuple
     return opts, positional
 
 
+_MAX_GLUED = (
+    16  # most suffixes of one short-option cluster that are checked as a glued value (bounds a long ``sed -e`` script)
+)
+
+
+def _glued_values(a: str) -> list[str]:
+    """Every suffix of a short-option cluster that can be the value glued to it: option letters are letters or
+    digits, so the value starts at the latest at the first other character (``-vf.env`` -> ``f.env``, ``.env``)."""
+    if not a.startswith("-") or a.startswith("--") or len(a) <= 2 or "=" in a:
+        return []
+    out: list[str] = []
+    for k in range(2, len(a)):
+        out.append(a[k:])
+        if not a[k].isalnum() or len(out) >= _MAX_GLUED:
+            break
+    return out
+
+
 def _words(args: list[str]) -> list[str]:
-    """Every argument that may name a file: the non-flag ones, ``--flag=value`` values and a value glued to a short
-    option (``-T.env``, ``-f~/.ssh/id_rsa``)."""
-    glued = [a[2:] for a in args if a.startswith("-") and not a.startswith("--") and len(a) > 2 and "=" not in a]
+    """Every argument that may name a file: the non-flag ones, ``--flag=value`` values and a value glued to any
+    letter of a short cluster (``-T.env``, ``-f~/.ssh/id_rsa``, ``-vf.env``)."""
+    glued = [v for a in args for v in _glued_values(a)]
     return _arg_values(args) + glued
 
 
