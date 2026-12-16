@@ -184,6 +184,12 @@ def test_settings_hint_and_version_flag() -> None:
             "effort": "",
             "permission_mode": "ask",
             "permission_rules": 0,
+            "limits": {
+                "workflow_max_agents": 0,
+                "workflow_max_tokens": 0,
+                "ultracode_max_agents": 12,
+                "ultracode_max_tokens": 2_000_000,
+            },
             "focus_mode": False,
             "theme": "",
             "output_style": "",
