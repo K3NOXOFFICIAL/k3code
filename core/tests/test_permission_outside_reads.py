@@ -932,6 +932,28 @@ def test_a_dash_word_after_dashdash_into_a_home_dot_folder_asks_a_person(
     assert dec.action == "deny" or (dec.action == "ask" and dec.needs_human), (command, dec.action, dec.message)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat $HOME/.config/git/credentials",
+        "cat ${HOME}/.cache/huggingface/token",
+        'cat "$HOME/.config/git/credentials"',
+        "grep -r x --file=$HOME/.config/git/credentials .",
+    ],
+)
+@pytest.mark.parametrize("mode", [PermissionMode.DEFAULT, PermissionMode.AUTO, PermissionMode.ACCEPT_EDITS])
+def test_a_home_variable_into_a_home_dot_folder_asks_a_person(
+    home_proj: Path, command: str, mode: PermissionMode
+) -> None:
+    dec = decide(mode=mode, tool="bash", args={"command": command}, cwd=home_proj)
+    assert dec.action == "ask" and dec.needs_human, (command, dec.action, dec.message)
+
+
+def test_a_home_variable_outside_a_dot_folder_needs_no_person(home_proj: Path) -> None:
+    dec = decide(mode=PermissionMode.AUTO, tool="bash", args={"command": "cat $HOME/a.txt"}, cwd=home_proj)
+    assert not dec.needs_human, dec
+
+
 @pytest.mark.parametrize("command", ["cat -- a.txt", "cat -- --plain.txt", "xxd -- --plain.txt", "head -- a.txt"])
 def test_a_dash_word_after_dashdash_in_the_project_stays_allowed(home_proj: Path, command: str) -> None:
     dec = decide(mode=PermissionMode.DEFAULT, tool="bash", args={"command": command}, cwd=home_proj)
