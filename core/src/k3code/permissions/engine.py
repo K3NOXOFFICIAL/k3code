@@ -1192,7 +1192,8 @@ def _operator_targets(regex: re.Pattern[str], plain: str, mask: str) -> list[str
     return [plain[m.start(1) : m.end(1)] for m in regex.finditer(mask)]
 
 
-#: Redirect targets that are code or credentials even inside the project.
+#: Redirect targets that are code or credentials even inside the project, in addition to what :func:`protected_path`
+#: guards (``_redirects_ok`` calls both): names in _PROTECTED or _HOME_PROTECTED need no entry here.
 _SENSITIVE_TARGET = re.compile(
     r"(?:^|/)(?:\.ssh|\.gnupg|\.git/(?:hooks|config)|\.k3code|\.aws|\.bash_?(?:rc|_profile)|"
     r"\.zsh(?:rc|env)|\.profile|\.zprofile|authorized_keys|\.netrc|\.npmrc|\.env)(?:/|$)",
@@ -1261,7 +1262,11 @@ def _redirects_ok(plain: str, mask: str, roots: list[str], dirs: list[str]) -> b
             return False  # a variable or glob: unknown target
         for cwd in dirs:
             for path in _abs_forms(target, cwd):  # `> hl/../y` writes next to where hl points
-                if not _inside(path, roots) or any(_SENSITIVE_TARGET.search(p) for p in (path, _real(path))):
+                if (
+                    not _inside(path, roots)
+                    or protected_path(path)
+                    or any(_SENSITIVE_TARGET.search(p) for p in (path, _real(path)))
+                ):
                     return False
     return True
 
@@ -1284,12 +1289,18 @@ def _voids_allow(
     stays theirs. Before, an "always allow git commit" also
     allowed ``git commit > ~/.bashrc`` and ``git commit -m "$(evil)"``, and an "always allow echo" ``echo >(rm x)``.
     The substitutions in the body of an unquoted heredoc (``cat <<EOF``) run too: they count like those on the command
-    line (``sub`` has no body). ``where``: the directories a ``cd`` on the line can move the command to (a redirect is
-    judged from each); without it, ``cwd`` alone. ``dirs``: the directories this command may run in (_sub_dirs), from
-    each of which its paths are judged; without it, ``cwd`` alone."""
+    line (``sub`` has no body). A glob that can expand to a file named ``-x`` voids every layer (_glob_option_word): the
+    program reads that name as an option. ``where``: the directories a ``cd`` on the line can move the command to (a
+    redirect is judged from each); without it, ``cwd`` alone. ``dirs``: the directories this command may run in
+    (_sub_dirs), from each of which its paths are judged; without it, ``cwd`` alone."""
     # the shell expands `$X`, `${X:-y}`, `$IFS` and `{a,b}` after the rule matched the words as written: `cat a$x` and
     # `cat {x,/etc/passwd}` read what no rule saw, so no allow covers a word the shell expands (in double quotes too)
     if hardline.shell_expands(sub):
+        return True
+    # a glob word can expand to a file named `-x` or `--opt=value`, which the program reads as an option (`sort *` with
+    # a file `--compress-program=sh` runs sh): the rule approved the words as written, so no layer covers such a glob
+    option_globs = _GlobBudget()
+    if any(_glob_option_word(a, d, option_globs) for d in dirs or [cwd] for a in _path_args(sub)):
         return True
     plain, mask = _operator_view(sub)
     has_redirect = bool(_REDIRECT.search(mask))
@@ -1317,7 +1328,7 @@ def _voids_allow(
         args = _path_args(sub)
         # the shell matches a glob on disk: `cat l*` reads where an in-project link `l-out -> /etc/x` points, which the
         # word as written does not show (`cat l-out` asks); a glob too large to resolve is no builtin allow either
-        globs = _GlobBudget()
+        globs = option_globs
         hits = [_glob_hits(a, d, globs) for d in bases for a in args if not _arg_outside(a, roots, d)]
         if any(h is None or not all(_inside(p, roots) for p in h) for h in hits):
             return True
@@ -1868,7 +1879,8 @@ _SYSTEMCTL_SAFE_PROPS = frozenset(
     | {"Restart", "WantedBy", "After", "Before", "Requires", "Wants"}
 )
 #: The builtin process, hardware and journal viewers: a word of theirs the shell expands may become an option
-#: (``journalctl *`` with a file ``-f`` follows forever, ``lsblk *`` with ``-H``), so none of them allows one.
+#: (``journalctl *`` with a file ``-f`` follows forever, ``lsblk *`` with ``-H``), so none of them allows one. Every
+#: other program is covered by _glob_option_word: a glob asks only where a file named ``-x`` matches it.
 _GLOB_GUARDED = frozenset({"free", "uptime", "ps", "top", "lscpu", "lsusb", "lspci", "sensors", "hostname", "ip"})
 _GLOB_GUARDED |= frozenset({"ss", "nvidia-smi", "lsblk", "systemctl", "journalctl", "findmnt"})
 #: hexdump too: with a file ``-f.env``, ``hexdump *`` reads ``.env`` as its format file and prints it in the error.
@@ -3160,6 +3172,28 @@ def _unknown_tilde(arg: str) -> bool:
     return bool(_SHELL_TILDE.match(arg))
 
 
+def _glob_option_word(arg: str, cwd: str, budget: _GlobBudget) -> bool:
+    """The glob ``arg`` may expand to a word that starts with ``-`` (the shell hands a file named ``--pre=sh`` to the
+    program as an option): ``arg`` is relative, its first component holds a glob character, and an entry of ``cwd``
+    named ``-...`` matches that component. Judged by the name as the shell passes it, never by the resolved path (a link
+    ``-S1k -> data`` is still ``-S1k``). True too when ``budget`` runs out: the matches are unknown."""
+    if not _GLOB_CHARS & set(arg) or arg.startswith(("/", "~")) or "$" in arg or "`" in arg:
+        return False
+    first = _fnmatch_glob(arg).split("/")[0]
+    if not _GLOB_CHARS & set(first):
+        return False
+    try:
+        with os.scandir(cwd) as it:
+            for entry in it:
+                if not budget.charge():
+                    return True
+                if entry.name.startswith("-") and fnmatch.fnmatchcase(entry.name, first):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def _glob_hits(arg: str, cwd: str, budget: _GlobBudget) -> list[str] | None:
     """The real paths the glob ``arg`` matches on disk now, each link resolved: the word as written may lie in the
     project while a match is a link out of it (``cat l*`` with ``l-out -> /etc/x`` reads /etc/x). [] for a word with
@@ -3811,7 +3845,8 @@ def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
     ``~/.cache/huggingface/token``) that a root at or above ``$HOME`` covers, i.e. not one inside a project root below
     it (``.gitignore`` there is ordinary). Credential stores live in such folders and no denylist names them all, so
     the builtin read-only allowlist does not cover these reads. Checked on the path as written and on its realpath (a
-    symlink in ``$HOME`` into a dot folder); a short option with a dot (``-f.config/x``) may attach such a path."""
+    symlink in ``$HOME`` into a dot folder); ``$HOME``/``${HOME}`` spellings count like ``~/``; a short option with a
+    dot (``-f.config/x``) may attach such a path."""
     home = os.path.normpath(os.path.expanduser("~"))
     homes = list(dict.fromkeys((home, _real(home))))
     if not _inside(home, roots):
@@ -3828,6 +3863,8 @@ def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
             if "=" not in t:
                 continue
             t = t.split("=", 1)[1]
+        if t and "$" in t:
+            t = _var_resolved(t, sub, cwd) or ""  # `$HOME/.config/x` counts like `~/.config/x`; unknown: skipped
         if not t or t.startswith("$"):
             continue
         lexical = _abs(t, cwd)
@@ -4247,10 +4284,28 @@ def _options(args: list[str], short_val: str, long_val: frozenset[str]) -> tuple
     return opts, positional
 
 
+_MAX_GLUED = (
+    16  # most suffixes of one short-option cluster that are checked as a glued value (bounds a long ``sed -e`` script)
+)
+
+
+def _glued_values(a: str) -> list[str]:
+    """Every suffix of a short-option cluster that can be the value glued to it: option letters are letters or
+    digits, so the value starts at the latest at the first other character (``-vf.env`` -> ``f.env``, ``.env``)."""
+    if not a.startswith("-") or a.startswith("--") or len(a) <= 2 or "=" in a:
+        return []
+    out: list[str] = []
+    for k in range(2, len(a)):
+        out.append(a[k:])
+        if not a[k].isalnum() or len(out) >= _MAX_GLUED:
+            break
+    return out
+
+
 def _words(args: list[str]) -> list[str]:
-    """Every argument that may name a file: the non-flag ones, ``--flag=value`` values and a value glued to a short
-    option (``-T.env``, ``-f~/.ssh/id_rsa``)."""
-    glued = [a[2:] for a in args if a.startswith("-") and not a.startswith("--") and len(a) > 2 and "=" not in a]
+    """Every argument that may name a file: the non-flag ones, ``--flag=value`` values and a value glued to any
+    letter of a short cluster (``-T.env``, ``-f~/.ssh/id_rsa``, ``-vf.env``)."""
+    glued = [v for a in args for v in _glued_values(a)]
     return _arg_values(args) + glued
 
 

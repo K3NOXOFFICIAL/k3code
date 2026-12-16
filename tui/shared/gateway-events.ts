@@ -38,7 +38,10 @@ export interface ClientLocalGatewayEventMap {
 /** k3code autonomy events (M4a). The Python gateway is not the generated Hermes contract, so these are declared here. */
 export interface K3GatewayEventMap {
   /** Every live session and running sub-agent, pushed on attach and when one changes state (rows as the RPC's). */
-  "session.active_list": { sessions?: SessionActiveListResult["sessions"] };
+  "session.active_list": {
+    automation?: { active?: number };
+    sessions?: SessionActiveListResult["sessions"];
+  };
   /** #504: the process dock's rows, pushed when a job exits or a foreground command starts/ends (the RPC `process.list` poll stays the fallback). */
   "process.update": {
     processes?: {

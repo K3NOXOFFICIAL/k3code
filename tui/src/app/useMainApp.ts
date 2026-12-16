@@ -76,7 +76,7 @@ import type {
   SlashCatalog,
 } from "../types.js";
 
-import { applyStripSessions, setStripHandlers } from "../k3/agentStripStore.js";
+import { setStripHandlers } from "../k3/agentStripStore.js";
 import { clearProposals, setProposalHandlers } from "../k3/proposalsStore.js";
 
 import { applyAgentSnapshot } from "./agentRoster.js";
@@ -107,6 +107,8 @@ import { scrollWithSelectionBy } from "./scroll.js";
 import { respondToServerRequest } from "./serverRequestStore.js";
 import { turnController } from "./turnController.js";
 import { patchTurnState, useTurnSelector } from "./turnStore.js";
+import { applyActiveList } from "./applyActiveList.js";
+import { startStripPoll } from "./stripPoll.js";
 import { $uiState, getUiState, patchUiState } from "./uiStore.js";
 import { useBatteryPoll } from "./useBatteryPoll.js";
 import { useComposerState } from "./useComposerState.js";
@@ -849,78 +851,36 @@ export function useMainApp(gw: GatewayClient) {
       })
       .catch(() => {});
 
-    const refresh = () => {
-      const sid = ui.sid;
-      gw.request<SubagentListResponse>("subagent.list", { session_id: sid })
-        .then((raw) => {
-          const result = asRpcResult<SubagentListResponse>(raw);
+    const stopPoll = startStripPoll({
+      onActive: (raw) => {
+        const result = asRpcResult<SessionActiveListResponse>(raw);
 
-          if (!stopped && result && getUiState().sid === sid) {
-            applyAgentSnapshot(sid, result);
-          }
-        })
-        .catch(() => {});
-      // Background processes share the dock with the subagents (Processes block).
-      gw.request<{ processes: ProcessEntry[] }>("process.list", {
-        session_id: sid,
-      })
-        .then((raw) => {
-          const result = asRpcResult<{ processes: ProcessEntry[] }>(raw);
+        if (result?.sessions) {
+          applyActiveList(result.sessions, result.automation);
+        }
+      },
+      onProcesses: (sid, raw) => {
+        // Background processes share the dock with the subagents (Processes block).
+        const result = asRpcResult<{ processes: ProcessEntry[] }>(raw);
 
-          if (!stopped && result && getUiState().sid === sid) {
-            applyProcessSnapshot(sid, result.processes ?? []);
-          }
-        })
-        .catch(() => {});
-      gw.request<SessionActiveListResponse>("session.active_list", {
-        current_session_id: getUiState().sid,
-        // this project only; the gateway keeps the scope for the snapshots it pushes to this client
-        cwd: getUiState().info?.cwd,
-      })
-        .then((raw) => {
-          const result = asRpcResult<SessionActiveListResponse>(raw);
+        if (result && getUiState().sid === sid) {
+          applyProcessSnapshot(sid, result.processes ?? []);
+        }
+      },
+      onSubagents: (sid, raw) => {
+        const result = asRpcResult<SubagentListResponse>(raw);
 
-          if (!stopped && result?.sessions) {
-            const liveSessionCount = result.sessions.length;
-
-            applyStripSessions(result.sessions);
-
-            // Surface the current session's (auto-)title for the terminal
-            // titlebar. The active_list poll already carries it, so no extra
-            // round-trip is needed.
-            const currentSid = getUiState().sid;
-
-            const sessionTitle =
-              result.sessions
-                .find((s) => s.current || s.id === currentSid)
-                ?.title?.trim() ?? "";
-
-            // Only patch when something actually changed. patchUiState always
-            // produces a new state object, which notifies every $uiState
-            // subscriber; patching unconditionally on each 1.5s poll re-renders
-            // the whole TUI and causes idle flicker.
-            const prev = getUiState();
-
-            const automationCount = result.automation?.active ?? 0;
-
-            if (
-              prev.liveSessionCount !== liveSessionCount ||
-              prev.sessionTitle !== sessionTitle ||
-              prev.automationCount !== automationCount
-            ) {
-              patchUiState({ automationCount, liveSessionCount, sessionTitle });
-            }
-          }
-        })
-        .catch(() => {});
-    };
-
-    refresh();
-    const timer = setInterval(refresh, 1500);
+        if (result && getUiState().sid === sid) {
+          applyAgentSnapshot(sid, result);
+        }
+      },
+      request: (method, params) => gw.request(method, params),
+      scope: () => ({ cwd: getUiState().info?.cwd, sid: ui.sid }),
+    });
 
     return () => {
       stopped = true;
-      clearInterval(timer);
+      stopPoll();
     };
   }, [gw, ui.sid]);
 
