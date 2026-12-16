@@ -303,7 +303,8 @@ class AgentLoop:
             try:
                 self.on_event(event)  # type: ignore[arg-type]
             except Exception:
-                logger.debug("reliability event sink failed")
+                # #495: visible at the default level — a broken sink silently lost every reliability event
+                logger.warning("reliability event sink failed", exc_info=True)
 
     async def run(
         self,

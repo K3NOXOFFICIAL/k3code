@@ -10,6 +10,8 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/Gaurav-Gosain/tuios/internal/safealloc"
 )
 
 // DefaultScrollbackSize is the default number of lines to keep in the
@@ -252,9 +254,9 @@ func (sb *Scrollback) push(cells uv.Line, width int) {
 		// from nothing. A styled or non-ASCII line grows past it once. A
 		// slot that held a line before gets room to spare, because a
 		// reflow pushes rows of other widths into the same slots each step.
-		size := len(cells) + sbLineSlack
+		size := safealloc.Add(len(cells), sbLineSlack)
 		if cap(buf) > 0 {
-			size = max(size, 2*cap(buf))
+			size = max(size, safealloc.Mul(2, cap(buf)))
 		}
 		buf = make([]byte, 0, size)
 	}

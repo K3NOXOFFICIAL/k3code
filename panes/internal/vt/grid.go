@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/Gaurav-Gosain/tuios/internal/safealloc"
 )
 
 // grid is the cell storage of one screen: a slice of rows of uv.Cell.
@@ -102,7 +104,7 @@ func (w *rowWindow[T]) scroll(cur []T, n int) []T {
 	}
 	if w.off+h > len(w.base) || &w.base[w.off] != &cur[0] {
 		// A table the window did not hand out: start a backing array for it.
-		w.base = make([]T, 2*h)
+		w.base = make([]T, safealloc.Mul(2, h))
 		copy(w.base, cur)
 		w.off = 0
 	} else if w.off+h+n > len(w.base) {

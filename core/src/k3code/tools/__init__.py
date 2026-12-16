@@ -370,7 +370,16 @@ def _read_sync(arguments: dict[str, Any], cwd: Path | None) -> dict[str, Any]:
         if e.errno == errno.EISDIR:
             return {"error": f"{path} is a directory; use glob to list it (read takes a file)"}
         return {"error": f"File not found: {path}"}
-    except (OSError, ValueError):  # missing, a FIFO or other non-regular file, not readable
+    except PermissionError:  # #492: exists but not readable — never "File not found"
+        return {"error": f"Cannot read {path}: permission denied"}
+    except ValueError:  # a NUL byte in the path: not a readable file, and not "missing" either
+        return {"error": f"Cannot read {path}: invalid path"}
+    except OSError as e:  # missing (ENOENT/ENOTDIR), a link loop, a FIFO or another I/O error
+        # #492: report the real reason — "File not found" for anything else sends the model searching
+        # for a file that exists
+        if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+            reason = e.strerror or type(e).__name__
+            return {"error": f"Cannot read {path}: {reason}"}
         return {"error": f"File not found: {path}"}
     with f:
         explicit = any(k in arguments for k in ("offset", "limit", "start", "end"))

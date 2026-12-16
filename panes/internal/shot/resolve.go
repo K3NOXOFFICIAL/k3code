@@ -64,15 +64,14 @@ func XTermPalette() *Palette {
 // Its first 16 entries follow the darker VGA scheme instead, so those come
 // from xtermBasic.
 func XTerm256(i int) Color {
-	switch {
-	case i < 0 || i > 255:
+	if i < 0 || i > 255 {
 		return Color{}
-	case i < 16:
-		return xtermBasic[i]
-	default:
-		r, g, b, _ := ansi.IndexedColor(uint8(i)).RGBA()
-		return RGB(uint8(r>>8), uint8(g>>8), uint8(b>>8))
 	}
+	if i < 16 {
+		return xtermBasic[i]
+	}
+	r, g, b, _ := ansi.IndexedColor(uint8(i)).RGBA()
+	return RGB(uint8(r>>8), uint8(g>>8), uint8(b>>8))
 }
 
 // Resolve turns any color the emulator can hold into concrete RGB. def is
