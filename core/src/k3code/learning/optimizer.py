@@ -872,13 +872,9 @@ class Experiments:
         ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Count one finished session for every active experiment (or only ``ids``); judge the ones that reached
-        their target (see the module docstring). Returns the experiments that were decided."""
-        for x in self.expire_stale(config_path):
-            if notify:
-                notify(
-                    f"Optimizer experiment {x['id']} ({x['title']}) expired after {self.max_age_days:g} days without "
-                    f"enough sessions to judge it; the old value is restored."
-                )
+        their target (see the module docstring). Returns the experiments that were decided. An experiment that is too
+        old is expired only after this session is counted and judged, so the session that fills its window still
+        counts."""
         with self._locked():
             items = self.all()
             due = []
@@ -944,6 +940,12 @@ class Experiments:
                 finished.append(self.get(x["id"]) or x)
             if notify:
                 notify(msg)
+        for x in self.expire_stale(config_path):
+            if notify:
+                notify(
+                    f"Optimizer experiment {x['id']} ({x['title']}) expired after {self.max_age_days:g} days without "
+                    f"enough sessions to judge it; the old value is restored."
+                )
         return finished
 
     def _adopt(self, xid: str, config_path: Path | None) -> str:

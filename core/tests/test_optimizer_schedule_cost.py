@@ -85,6 +85,50 @@ def test_session_done_tells_the_user_an_experiment_expired(tmp_path) -> None:
     notes: list[str] = []
     assert xp.session_done(lambda since: {}, notes.append, cfg) == []
     assert len(notes) == 1 and "expired" in notes[0] and "x1" in notes[0]
+    assert xp.get("x1")["sessions_done"] == 1
+
+
+def _window(n: int, tokens: int = 100) -> dict:
+    """``n`` fresh sessions (the treatment samples), like the baseline's but under new ids."""
+    rows = [_call(f"w{k}", i, "m", tokens) for k in range(n) for i in range(2)]
+    return optimizer.collect(rows, NO_LOG, [], since=0)
+
+
+def test_the_session_that_fills_the_window_is_judged_before_expiry(tmp_path) -> None:
+    """Issue #566: expiry ran before counting, so the session that reached the target found the experiment expired."""
+    clock = FakeClock()
+    xp, cfg, _ = _started(tmp_path, clock)
+    xp.max_age_days = 1
+    for _ in range(2):
+        xp.session_done(lambda since: {}, None, cfg)
+    clock.advance(DAY + 1)
+    notes: list[str] = []
+    done = xp.session_done(lambda since: _window(optimizer.MIN_SESSIONS_PER_ARM), notes.append, cfg)
+    assert [x["id"] for x in done] == ["x1"]
+    x = xp.get("x1")
+    assert x["status"] != "expired" and x["sessions_done"] == 3
+    assert not any("expired" in n for n in notes)
+
+
+def test_a_due_experiment_with_too_few_sessions_per_arm_still_expires(tmp_path) -> None:
+    clock = FakeClock()
+    xp, cfg, _ = _started(tmp_path, clock)
+    for _ in range(2):
+        xp.session_done(lambda since: {}, None, cfg)
+    clock.advance(optimizer.EXPERIMENT_MAX_DAYS * DAY + 1)
+    notes: list[str] = []
+    assert xp.session_done(lambda since: _window(1), notes.append, cfg) == []
+    assert xp.get("x1")["status"] == "expired"
+    assert len(notes) == 1 and "expired" in notes[0]
+    assert confio.read_yaml(cfg) == {"max_turns": 7, "task_tiers": {"title": "fast"}}
+
+
+def test_an_experiment_outside_ids_is_not_counted_and_still_expires(tmp_path) -> None:
+    clock = FakeClock()
+    xp, cfg, _ = _started(tmp_path, clock)
+    clock.advance(optimizer.EXPERIMENT_MAX_DAYS * DAY + 1)
+    assert xp.session_done(lambda since: {}, None, cfg, ids=set()) == []
+    assert xp.get("x1")["status"] == "expired" and xp.get("x1")["sessions_done"] == 0
 
 
 def test_the_age_is_configurable(tmp_path) -> None:
