@@ -13,7 +13,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -38,10 +38,38 @@ class ConfigError(ValueError):
     """A config value failed validation."""
 
 
+class ConfigSyntaxError(ConfigError):
+    """The file could not be parsed at all (not YAML, not UTF-8, nested too deep)."""
+
+
+def _where(e: yaml.YAMLError) -> str:
+    """`` (line N, column M: problem)`` from PyYAML's fixed problem text; never any text from the file."""
+    mark = getattr(e, "problem_mark", None)
+    if mark is None:
+        return ""
+    problem = getattr(e, "problem", None)
+    return f" (line {mark.line + 1}, column {mark.column + 1}" + (f": {problem})" if problem else ")")
+
+
 def read_yaml(path: Path) -> dict[str, Any]:
+    """The config mapping in ``path`` (``{}`` when the file is absent or empty).
+
+    Raises ``ConfigError`` for a file that is not a YAML mapping (``ConfigSyntaxError`` when it cannot be parsed at
+    all); never ``yaml.YAMLError``. Its text is kept out of the message and the cause: PyYAML quotes the offending
+    line, which may hold a key.
+    """
     if not path.is_file():
         return {}
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as e:
+        raise ConfigSyntaxError(
+            f"{path}: not valid YAML{_where(e)}"
+        ) from None  # not `from e`: it would chain the snippet
+    except UnicodeDecodeError:
+        raise ConfigSyntaxError(f"{path}: not valid UTF-8") from None
+    except RecursionError:
+        raise ConfigSyntaxError(f"{path}: nested too deeply") from None
     if not isinstance(data, dict):
         raise ConfigError(f"{path}: top level must be a mapping")
     return data
@@ -54,7 +82,7 @@ def locked(path: Path) -> Iterator[None]:
     Serialises k3code processes and threads that edit the same config file, so two edits do not each read the old
     file and the second one drop the first one's change. Reentrant within a thread (``write_yaml`` takes it again
     under an outer ``with locked(path)``). A best effort: where ``fcntl`` is missing (Windows) it does nothing, and a
-    lock file that cannot be opened is skipped rather than failing the edit.
+    lock file that cannot be opened is skipped rather than failing the edit. :func:`edit_yaml` is the normal way in.
     """
     key = str(path.absolute())
     held: set[str] = _held.__dict__.setdefault("paths", set())
@@ -155,6 +183,25 @@ def _write_text(path: Path, text: str, backup: bool = True, keep_trust: bool = T
         else:
             atomic_write_text(path, text)
     return bak
+
+
+def edit_yaml(
+    path: Path,
+    fn: Callable[[dict[str, Any]], dict[str, Any] | None],
+    *,
+    validate_it: bool = True,
+    backup: bool = True,
+    keep_trust: bool = True,
+) -> Path | None:
+    """Read-modify-write ``path`` under its lock; ``fn`` gets the current dict and returns the new one (or None after
+    changing it in place). Returns the backup, like :func:`write_yaml`. Keep ``fn`` quick: no awaits, no prompts."""
+    with locked(path):
+        data = read_yaml(path)
+        out = fn(data)
+        data = data if out is None else out
+        if validate_it:
+            validate(data)
+        return write_yaml(path, data, backup=backup, keep_trust=keep_trust)
 
 
 def set_in_place(path: Path, key: str, value: Any) -> Path | None:

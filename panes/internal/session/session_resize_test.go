@@ -92,9 +92,13 @@ func TestResizeToTheSameSizeIsANoOp(t *testing.T) {
 		t.Fatalf("changed resize: %v", err)
 	}
 	pty.outputMu.Lock()
-	changed := len(pty.resizeMarks)
+	var newest resizeMark
+	if n := len(pty.resizeMarks); n > 0 {
+		newest = pty.resizeMarks[n-1]
+	}
 	pty.outputMu.Unlock()
-	if changed == after {
-		t.Error("a resize that did change the size was swallowed too")
+	if newest.width != 80 || newest.height != 21 {
+		t.Errorf("newest mark = %dx%d, want 80x21: a resize that did change the size was swallowed too",
+			newest.width, newest.height)
 	}
 }

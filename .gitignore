@@ -14,3 +14,6 @@ tui/node_modules
 panes/k3
 # Rust workspace build output
 rust/target/
+
+# local agent worktrees and state
+.claude/

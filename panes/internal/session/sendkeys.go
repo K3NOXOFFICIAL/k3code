@@ -677,9 +677,12 @@ func decodeEscapeToken(tok string) (b []byte, ok bool, err error) {
 			if i+4 >= len(tok) {
 				return nil, true, fmt.Errorf("bad escape in %q: \\u needs four hex digits", tok)
 			}
-			v, perr := strconv.ParseUint(tok[i+1:i+5], 16, 32)
+			v, perr := strconv.ParseUint(tok[i+1:i+5], 16, 16)
 			if perr != nil {
 				return nil, true, fmt.Errorf("bad escape in %q: \\u needs four hex digits", tok)
+			}
+			if v > utf8.MaxRune {
+				return nil, true, fmt.Errorf("bad escape in %q: \\u names no valid rune", tok)
 			}
 			out = utf8.AppendRune(out, rune(v))
 			i += 4

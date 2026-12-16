@@ -106,3 +106,45 @@ def test_lock_is_reentrant_in_a_thread(tmp_path: Path) -> None:
     with confio.locked(cfg):
         confio.write_yaml(cfg, {"a": 1})  # takes the same lock again; must not deadlock
     assert cfg.read_text() == "a: 1\n"
+
+
+def test_edit_yaml_validates_and_accepts_both_styles(home: Path) -> None:
+    cfg = home / "config.yaml"
+    bak = confio.edit_yaml(cfg, lambda d: d.update(max_turns=7))  # in place, returns None
+    assert bak is not None and yaml.safe_load(cfg.read_text())["max_turns"] == 7
+    confio.edit_yaml(cfg, lambda d: {**d, "output_style": "concise"})  # returned dict
+    assert yaml.safe_load(cfg.read_text())["output_style"] == "concise"
+    before = cfg.read_text()
+    with pytest.raises(confio.ConfigError):
+        confio.edit_yaml(cfg, lambda d: d.update(max_turns="not a number"))
+    assert cfg.read_text() == before
+
+
+def test_concurrent_config_set_loses_no_update(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from k3code.commands.config_cmd import config_set
+
+    cfg = home / "config.yaml"
+    real = confio.read_yaml
+
+    def slow(path: Path) -> dict[str, Any]:
+        out = real(path)
+        time.sleep(0.05)  # both calls have read the file before either writes, unless the whole edit is locked
+        return out
+
+    monkeypatch.setattr(confio, "read_yaml", slow)
+    errors: list[BaseException] = []
+
+    def run(key: str, val: str) -> None:
+        try:
+            config_set(cfg, key, val)
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    ts = [threading.Thread(target=run, args=a) for a in (("max_turns", "7"), ("output_style", "concise"))]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert not errors
+    data = yaml.safe_load(cfg.read_text())
+    assert data["max_turns"] == 7 and data["output_style"] == "concise"

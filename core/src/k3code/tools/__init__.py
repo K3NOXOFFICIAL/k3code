@@ -279,9 +279,11 @@ def _read_range(f: Any, start: int, end: int) -> dict[str, Any]:
     total = used = 0
     too_big = {"error": f"Lines {start}-{end} exceed {MAX_READ_BYTES // (1024 * 1024)} MB: request a smaller range"}
     number = 1  # only \n ends a line here; a huge file is not re-split on \r
+    at_end = False  # readline returned b"": the loop counted every line, so the file's length is number - 1
     while number <= end:
         raw = f.readline(MAX_READ_BYTES + 1)  # bounded: one endless line must not be loaded whole either
         if not raw:
+            at_end = True
             break
         if b"\x00" in raw:  # binary range read (#171): same refusal as the whole-file path, without U+FFFD noise
             return {"error": "that range looks like a binary file (NUL byte): not shown. Use bash (file/xxd/strings)."}
@@ -300,16 +302,23 @@ def _read_range(f: Any, start: int, end: int) -> dict[str, Any]:
                 break  # the char budget is spent: the model continues with offset
             selected.append(line)
         number += 1
-    if not selected:
-        return {"content": "", "lines": f"{start}-{start} (past the end of the file)"}
+    if not selected:  # end of file before `start`: the loop counted every line, so the length is known here
+        return {
+            "content": "",
+            "lines": f"{start}-{start} (past the end of the file)",
+            "first": start,
+            "last": start - 1,
+            "total": number - 1,
+            "wanted_last": end,
+        }
     last = start + len(selected) - 1
     return {
         "content": "\n".join(selected),
         "lines": f"{start}-{last}",
         "first": start,
         "last": last,
-        "total": None,
-        "wanted_last": end,
+        "total": number - 1 if at_end else None,
+        "wanted_last": last if at_end else end,
     }
 
 
@@ -361,7 +370,16 @@ def _read_sync(arguments: dict[str, Any], cwd: Path | None) -> dict[str, Any]:
         if e.errno == errno.EISDIR:
             return {"error": f"{path} is a directory; use glob to list it (read takes a file)"}
         return {"error": f"File not found: {path}"}
-    except (OSError, ValueError):  # missing, a FIFO or other non-regular file, not readable
+    except PermissionError:  # #492: exists but not readable — never "File not found"
+        return {"error": f"Cannot read {path}: permission denied"}
+    except ValueError:  # a NUL byte in the path: not a readable file, and not "missing" either
+        return {"error": f"Cannot read {path}: invalid path"}
+    except OSError as e:  # missing (ENOENT/ENOTDIR), a link loop, a FIFO or another I/O error
+        # #492: report the real reason — "File not found" for anything else sends the model searching
+        # for a file that exists
+        if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+            reason = e.strerror or type(e).__name__
+            return {"error": f"Cannot read {path}: {reason}"}
         return {"error": f"File not found: {path}"}
     with f:
         explicit = any(k in arguments for k in ("offset", "limit", "start", "end"))

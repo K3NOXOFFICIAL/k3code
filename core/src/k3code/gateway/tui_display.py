@@ -1,6 +1,6 @@
 """TUI display settings over ``config.set`` / ``config.get``.
 
-The TUI's /theme, /indicator, /statusbar, /battery, /mouse, /density, /busy, /details and /pet send short keys
+The TUI's /theme, /indicator, /statusbar, /battery, /mouse, /density, /view, /busy, /details and /pet send short keys
 (``indicator``, ``statusbar``, ...). Each maps to a ``display.<field>`` the TUI reads back from ``config.full``.
 A set updates the live config and the user config file, so the choice survives a restart. ``agents_view`` is the
 "Start k3code in agent view" checkbox.
@@ -25,6 +25,11 @@ KEYS: dict[str, tuple[str, str]] = {
     "mouse": ("mouse_tracking", "bool"),
     "density": ("tui_compact", "bool"),
     "session_strip": ("tui_session_strip", "bool"),
+    "view_goal": ("tui_goal_bar", "bool"),
+    "view_todo": ("tui_todo_view", "bool"),
+    "view_pin": ("tui_todo_pin", "bool"),
+    "view_collapsed": ("tui_view_collapsed", "bool"),
+    "view_rows": ("tui_todo_rows", "str"),
     "agents_view": ("tui_start_agents_view", "bool"),
     "busy": ("busy_input_mode", "str"),
     "details_mode": ("details_mode", "str"),
@@ -105,8 +110,6 @@ def _persist(path: str, value: Any) -> None:
     """Write one display key into the user config. A failure keeps the live change and is logged."""
     cfg = user_config_path()
     try:
-        data = confio.read_yaml(cfg)
-        confio.set_path(data, path, value)
-        confio.write_yaml(cfg, data, backup=False)
+        confio.edit_yaml(cfg, lambda d: confio.set_path(d, path, value) or d, validate_it=False, backup=False)
     except Exception as e:  # noqa: BLE001 - a display preference must never fail the RPC
         logger.warning("could not save %s to %s: %s", path, cfg, e)

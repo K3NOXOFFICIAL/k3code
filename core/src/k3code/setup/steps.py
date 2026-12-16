@@ -763,6 +763,14 @@ def _mcp_servers(data: dict[str, Any], existing: dict[str, Any], only: str | Non
 
 
 def write_config(data: dict[str, Any], only: str | None = None) -> Path:
+    from k3code import confio
+    from k3code.paths import user_config_path
+
+    with confio.locked(user_config_path()):  # the read of the current file and the write below are one edit
+        return _write_config(data, only)
+
+
+def _write_config(data: dict[str, Any], only: str | None = None) -> Path:
     """Write ``config.yaml`` from the step data, merged into what is there. Only the keys the steps own (``OWNS``)
     are written, each one inside its section, so the rest of the file (display settings, autonomy keys, permission
     rules, ...) survives. With ``only``, just the keys that step owns; the provider chain comes from the file."""

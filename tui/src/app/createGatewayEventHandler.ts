@@ -30,6 +30,7 @@ import type {
   SessionMostRecentResponse,
 } from "../gatewayTypes.js";
 import { asRpcResult, rpcErrorMessage } from "../lib/rpc.js";
+import { applyProcessSnapshot, type ProcessEntry } from "./processRoster.js";
 import { topLevelSubagents } from "../lib/subagentTree.js";
 import {
   isPaintableHex,
@@ -93,6 +94,9 @@ import {
   stderrLooksLikeProblem,
   stderrProblemActivity,
 } from "./userMessages.js";
+
+// Bound for the per-handler set of already-persisted abandoned clarify ids.
+export const ABANDONED_CLARIFY_MAX = 64;
 
 const NO_PROVIDER_RE = /\bNo (?:LLM|inference) provider configured\b/i;
 
@@ -550,9 +554,21 @@ export function createGatewayEventHandler(
   let startupPromptSubmitted = false;
 
   // Request IDs of clarify prompts we've already flushed to the transcript as
-  // an abandoned-prompt record, so the tool.complete and message.complete
-  // paths can't both persist the same prompt twice.
+  // an abandoned-prompt record, so a duplicate tool.complete (or a replayed
+  // request) can't persist the same prompt twice.  Bounded to the newest
+  // ABANDONED_CLARIFY_MAX ids so it can't grow for the life of the process.
   const persistedAbandonedClarify = new Set<string>();
+
+  // #517: the handler lives for the whole process, so the set is bounded here — ids are dropped once
+  // their overlay is gone (answered or expired), and everything when the session changes.
+  let lastPersistSid = "";
+  const forgetPersistedClarify = () => {
+    const { clarify } = getOverlayState();
+    for (const id of [...persistedAbandonedClarify]) {
+      if (!clarify || clarify.requestId !== id)
+        persistedAbandonedClarify.delete(id);
+    }
+  };
 
   // When a clarify prompt is dismissed without an answer (the backend request
   // timed out and returned no answer), the live ClarifyPrompt overlay is
@@ -571,6 +587,17 @@ export function createGatewayEventHandler(
     }
 
     persistedAbandonedClarify.add(clarify.requestId);
+
+    while (persistedAbandonedClarify.size > ABANDONED_CLARIFY_MAX) {
+      const oldest = persistedAbandonedClarify.values().next().value;
+
+      if (oldest === undefined) {
+        break;
+      }
+
+      persistedAbandonedClarify.delete(oldest);
+    }
+
     appendMessage({
       role: "system",
       text: clarify.questions?.length
@@ -966,6 +993,12 @@ export function createGatewayEventHandler(
   return (ev: AnyGatewayEvent) => {
     const sid = getUiState().sid;
 
+    // #517: a session switch resets the abandoned-clarify memory — its ids belong to the old session.
+    if (sid && lastPersistSid && sid !== lastPersistSid) {
+      persistedAbandonedClarify.clear();
+    }
+    lastPersistSid = sid || lastPersistSid;
+
     if (
       ev.session_id &&
       sid &&
@@ -987,6 +1020,14 @@ export function createGatewayEventHandler(
       case "session.active_list":
         if (Array.isArray(ev.payload?.sessions)) {
           applyStripSessions(ev.payload.sessions as SessionActiveItem[], sid);
+        }
+
+        return;
+
+      // #504: the process dock pushes its rows when a job exits or a foreground command starts/ends.
+      case "process.update":
+        if (Array.isArray(ev.payload?.processes)) {
+          applyProcessSnapshot(sid, ev.payload.processes as ProcessEntry[]);
         }
 
         return;
@@ -1440,6 +1481,7 @@ export function createGatewayEventHandler(
 
           return changed ? next : prev;
         });
+        forgetPersistedClarify(); // #517: the clarify is done — its id leaves the set
 
         return;
       }

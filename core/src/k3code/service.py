@@ -163,18 +163,35 @@ def recover_unit_path() -> Path:
 
 
 class ServiceError(RuntimeError):
-    """systemd refused, or is not there: the message says which."""
+    """systemd refused, is not there, or did not answer: the message says which."""
 
 
 def systemd_available() -> bool:
     return shutil.which("systemctl") is not None
 
 
+#: Seconds a query or quick ``systemctl --user`` call may take (``show-environment``, ``is-active``, ``reset-failed``,
+#: ``daemon-reload``) before the manager counts as not answering.
+SYSTEMCTL_TIMEOUT_S = 15
+#: Verbs that wait for the unit's job. The unit is ``Type=notify`` with no ``TimeoutStartSec``/``TimeoutStopSec``, so
+#: systemd's 90 s defaults apply to each; a healthy but slow restart must not be cut off at 15 s (the update would roll
+#: back). 2 x 90 s plus margin: still bounded.
+SYSTEMCTL_JOB_TIMEOUT_S = 200
+_JOB_VERBS = frozenset({"restart", "enable", "disable", "stop"})
+
+
 def _systemctl(*args: str) -> subprocess.CompletedProcess[str]:
+    timeout = SYSTEMCTL_JOB_TIMEOUT_S if args and args[0] in _JOB_VERBS else SYSTEMCTL_TIMEOUT_S
     try:
-        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, check=False)
+        return subprocess.run(
+            ["systemctl", "--user", *args], capture_output=True, text=True, check=False, timeout=timeout
+        )
     except FileNotFoundError:
         raise ServiceError("systemd user manager not available (no systemctl)") from None
+    except subprocess.TimeoutExpired as e:
+        raise ServiceError(
+            f"systemd user manager did not answer within {e.timeout:g} s (systemctl --user {' '.join(args)})"
+        ) from None
 
 
 def linger_command(user: str) -> str:
@@ -238,7 +255,8 @@ def jobs_prereq_warnings(user: str | None = None, *, probe_daemon: bool = True) 
 
 def manager_reachable() -> bool:
     """True when the systemd user manager answers (``systemctl --user show-environment``). ``systemctl`` alone proves
-    nothing: WSL without systemd, containers and ``su``/``sudo -u`` shells have it but no user bus (#115)."""
+    nothing: WSL without systemd, containers and ``su``/``sudo -u`` shells have it but no user bus (#115). A manager
+    that does not answer in time counts as unreachable."""
     try:
         return _systemctl("show-environment").returncode == 0
     except ServiceError:
@@ -287,11 +305,15 @@ def install(dry_run: bool = False) -> list[str]:
             "run `k3code daemon` directly instead"
         )
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(unit)
-    recover.write_text(render_recover_unit())
+    path.write_text(unit, encoding="utf-8")
+    recover.write_text(render_recover_unit(), encoding="utf-8")
     out = [f"wrote {path}", f"wrote {recover}"]
     for args in (("daemon-reload",), ("enable", "--now", UNIT_NAME)):
-        r = _systemctl(*args)
+        try:
+            r = _systemctl(*args)
+        except ServiceError as e:  # a manager that hung: do not queue a second long wait behind it
+            out.append(f"systemctl --user {' '.join(args)}: failed: {e}")
+            break
         out.append(
             f"systemctl --user {' '.join(args)}: " + ("ok" if r.returncode == 0 else f"failed: {r.stderr.strip()}")
         )
@@ -315,19 +337,26 @@ def uninstall(dry_run: bool = False) -> list[str]:
     if dry_run:
         return ["[dry-run] would:", *(f"  - {s}" for s in steps)]
     out = []
+
     # First: a recovery unit waiting out its cooldown would start the daemon again after the uninstall. It has no
     # [Install] section, so there is nothing to disable; a unit that is not loaded is not an error here.
-    r = _systemctl("stop", RECOVER_UNIT_NAME)
-    out.append(f"stop {RECOVER_UNIT_NAME}: " + ("ok" if r.returncode == 0 else "not running"))
-    r = _systemctl("disable", "--now", UNIT_NAME)
-    out.append("disable --now: " + ("ok" if r.returncode == 0 else f"failed: {r.stderr.strip()}"))
+    def attempt(label: str, *args: str, fail: str) -> None:
+        try:
+            r = _systemctl(*args)
+        except ServiceError as e:  # uninstall must finish: the unit files go regardless
+            out.append(f"{label}: failed: {e}")
+            return
+        out.append(f"{label}: " + ("ok" if r.returncode == 0 else fail.format(err=r.stderr.strip())))
+
+    attempt(f"stop {RECOVER_UNIT_NAME}", "stop", RECOVER_UNIT_NAME, fail="not running")
+    attempt("disable --now", "disable", "--now", UNIT_NAME, fail="failed: {err}")
     if path.exists():
         path.unlink()
         out.append(f"removed {path}")
     if recover_unit_path().exists():
         recover_unit_path().unlink()
         out.append(f"removed {recover_unit_path()}")
-    _systemctl("daemon-reload")
+    attempt("daemon-reload", "daemon-reload", fail="failed: {err}")
     return out
 
 
@@ -336,10 +365,14 @@ def is_installed() -> bool:
 
 
 def active_state() -> str:
-    """``active``/``inactive``/``failed``/... from systemctl, or ``unavailable`` without systemd."""
+    """``active``/``inactive``/``failed``/... from systemctl, ``unavailable`` without systemd, or ``unreachable`` when
+    the user manager does not answer in time."""
     if shutil.which("systemctl") is None:
         return "unavailable"
-    r = _systemctl("is-active", UNIT_NAME)
+    try:
+        r = _systemctl("is-active", UNIT_NAME)
+    except ServiceError:
+        return "unreachable"
     return r.stdout.strip() or r.stderr.strip() or "unknown"
 
 

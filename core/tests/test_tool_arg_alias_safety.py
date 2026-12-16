@@ -82,7 +82,7 @@ async def _run(proj: Path, mode: PermissionMode, tool: str, args: dict[str, Any]
 
 def _cases() -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
     edit = {"old_string": "[core]", "new_string": "[x]"}
-    k3home = str(paths.home() / "trust.json")
+    k3home = "{K3HOME}/trust.json"  # resolved in the test, under the fixture home (not the real one)
     return [
         ("read", {"file_path": ".env"}, {"path": ".env"}),
         ("read", {"filepath": "~/.ssh/id_rsa"}, {"path": "~/.ssh/id_rsa"}),
@@ -105,6 +105,15 @@ def _cases() -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
 @pytest.mark.parametrize("case", _cases(), ids=lambda c: f"{c[0]}-{next(iter(c[1]))}" if isinstance(c, tuple) else "")
 async def test_an_alias_is_decided_exactly_like_the_canonical_name(proj: Path, mode: PermissionMode, case) -> None:
     tool, alias, canonical = case
+    store = paths.home() / "trust.json"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text("{}")  # both runs start from the same state: an existing trust store that was not read
+    alias, canonical = (
+        {k: v.replace("{K3HOME}/trust.json", str(store)) if isinstance(v, str) else v for k, v in d.items()}
+        for d in (alias, canonical)
+    )
+    if os.geteuid() == 0 and canonical.get("path") == "/home/ada/x.txt" and mode == PermissionMode.YOLO:
+        pytest.skip("as root, yolo really creates /home/ada/x.txt and the second run is then refused")
     a_seen, a_actions, a_error, a_plain = await _run(proj, mode, tool, alias)
     c_seen, c_actions, c_error, c_plain = await _run(proj, mode, tool, canonical)
     assert a_seen and a_seen == c_seen, "decide() saw different arguments"

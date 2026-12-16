@@ -351,10 +351,13 @@ def _keep_other_providers(path: Path, before: list[Any], entry: dict[str, Any]) 
     ]
     if not others:
         return []
-    cfg = confio.read_yaml(path)
-    cfg["providers"] = [*(cfg.get("providers") or []), *others]
-    confio.validate(cfg)
-    confio.write_yaml(path, cfg, backup=False)  # write_config already backed up the file as it was
+
+    def add(cfg: dict[str, Any]) -> dict[str, Any]:
+        cfg["providers"] = [*(cfg.get("providers") or []), *others]
+        return cfg
+
+    # write_config already backed up the file as it was
+    confio.edit_yaml(path, add, backup=False)
     return [str(e.get("name")) for e in others]
 
 

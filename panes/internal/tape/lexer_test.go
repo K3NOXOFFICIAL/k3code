@@ -80,6 +80,21 @@ func TestLexerStrings(t *testing.T) {
 			input:         `Type "hello \"world\""`,
 			expectedValue: `hello "world"`,
 		},
+		{
+			name:          "Hex byte escape",
+			input:         `Type "\x41"`,
+			expectedValue: "A",
+		},
+		{
+			name:          "Unicode escape",
+			input:         `Type "\U0001F600"`,
+			expectedValue: "😀",
+		},
+		{
+			name:          "Out of range unicode escape stays literal",
+			input:         `Type "\U00110000"`,
+			expectedValue: "U00110000",
+		},
 	}
 
 	for _, tt := range tests {

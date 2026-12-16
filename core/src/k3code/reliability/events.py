@@ -6,11 +6,13 @@ The gateway can listen to these through the normal event stream later; the
 
 from __future__ import annotations
 
-import contextlib
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 #: Event kinds emitted by the reliability layer.
 PAUSED = "reliability.paused"
@@ -45,7 +47,7 @@ EventSink = Callable[[ReliabilityEvent], None]
 
 
 class EventEmitter:
-    """Collects callbacks; swallows subscriber errors (they must never stop the loop)."""
+    """Collects callbacks; logs and swallows subscriber errors (they must never stop the loop)."""
 
     def __init__(self, *sinks: EventSink) -> None:
         self._sinks: list[EventSink] = list(sinks)
@@ -61,6 +63,8 @@ class EventEmitter:
     def emit(self, kind: str, detail: str = "", **data: Any) -> ReliabilityEvent:
         event = ReliabilityEvent(kind=kind, detail=detail, data=data)
         for sink in [*self._sinks, *self._keyed.values()]:
-            with contextlib.suppress(Exception):
+            try:
                 sink(event)
+            except Exception:
+                logger.warning("reliability event sink %r failed for %s", sink, kind, exc_info=True)
         return event

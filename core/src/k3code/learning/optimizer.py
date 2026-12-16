@@ -38,10 +38,15 @@ judgement is reproducible). The rule (:func:`decide`), in this order:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
+import logging
+import os
 import random
+import re
+import secrets
 import time
 import zlib
 from collections.abc import Callable
@@ -54,6 +59,8 @@ from k3code.learning import learning_cfg
 from k3code.learning.decisions import DecisionLog
 from k3code.learning.updateconfig import PatchRejected, check_patch, merge_patch
 from k3code.paths import ensure_private_dir, home, private_file, user_config_path
+
+log = logging.getLogger(__name__)
 
 #: Non-inferiority margin: an overlay is kept only when it is, with 95% confidence, at most this much worse.
 ROLLBACK_MARGIN = 0.02
@@ -81,6 +88,9 @@ COST_WEIGHT = 0.5
 #: An experiment still active after this many days is rolled back as ``expired``: its A/B window never filled, and
 #: it must not block every later experiment (one runs at a time).
 EXPERIMENT_MAX_DAYS = 14.0
+#: Finished experiments (rolled back, inconclusive, expired, not applied) kept in experiments.json; older ones are
+#: dropped when a new one starts. Active and kept ones are never dropped: a kept one holds what its rollback restores.
+MAX_FINISHED_EXPERIMENTS = 200
 
 
 def call_cost(row: dict[str, Any], prices: dict[str, Any] | None) -> float | None:
@@ -543,18 +553,19 @@ def suggest(m: dict[str, Any], config: Any) -> list[dict[str, Any]]:
                 "evidence": {"accept_rate": m["proposal_accept_rate"], "decided": m["proposals_decided"]},
             }
         )
-    if m["scope_judged"] >= 10 and (m["scope_accuracy"] or 1) < 0.7:
-        gain = 1.0 - float(m["scope_accuracy"])  # share of judged verdicts the gate got wrong
+    acc = m["scope_accuracy"]
+    if m["scope_judged"] >= 10 and acc is not None and acc < 0.7:
+        gain = 1.0 - float(acc)  # share of judged verdicts the gate got wrong
         cost_pct = _planning_cost_pct(m)  # planning tokens today; widening the gate roughly adds that much again
         if cost_pct is not None and accept_change(gain, cost_pct):
             out.append(
                 {
                     "title": "Plan more often: also run the scope gate in default mode "
-                    f"(scope verdict accuracy {m['scope_accuracy']}; quality +{gain:.0%} for "
+                    f"(scope verdict accuracy {acc}; quality +{gain:.0%} for "
                     f"+{cost_pct:.0f}% tokens)",
                     "patch": {"autonomy": {"gate_modes": ["auto", "default"]}},
                     "evidence": {
-                        "scope_accuracy": m["scope_accuracy"],
+                        "scope_accuracy": acc,
                         "judged": m["scope_judged"],
                         "quality_gain": round(gain, 3),
                         "token_increase_pct": round(cost_pct, 1),
@@ -665,6 +676,9 @@ class Experiments:
 
     ``live`` is the running :class:`~k3code.config.Settings`: a config overlay changes it when it starts and the
     rollback restores it, so the running process and the YAML never disagree (before, only the YAML was restored).
+
+    The file is bounded: when a new experiment starts, finished ones beyond :data:`MAX_FINISHED_EXPERIMENTS` (oldest
+    first) are dropped; active and kept ones never are, and ids continue from the highest one (never reused).
     """
 
     def __init__(self, home_: Path | None = None, clock: Callable[[], float] = time.time, live: Any = None) -> None:
@@ -678,15 +692,46 @@ class Experiments:
         #: called with the experiment after a config rollback rewrote the file (the hub syncs the live config)
         self.on_config_rollback: Callable[[dict[str, Any]], None] | None = None
 
+    def _locked(self) -> contextlib.AbstractContextManager[None]:
+        """Serialise a read-modify-write of experiments.json between k3code processes and threads.
+
+        Reentrant per thread (``confio.locked``), so one outer ``with`` covers the nested ``_save``/``_adopt`` calls.
+        Lock order: **experiments lock first, config lock second**; never call into ``Experiments`` while holding the
+        config lock. Do not call ``current_metrics`` or ``notify`` under it (they may block the daemon's event loop).
+        Readers (:meth:`all`, :meth:`get`, ...) stay lock-free.
+        """
+        with contextlib.suppress(OSError):  # a lock file left loose by an older umask is tightened like its siblings
+            (self.path.parent / f".{self.path.name}.lock").chmod(0o600)
+        return confio.locked(self.path)
+
     def all(self) -> list[dict[str, Any]]:
         try:
             return json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as e:
+            # #511: a torn file is not "no experiments" — keep it for inspection and say so; the next _save would
+            # otherwise overwrite the evidence with an empty list and the rollback data would be gone for good.
+            bad = self.path.with_suffix(".json.bad")
+            with contextlib.suppress(OSError):
+                self.path.replace(bad)
+                private_file(bad)  # the torn file may hold rollback data: kept, but not world-readable
+            log.warning("experiments file %s did not parse (%s); kept as %s", self.path, e, bad)
             return []
 
     def _save(self, items: list[dict[str, Any]]) -> None:
+        """#511: written to a private temp file, fsynced, then renamed over the old one — a crash mid-write used to
+        leave a torn file, and :meth:`all` then read nothing (the whole experiment history was lost)."""
         ensure_private_dir(self.path.parent)
-        private_file(self.path).write_text(json.dumps(items, indent=1), encoding="utf-8")
+        tmp = self.path.with_name(f".{self.path.name}.tmp-{secrets.token_hex(4)}")
+        try:
+            private_file(tmp).write_text(json.dumps(items, indent=1), encoding="utf-8")  # 0600 whatever the umask
+            with open(tmp, "rb+") as f:
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
     def get(self, xid: str) -> dict[str, Any] | None:
         return next((x for x in self.all() if x["id"] == xid), None)
@@ -710,6 +755,12 @@ class Experiments:
         like any experiment when the A/B window says it made things worse. Refused (:class:`ExperimentBusy`) while
         another experiment is active: one at a time (an expired one is rolled back first, see :meth:`expire_stale`).
         """
+        with self._locked():
+            return self._start_locked(overlay, baseline, sessions, config_path)
+
+    def _start_locked(
+        self, overlay: dict[str, Any], baseline: dict[str, Any], sessions: int, config_path: Path | None
+    ) -> dict[str, Any]:
         self.expire_stale(config_path)
         items = self.all()
         if busy := [x["id"] for x in items if x["status"] == "active"]:
@@ -724,7 +775,7 @@ class Experiments:
                 f"not enough history for a before/after test: {len(per_session)} control sessions, "
                 f"{MIN_SESSIONS_PER_ARM} needed"
             )
-        xid = f"x{len(items) + 1}"
+        xid = _next_id(items)
         exp: dict[str, Any] = {
             "id": xid,
             "title": overlay.get("title", ""),
@@ -744,16 +795,18 @@ class Experiments:
             exp["control"] = per_session
         if "patch" in overlay:
             path = config_path or user_config_path()
-            cur = confio.read_yaml(path)
-            check_patch(overlay["patch"], cur)
-            check_optimizer_patch(overlay["patch"])
-            _check_no_overlap(overlay["patch"], items)
-            merged = merge_patch(cur, overlay["patch"])
-            confio.validate(merged)  # a treatment session must be able to run with it, whichever design
-            exp.update(kind="config", patch=overlay["patch"])
-            if design == "before_after":  # the shared config changes now; a concurrent one only when kept
-                exp["prev"] = _prev_values(cur, overlay["patch"])
-                confio.write_yaml(path, merged)
+            with confio.locked(path):
+                cur = confio.read_yaml(path)
+                check_patch(overlay["patch"], cur)
+                check_optimizer_patch(overlay["patch"])
+                _check_no_overlap(overlay["patch"], items)
+                merged = merge_patch(cur, overlay["patch"])
+                confio.validate(merged)  # a treatment session must be able to run with it, whichever design
+                exp.update(kind="config", patch=overlay["patch"])
+                if design == "before_after":  # the shared config changes now; a concurrent one only when kept
+                    exp["prev"] = _prev_values(cur, overlay["patch"])
+                    confio.write_yaml(path, merged)
+            if design == "before_after":
                 self._sync_live(merged, overlay["patch"])
         else:
             exp.update(kind="prompt", name=overlay["name"])
@@ -762,23 +815,31 @@ class Experiments:
                 overlay["prompt"].strip() + "\n", encoding="utf-8"
             )
         items.append(exp)
-        self._save(items)
+        self._save(_trim_finished(items))
         return exp
 
     def rollback(self, xid: str, *, status: str = "rolled_back", config_path: Path | None = None) -> bool:
+        with self._locked():
+            exp = self._rollback_locked(xid, status, config_path)
+        if exp is None:
+            return False
+        if self.on_config_rollback is not None and exp.get("kind") == "config" and "prev" in exp:
+            self.on_config_rollback(exp)  # resets routers in the hub; needs no ledger lock
+        return True
+
+    def _rollback_locked(self, xid: str, status: str, config_path: Path | None) -> dict[str, Any] | None:
         items = self.all()
         exp = next((x for x in items if x["id"] == xid), None)
         if exp is None or exp["status"] not in ("active", "kept"):
-            return False
+            return None
         if exp["kind"] == "config" and "prev" in exp:  # written to the config (before/after, or a kept concurrent one)
             path = config_path or user_config_path()
-            cur = confio.read_yaml(path)
-            _hand_over(items, exp, cur)
-            restored = _restore(cur, exp["patch"], exp["prev"])
-            confio.write_yaml(path, restored)
+            with confio.locked(path):
+                cur = confio.read_yaml(path)
+                _hand_over(items, exp, cur)
+                restored = _restore(cur, exp["patch"], exp["prev"])
+                confio.write_yaml(path, restored)
             self._sync_live(restored, exp["patch"])
-            if self.on_config_rollback is not None:
-                self.on_config_rollback(exp)
         elif exp["kind"] != "config":  # a prompt overlay (a concurrent config overlay not yet kept wrote nothing)
             f = self.overlays / f"{xid}-{exp['name']}.md"
             if f.is_file():
@@ -786,7 +847,7 @@ class Experiments:
         exp["status"] = status
         exp["ended"] = self.clock()
         self._save(items)
-        return True
+        return exp
 
     def _sync_live(self, data: dict[str, Any], patch: dict[str, Any]) -> None:
         """Copy the patched top-level keys from a config mapping onto the live settings (defaults where absent)."""
@@ -814,21 +875,22 @@ class Experiments:
         their target (see the module docstring). Returns the experiments that were decided. An experiment that is too
         old is expired only after this session is counted and judged, so the session that fills its window still
         counts."""
-        items = self.all()
-        due = []
-        for x in items:
-            if x["status"] != "active" or (ids is not None and x["id"] not in ids):
-                continue
-            x["sessions_done"] += 1
-            if x["sessions_done"] >= x["target_sessions"]:
-                due.append(x)
-        self._save(items)
+        with self._locked():
+            items = self.all()
+            due = []
+            for x in items:
+                if x["status"] != "active" or (ids is not None and x["id"] not in ids):
+                    continue
+                x["sessions_done"] += 1
+                if x["sessions_done"] >= x["target_sessions"]:
+                    due.append(x)
+            self._save(items)
         finished = []
         for x in due:
-            m = current_metrics(x["started"])
+            m = current_metrics(x["started"])  # outside the lock: reads the decision log
             if "design" not in x:  # started before the A/B design: judge it by the old rule
-                self._judge_legacy(x, m, notify, config_path)
-                finished.append(x)
+                if done := self._judge_legacy(x, m, notify, config_path):
+                    finished.append(done)
                 continue
             # F2: the window only holds events since exp["started"] (session_done calls
             # current_metrics(x["started"])), so every sample here ran under the treatment.
@@ -851,27 +913,31 @@ class Experiments:
             x["after"] = {k: v for k, v in m.items() if k != "per_session"}
             x["after_score"], x["result"] = score(m, x.get("baseline")), result
             status = result["decision"]
-            self._store_result(x, status)
-            adopt_error = ""
-            if status == "kept" and x.get("kind") == "config" and x.get("design") == "concurrent":
-                adopt_error = self._adopt(x["id"], config_path)
-            if adopt_error:
-                msg = (
-                    f"Optimizer experiment {x['id']} ({x['title']}) won its A/B but could not be written to the "
-                    f"config ({adopt_error}); nothing changed: {_describe(result)}."
-                )
-            elif status == "kept":
-                everyone = " and applied to every session" if x.get("kind") == "config" else ""
-                msg = f"Optimizer experiment {x['id']} ({x['title']}) kept{everyone}: {_describe(result)}."
-            else:
-                self.rollback(x["id"], status=status, config_path=config_path)
-                msg = (
-                    f"Optimizer experiment {x['id']} ({x['title']}) rolled back automatically: {_describe(result)}."
-                    if status == "rolled_back"
-                    else f"Optimizer experiment {x['id']} ({x['title']}) inconclusive, the old value is restored: "
-                    f"{_describe(result)}."
-                )
-            finished.append(x)
+            with self._locked():
+                fresh = self.get(x["id"])
+                if fresh is None or fresh["status"] != "active":
+                    continue  # another process decided it or rolled it back meanwhile
+                self._store_result(x, status)
+                adopt_error = ""
+                if status == "kept" and x.get("kind") == "config" and x.get("design") == "concurrent":
+                    adopt_error = self._adopt(x["id"], config_path)
+                if adopt_error:
+                    msg = (
+                        f"Optimizer experiment {x['id']} ({x['title']}) won its A/B but could not be written to the "
+                        f"config ({adopt_error}); nothing changed: {_describe(result)}."
+                    )
+                elif status == "kept":
+                    everyone = " and applied to every session" if x.get("kind") == "config" else ""
+                    msg = f"Optimizer experiment {x['id']} ({x['title']}) kept{everyone}: {_describe(result)}."
+                else:
+                    self.rollback(x["id"], status=status, config_path=config_path)
+                    msg = (
+                        f"Optimizer experiment {x['id']} ({x['title']}) rolled back automatically: {_describe(result)}."
+                        if status == "rolled_back"
+                        else f"Optimizer experiment {x['id']} ({x['title']}) inconclusive, the old value is "
+                        f"restored: {_describe(result)}."
+                    )
+                finished.append(self.get(x["id"]) or x)
             if notify:
                 notify(msg)
         for x in self.expire_stale(config_path):
@@ -886,56 +952,68 @@ class Experiments:
         """A concurrent config overlay won its A/B: write it to the shared config and the live settings, keeping the
         old values for a later rollback, like a before/after one at its start. Returns "" or why it could not be
         written (the status is then ``not_applied`` and nothing changed)."""
-        items = self.all()
-        exp = next(x for x in items if x["id"] == xid)
-        path = config_path or user_config_path()
-        try:
-            cur = confio.read_yaml(path)
-            check_patch(exp["patch"], cur)
-            check_optimizer_patch(exp["patch"])
-            merged = merge_patch(cur, exp["patch"])
-            confio.validate(merged)
-            prev = _prev_values(cur, exp["patch"])
-            confio.write_yaml(path, merged)
-        except Exception as e:  # noqa: BLE001 - the config is left as it was
-            exp["status"], exp["adopt_error"] = "not_applied", str(e)[:200]
+        with self._locked():
+            items = self.all()
+            exp = next((x for x in items if x["id"] == xid), None)
+            if exp is None or exp["status"] != "kept" or "prev" in exp:
+                return ""  # gone, decided otherwise, or already adopted: a second adopt would lose the true old value
+            path = config_path or user_config_path()
+            try:
+                with confio.locked(path):
+                    cur = confio.read_yaml(path)
+                    check_patch(exp["patch"], cur)
+                    check_optimizer_patch(exp["patch"])
+                    merged = merge_patch(cur, exp["patch"])
+                    confio.validate(merged)
+                    prev = _prev_values(cur, exp["patch"])
+                    confio.write_yaml(path, merged)
+            except Exception as e:  # noqa: BLE001 - the config is left as it was
+                exp["status"], exp["adopt_error"] = "not_applied", str(e)[:200]
+                self._save(items)
+                return exp["adopt_error"]
+            exp["prev"], exp["adopted"] = prev, self.clock()
             self._save(items)
-            return exp["adopt_error"]
-        exp["prev"], exp["adopted"] = prev, self.clock()
-        self._save(items)
         self._sync_live(merged, exp["patch"])
         return ""
 
     def _judge_legacy(
         self, x: dict[str, Any], m: dict[str, Any], notify: Callable[[str], None] | None, config_path: Path | None
-    ) -> None:
+    ) -> dict[str, Any] | None:
         """Experiments without a ``design`` field: compare the window's score to the stored baseline score. That
-        baseline was scored before turn success was part of the score, so the window is scored without it too."""
+        baseline was scored before turn success was part of the score, so the window is scored without it too.
+        Returns the stored experiment, or ``None`` when another process had already decided it."""
         after = score({**m, "turn_success_rate": None}, x.get("baseline"))
         x["after"], x["after_score"] = {k: v for k, v in m.items() if k != "per_session"}, after
-        if after < x["baseline_score"] - ROLLBACK_MARGIN:
-            x["result"] = {"decision": "rolled_back"}
-            self._store_result(x, "rolled_back")
-            self.rollback(x["id"], config_path=config_path)
-            msg = (
-                f"Optimizer experiment {x['id']} ({x['title']}) rolled back automatically: score "
-                f"{x['baseline_score']} → {after}."
-            )
-        else:
-            x["result"] = {"decision": "kept"}
-            self._store_result(x, "kept")
-            msg = f"Optimizer experiment {x['id']} ({x['title']}) kept: score {x['baseline_score']} → {after}."
+        with self._locked():
+            fresh = self.get(x["id"])
+            if fresh is None or fresh["status"] != "active":
+                return None
+            if after < x["baseline_score"] - ROLLBACK_MARGIN:
+                x["result"] = {"decision": "rolled_back"}
+                self._store_result(x, "rolled_back")
+                self.rollback(x["id"], config_path=config_path)
+                msg = (
+                    f"Optimizer experiment {x['id']} ({x['title']}) rolled back automatically: score "
+                    f"{x['baseline_score']} → {after}."
+                )
+            else:
+                x["result"] = {"decision": "kept"}
+                self._store_result(x, "kept")
+                msg = f"Optimizer experiment {x['id']} ({x['title']}) kept: score {x['baseline_score']} → {after}."
+            done = self.get(x["id"]) or x
         if notify:
             notify(msg)
+        return done
 
     def _store_result(self, exp: dict[str, Any], status: str) -> None:
-        items = self.all()
-        for x in items:
-            if x["id"] == exp["id"]:
-                x.update(after=exp["after"], after_score=exp["after_score"], result=exp["result"])
-                x["status"] = "kept" if status == "kept" else "active"  # rollback() sets the final status afterwards
-                x["ended"] = self.clock()
-        self._save(items)
+        with self._locked():
+            items = self.all()
+            for x in items:
+                if x["id"] == exp["id"]:
+                    x.update(after=exp["after"], after_score=exp["after_score"], result=exp["result"])
+                    x["status"] = "kept" if status == "kept" else "active"  # rollback() sets the final status after
+                    x["ended"] = self.clock()
+            self._save(items)
 
     def format_status(self) -> str:
         items = self.all()
@@ -945,9 +1023,9 @@ class Experiments:
         for x in items:
             if x["status"] == "active":
                 extra = ""
-            elif x.get("result"):
+            elif "n_treatment" in (x.get("result") or {}):
                 extra = f"  {_describe(x['result'])}"
-            else:  # judged before the per-session A/B
+            else:  # judged by the baseline rule (no design field): the result holds only the decision
                 extra = f"  score {x['baseline_score']} → {x.get('after_score', '?')}"
             lines.append(
                 f"{x['id']} [{x['status']}] {x['title']}  ({x['sessions_done']}/{x['target_sessions']} sessions; "
@@ -985,6 +1063,23 @@ def _restore(cur: dict[str, Any], patch: dict[str, Any], prev: dict[str, Any]) -
         else:
             out[k] = old
     return out
+
+
+def _next_id(items: list[dict[str, Any]]) -> str:
+    """``x<n+1>`` where n is the highest numeric id in ``items`` (ids stay unique after old entries are dropped)."""
+    nums = [int(m.group(1)) for x in items if (m := re.fullmatch(r"x(\d+)", str(x.get("id", ""))))]
+    return f"x{max(nums, default=0) + 1}"
+
+
+def _trim_finished(items: list[dict[str, Any]], keep: int | None = None) -> list[dict[str, Any]]:
+    """``items`` without the oldest finished entries beyond ``keep`` (default :data:`MAX_FINISHED_EXPERIMENTS`);
+    active and kept entries are never dropped."""
+    keep = MAX_FINISHED_EXPERIMENTS if keep is None else keep
+    finished = [x for x in items if x["status"] not in ("active", "kept")]
+    if len(finished) <= keep:
+        return items
+    drop = {id(x) for x in finished[: len(finished) - keep]}
+    return [x for x in items if id(x) not in drop]
 
 
 def _paths_overlap(a: str, b: str) -> bool:

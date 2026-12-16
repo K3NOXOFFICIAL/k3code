@@ -315,7 +315,7 @@ func parseKittyControlParams(control string, cmd *KittyCommand) {
 				cmd.PlacementID = uint32(v)
 			}
 		case "f":
-			if v, err := strconv.Atoi(value); err == nil {
+			if v, err := strconv.ParseUint(value, 10, 8); err == nil {
 				cmd.Format = KittyGraphicsFormat(v)
 			}
 		case "t":
