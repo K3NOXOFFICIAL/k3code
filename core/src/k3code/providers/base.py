@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import abc
-from collections.abc import AsyncIterator
+import json
+import re
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -110,6 +112,47 @@ def headers_of(exc: BaseException) -> dict[str, str]:
         return dict(headers)
     except Exception:  # pragma: no cover - defensive
         return {}
+
+
+#: Characters of a non-JSON error body kept as the message (#505).
+_RAW_BODY_CHARS = 200
+
+
+def strip_html(text: str) -> str:
+    """Tag soup -> plain text (script/style bodies removed too), for the message of a non-JSON error body."""
+    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    return " ".join(text.split())
+
+
+async def error_body_and_message(
+    response: Any, error_message: Callable[[dict[str, Any]], str]
+) -> tuple[dict[str, Any], str]:
+    """Parse one error response: ``(body, message)`` (#505, shared by the anthropic and openai_compat adapters).
+
+    A JSON body keeps its ``error_message`` reading. A non-JSON body (HTML or plain text from a relay) used to be
+    dropped entirely, so the error became a bare ``HTTP <status>`` and a 401 auth wall was indistinguishable from a
+    502 outage: the first ``_RAW_BODY_CHARS`` characters of the decoded text (tags stripped) become the message, and
+    the raw text is kept in ``body`` under ``raw``.
+    """
+    try:
+        text = await response.aread()
+    except Exception:  # pragma: no cover - defensive
+        text = b""
+    body: dict[str, Any] = {}
+    try:
+        body = json.loads(text) if text else {}
+        if not isinstance(body, dict):
+            body = {"message": str(body)}
+    except Exception:
+        body = {}
+        raw = text.decode("utf-8", errors="replace")
+        if raw.strip():
+            body["raw"] = raw
+            message = strip_html(raw)[:_RAW_BODY_CHARS]
+            if message:
+                return body, message
+    return body, error_message(body)
 
 
 def to_provider_error(exc: BaseException, *, kind: str) -> ProviderError:

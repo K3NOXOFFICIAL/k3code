@@ -39,8 +39,11 @@ REPO=$(git -C "$SELF_DIR" rev-parse --path-format=absolute --git-common-dir | se
 WT="$REPO/.claude/worktrees/w-$NAME"
 RUNS="$REPO/.k3dev/runs/$NAME"
 PREAMBLE="$SELF_DIR/worker-preamble.md"
+# #516: the preamble is read once per driver (it is constant); a task file may change between runs.
+PREAMBLE_TEXT=$(cat "$PREAMBLE") || { echo "omni-worker: cannot read $PREAMBLE" >&2; exit 1; }
 mkdir -p "$RUNS"
 TASK=$(readlink -f "$TASK")
+[ -f "$TASK" ] || { echo "omni-worker: task file not found: $TASK" >&2; exit 1; }
 
 if [ "$ALLOW_OMNI" = 1 ]; then
   [ -f "$SETTINGS" ] || { echo "missing $SETTINGS" >&2; exit 2; }
@@ -118,7 +121,7 @@ wait_online() {  # pause while offline; if only OmniRoute is down for long, swit
   done
 }
 
-base_prompt() { printf '%s\n\n## Your task\n%s\n' "$(cat "$PREAMBLE")" "$(cat "$TASK")"; }
+base_prompt() { printf '%s\n\n## Your task\n%s\n' "$PREAMBLE_TEXT" "$(cat "$TASK")"; }
 resume_prompt() {
   base_prompt
   printf '\n## Resuming\n%s\n' "An earlier worker session already worked on this task in this same worktree and did not finish. First read PROGRESS.md (if present), then run git log --oneline -20, git status and git diff --stat to see what is already done. Do NOT redo finished work; continue with what is missing, then verify, commit and write REPORT.md."

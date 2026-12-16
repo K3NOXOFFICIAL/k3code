@@ -892,6 +892,9 @@ def decide(
         dec = Decision(action=rule.action, patterns=["*"], rule=rule)
         if mode == PermissionMode.PLAN and tool not in PURE_TOOLS:
             dec.action, dec.message = "deny", PLAN_MSG
+        elif tool not in PURE_TOOLS and dec.action == "ask" and _unmatched_stop_rule(tool, ruleset, ("deny",)):
+            dec.needs_human = True
+            dec.message = f"A deny rule may mean {tool} but does not match it; confirm it yourself"
 
     return _finish(dec, mode, headless)
 
@@ -965,16 +968,19 @@ def _whole_tool_stops(ruleset: list[Rule]) -> list[Rule]:
     return stops
 
 
-def _unmatched_stop_rule(tool: str, ruleset: list[Rule]) -> bool:
+def _unmatched_stop_rule(tool: str, ruleset: list[Rule], actions: tuple[str, ...] = ("deny", "ask")) -> bool:
     """A user, project or session ``deny``/``ask`` rule may mean ``tool`` but is never matched by the ``*`` it is
     decided with: an argument specifier (``mcp__fs__read(secret*)``, ``{"*": {"x*": deny}}``; the args of such a tool
     are no path to match) or a server rule that does not end in ``__*`` (``mcp__git__hub`` for server ``git__hub``,
     the mapping form ``mcp__docs: deny``). Such a rule fell through to the default, which asked; with a default that
-    allows it would let through what the user meant to stop, so the default stays ``ask`` (fails closed). The rule's
-    tool is also read as mcpclient names it (``mcp__git.hub`` for server ``git.hub``: :func:`mcp_as_qualified`)."""
+    allows it would let through what the user meant to stop, so the default stays ``ask`` (fails closed). For a
+    ``deny`` rule that ask is also ``needs_human``, so auto mode does not convert it and headless / a sub-agent / an
+    unattended run denies it. ``actions`` limits which rule actions count. The rule's tool is also read as mcpclient
+    names it (``mcp__git.hub`` for server ``git.hub``: :func:`mcp_as_qualified`)."""
     return any(
         r.layer > 0
         and r.action != "allow"
+        and r.action in actions
         and any(
             (r.pattern != "*" and wildcard.match(tool, name))
             or wildcard.match(tool, name + "__*")  # also a tool that a server name with `__` sits in front of
@@ -1186,7 +1192,8 @@ def _operator_targets(regex: re.Pattern[str], plain: str, mask: str) -> list[str
     return [plain[m.start(1) : m.end(1)] for m in regex.finditer(mask)]
 
 
-#: Redirect targets that are code or credentials even inside the project.
+#: Redirect targets that are code or credentials even inside the project, in addition to what :func:`protected_path`
+#: guards (``_redirects_ok`` calls both): names in _PROTECTED or _HOME_PROTECTED need no entry here.
 _SENSITIVE_TARGET = re.compile(
     r"(?:^|/)(?:\.ssh|\.gnupg|\.git/(?:hooks|config)|\.k3code|\.aws|\.bash_?(?:rc|_profile)|"
     r"\.zsh(?:rc|env)|\.profile|\.zprofile|authorized_keys|\.netrc|\.npmrc|\.env)(?:/|$)",
@@ -1255,7 +1262,11 @@ def _redirects_ok(plain: str, mask: str, roots: list[str], dirs: list[str]) -> b
             return False  # a variable or glob: unknown target
         for cwd in dirs:
             for path in _abs_forms(target, cwd):  # `> hl/../y` writes next to where hl points
-                if not _inside(path, roots) or any(_SENSITIVE_TARGET.search(p) for p in (path, _real(path))):
+                if (
+                    not _inside(path, roots)
+                    or protected_path(path)
+                    or any(_SENSITIVE_TARGET.search(p) for p in (path, _real(path)))
+                ):
                     return False
     return True
 
@@ -1278,12 +1289,18 @@ def _voids_allow(
     stays theirs. Before, an "always allow git commit" also
     allowed ``git commit > ~/.bashrc`` and ``git commit -m "$(evil)"``, and an "always allow echo" ``echo >(rm x)``.
     The substitutions in the body of an unquoted heredoc (``cat <<EOF``) run too: they count like those on the command
-    line (``sub`` has no body). ``where``: the directories a ``cd`` on the line can move the command to (a redirect is
-    judged from each); without it, ``cwd`` alone. ``dirs``: the directories this command may run in (_sub_dirs), from
-    each of which its paths are judged; without it, ``cwd`` alone."""
+    line (``sub`` has no body). A glob that can expand to a file named ``-x`` voids every layer (_glob_option_word): the
+    program reads that name as an option. ``where``: the directories a ``cd`` on the line can move the command to (a
+    redirect is judged from each); without it, ``cwd`` alone. ``dirs``: the directories this command may run in
+    (_sub_dirs), from each of which its paths are judged; without it, ``cwd`` alone."""
     # the shell expands `$X`, `${X:-y}`, `$IFS` and `{a,b}` after the rule matched the words as written: `cat a$x` and
     # `cat {x,/etc/passwd}` read what no rule saw, so no allow covers a word the shell expands (in double quotes too)
     if hardline.shell_expands(sub):
+        return True
+    # a glob word can expand to a file named `-x` or `--opt=value`, which the program reads as an option (`sort *` with
+    # a file `--compress-program=sh` runs sh): the rule approved the words as written, so no layer covers such a glob
+    option_globs = _GlobBudget()
+    if any(_glob_option_word(a, d, option_globs) for d in dirs or [cwd] for a in _path_args(sub)):
         return True
     plain, mask = _operator_view(sub)
     has_redirect = bool(_REDIRECT.search(mask))
@@ -1311,7 +1328,7 @@ def _voids_allow(
         args = _path_args(sub)
         # the shell matches a glob on disk: `cat l*` reads where an in-project link `l-out -> /etc/x` points, which the
         # word as written does not show (`cat l-out` asks); a glob too large to resolve is no builtin allow either
-        globs = _GlobBudget()
+        globs = option_globs
         hits = [_glob_hits(a, d, globs) for d in bases for a in args if not _arg_outside(a, roots, d)]
         if any(h is None or not all(_inside(p, roots) for p in h) for h in hits):
             return True
@@ -1862,7 +1879,8 @@ _SYSTEMCTL_SAFE_PROPS = frozenset(
     | {"Restart", "WantedBy", "After", "Before", "Requires", "Wants"}
 )
 #: The builtin process, hardware and journal viewers: a word of theirs the shell expands may become an option
-#: (``journalctl *`` with a file ``-f`` follows forever, ``lsblk *`` with ``-H``), so none of them allows one.
+#: (``journalctl *`` with a file ``-f`` follows forever, ``lsblk *`` with ``-H``), so none of them allows one. Every
+#: other program is covered by _glob_option_word: a glob asks only where a file named ``-x`` matches it.
 _GLOB_GUARDED = frozenset({"free", "uptime", "ps", "top", "lscpu", "lsusb", "lspci", "sensors", "hostname", "ip"})
 _GLOB_GUARDED |= frozenset({"ss", "nvidia-smi", "lsblk", "systemctl", "journalctl", "findmnt"})
 #: hexdump too: with a file ``-f.env``, ``hexdump *`` reads ``.env`` as its format file and prints it in the error.
@@ -3154,6 +3172,28 @@ def _unknown_tilde(arg: str) -> bool:
     return bool(_SHELL_TILDE.match(arg))
 
 
+def _glob_option_word(arg: str, cwd: str, budget: _GlobBudget) -> bool:
+    """The glob ``arg`` may expand to a word that starts with ``-`` (the shell hands a file named ``--pre=sh`` to the
+    program as an option): ``arg`` is relative, its first component holds a glob character, and an entry of ``cwd``
+    named ``-...`` matches that component. Judged by the name as the shell passes it, never by the resolved path (a link
+    ``-S1k -> data`` is still ``-S1k``). True too when ``budget`` runs out: the matches are unknown."""
+    if not _GLOB_CHARS & set(arg) or arg.startswith(("/", "~")) or "$" in arg or "`" in arg:
+        return False
+    first = _fnmatch_glob(arg).split("/")[0]
+    if not _GLOB_CHARS & set(first):
+        return False
+    try:
+        with os.scandir(cwd) as it:
+            for entry in it:
+                if not budget.charge():
+                    return True
+                if entry.name.startswith("-") and fnmatch.fnmatchcase(entry.name, first):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def _glob_hits(arg: str, cwd: str, budget: _GlobBudget) -> list[str] | None:
     """The real paths the glob ``arg`` matches on disk now, each link resolved: the word as written may lie in the
     project while a match is a link out of it (``cat l*`` with ``l-out -> /etc/x`` reads /etc/x). [] for a word with
@@ -3805,7 +3845,8 @@ def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
     ``~/.cache/huggingface/token``) that a root at or above ``$HOME`` covers, i.e. not one inside a project root below
     it (``.gitignore`` there is ordinary). Credential stores live in such folders and no denylist names them all, so
     the builtin read-only allowlist does not cover these reads. Checked on the path as written and on its realpath (a
-    symlink in ``$HOME`` into a dot folder); a short option with a dot (``-f.config/x``) may attach such a path."""
+    symlink in ``$HOME`` into a dot folder); ``$HOME``/``${HOME}`` spellings count like ``~/``; a short option with a
+    dot (``-f.config/x``) may attach such a path."""
     home = os.path.normpath(os.path.expanduser("~"))
     homes = list(dict.fromkeys((home, _real(home))))
     if not _inside(home, roots):
@@ -3822,6 +3863,8 @@ def _home_dot_path(sub: str, roots: list[str], cwd: str) -> bool:
             if "=" not in t:
                 continue
             t = t.split("=", 1)[1]
+        if t and "$" in t:
+            t = _var_resolved(t, sub, cwd) or ""  # `$HOME/.config/x` counts like `~/.config/x`; unknown: skipped
         if not t or t.startswith("$"):
             continue
         lexical = _abs(t, cwd)

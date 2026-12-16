@@ -36,6 +36,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/Gaurav-Gosain/tuios/internal/safealloc"
 )
 
 // Conn is one connection to the daemon.
@@ -401,7 +403,7 @@ func modernResult(method string, result any) any {
 	if !ok {
 		return result
 	}
-	out := make(map[string]any, len(m)+3)
+	out := make(map[string]any, safealloc.Add(len(m), 3))
 	for k, v := range m {
 		out[k] = v
 	}

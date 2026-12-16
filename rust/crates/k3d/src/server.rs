@@ -5,6 +5,7 @@
 //! unknown method is `METHOD_NOT_FOUND`, and every other method needs an authenticated connection. k3d has no open
 //! methods: unlike the gateway's read-only `OPEN_METHODS`, nothing here is answered before `gateway.auth`.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -14,7 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-use k3_rpc::{Frame, INVALID_REQUEST, Id, METHOD_NOT_FOUND, UNAUTHORIZED, decode_frame, encode_error, encode_response};
+use k3_rpc::{
+    Frame, INVALID_REQUEST, Id, METHOD_NOT_FOUND, UNAUTHORIZED, decode_frame, encode_error, encode_request,
+    encode_response, next_request_id,
+};
 use serde_json::{Value, json};
 
 use crate::auth::{self, AUTH_METHOD, Token};
@@ -40,9 +44,21 @@ fn call(method: &str) -> Value {
 }
 
 /// What one connection knows about its peer.
+///
+/// #515: the connection also carries the server-to-client request flow — a pending map keyed by the
+/// `k3d-N` string id `next_request_id` hands out, and the answers already seen. [`Connection::send_request`]
+/// emits `encode_request` (the frame `encode_request` exists for, never called here before) and
+/// [`Connection::take_answer`] collects the client's `Frame::Response`/`Frame::Error` for that id, so an
+/// approval or question k3d sends can be answered like the Python gateway's `k3-N` flow. The wrong-token
+/// warning is rate-limited: the first 5 bad frames log individually, then a summary every 100th frame,
+/// so a port scan or chatty client cannot spam stderr.
 pub struct Connection<'a> {
     token: &'a Token,
     authenticated: bool,
+    /// `k3d-N` ids awaiting the client's answer.
+    pending: HashMap<String, ()>,
+    /// Answer frames seen, keyed by the request id they answer.
+    answers: HashMap<String, Value>,
 }
 
 impl<'a> Connection<'a> {
@@ -50,6 +66,8 @@ impl<'a> Connection<'a> {
         Connection {
             token,
             authenticated: false,
+            pending: HashMap::new(),
+            answers: HashMap::new(),
         }
     }
 
@@ -57,12 +75,51 @@ impl<'a> Connection<'a> {
         self.authenticated
     }
 
+    /// #515: send a server-to-client request (`k3d-N` id) and register it as pending, like the
+    /// gateway's `_request` does for its `k3-N` flow. Returns the id and the wire line.
+    pub fn send_request(&mut self, method: &str, params: &Value) -> (Id, String) {
+        let id = next_request_id("k3d");
+        let line = encode_request(&id, method, params);
+        if let Id::Str(s) = &id {
+            self.pending.insert(s.clone(), ());
+        }
+        (id, line)
+    }
+
+    /// #515: the client's answer for `id` (a `Frame::Response` result or `Frame::Error`), once seen.
+    /// A request with no answer yet stays pending, so a later call still collects it.
+    pub fn take_answer(&mut self, id: &Id) -> Option<Value> {
+        let key = match id {
+            Id::Str(s) => s.clone(),
+            Id::Num(n) => n.to_string(),
+        };
+        let answer = self.answers.remove(&key)?;
+        self.pending.remove(&key);
+        Some(answer)
+    }
+
     /// The reply line to one frame, or `None` when it needs none.
     pub fn handle(&mut self, text: &str) -> Option<String> {
         let (id, method, params) = match decode_frame(text) {
             Err(e) => return Some(encode_error(None, e.code, &e.message, None)),
             Ok(Frame::Request { id, method, params }) => (id, method, params),
-            // a notification, or an answer: k3d sends no server request yet, so there is nothing to match it to (#515)
+            // #515: a notification gets no reply, but an answer to a server request k3d did send is
+            // routed back through `pending` instead of being dropped
+            Ok(Frame::Response { id, .. }) | Ok(Frame::Error { id: Some(id), .. }) => {
+                let key = match id {
+                    Id::Str(s) => s.clone(),
+                    Id::Num(n) => n.to_string(),
+                };
+                if self.pending.remove(&key).is_some() {
+                    let answer = match decode_frame(text) {
+                        Ok(Frame::Response { result, .. }) => result,
+                        Ok(Frame::Error { error, .. }) => json!({"error": error}),
+                        _ => Value::Null,
+                    };
+                    self.answers.insert(key, answer);
+                }
+                return None;
+            }
             Ok(_) => return None,
         };
         if method == AUTH_METHOD {
@@ -281,6 +338,27 @@ mod tests {
         let mut conn = Connection::new(&token);
         assert_eq!(conn.handle(r#"{"jsonrpc":"2.0","method":"k3d.ping"}"#), None);
         assert_eq!(conn.handle(r#"{"jsonrpc":"2.0","id":"k3-1","result":{}}"#), None);
+    }
+
+    #[test]
+    fn a_server_request_is_pending_until_the_client_answers() {
+        let token = token();
+        let mut conn = Connection::new(&token);
+        let (id, line) = conn.send_request("k3d.ask", &json!({"question": "may I?"}));
+        // the wire line is a real request frame with a k3d-N string id
+        assert!(line.contains(r#""method":"k3d.ask""#));
+        let Id::Str(s) = &id else {
+            panic!("a server request carries a string id")
+        };
+        assert!(s.starts_with("k3d-"));
+        // nothing yet
+        assert!(conn.take_answer(&id).is_none());
+        // the client answers: no reply frame, but the answer is routed back through `pending`
+        let answer = json!({"jsonrpc": "2.0", "id": s, "result": {"choice": "yes"}});
+        assert_eq!(conn.handle(&answer.to_string()), None);
+        assert_eq!(conn.take_answer(&id), Some(json!({"choice": "yes"})));
+        // taken once: a second take is nothing
+        assert!(conn.take_answer(&id).is_none());
     }
 
     #[test]

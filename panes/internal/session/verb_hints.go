@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Gaurav-Gosain/tuios/internal/config"
+	"github.com/Gaurav-Gosain/tuios/internal/safealloc"
 )
 
 // This file carries the machine-readable remedy surface of the verb protocol.
@@ -292,8 +293,8 @@ func editDistance(a, b string) int {
 		return len(ar)
 	}
 
-	prev := make([]int, len(br)+1)
-	cur := make([]int, len(br)+1)
+	prev := make([]int, safealloc.Add(len(br), 1))
+	cur := make([]int, safealloc.Add(len(br), 1))
 	for j := range prev {
 		prev[j] = j
 	}
