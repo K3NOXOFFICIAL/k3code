@@ -11,7 +11,13 @@ from typing import Any
 
 import httpx
 
-from k3code.providers.base import Provider, ProviderError, request_headers, to_provider_error
+from k3code.providers.base import (
+    Provider,
+    ProviderError,
+    error_body_and_message,
+    request_headers,
+    to_provider_error,
+)
 from k3code.providers.effort import anthropic_effort
 from k3code.providers.stall import StreamWatchdog
 from k3code.providers.types import (
@@ -291,14 +297,8 @@ def _add_cache_breakpoints(payload: dict[str, Any], *, long_ttl: bool = False, s
 
 
 async def _error_from_response(response: httpx.Response) -> ProviderError:
-    try:
-        text = await response.aread()
-        body = json.loads(text) if text else {}
-        if not isinstance(body, dict):
-            body = {"message": str(body)}
-    except Exception:
-        body = {}
-    message = _error_message(body) or f"HTTP {response.status_code}"
+    body, message = await error_body_and_message(response, _error_message)  # #505: non-JSON bodies survive
+    message = message or f"HTTP {response.status_code}"
     return ProviderError(message=message, status_code=response.status_code, headers=dict(response.headers), body=body)
 
 

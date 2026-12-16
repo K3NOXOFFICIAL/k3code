@@ -42,8 +42,11 @@ import contextlib
 import copy
 import hashlib
 import json
+import logging
+import os
 import random
 import re
+import secrets
 import time
 import zlib
 from collections.abc import Callable
@@ -56,6 +59,8 @@ from k3code.learning import learning_cfg
 from k3code.learning.decisions import DecisionLog
 from k3code.learning.updateconfig import PatchRejected, check_patch, merge_patch
 from k3code.paths import ensure_private_dir, home, private_file, user_config_path
+
+log = logging.getLogger(__name__)
 
 #: Non-inferiority margin: an overlay is kept only when it is, with 95% confidence, at most this much worse.
 ROLLBACK_MARGIN = 0.02
@@ -702,12 +707,31 @@ class Experiments:
     def all(self) -> list[dict[str, Any]]:
         try:
             return json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as e:
+            # #511: a torn file is not "no experiments" — keep it for inspection and say so; the next _save would
+            # otherwise overwrite the evidence with an empty list and the rollback data would be gone for good.
+            bad = self.path.with_suffix(".json.bad")
+            with contextlib.suppress(OSError):
+                self.path.replace(bad)
+                private_file(bad)  # the torn file may hold rollback data: kept, but not world-readable
+            log.warning("experiments file %s did not parse (%s); kept as %s", self.path, e, bad)
             return []
 
     def _save(self, items: list[dict[str, Any]]) -> None:
+        """#511: written to a private temp file, fsynced, then renamed over the old one — a crash mid-write used to
+        leave a torn file, and :meth:`all` then read nothing (the whole experiment history was lost)."""
         ensure_private_dir(self.path.parent)
-        private_file(self.path).write_text(json.dumps(items, indent=1), encoding="utf-8")
+        tmp = self.path.with_name(f".{self.path.name}.tmp-{secrets.token_hex(4)}")
+        try:
+            private_file(tmp).write_text(json.dumps(items, indent=1), encoding="utf-8")  # 0600 whatever the umask
+            with open(tmp, "rb+") as f:
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
     def get(self, xid: str) -> dict[str, Any] | None:
         return next((x for x in self.all() if x["id"] == xid), None)

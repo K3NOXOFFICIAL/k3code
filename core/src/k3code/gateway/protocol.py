@@ -84,7 +84,9 @@ def encode_error(req_id: Any, code: int, message: str, data: Any = None) -> str:
     err: dict[str, Any] = {"code": code, "message": message}
     if data is not None:
         err["data"] = data
-    return json.dumps({"jsonrpc": "2.0", "id": req_id, "error": err}, ensure_ascii=False)
+    # #515: like encode_response/encode_event the error frame is capped — an oversized ``data``
+    # (e.g. a tool's full stdout in an error result) would otherwise ship raw over the wire
+    return _dump_capped({"jsonrpc": "2.0", "id": req_id, "error": err}, "error")
 
 
 def encode_event(event_type: str, payload: dict[str, Any] | None = None, importance: str | None = None) -> str:
