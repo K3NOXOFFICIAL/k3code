@@ -721,6 +721,7 @@ class Client:
         #: The project (normalised cwd) this client last asked ``session.active_list`` for; scopes its pushed snapshots.
         self.cwd: str | None = None
         self.closed = False
+        self.send_failed = False  # a failed send was already logged at warning; later ones log at debug
         self.pending_bytes = 0  # queued for the peer but not yet accepted by its socket (see MAX_CLIENT_BACKLOG)
         self.close_peer: Callable[[], None] | None = None  # drops the connection (socket clients)
         #: May call any method, not only OPEN_METHODS, and answer approvals: the stdio pipe, a socket peer after auth.
@@ -973,7 +974,11 @@ class GatewayServer:
         try:
             client.send(line)
         except Exception:  # noqa: BLE001 - a dead peer must never break the sender
-            logger.debug("send to %s failed", client.name)
+            if not client.send_failed:
+                client.send_failed = True
+                logger.warning("send to %s failed", client.name, exc_info=True)
+            else:
+                logger.debug("send to %s failed", client.name)
 
     def _targets(self, session: LiveSession | None) -> list[Client]:
         """Who should see an event: the session's clients; else the requester; else everyone."""
@@ -1266,6 +1271,9 @@ class GatewayServer:
             client.closed = True
             if client in self.clients:
                 self.clients.remove(client)
+            while not queue.empty():  # release the backlog of a dead peer at once
+                queue.get_nowait()
+            client.pending_bytes = 0
             with contextlib.suppress(Exception):
                 # abort(), not close(): close() flushes the buffered data first, which a stalled peer never allows
                 writer.transport.abort()
@@ -1283,11 +1291,21 @@ class GatewayServer:
             queue.put_nowait(data)
 
         async def pump() -> None:
-            while True:
-                data = await queue.get()
-                writer.write(data)
-                await writer.drain()  # waits while the peer is slow: the backlog then grows in `queue` (cheap, bounded)
-                client.pending_bytes -= len(data)
+            try:
+                while True:
+                    data = await queue.get()
+                    writer.write(data)
+                    await writer.drain()  # waits while the peer is slow: the backlog then grows in `queue` (bounded)
+                    client.pending_bytes -= len(data)
+            except OSError as exc:  # ConnectionError is a subclass: reset, broken pipe, closed transport
+                drop(f"write failed: {exc!r}")
+
+        def pump_done(task: asyncio.Task[None]) -> None:
+            if task.cancelled():
+                return
+            exc = task.exception()  # retrieves it: no "Task exception was never retrieved"
+            if exc is not None:
+                drop(f"pump failed: {exc!r}")
 
         client.send = send
         client.close_peer = lambda: drop("daemon stopping")
@@ -1296,6 +1314,7 @@ class GatewayServer:
         self.clients.append(client)
         logger.info("client %s attached", client.name)
         pump_task = asyncio.get_running_loop().create_task(pump(), name=f"k3-pump-{client.name}")
+        pump_task.add_done_callback(pump_done)
         tasks: set[asyncio.Task[None]] = set()
         try:
             self._send_ready(client)
