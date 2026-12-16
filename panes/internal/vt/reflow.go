@@ -4,6 +4,8 @@ import (
 	"slices"
 
 	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/Gaurav-Gosain/tuios/internal/safealloc"
 )
 
 // Reflow of the main screen on resize.
@@ -281,11 +283,12 @@ func newPlan(src reflowSource, width int, sc *reflowScratch) reflowPlan {
 		p.lineRow[i+1] = p.lineRow[i] + src.lines[i].rows(width)
 	}
 	total := p.lineRow[len(src.lines)]
-	if sc != nil && cap(sc.spare) >= total*width {
-		p.cells = sc.spare[:total*width]
+	cells := safealloc.Mul(total, width)
+	if sc != nil && cap(sc.spare) >= cells {
+		p.cells = sc.spare[:cells]
 		sc.spare = nil
 	} else {
-		p.cells = make([]uv.Cell, total*width)
+		p.cells = make([]uv.Cell, cells)
 	}
 	for i := range p.cells {
 		p.cells[i] = uv.EmptyCell

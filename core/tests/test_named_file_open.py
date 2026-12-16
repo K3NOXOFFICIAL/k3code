@@ -209,7 +209,22 @@ def test_a_loop_of_links_is_an_error_not_a_hang(tmp_path: Path) -> None:
     with pytest.raises(OSError) as exc:
         open_regular(tmp_path / "a")
     assert exc.value.errno == 40  # ELOOP
-    assert _read_sync({"path": str(tmp_path / "a")}, None) == {"error": f"File not found: {tmp_path / 'a'}"}
+    # #492: a link loop says what happened, not "File not found" for a file that exists
+    res = _read_sync({"path": str(tmp_path / "a")}, None)
+    assert res == {"error": f"Cannot read {tmp_path / 'a'}: too many levels of symbolic links"}
+
+
+def test_a_permission_error_is_not_reported_as_missing(tmp_path: Path) -> None:
+    # #492: a file that exists but cannot be read says why, so the model stops hunting for a "missing" file
+    locked = tmp_path / "locked.txt"
+    locked.write_text("secret\n")
+    locked.chmod(0o000)
+    try:
+        res = _read_sync({"path": str(locked)}, None)
+        assert "permission denied" in res["error"]
+        assert "File not found" not in res["error"]
+    finally:
+        locked.chmod(0o644)
 
 
 def test_a_large_file_is_still_read_by_range(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

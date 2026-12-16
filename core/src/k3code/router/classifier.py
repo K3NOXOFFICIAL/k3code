@@ -115,6 +115,9 @@ class ClassifiedError:
     requested_tokens: int | None = None
     #: bad_request only: the endpoint has no model under this id (the router cools that model down)
     model_missing: bool = False
+    #: network only: a connect failure (nothing listening, no route, the name does not resolve). The entry is down,
+    #: not blipping, so the router fails over instead of retrying it with backoff.
+    connect_failed: bool = False
 
     @property
     def retryable(self) -> bool:
@@ -737,6 +740,31 @@ def _by_transport(c: _Ctx) -> FailoverReason | None:
     return None
 
 
+#: Connect failures: nothing is listening, there is no route, or the name does not resolve. A retry of the same
+#: entry cannot help, so the router fails over at once.
+_CONNECT_FAILED_PATTERNS = (
+    "connection refused",
+    "econnrefused",
+    "no route to host",
+    "network is unreachable",
+    "network unreachable",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "nodename nor servname provided",
+    "getaddrinfo failed",
+)
+_CONNECT_FAILED_TYPES = frozenset({"ConnectError", "ConnectionRefusedError", "NewConnectionError"})
+
+
+def _connect_failed(c: _Ctx) -> bool:
+    """Whether the failure is a connect failure rather than a mid-stream blip (a reset, a broken pipe)."""
+    if c.status_code is not None:
+        return False
+    if any(type(e).__name__ in _CONNECT_FAILED_TYPES for e in _cause_chain(c.error)):
+        return True
+    return any(p in c.msg for p in _CONNECT_FAILED_PATTERNS)
+
+
 def _cause_chain(error: BaseException, limit: int = 8) -> list[BaseException]:
     """``error`` and its ``__cause__`` ancestors (bounded, cycle-safe)."""
     out: list[BaseException] = []
@@ -798,6 +826,7 @@ def classify_api_error(
         prompt_tokens=prompt,
         requested_tokens=requested,
         model_missing=reason is _R.bad_request and _model_missing(c),
+        connect_failed=reason is _R.network and _connect_failed(c),
     )
 
 

@@ -371,6 +371,9 @@ func (sv *sessionView) workspaceOf(ref string) (int, error) {
 		if err != nil || n > math.MaxInt32 {
 			return 0, fmt.Errorf("can't find window: %s", ref)
 		}
+		if n > math.MaxInt32 {
+			return 0, fmt.Errorf("can't find window: %s", ref)
+		}
 		ws := int(n)
 		if sv.server {
 			if uint32(n/windowStride) != sv.num {

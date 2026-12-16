@@ -39,6 +39,19 @@ export interface ClientLocalGatewayEventMap {
 export interface K3GatewayEventMap {
   /** Every live session and running sub-agent, pushed on attach and when one changes state (rows as the RPC's). */
   "session.active_list": { sessions?: SessionActiveListResult["sessions"] };
+  /** #504: the process dock's rows, pushed when a job exits or a foreground command starts/ends (the RPC `process.list` poll stays the fallback). */
+  "process.update": {
+    processes?: {
+      session_id: string;
+      command?: string;
+      status?: string;
+      uptime_seconds?: number | null;
+      exit_code?: number | null;
+      exited_at?: number | null;
+      completion_reason?: string | null;
+      output_preview?: string;
+    }[];
+  };
   "plan.show": {
     advisor?: string;
     auto_approved?: boolean;

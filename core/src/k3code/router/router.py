@@ -425,6 +425,9 @@ class Router:
                         retries = 0
                     elif is_stall(exc):
                         retries = min(self.max_retries, STALL_RETRIES)
+                    elif classified.connect_failed:
+                        # nothing is listening: the backoff and the retry would only delay the failover
+                        retries = 0
                     elif breaker and self.cooldowns.tripped(
                         provider=entry.provider_name,
                         model=target_model,
