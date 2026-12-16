@@ -892,6 +892,9 @@ def decide(
         dec = Decision(action=rule.action, patterns=["*"], rule=rule)
         if mode == PermissionMode.PLAN and tool not in PURE_TOOLS:
             dec.action, dec.message = "deny", PLAN_MSG
+        elif tool not in PURE_TOOLS and dec.action == "ask" and _unmatched_stop_rule(tool, ruleset, ("deny",)):
+            dec.needs_human = True
+            dec.message = f"A deny rule may mean {tool} but does not match it; confirm it yourself"
 
     return _finish(dec, mode, headless)
 
@@ -965,16 +968,19 @@ def _whole_tool_stops(ruleset: list[Rule]) -> list[Rule]:
     return stops
 
 
-def _unmatched_stop_rule(tool: str, ruleset: list[Rule]) -> bool:
+def _unmatched_stop_rule(tool: str, ruleset: list[Rule], actions: tuple[str, ...] = ("deny", "ask")) -> bool:
     """A user, project or session ``deny``/``ask`` rule may mean ``tool`` but is never matched by the ``*`` it is
     decided with: an argument specifier (``mcp__fs__read(secret*)``, ``{"*": {"x*": deny}}``; the args of such a tool
     are no path to match) or a server rule that does not end in ``__*`` (``mcp__git__hub`` for server ``git__hub``,
     the mapping form ``mcp__docs: deny``). Such a rule fell through to the default, which asked; with a default that
-    allows it would let through what the user meant to stop, so the default stays ``ask`` (fails closed). The rule's
-    tool is also read as mcpclient names it (``mcp__git.hub`` for server ``git.hub``: :func:`mcp_as_qualified`)."""
+    allows it would let through what the user meant to stop, so the default stays ``ask`` (fails closed). For a
+    ``deny`` rule that ask is also ``needs_human``, so auto mode does not convert it and headless / a sub-agent / an
+    unattended run denies it. ``actions`` limits which rule actions count. The rule's tool is also read as mcpclient
+    names it (``mcp__git.hub`` for server ``git.hub``: :func:`mcp_as_qualified`)."""
     return any(
         r.layer > 0
         and r.action != "allow"
+        and r.action in actions
         and any(
             (r.pattern != "*" and wildcard.match(tool, name))
             or wildcard.match(tool, name + "__*")  # also a tool that a server name with `__` sits in front of

@@ -218,7 +218,9 @@ def test_a_deny_or_ask_rule_the_default_cannot_match_stops_the_trust(mode, layer
     for args in ({"path": "secret.txt", "q": "secret-x"}, {"q": "x"}):
         d = decide(mode=mode, tool=tool, args=args, cwd=CWD, mcp_trusted_servers=frozenset({server}),
                    mcp_lookup=lookup, **{layer: rules})  # fmt: skip
-        assert d.action == "deny" or _asks(mode, d), (config, d)
+        # an unmatched deny is never answered by auto mode: it keeps the ask for the person (needs_human)
+        human = mode == "auto" and d.action == "ask" and d.needs_human and not d.auto_allowed
+        assert d.action == "deny" or _asks(mode, d) or human, (config, d)
 
 
 @pytest.mark.parametrize("mode", MODES)
