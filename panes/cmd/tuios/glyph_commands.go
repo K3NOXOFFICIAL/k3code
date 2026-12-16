@@ -9,6 +9,7 @@ import (
 
 	"github.com/Gaurav-Gosain/tuios/internal/config"
 	"github.com/Gaurav-Gosain/tuios/internal/plural"
+	"github.com/Gaurav-Gosain/tuios/internal/safealloc"
 )
 
 // glyphSetDetail is the described set as list-glyphs reports it.
@@ -112,7 +113,7 @@ func printGlyphSet(w *os.File, set glyphSetDetail) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w)
 
-	roles := make([]string, 0, len(set.Drawn)+len(set.Names))
+	roles := make([]string, 0, safealloc.Add(len(set.Drawn), len(set.Names)))
 	seen := map[string]bool{}
 	for r := range set.Drawn {
 		roles, seen[r] = append(roles, r), true

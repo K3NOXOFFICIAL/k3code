@@ -1179,3 +1179,33 @@ def test_ledger_lock_file_is_private(tmp_path):
     _prompt_xp(tmp_path)
     lock = tmp_path / "learning" / ".experiments.json.lock"
     assert lock.exists() and (lock.stat().st_mode & 0o777) == 0o600
+
+
+def test_a_torn_experiments_file_is_kept_as_bad_not_read_as_empty(tmp_path, caplog):
+    """#511: a crash mid-write used to leave a torn file that read back as no experiments, so the next save wiped
+    the rollback data for good. The bad file is kept (private) and the loss is logged."""
+    xp = optimizer.Experiments(tmp_path, FakeClock())
+    xp._save([{"id": "x1", "status": "active", "patch": {"a": {"b": "old"}}}])
+    xp.path.write_text('[{"id": "x1", "sta')  # what a crash during a plain in-place write left
+    with caplog.at_level("WARNING"):
+        assert xp.all() == []
+    assert "did not parse" in caplog.text
+    bad = xp.path.with_suffix(".json.bad")
+    assert bad.read_text() == '[{"id": "x1", "sta'
+    assert (bad.stat().st_mode & 0o777) == 0o600
+    assert not xp.path.exists()
+
+
+def test_a_failed_save_leaves_the_old_file_whole(tmp_path, monkeypatch):
+    """#511: the new file is written beside and renamed over the old one, so a failure mid-save keeps the old one."""
+    xp = optimizer.Experiments(tmp_path, FakeClock())
+    xp._save([{"id": "x1", "status": "active"}])
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(optimizer.os, "replace", boom)
+    with pytest.raises(OSError):
+        xp._save([{"id": "x2", "status": "active"}])
+    assert [x["id"] for x in xp.all()] == ["x1"]
+    assert not list(xp.path.parent.glob(".experiments.json.tmp-*"))  # the temp file is cleaned up

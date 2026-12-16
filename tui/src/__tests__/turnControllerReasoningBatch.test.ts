@@ -57,8 +57,8 @@ describe("turnController reasoning delta batching", () => {
     turnController.endReasoningPhase();
     vi.advanceTimersByTime(1000);
 
-    expect(
-      getTurnState().streamSegments.some((m) => m.isLiveReasoning),
-    ).toBe(false);
+    expect(getTurnState().streamSegments.some((m) => m.isLiveReasoning)).toBe(
+      false,
+    );
   });
 });

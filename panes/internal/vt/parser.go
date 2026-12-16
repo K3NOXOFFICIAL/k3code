@@ -31,6 +31,8 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/ansi/parser"
+
+	"github.com/Gaurav-Gosain/tuios/internal/safealloc"
 )
 
 // seqParserInitialData is the data buffer a fresh parser starts with. Every
@@ -335,7 +337,7 @@ func (p *seqParser) put(b byte) {
 		if p.dataLen >= p.dataCap {
 			return
 		}
-		grown := make([]byte, min(max(2*len(p.data), seqParserInitialData), p.dataCap))
+		grown := make([]byte, min(max(safealloc.Mul(2, len(p.data)), seqParserInitialData), p.dataCap))
 		copy(grown, p.data)
 		p.data = grown
 	}
