@@ -19,6 +19,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - A provider that refuses the connection (nothing is listening, there is no route, the name does not resolve) now fails over to the next one at once instead of retrying it with backoff first: a local server that is down no longer costs every turn its 2 s and 4 s waits.
 - `/optimizer status` no longer fails with `KeyError: 'n_treatment'` once an experiment started before the A/B design has been judged.
 - **Optimizer suggests "Plan more often" at a scope accuracy of exactly 0.** `suggest` read `0.0` as missing (`x or 1`), so the worst-measured scope gate never got its fix; it now checks for `None`. Fixes #567.
+- The gate-widening suggestion ("Plan more often") now adds `default` to the configured `autonomy.gate_modes` instead of replacing the list with `["auto", "default"]`, and is not made when `default` is already listed or `autonomy.plan_first` is off (issue #568).
 - `usage.db` is now compacted at daemon start after retention pruning, as `sessions.db` is, so the file no longer keeps its peak size; `events` also gets an index on `ts` so the prune does not scan the table.
 - Two regexes could stall a turn on crafted input: the reviewer-reply findings parser (`autonomy/ultra.py`) now scans with a bounded JSON decoder, and the commit detector for bash commands (`gamify/engine.py`) no longer backtracks exponentially on long option lists.
 - A kitty graphics `f=` value above 255 no longer wraps into a valid format (356 was read as PNG); it now leaves the default format.
