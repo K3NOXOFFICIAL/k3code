@@ -71,17 +71,15 @@ import {
 } from "./outputTokensStore.js";
 import { applyGamifyEvent, applyGamifySnapshot } from "./gamifyStore.js";
 import { flashGoodVibes } from "./petFlashStore.js";
-import {
-  applyStripSessions,
-  stripBackOnline,
-  stripOffline,
-} from "../k3/agentStripStore.js";
+import { stripBackOnline, stripOffline } from "../k3/agentStripStore.js";
 import { addProposal } from "../k3/proposalsStore.js";
 import {
   forgetAllServerRequests,
   forgetServerRequest,
 } from "./serverRequestStore.js";
 import { turnController } from "./turnController.js";
+import { applyActiveList } from "./applyActiveList.js";
+import { setActiveListPush } from "./stripPoll.js";
 import { getUiState, patchUiState } from "./uiStore.js";
 import {
   BACKEND_SLOW_START,
@@ -1010,16 +1008,22 @@ export function createGatewayEventHandler(
 
     switch (ev.type) {
       case "gateway.ready":
+        setActiveListPush(ev.payload?.active_list_push === true);
         stripBackOnline();
         handleReady(ev.payload?.skin);
 
         return;
 
-      // The core pushes this on attach and whenever a session or sub-agent changes state; the 1.5 s poll stays the
-      // fallback (and the only source on a core that does not push).
+      // The core pushes this on attach and whenever a session or sub-agent changes state, and (when gateway.ready said
+      // `active_list_push`) on every interactive turn start/end, question, approval, pause and title change. The poll
+      // then only repairs a lost push (10 s); on a core that does not push it is the only source (1.5 s).
       case "session.active_list":
         if (Array.isArray(ev.payload?.sessions)) {
-          applyStripSessions(ev.payload.sessions as SessionActiveItem[], sid);
+          applyActiveList(
+            ev.payload.sessions as SessionActiveItem[],
+            ev.payload.automation,
+            sid,
+          );
         }
 
         return;
