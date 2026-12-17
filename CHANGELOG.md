@@ -5,11 +5,13 @@ All notable changes are listed here. Until version 1.0, any release may change t
 ## Unreleased
 
 ### Added
+- **`/maxagents` shows and sets the sub-agent limits.** `/maxagents <1-64|auto>` sets `ultracode.max_agents` (the total one run may start; `auto` sizes it from the plan, up to 24), `/maxagents parallel <1-8>` sets `autonomy.agents.max_parallel` (children running at once), and `--session` keeps either for this session only (in the session's metadata, inherited by nothing). Without it the value is saved in the user config after validation. A fan-out's width and budget follow the session's setting, and /ultracode starts with it.
 
 - **`/view` pins the goal line and the live To-Do together.** The live To-Do now sits in the dock under the goal / auto-goal line instead of under the last prompt, so it no longer scrolls away; `/view pin off` restores the old place. `/view collapse` hides the whole block (zero rows, so the output gets them back; `/view expand` or `/view toggle` brings it back), `/view goal|todo|pin on|off` switches each element, and `/view rows 3|5|8|all` limits the pinned To-Do (the rest shows as `+N more`). Bare `/view` opens `/settings` on its `Pinned view` rows. Saved as `display.tui_goal_bar`, `tui_todo_view`, `tui_todo_pin`, `tui_view_collapsed` and `tui_todo_rows`.
 - `scripts/dev/bench_turn.py` times one turn through the real gateway against a scripted provider (time to first event, turn time, tool round trip, provider calls, tokens). The fake provider takes an optional `delay_ms` per step, and `K3CODE_LOOP_LAG_LOG=1` makes the gateway log every time its event loop is blocked for 50 ms or more. Part of #538.
 
 ### Fixes
+- A fan-out reads a plan's steps as independent units: steps that wait for another or touch the same file run in one worker instead of two that would conflict at merge time, and a plan with more units than the worker cap is packed rather than cut. `(parallel)` marks are honoured.
 
 - **A `$HOME` spelling no longer skips the home dot-folder guard.** `cat $HOME/.config/git/credentials` and `cat ${HOME}/.cache/huggingface/token` are now treated like `~/...`: ask and needs a person, also in auto mode (they used to be allowed there). Fixes #578.
 - **An unmatched user deny rule on an MCP tool no longer becomes allow in auto mode.** A deny rule that may mean an MCP tool but never matches the `*` it is decided with (`{"*": {"x*": "deny"}}`, an argument specifier) kept the default `ask`, but `_finish` turned that plain ask into `allow` in auto mode, also for untrusted servers and unattended runs. The ask now carries `needs_human`, so auto keeps it and headless / sub-agent runs deny it. Unmatched `ask` rules still go to the classifier.

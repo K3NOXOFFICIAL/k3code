@@ -14,6 +14,7 @@ from typing import Any
 
 from k3code.artifacts import write_artifact_file
 from k3code.autonomy import DEFAULT_MIN_SCOPE
+from k3code.autonomy.agents import session_limits
 from k3code.autonomy.fanout import (
     REVIEW_ATTEMPTS,
     FanoutResult,
@@ -299,9 +300,11 @@ class Ultra:
     async def ultracode(self, session: Any, task: str, *, context: str = "", max_agents: int | None = None) -> str:
         cfg = ultra_cfg(self.server.config)
         brief = with_hook_context(task, context)  # the agents' prompts; the report and its title keep ``task``
-        budget = AgentBudget(
-            int(max_agents) if max_agents is not None else int(cfg["max_agents"]), int(cfg["max_tokens"])
-        )
+        limits = session_limits(self.server.config, session)
+        agents = int(max_agents) if max_agents is not None else int(cfg["max_agents"])
+        if max_agents is None and limits.sources["max_agents"] == "session":
+            agents = limits.budget_agents  # /maxagents --session beats ultracode.max_agents
+        budget = AgentBudget(agents, int(cfg["max_tokens"]))
         report = _Report(task)
         cwd = Path(session.perms.cwd)
         try:

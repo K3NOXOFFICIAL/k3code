@@ -676,7 +676,7 @@ describe("AppLayout agent view: leaving the startup session", () => {
           layout.press(ch);
           await new Promise((r) => setTimeout(r, 10));
         }
-        layout.press("\n");
+        layout.press("\r");
         await new Promise((r) => setTimeout(r, 200));
       }
 
@@ -846,11 +846,11 @@ describe("AppLayout agent view: the gateway closes the session left behind", () 
       layout.press(ch);
       await new Promise((r) => setTimeout(r, 10));
     }
-    layout.press("\n");
+    layout.press("\r");
     await new Promise((r) => setTimeout(r, 500));
 
     await waitFor(() => expect(request).toHaveBeenCalledWith(...CLOSE_S1), {
-      timeout: 10000,
+      timeout: 3000,
     });
     expect(getUiState().sid).toBe("s-new");
     expect(closeCalls(request)).toHaveLength(1);
@@ -912,12 +912,12 @@ describe("AppLayout agent view: the gateway closes the session left behind", () 
       layout.press(ch);
       await new Promise((r) => setTimeout(r, 10));
     }
-    layout.press("\n");
+    layout.press("\r");
     await new Promise((r) => setTimeout(r, 500));
 
     // The switch has landed (the close would be sent right after it), so an absent close is a real absence.
     await waitFor(() => expect(getUiState().sid).toBe("s-new"), {
-      timeout: 10000,
+      timeout: 3000,
     });
     expect(rpc).toHaveBeenCalledWith("session.create", expect.anything());
     await flush();
