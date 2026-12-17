@@ -17,3 +17,9 @@ rust/target/
 
 # local agent worktrees and state
 .claude/
+.harnesskit/
+
+# local tool output
+activate-out.txt
+doctor-out.txt
+doctor-final.txt
