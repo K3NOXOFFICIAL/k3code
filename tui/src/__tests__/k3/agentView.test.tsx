@@ -1249,11 +1249,11 @@ describe("AgentViewPane", () => {
         stdin.write(ch);
         await new Promise((r) => setTimeout(r, 10));
       }
-      stdin.write("\n");
+      stdin.write("\r");
       await new Promise((r) => setTimeout(r, 800));
       await waitFor(
         () => expect(onNewPrompt).toHaveBeenCalledWith("test session"),
-        { timeout: 10000 },
+        { timeout: 3000 },
       );
     } finally {
       view.unmount();
