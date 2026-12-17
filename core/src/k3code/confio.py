@@ -265,6 +265,12 @@ def validate(data: dict[str, Any]) -> None:
         _validate_reliability(data["reliability"])
     if data.get("permissions"):
         _validate_permissions(data["permissions"])
+    from k3code.autonomy.agents import check_settings
+
+    try:
+        check_settings(data.get("ultracode") or {}, (data.get("autonomy") or {}).get("agents") or {})
+    except ValueError as e:
+        raise ConfigError(str(e)) from e
 
 
 def _validate_reliability(rel: Any) -> None:

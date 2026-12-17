@@ -617,6 +617,15 @@ def load_config(
     merged = _merge_dicts(merged, env_overrides)
     merged = _merge_dicts(merged, cli)
 
+    from k3code.autonomy.agents import check_settings
+
+    try:
+        check_settings(merged.get("ultracode") or {}, (merged.get("autonomy") or {}).get("agents") or {})
+    except ValueError as e:
+        from k3code.confio import ConfigError
+
+        raise ConfigError(str(e)) from None
+
     _warn_unknown_escalate_keys(merged)
     _warn_unknown_mode_keys(merged)
     merged["autonomy"] = _checked_auto_continue(merged.get("autonomy"))
