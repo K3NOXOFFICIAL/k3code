@@ -23,6 +23,7 @@ from typing import Any
 from k3code.autonomy import DEFAULTS, autonomy_cfg
 from k3code.autonomy.agents import session_limits
 from k3code.autonomy.plan_first import parse_plan
+from k3code.autonomy.sizing import group_steps, pack, top_level_steps, unit_text
 from k3code.goals import TurnEvidence
 from k3code.reliability.governor import Governor
 from k3code.subagents import worktree as wt_mod
@@ -59,10 +60,11 @@ def extract_subtasks(verdict: Any, plan: str) -> list[str]:
     """Parallelizable subtasks: the classifier's suggestion, else the plan's numbered steps."""
     subs = [s.strip() for s in (getattr(verdict, "suggested_subtasks", None) or []) if str(s).strip()]
     if len(subs) < 2 and getattr(verdict, "parallelizable", False):
-        steps = parse_plan(plan).get("Steps", "")
-        items = [m.group(2).strip() for m in re.finditer(r"^\s*(\d+[.)]|[-*])\s+(.+)$", steps, re.M)]
-        if len(items) >= 2:
-            subs = items
+        # The plan's steps as independent units: steps that depend on each other, or touch the same file, run in
+        # one worker instead of two that would conflict at merge time; more units than the cap are packed, not cut.
+        units = [unit_text(u) for u in group_steps(top_level_steps(plan))]
+        if len(units) >= 2:
+            subs = pack(units, MAX_SUBTASKS)
     return subs[:MAX_SUBTASKS] if len(subs) >= 2 else []
 
 
