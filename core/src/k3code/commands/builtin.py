@@ -386,6 +386,7 @@ def build_registry() -> CommandRegistry:
         UpdateConfigCommand,
     )
     from k3code.commands.loop import LoopCommand
+    from k3code.commands.maxagents_cmd import MaxAgentsCommand
     from k3code.commands.mcp_cmd import McpCommand
     from k3code.commands.memory_cmd import MemoryCommand
     from k3code.commands.output_style import OutputStyleCommand
@@ -432,6 +433,7 @@ def build_registry() -> CommandRegistry:
         FocusCommand(),
         ContextCommand(),
         AutoCompactCommand(),
+        MaxAgentsCommand(),
         UpdateConfigCommand(),
         OptimizerCommand(),
         SelfImproveCommand(),

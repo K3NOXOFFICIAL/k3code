@@ -2688,7 +2688,7 @@ class GatewayServer:
             if gate.proceed and (subtasks := self.fanout.applies(session, gate)):
                 # M4b: parallel worktree children, within autonomy.fanout's agent/token budget (issue #136)
                 fan = await self.fanout.run(
-                    session, text, gate.plan, subtasks, budget=self.fanout.budget(len(subtasks))
+                    session, text, gate.plan, subtasks, budget=self.fanout.budget(len(subtasks), session)
                 )
                 if fan is not None:  # what the children did, for the goal judge (the summary shows no tool call)
                     session.fanout_evidence = fan.evidence

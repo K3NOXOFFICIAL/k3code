@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from k3code.autonomy import DEFAULTS, autonomy_cfg
+from k3code.autonomy.agents import session_limits
 from k3code.autonomy.plan_first import parse_plan
 from k3code.goals import TurnEvidence
 from k3code.reliability.governor import Governor
@@ -224,13 +225,18 @@ class FanoutExecutor:
             return []
         return extract_subtasks(v, gate.plan)
 
-    def budget(self, n_subtasks: int) -> AgentBudget:
+    def budget(self, n_subtasks: int, session: Any = None) -> AgentBudget:
         """The budget of an auto fan-out: ``autonomy.fanout.max_tokens`` (0 = no cap; default 1,000,000) and
         ``max_agents`` (0 = 4 agents per subtask, at most 16; a worker only starts while a reviewer slot is kept for
         it and for every worker already running). A value that is not a non-negative whole number (``"500k"``, ``-1``,
         ``null``, ``true``) counts as unset, so a typo never removes the cap. /ultracode builds its own, shared with
         its planners."""
-        max_agents = self._count("max_agents", 0) or min(4 * n_subtasks, 16)
+        max_agents = self._count("max_agents", 0)
+        if session is not None:
+            limits = session_limits(self.server.config, session)
+            if limits.sources["max_agents"] == "session":  # /maxagents --session beats the fan-out's own budget
+                max_agents = limits.budget_agents
+        max_agents = max_agents or min(4 * n_subtasks, 16)
         return AgentBudget(max_agents, self._count("max_tokens", DEFAULTS["fanout"]["max_tokens"]) or None)
 
     def _count(self, key: str, default: int) -> int:
@@ -282,7 +288,9 @@ class FanoutExecutor:
             return None
         io_heavy = any(IO_HEAVY_RE.search(s) for s in subtasks)
         gov = session.reliability.governor if session.reliability and session.reliability.governor else Governor()
-        cap = gov.agent_cap(int(cfg["max_parallel"]), io_heavy=io_heavy)
+        # /maxagents bounds the width: the session's parallel limit over the fan-out's own ceiling
+        width = min(int(cfg["max_parallel"]), session_limits(self.server.config, session).fanout_width)
+        cap = gov.agent_cap(width, io_heavy=io_heavy)
         fid = f"fo-{uuid.uuid4().hex[:6]}"
         result = FanoutResult(
             fid, [Subtask(f"t{i + 1}", t) for i, t in enumerate(subtasks)], test_command=test_cmd if need_tests else ""
