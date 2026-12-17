@@ -120,6 +120,57 @@ async def test_a_peer_that_stops_reading_is_dropped_instead_of_bloating_the_daem
     stalled.close()
 
 
+async def _attach_and_break_writer(server, sock, monkeypatch, exc):
+    peer = await Peer.connect(sock)
+    await peer.frame()
+    client = next(c for c in server.clients if c.name.startswith("socket#"))
+
+    async def boom(self):
+        raise exc
+
+    monkeypatch.setattr(asyncio.StreamWriter, "drain", boom)
+    server.broadcast("noise", {"pad": "x"})
+    for _ in range(100):
+        if client.closed:
+            break
+        await asyncio.sleep(0.02)
+    return peer, client
+
+
+async def test_a_client_whose_writer_fails_is_dropped_at_once(daemon, monkeypatch, caplog):
+    server, sock = daemon
+    _peer, client = await _attach_and_break_writer(server, sock, monkeypatch, ConnectionResetError("reset"))
+    assert client.closed and client not in server.clients
+    assert "write failed" in caplog.text and "not reading" not in caplog.text
+    server.broadcast("noise", {"pad": "x"})
+    assert client.pending_bytes == 0
+
+
+async def test_an_unexpected_pump_error_is_logged_and_drops_the_client(daemon, monkeypatch, caplog):
+    server, sock = daemon
+    _peer, client = await _attach_and_break_writer(server, sock, monkeypatch, RuntimeError("odd transport"))
+    assert client.closed and client not in server.clients
+    assert "pump failed" in caplog.text
+
+
+async def test_send_failure_is_logged_at_warning_once(tmp_path, monkeypatch, caplog):
+    import logging
+
+    from k3code.gateway.server import Client
+
+    server, _ = make_server(tmp_path, monkeypatch, ["ok"])
+
+    def bad(line: str) -> None:
+        raise BrokenPipeError
+
+    client = Client(bad, name="x")
+    with caplog.at_level(logging.DEBUG):
+        server._send(client, "a")
+        server._send(client, "b")
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING and "send to x failed" in r.message]) == 1
+    await server.close()
+
+
 async def test_graceful_stop_finishes_while_a_client_is_attached(tmp_path, monkeypatch):
     """wait_closed() waits for every connection (CPython >= 3.12): the stop hung until systemd's SIGKILL."""
     server, _ = make_server(tmp_path, monkeypatch, ["ok"])

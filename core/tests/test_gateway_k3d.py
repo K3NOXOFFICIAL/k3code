@@ -42,19 +42,24 @@ class FakeK3d:
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         authed = False
-        while line := await reader.readline():
-            req = json.loads(line)
-            self.seen.append(req)
-            rid, method = req["id"], req["method"]
-            if method == gw_auth.AUTH_METHOD:
-                authed = req["params"].get("token") == self.token
-                reply = {"result": {"ok": True}} if authed else {"error": {"code": UNAUTHORIZED, "message": "wrong"}}
-            elif not authed:
-                reply = {"error": {"code": UNAUTHORIZED, "message": f"{method} needs an authenticated connection"}}
-            else:
-                reply = {"result": VERSION if method == "k3d.version" else {"ok": True}}
-            writer.write((json.dumps({"jsonrpc": "2.0", "id": rid, **reply}) + "\n").encode())
-            await writer.drain()
+        try:
+            while line := await reader.readline():
+                req = json.loads(line)
+                self.seen.append(req)
+                rid, method = req["id"], req["method"]
+                if method == gw_auth.AUTH_METHOD:
+                    authed = req["params"].get("token") == self.token
+                    reply = (
+                        {"result": {"ok": True}} if authed else {"error": {"code": UNAUTHORIZED, "message": "wrong"}}
+                    )
+                elif not authed:
+                    reply = {"error": {"code": UNAUTHORIZED, "message": f"{method} needs an authenticated connection"}}
+                else:
+                    reply = {"result": VERSION if method == "k3d.version" else {"ok": True}}
+                writer.write((json.dumps({"jsonrpc": "2.0", "id": rid, **reply}) + "\n").encode())
+                await writer.drain()
+        finally:
+            writer.close()
         writer.close()
 
 

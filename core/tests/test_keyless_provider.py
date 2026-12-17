@@ -115,5 +115,13 @@ def test_settings_shows_a_keyless_entry_as_taking_no_key() -> None:
     view = {"model_key": "d", "model_chain": [], "effort": "", "permission_mode": "ask", "permission_rules": 0}
     view |= {"default_model": "d", "default_provider": "local"}
     view |= {"focus_mode": False, "theme": "", "output_style": "", "paths": {}}
+    view |= {
+        "limits": {
+            "workflow_max_agents": 0,
+            "workflow_max_tokens": 0,
+            "ultracode_max_agents": 12,
+            "ultracode_max_tokens": 2_000_000,
+        }
+    }
     text = render_text({**view, "providers": [provider]})
     assert "local [openai] takes no key" in text and "MISSING" not in text

@@ -126,3 +126,52 @@ describe("session switcher render", () => {
     },
   );
 });
+
+describe("session switcher poll", () => {
+  it("sends no further quiet session.active_list while the previous one is unresolved", async () => {
+    const calls: string[] = [];
+    const gw = {
+      request: (method: string) => {
+        calls.push(method);
+
+        return new Promise(() => {});
+      },
+    } as unknown as GatewayClient;
+    const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30 });
+    const view = renderSync(
+      <ActiveSessionSwitcher
+        currentSessionId="live-1"
+        gw={gw}
+        onCancel={() => {}}
+        onClose={async () => null}
+        onNew={() => {}}
+        onNewPrompt={() => {}}
+        onResume={() => {}}
+        onSelect={() => {}}
+        t={DEFAULT_THEME}
+      />,
+      {
+        patchConsole: false,
+        stderr: new PassThrough() as unknown as NodeJS.WriteStream,
+        stdin: Object.assign(new EventEmitter(), {
+          isTTY: true,
+          read: () => null,
+          readableLength: 0,
+          ref: () => {},
+          setEncoding: () => {},
+          setRawMode: () => {},
+          unref: () => {},
+        }) as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+      },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 6000));
+    view.unmount();
+    view.cleanup();
+    // the first load, plus at most one quiet poll (which then never settles): never one per 1.5 s tick
+    expect(
+      calls.filter((m) => m === "session.active_list").length,
+    ).toBeLessThanOrEqual(2);
+  }, 15_000);
+});

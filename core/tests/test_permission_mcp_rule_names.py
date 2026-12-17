@@ -137,3 +137,39 @@ def test_the_trusted_default_sees_a_rule_with_the_configured_name(server: str, n
     tool = _info(server, name).qualified
     for rule in (_r(f"mcp__{server}__{name}", "secret*", action), _r(f"mcp__{server}", "*", action)):
         assert _unmatched_stop_rule(tool, [Rule(rule.tool, rule.pattern, rule.action, layer=3)]), rule
+
+
+# An unmatched deny rule (an argument specifier no MCP call can match) keeps the ask, and the ask is human-only.
+UNMATCHED_DENY = [_r("*", "x*", "deny")]
+
+
+@pytest.mark.parametrize("layer", LAYERS)
+@pytest.mark.parametrize("trusted", [True, False])
+def test_an_unmatched_deny_rule_is_not_answered_by_auto_mode(layer: str, trusted: bool) -> None:
+    info = _info("fs", "read_file")
+    dec = _decide("auto", info, trusted, **{layer: UNMATCHED_DENY})
+    assert dec.action == "ask" and dec.needs_human and not dec.auto_allowed, dec
+    dec = _decide("auto", info, trusted, headless=True, **{layer: UNMATCHED_DENY})
+    assert dec.action == "deny", dec
+    for mode in ("default", "accept-edits"):
+        assert _decide(mode, info, trusted, **{layer: UNMATCHED_DENY}).action == "ask"
+    plan = _decide("plan", info, trusted, **{layer: UNMATCHED_DENY})
+    assert plan.action == "deny"
+
+
+def test_an_unmatched_deny_rule_for_another_tool_does_not_block() -> None:
+    info = _info("fs", "read_file")
+    dec = _decide("auto", info, True, session_rules=[_r("mcp__other__t", "x*", "deny")])
+    assert dec.action == "allow" and not dec.needs_human
+
+
+def test_an_unmatched_ask_rule_still_goes_to_the_classifier() -> None:
+    dec = _decide("auto", _info("fs", "read_file"), True, session_rules=[_r("*", "x*", "ask")])
+    assert dec.action == "allow" and dec.auto_allowed
+
+
+def test_an_unmatched_deny_rule_holds_schedule_next_and_not_pure_tools() -> None:
+    kw = {"cwd": CWD, "session_rules": UNMATCHED_DENY}
+    dec = decide(mode="auto", tool="schedule_next", args={"seconds": 60}, **kw)
+    assert dec.action == "ask" and dec.needs_human
+    assert decide(mode="auto", tool="todo_write", args={}, **kw).action in ("allow", "ask")

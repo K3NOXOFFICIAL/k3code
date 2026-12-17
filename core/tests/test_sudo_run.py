@@ -273,19 +273,22 @@ async def test_k3code_slash_refuses_a_sudo_request(tmp_path, monkeypatch) -> Non
     replies: list[dict] = []
 
     async def serve(reader, writer) -> None:
-        while line := await reader.readline():
-            msg = json.loads(line)
-            if msg.get("method") == "session.create":
-                out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"session_id": "s1"}}
-            elif msg.get("method") == "slash.exec":
-                ask = {"jsonrpc": "2.0", "id": 99, "method": "sudo", "params": {"session_id": "s1", "command": "x"}}
-                writer.write((json.dumps(ask) + "\n").encode())
-                replies.append(json.loads(await asyncio.wait_for(reader.readline(), 5)))
-                out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"output": "ok"}}
-            else:
-                out = {"jsonrpc": "2.0", "id": msg["id"], "result": {}}
-            writer.write((json.dumps(out) + "\n").encode())
-            await writer.drain()
+        try:
+            while line := await reader.readline():
+                msg = json.loads(line)
+                if msg.get("method") == "session.create":
+                    out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"session_id": "s1"}}
+                elif msg.get("method") == "slash.exec":
+                    ask = {"jsonrpc": "2.0", "id": 99, "method": "sudo", "params": {"session_id": "s1", "command": "x"}}
+                    writer.write((json.dumps(ask) + "\n").encode())
+                    replies.append(json.loads(await asyncio.wait_for(reader.readline(), 5)))
+                    out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"output": "ok"}}
+                else:
+                    out = {"jsonrpc": "2.0", "id": msg["id"], "result": {}}
+                writer.write((json.dumps(out) + "\n").encode())
+                await writer.drain()
+        finally:
+            writer.close()
 
     sock = tmp_path / "d.sock"
     srv = await asyncio.start_unix_server(serve, path=str(sock))

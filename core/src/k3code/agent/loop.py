@@ -243,6 +243,8 @@ class AgentLoop:
         self.on_home_started: Callable[[], None] | None = None
         self._home_told = False
         self.on_event = on_event
+        #: True while the on_event sink keeps failing: the first failure warns, repeats stay at debug (#495)
+        self._event_sink_failing = False
         self.on_text_delta = on_text_delta
         #: called when a retry makes the streamed text so far void (the consumer clears its copy)
         self.on_text_reset: Callable[[], Awaitable[None]] | None = None
@@ -302,8 +304,17 @@ class AgentLoop:
         if self.on_event is not None:
             try:
                 self.on_event(event)  # type: ignore[arg-type]
+                self._event_sink_failing = False
             except Exception:
-                logger.debug("reliability event sink failed")
+                # #495: visible at the default level; a permanently broken sink warns once, not per event
+                level = logging.DEBUG if self._event_sink_failing else logging.WARNING
+                self._event_sink_failing = True
+                logger.log(
+                    level,
+                    "reliability event sink failed for %s; the event was dropped",
+                    getattr(event, "kind", type(event).__name__),
+                    exc_info=True,
+                )
 
     async def run(
         self,

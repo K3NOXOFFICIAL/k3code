@@ -3,6 +3,7 @@ finished ones expiring), what each client is pushed, and how ``session.list`` pa
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from types import SimpleNamespace
@@ -137,7 +138,7 @@ def _attach(server, session_id: str | None = None, cwd: str | None = None) -> tu
 
 def _pushed(sent: list[str]) -> list[dict]:
     frames = [json.loads(line) for line in sent]
-    return [f["params"]["payload"] for f in frames if f["params"]["type"] == "session.active_list"]
+    return [f["params"]["payload"] for f in frames if f.get("params", {}).get("type") == "session.active_list"]
 
 
 def test_every_client_is_pushed_its_own_project_and_current_mark(tmp_path) -> None:
@@ -244,3 +245,90 @@ async def test_session_list_reports_the_total_and_pages_by_offset_with_cwd(tmp_p
     assert [r["id"] for p in (page1, page2, page3) for r in p["sessions"]] == mine
     archived = (await rpc(server, "session.list", {**params, "archived": "true"}))["result"]
     assert archived["total"] == 1
+
+
+# --- #504: the strip is pushed when a row's state changes, once per loop tick
+
+
+async def test_three_changes_in_one_tick_push_one_snapshot_per_client() -> None:
+    server = make_server()
+    live = _live(server, "/proj")
+    _, sent = _attach(server, live.session_id)
+    for _ in range(3):
+        server.active_list_changed()
+    assert _pushed(sent) == []  # deferred to the end of the tick
+    await asyncio.sleep(0)
+    assert len(_pushed(sent)) == 1
+    server.active_list_changed()  # a later tick pushes again
+    await asyncio.sleep(0)
+    assert len(_pushed(sent)) == 2
+
+
+def test_active_list_changed_without_a_running_loop_pushes_at_once() -> None:
+    server = make_server()
+    live = _live(server, "/proj")
+    _, sent = _attach(server, live.session_id)
+    server.active_list_changed()
+    assert len(_pushed(sent)) == 1
+
+
+async def test_a_finished_turn_is_pushed_as_completed_not_idle() -> None:
+    server = make_server()
+    live = _live(server, "/proj")
+    _, sent = _attach(server, live.session_id)
+    live.streaming = True
+    server.active_list_changed()
+    await asyncio.sleep(0)
+    assert _pushed(sent)[-1]["sessions"][0]["state"] == "working"
+    live.streaming = False
+    server.active_list_changed()  # the finally's push: run_result is not set yet
+    live.run_result = "completed"
+    server.active_list_changed()  # coalesced: the one push carries the final state
+    await asyncio.sleep(0)
+    assert _pushed(sent)[-1]["sessions"][0]["state"] == "completed"
+    assert len(_pushed(sent)) == 2
+
+
+async def test_an_opened_and_a_resolved_approval_request_are_pushed() -> None:
+    server = make_server()
+    live = _live(server, "/proj")
+    _, sent = _attach(server, live.session_id)
+    task = asyncio.create_task(server._ask_client("approval.request", {"command": "ls"}, live.session_id))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert _pushed(sent)[-1]["sessions"][0]["state"] == "needs_input"
+    req_id = next(iter(server._open_requests))
+    server._resolve_server_request(req_id, {"result": {"approved": True}})
+    await asyncio.sleep(0)
+    assert _pushed(sent)[-1]["sessions"][0]["state"] == "idle"
+    task.cancel()
+
+
+async def test_a_title_change_is_pushed() -> None:
+    server = make_server()
+    live = _live(server, "/proj")
+    _, sent = _attach(server, live.session_id)
+    await rpc(server, "session.title", {"session_id": live.session_id, "title": "renamed"})
+    await asyncio.sleep(0)
+    assert _pushed(sent)[-1]["sessions"][0]["title"] == "renamed"
+
+
+async def test_the_push_carries_the_automation_counts_only_while_an_engine_runs() -> None:
+    server = make_server()
+    live = _live(server, "/proj")
+    _, sent = _attach(server, live.session_id)
+    server.broadcast_active_list()
+    assert "automation" not in _pushed(sent)[-1]
+    server.automation = SimpleNamespace(counts=lambda: {"loops": 1, "cron": 2})  # type: ignore[assignment]
+    server.broadcast_active_list()
+    assert _pushed(sent)[-1]["automation"] == {"loops": 1, "cron": 2, "active": 3}
+    assert server.automation_counts() == _pushed(sent)[-1]["automation"]
+
+
+def test_gateway_ready_announces_the_active_list_push() -> None:
+    server = make_server()
+    sent: list[str] = []
+    client = Client(sent.append, name="c", authenticated=True)
+    server._send_ready(client)
+    frame = json.loads(sent[0])
+    assert frame["params"]["payload"]["active_list_push"] is True

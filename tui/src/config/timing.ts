@@ -27,3 +27,8 @@ export const RESIZE_COALESCE_MS = 32;
 // enough that two unrelated Escs — dismissing a completion, then a
 // selection — don't silently clear the composer.
 export const DOUBLE_ESC_MS = 500;
+
+// The strip poll (#504): subagent.list / process.list / session.active_list. A core that announces
+// `active_list_push` on gateway.ready pushes session.active_list itself, so that poll only repairs a lost push.
+export const STRIP_POLL_MS = 1500;
+export const STRIP_POLL_PUSHED_MS = 10_000;

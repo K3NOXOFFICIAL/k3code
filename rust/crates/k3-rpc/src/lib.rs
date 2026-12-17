@@ -206,7 +206,9 @@ pub fn encode_error(id: Option<&Id>, code: i64, message: &str, data: Option<&Val
     if let Some(data) = data {
         error["data"] = data.clone();
     }
-    dump(&json!({"jsonrpc": "2.0", "id": id, "error": error}))
+    // #515: like encode_response/encode_event the error frame is capped — an oversized `data`
+    // (e.g. a tool's full stdout attached to an error result) would otherwise ship raw over the wire
+    dump_capped(json!({"jsonrpc": "2.0", "id": id, "error": error}), "/error")
 }
 
 /// A server-to-client event. An absent or empty `payload` becomes `{}`.
@@ -394,6 +396,27 @@ mod tests {
         let v: Value = serde_json::from_str(&encode_error(None, PARSE_ERROR, "x", None)).unwrap();
         assert_eq!(v["id"], Value::Null);
         assert!(v["error"].get("data").is_none());
+    }
+
+    #[test]
+    fn oversized_error_is_shrunk_inside_its_error_member() {
+        // #515: the error frame is capped like the response frame
+        let data = json!({"out": "x".repeat(MAX_FRAME_CHARS + 1000)});
+        let line = encode_error(Some(&Id::Num(4)), METHOD_NOT_FOUND, "boom", Some(&data));
+        assert!(line.chars().count() <= MAX_FRAME_CHARS);
+        let f = rt(&line);
+        let Frame::Error { id, error } = f else {
+            panic!("not an error frame")
+        };
+        assert_eq!(id, Some(Id::Num(4)));
+        assert_eq!(error.code, METHOD_NOT_FOUND);
+        assert_eq!(error.message, "boom");
+        assert!(
+            error.data.as_ref().unwrap()["out"]
+                .as_str()
+                .unwrap()
+                .contains("characters cut")
+        );
     }
 
     #[test]

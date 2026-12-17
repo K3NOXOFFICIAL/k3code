@@ -518,7 +518,19 @@ export function ActiveSessionSwitcher({
 
   useEffect(() => {
     void load();
-    const timer = setInterval(() => void load(true, false), 1500);
+
+    // #504: skip a tick while the previous quiet poll is still open (a slow gateway piled requests up).
+    let polling = false;
+    const timer = setInterval(() => {
+      if (polling) {
+        return;
+      }
+
+      polling = true;
+      void load(true, false).finally(() => {
+        polling = false;
+      });
+    }, 1500);
 
     return () => clearInterval(timer);
   }, [load]);

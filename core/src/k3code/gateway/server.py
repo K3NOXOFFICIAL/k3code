@@ -721,6 +721,7 @@ class Client:
         #: The project (normalised cwd) this client last asked ``session.active_list`` for; scopes its pushed snapshots.
         self.cwd: str | None = None
         self.closed = False
+        self.send_failed = False  # a failed send was already logged at warning; later ones log at debug
         self.pending_bytes = 0  # queued for the peer but not yet accepted by its socket (see MAX_CLIENT_BACKLOG)
         self.close_peer: Callable[[], None] | None = None  # drops the connection (socket clients)
         #: May call any method, not only OPEN_METHODS, and answer approvals: the stdio pipe, a socket peer after auth.
@@ -774,6 +775,7 @@ class GatewayServer:
         self._server_request_futures: dict[str, asyncio.Future[dict[str, Any]]] = {}
         #: Server→client requests still unanswered: id → (session_id, frame). Re-sent on attach.
         self._open_requests: dict[str, tuple[str, str]] = {}
+        self._active_list_pending = False
         self._stdio_client = Client(lambda line: self._write(line), authenticated=True)  # our parent's own pipe
         #: k3 panes (tuios) link: set only when this gateway runs inside a pane ($TUIOS_SOCKET + $TUIOS_PANE_ID)
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -838,6 +840,7 @@ class GatewayServer:
             client.session_id = None
             return
         self.live[live.session_id] = live
+        self.active_list_changed()
         self.attach(client, live)
 
     def has_open_request(self, session_id: str) -> bool:
@@ -875,6 +878,7 @@ class GatewayServer:
         ):
             return {"closed": False, "reason": "not disposable"}
         self.live.pop(sid, None)
+        self.active_list_changed()
         self.fire_hook_soon(live, "SessionEnd", {"reason": "closed"})
         self.learning.settle_turns(sid)  # the session ended: its last turn can no longer be undone
         await tool_jobs.reap(sid)  # background bash jobs end with their session
@@ -907,6 +911,7 @@ class GatewayServer:
         if live is None:
             live = LiveSession(stored.session_id, stored, self)
             self.live[stored.session_id] = live
+            self.active_list_changed()
         return live
 
     @property
@@ -969,7 +974,11 @@ class GatewayServer:
         try:
             client.send(line)
         except Exception:  # noqa: BLE001 - a dead peer must never break the sender
-            logger.debug("send to %s failed", client.name)
+            if not client.send_failed:
+                client.send_failed = True
+                logger.warning("send to %s failed", client.name, exc_info=True)
+            else:
+                logger.debug("send to %s failed", client.name)
 
     def _targets(self, session: LiveSession | None) -> list[Client]:
         """Who should see an event: the session's clients; else the requester; else everyone."""
@@ -1028,16 +1037,41 @@ class GatewayServer:
         live = self.live.get(client.session_id) if client.session_id else None
         return _norm_cwd(live.stored.cwd) if live is not None else None
 
+    def automation_counts(self) -> dict[str, int] | None:
+        """The ``automation`` object of ``session.active_list`` (counts plus ``active``), None while no engine runs."""
+        if self.automation is None:
+            return None
+        counts = self.automation.counts()
+        return {**counts, "active": sum(counts.values())}
+
     def broadcast_active_list(self) -> None:
         """Push every client its own snapshot: scoped to its project, with its own session marked ``current``."""
+        self._active_list_pending = False
         lines: dict[tuple[str | None, str | None], str] = {}
+        automation = self.automation_counts()
         for client in self.clients:
             if client.closed:
                 continue
             key = (client.session_id, self._client_cwd(client))
             if key not in lines:
-                lines[key] = encode_event("session.active_list", {"sessions": self._active_rows(*key)}, None)
+                payload: dict[str, Any] = {"sessions": self._active_rows(*key)}
+                if automation is not None:
+                    payload["automation"] = automation
+                lines[key] = encode_event("session.active_list", payload, None)
             self._send(client, lines[key])
+
+    def active_list_changed(self) -> None:
+        """A row's state changed (turn start/end, needs_input, approval, pause, title, session added/removed): push
+        the strip once. Calls in the same loop tick coalesce into one ``broadcast_active_list``."""
+        if self._active_list_pending:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.broadcast_active_list()
+            return
+        self._active_list_pending = True
+        loop.call_soon(self.broadcast_active_list)
 
     async def ensure_automation(self) -> Any:
         """The automation engine, started on first use (the daemon starts it eagerly)."""
@@ -1237,6 +1271,9 @@ class GatewayServer:
             client.closed = True
             if client in self.clients:
                 self.clients.remove(client)
+            while not queue.empty():  # release the backlog of a dead peer at once
+                queue.get_nowait()
+            client.pending_bytes = 0
             with contextlib.suppress(Exception):
                 # abort(), not close(): close() flushes the buffered data first, which a stalled peer never allows
                 writer.transport.abort()
@@ -1254,11 +1291,21 @@ class GatewayServer:
             queue.put_nowait(data)
 
         async def pump() -> None:
-            while True:
-                data = await queue.get()
-                writer.write(data)
-                await writer.drain()  # waits while the peer is slow: the backlog then grows in `queue` (cheap, bounded)
-                client.pending_bytes -= len(data)
+            try:
+                while True:
+                    data = await queue.get()
+                    writer.write(data)
+                    await writer.drain()  # waits while the peer is slow: the backlog then grows in `queue` (bounded)
+                    client.pending_bytes -= len(data)
+            except OSError as exc:  # ConnectionError is a subclass: reset, broken pipe, closed transport
+                drop(f"write failed: {exc!r}")
+
+        def pump_done(task: asyncio.Task[None]) -> None:
+            if task.cancelled():
+                return
+            exc = task.exception()  # retrieves it: no "Task exception was never retrieved"
+            if exc is not None:
+                drop(f"pump failed: {exc!r}")
 
         client.send = send
         client.close_peer = lambda: drop("daemon stopping")
@@ -1267,6 +1314,7 @@ class GatewayServer:
         self.clients.append(client)
         logger.info("client %s attached", client.name)
         pump_task = asyncio.get_running_loop().create_task(pump(), name=f"k3-pump-{client.name}")
+        pump_task.add_done_callback(pump_done)
         tasks: set[asyncio.Task[None]] = set()
         try:
             self._send_ready(client)
@@ -1559,7 +1607,10 @@ class GatewayServer:
     def _send_ready(self, client: Client) -> None:
         self._send(
             client,
-            encode_event("gateway.ready", {"skin": _DEFAULT_SKIN, "change_events": [], "replay_epoch": 1}),
+            encode_event(
+                "gateway.ready",
+                {"skin": _DEFAULT_SKIN, "change_events": [], "replay_epoch": 1, "active_list_push": True},
+            ),
         )
 
     # ── frame handling ────────────────────────────────────────────────
@@ -1644,7 +1695,8 @@ class GatewayServer:
         self._reply(client, encode_error(req_id, UNAUTHORIZED, "wrong or missing gateway token"))
 
     def _resolve_server_request(self, req_id: Any, obj: dict[str, Any]) -> None:
-        self._open_requests.pop(str(req_id), None)
+        if self._open_requests.pop(str(req_id), None) is not None:
+            self.active_list_changed()
         fut = self._server_request_futures.pop(str(req_id), None)
         if fut is None or fut.done():
             return
@@ -1673,6 +1725,7 @@ class GatewayServer:
         params = {"session_id": session_id, **params}
         frame = encode_server_request(method, params, req_id=req_id)
         self._open_requests[req_id] = (session_id, frame)
+        self.active_list_changed()
         attached = [c for c in self.clients if c.session_id == session_id]
         for client in attached:
             self._send(client, frame)
@@ -1688,6 +1741,7 @@ class GatewayServer:
             return await asyncio.wait_for(fut, self.approval_timeout_s)
         except TimeoutError:
             self._open_requests.pop(req_id, None)
+            self.active_list_changed()
             self._server_request_futures.pop(req_id, None)
             cancel = encode_server_request("request.cancel", {"id": req_id, "method": method, "reason": "timeout"})
             for client in self.clients:
@@ -1697,6 +1751,7 @@ class GatewayServer:
             raise ApprovalTimeout(f"no answer to {method} within {int(self.approval_timeout_s)} s") from None
         except asyncio.CancelledError:
             self._open_requests.pop(req_id, None)
+            self.active_list_changed()
             self._server_request_futures.pop(req_id, None)
             # The turn was interrupted while waiting: tell the client to stop showing it.
             live = self.live.get(session_id)
@@ -1952,6 +2007,7 @@ class GatewayServer:
             session.paused = True
             session.paused_since = time.monotonic()
             session.pause_text = text
+            self.active_list_changed()
             session.emit("status.update", {"kind": "status", "text": text, "state": session.state}, importance=ess)
             session.emit(
                 "notification.show",
@@ -1964,6 +2020,7 @@ class GatewayServer:
                 self.usage.record("pause", session=session.session_id, seconds=secs, detail=session.pause_text)
             session.paused = False
             session.pause_text = ""
+            self.active_list_changed()
             session.emit("notification.clear", {"key": self.PAUSE_KEY}, importance=ess)
             session.emit(
                 "status.update", {"kind": "status", "text": "thinking", "state": session.state}, importance=ess
@@ -1976,10 +2033,12 @@ class GatewayServer:
             )
         elif kind in (rev.BUDGET_EXCEEDED, rev.LOOP_DETECTED):
             session.needs_input = True
+            self.active_list_changed()
             label = "Budget exceeded" if kind == rev.BUDGET_EXCEEDED else "Loop detected"
             session.emit("error", {"message": f"{label}: {detail}"}, importance=ess)
         elif kind == rev.NEEDS_INPUT:
             session.needs_input = True
+            self.active_list_changed()
 
     # ── turn lifecycle ────────────────────────────────────────────────
 
@@ -2576,6 +2635,7 @@ class GatewayServer:
         session.emit("status.update", {"kind": "status", "text": "thinking", "state": "working"})
         session.streaming = True
         session.turn_started_wall = time.time()
+        self.active_list_changed()
         session.current_kind = kind.value
         prompt_blocked = False
         try:
@@ -2676,6 +2736,7 @@ class GatewayServer:
                     # cap (and said so): the user decides how to go on (ending 'done' let an active goal judge it and
                     # continue into the same failures, and a capped task looked finished)
                     session.needs_input = True
+                    self.active_list_changed()
                 if new_tier is None or loop.interrupted:
                     break
                 # The attempt stalled on a cheap tier (or on main, see main_climbs): continue the same task one tier up.
@@ -2683,6 +2744,7 @@ class GatewayServer:
                 self.model_caller.note_escalation(kind, tier, new_tier, reason, session.session_id)
                 tier = new_tier
                 session.needs_input = False
+                self.active_list_changed()
                 if reliability.loop_guard is not None:
                     reliability.loop_guard.reset(run=False)  # a climb continues the same run
                 history = [m for m in loop.turn_messages if m.role != "system"]
@@ -2725,6 +2787,7 @@ class GatewayServer:
             status = "needs_input"
             error = str(e)
             session.needs_input = True
+            self.active_list_changed()
         except TurnCancelled:
             status = "interrupted"
         except asyncio.CancelledError:
@@ -2738,6 +2801,7 @@ class GatewayServer:
             session.emit("error", {"message": str(e)})
         finally:
             session.streaming = False
+            self.active_list_changed()
             session.call_started = None  # a call cut short by /stop or an error has no row to close it
             session.idle_since = time.monotonic()
             # Persist whatever the loop accumulated, also on error and on /stop or shutdown (CancelledError):
@@ -2774,6 +2838,7 @@ class GatewayServer:
         session.run_result = {"done": "completed", "interrupted": "completed"}.get(status, "failed")
         if status == "needs_input":
             session.run_result = None
+        self.active_list_changed()  # run_result is final here; the finally's push came before it and would say idle
         for msg in reversed(loop.turn_messages):
             if msg.role == "assistant" and msg.usage:
                 usage = msg.usage
@@ -3101,6 +3166,7 @@ class GatewayServer:
             session.stored.title = title
             await self._save_stored(session.stored, session=session)
             session.emit("session.title", {"session_id": session.session_id, "title": title})
+            self.active_list_changed()
 
     def _announce_tool(self, session: LiveSession, tc: ToolCall) -> None:
         """tool.generating + tool.start and the usage row, once per call id."""
@@ -3768,6 +3834,7 @@ class GatewayServer:
         session.run_result = None  # an earlier turn's outcome must not survive into this job's events
         session.streaming = True
         session.turn_started_wall = time.time()
+        self.active_list_changed()
         session.emit("message.start", {})
         session.emit("status.update", {"kind": "status", "text": label, "state": "working"})
         status, text = "done", ""
@@ -3781,6 +3848,7 @@ class GatewayServer:
             session.emit("error", {"message": text})
         finally:
             session.streaming = False
+            self.active_list_changed()
             session.call_started = None
             self.subagents.interrupt_session(session.session_id)  # nothing may outlive the job
         self._finish_job(session, label if user_text is None else user_text, status, text)
@@ -3790,6 +3858,7 @@ class GatewayServer:
         """The closing events of a job (or of a reply that is not a job) and the exchange saved to the transcript."""
         # same mapping as _run_one_turn, set before the closing events carry session.state
         session.run_result = {"done": "completed", "interrupted": "completed"}.get(status, "failed")
+        self.active_list_changed()
         session.emit("message.delta", {"text": text})
         session.stored.messages = [
             *session.stored.messages,
@@ -3834,6 +3903,7 @@ class GatewayServer:
         live = LiveSession(stored.session_id, stored, self)
         live.reasoning_effort = src.reasoning_effort
         self.live[live.session_id] = live
+        self.active_list_changed()
         return live
 
     def start_background(self, origin: LiveSession, prompt: str, cwd: str | None = None) -> LiveSession:
@@ -3886,6 +3956,7 @@ class GatewayServer:
         await self._save_stored(live.stored, session=live)
         fresh = self.fresh_for_client(live, client)
         self.live.pop(sid, None)
+        self.active_list_changed()
         self.learning.settle_turns(sid)
         await tool_jobs.reap(sid)  # background bash jobs belong to this process
         if live.reliability is not None:
@@ -4401,9 +4472,9 @@ async def _session_active_list(server: GatewayServer, params: dict[str, Any]) ->
         client.cwd = cwd
     current = server.session
     out: dict[str, Any] = {"sessions": server._active_rows(current.session_id if current else None, cwd)}
-    if server.automation is not None:
-        counts = server.automation.counts()
-        out["automation"] = {**counts, "active": sum(counts.values())}
+    automation = server.automation_counts()
+    if automation is not None:
+        out["automation"] = automation
     return out
 
 
@@ -4518,6 +4589,7 @@ async def _session_title(server: GatewayServer, params: dict[str, Any]) -> dict[
         raise _InvalidParams(f"unknown session: {sid}")
     stored.title = str(title)
     await server._save_stored(stored, session=live)
+    server.active_list_changed()
     return {"ok": True}
 
 

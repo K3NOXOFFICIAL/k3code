@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createGatewayEventHandler } from "../../app/createGatewayEventHandler.js";
-import { patchUiState, resetUiState } from "../../app/uiStore.js";
+import { getUiState, patchUiState, resetUiState } from "../../app/uiStore.js";
+import { isActiveListPushed } from "../../app/stripPoll.js";
+import { $uiState } from "../../app/uiStore.js";
 import type { SessionActiveItem } from "../../gatewayTypes.js";
 import {
   $stripSessions,
@@ -25,6 +27,10 @@ const ctx = () =>
       STARTUP_RESUME_ID: "",
       STARTUP_VIEW: "",
       colsRef: { current: 80 },
+      newSession: vi.fn(),
+      resetSession: vi.fn(),
+      resumeById: vi.fn(),
+      setCatalog: vi.fn(),
     },
     submission: { submitRef: { current: vi.fn() } },
     system: { bellOnComplete: false, sys: vi.fn() },
@@ -140,5 +146,54 @@ describe("strip sessions", () => {
     } as any);
     expect(sets).not.toHaveBeenCalled();
     off();
+  });
+
+  it("a pushed snapshot updates the live count, the title and (when present) the automation count", () => {
+    patchUiState({ automationCount: 5, sid: "mine" });
+    const onEvent = createGatewayEventHandler(ctx());
+
+    onEvent({
+      payload: {
+        sessions: [row({ id: "mine", title: "my task" }), row()],
+      },
+      type: "session.active_list",
+    } as any);
+    expect(getUiState().liveSessionCount).toBe(2);
+    expect(getUiState().sessionTitle).toBe("my task");
+    expect(getUiState().automationCount).toBe(5); // no automation key: unchanged
+
+    onEvent({
+      payload: {
+        automation: { active: 3 },
+        sessions: [row({ id: "mine", title: "my task" }), row()],
+      },
+      type: "session.active_list",
+    } as any);
+    expect(getUiState().automationCount).toBe(3);
+
+    const seen = vi.fn();
+    const off = $uiState.listen(seen);
+
+    onEvent({
+      payload: {
+        automation: { active: 3 },
+        sessions: [row({ id: "mine", title: "my task" }), row()],
+      },
+      type: "session.active_list",
+    } as any);
+    expect(seen).not.toHaveBeenCalled(); // an identical push patches nothing
+    off();
+  });
+
+  it("gateway.ready sets the push flag from active_list_push, and resets it on the next one", () => {
+    const onEvent = createGatewayEventHandler(ctx());
+
+    onEvent({
+      payload: { active_list_push: true },
+      type: "gateway.ready",
+    } as any);
+    expect(isActiveListPushed()).toBe(true);
+    onEvent({ payload: {}, type: "gateway.ready" } as any);
+    expect(isActiveListPushed()).toBe(false);
   });
 });
