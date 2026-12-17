@@ -11,6 +11,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - `scripts/dev/bench_turn.py` times one turn through the real gateway against a scripted provider (time to first event, turn time, tool round trip, provider calls, tokens). The fake provider takes an optional `delay_ms` per step, and `K3CODE_LOOP_LAG_LOG=1` makes the gateway log every time its event loop is blocked for 50 ms or more. Part of #538.
 
 ### Fixes
+- A fan-out reads a plan's steps as independent units: steps that wait for another or touch the same file run in one worker instead of two that would conflict at merge time, and a plan with more units than the worker cap is packed rather than cut. `(parallel)` marks are honoured.
 
 - **A `$HOME` spelling no longer skips the home dot-folder guard.** `cat $HOME/.config/git/credentials` and `cat ${HOME}/.cache/huggingface/token` are now treated like `~/...`: ask and needs a person, also in auto mode (they used to be allowed there). Fixes #578.
 - **An unmatched user deny rule on an MCP tool no longer becomes allow in auto mode.** A deny rule that may mean an MCP tool but never matches the `*` it is decided with (`{"*": {"x*": "deny"}}`, an argument specifier) kept the default `ask`, but `_finish` turned that plain ask into `allow` in auto mode, also for untrusted servers and unattended runs. The ask now carries `needs_human`, so auto keeps it and headless / sub-agent runs deny it. Unmatched `ask` rules still go to the classifier.
