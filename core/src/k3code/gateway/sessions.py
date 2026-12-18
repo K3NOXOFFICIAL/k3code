@@ -414,6 +414,21 @@ class SessionStore:
         landed while a queued :meth:`save_async` snapshot was still waiting."""
         return self._saves.get(session_id, 0)
 
+    def save_meta(self, session_id: str, meta: dict[str, Any]) -> None:
+        """Write only the session's meta (goal state, mode, todos), not its transcript.
+
+        The goal manager saves on every state change (set, clear, a kick record, a judged turn) and a full
+        :meth:`save` re-encodes the whole message list each time: O(history) JSON work on the event loop for a few
+        small fields. The write still counts as a save generation, so a queued :meth:`save_async` snapshot taken
+        before it cannot overwrite the newer meta. A missing row stays missing."""
+        now = time.time()
+        self._saves[session_id] = self._saves.get(session_id, 0) + 1
+        with self._db:
+            self._db.execute(
+                "UPDATE sessions SET meta=?, updated_at=? WHERE session_id=?",
+                (json.dumps(meta, ensure_ascii=False), now, session_id),
+            )
+
     def checkpoint(self, session_id: str, messages: list[dict[str, Any]], model: str = "") -> None:
         """Write only the transcript (and the model, when the row has none): a mid-turn checkpoint must not carry the
         title or meta it was snapshotted with over a newer value saved in between. A missing row stays missing."""

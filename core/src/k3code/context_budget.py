@@ -22,6 +22,7 @@ FAMILY_WINDOWS: tuple[tuple[str, int], ...] = (
     ("haiku", 200_000),
     ("gpt-4o", 128_000),
     ("gpt-4.1", 1_047_576),
+    ("subq-savant", 4_000_000),
 )
 #: Window of an id with no config entry and no known family, mostly a gateway alias (auto/coding-manual) in front of a
 #: large model. It was 32k, which compacted those sessions at ~22k tokens. 128k is the floor of current models; a
@@ -60,13 +61,16 @@ def context_window(config: Any, model_id: str) -> int:
 
 
 def router_window(config: Any, router: Any, fallback_model: str) -> int:
-    """The smallest context window among the models ``router`` can send to (a cheap tier or an escalated one has
-    its own), so in-turn elision starts before the tightest model overflows. ``fallback_model``: the window to use
-    when the router's chain names no model."""
-    models = [e.model for e in getattr(router, "chain", None) or [] if e.model]
-    if not models:
-        return context_window(config, fallback_model)
-    return min(context_window(config, m) for m in models)
+    """The context window of the model ``router`` tries first: the request is built for it.
+
+    The smallest window in the chain used to win, so one small fallback model (a cheap tier, an escalated one)
+    started in-turn elision at 50% of its window even when the active model had millions of tokens. A failover to a
+    smaller entry stays safe without that: the router clamps ``max_tokens`` to each entry's known window and raises
+    ``ContextOverflow`` when the prompt itself cannot fit, which the gateway answers by compacting and retrying once.
+    ``fallback_model``: the window to use when the router's chain names no model."""
+    entries = getattr(router, "chain", None) or []
+    first = next((e.model for e in entries if e.model), "")
+    return context_window(config, first or fallback_model)
 
 
 def tool_output_chars(config: Any) -> int | None:
