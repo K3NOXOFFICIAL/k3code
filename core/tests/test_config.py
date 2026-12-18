@@ -280,3 +280,18 @@ def test_current_model_ids_pass_through_untouched():
         ).models
         == models
     )
+
+
+def test_user_section_is_reparsed_only_when_the_file_changes():
+    """Every turn reads the user config a few times; the parsed YAML is kept until the file changes."""
+    from k3code import config as config_mod
+
+    home = Path(os.environ["K3CODE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / "config.yaml"
+    path.write_text("sandbox:\n  enabled: true\n")
+    first = config_mod.load_user_section("sandbox")
+    assert first == {"enabled": True}
+    assert config_mod.load_user_section("sandbox") is first  # not parsed again
+    path.write_text("sandbox:\n  enabled: false\n")
+    assert config_mod.load_user_section("sandbox") == {"enabled": False}
