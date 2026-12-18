@@ -507,11 +507,27 @@ def _current_home() -> Path:
     return Path(os.environ.get("K3CODE_HOME", Path.home() / ".k3code")).expanduser()
 
 
+#: Parsed YAML by path, with the (mtime_ns, size) it was parsed from: the user config is read several times per turn.
+_YAML_CACHE: dict[Path, tuple[int, int, dict[str, Any]]] = {}
+
+
 def _load_yaml(path: Path) -> dict[str, Any]:
-    if path.is_file():
-        with path.open(encoding="utf-8") as f:
-            return yaml.safe_load(f) or {}
-    return {}
+    """``path`` parsed ({} when it is missing), re-read only when its mtime or size changes.
+
+    The returned mapping is shared with later callers: read it, never modify it."""
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    if not path.is_file():
+        return {}
+    hit = _YAML_CACHE.get(path)
+    if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2]
+    with path.open(encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    _YAML_CACHE[path] = (st.st_mtime_ns, st.st_size, data)
+    return data
 
 
 def load_user_section(name: str) -> Any:
