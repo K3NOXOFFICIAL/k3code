@@ -45,7 +45,7 @@ from typing import Any
 import yaml
 from pydantic import TypeAdapter, ValidationError
 
-from k3code import ask_user, checkpoints, compaction, confio, mcpjson, sudo_run, userhooks, wakewords
+from k3code import ask_user, checkpoints, compaction, confio, mcpjson, spans, sudo_run, userhooks, wakewords
 from k3code import skills as skills_mod
 from k3code._version import build_version
 from k3code.agent.loop import PERMISSION_CHECK_FAILED, AgentLoop, ApprovalResult
@@ -2048,6 +2048,7 @@ class GatewayServer:
         ``drain=False`` leaves prompts queued behind this turn for the caller: an unattended tick must not answer the
         user's own prompt with its background flag, cheap tier and extra tools (see ServerRunner.run_prompt)."""
         async with session.turn_lock:  # a second turn on this session waits instead of interleaving with the first
+            status = "cancelled"
             try:
                 result = await self._run_turn_locked(session, text)
                 # A prompt typed mid-turn used to be answered "queued" and then dropped. Run those now, in order.
@@ -2056,9 +2057,11 @@ class GatewayServer:
                     drain and (pending := self._pending_prompts(session)) and result[0] not in ("interrupted", "halted")
                 ):
                     result = await self._run_turn_locked(session, pending.pop(0))
+                status = result[0]
                 return result
             finally:
                 session.goal_continuation = False
+                spans.mark("turn_done", session=session.session_id, status=status)
 
     @staticmethod
     def _pending_prompts(session: LiveSession) -> list[str]:
@@ -4676,6 +4679,7 @@ async def _prompt_submit(server: GatewayServer, params: dict[str, Any]) -> dict[
     if server.halted:
         raise _InvalidParams("daemon is halted (/daemon pause); resume with /daemon resume")
     server.last_user_activity = time.time()
+    spans.mark("key_enter", session=session.session_id, chars=len(str(text)))
     # `automated`: text the TUI generated (a /skill expansion, the /go send, an accepted proposal), not typed by the
     # user. Only typed text is checked for wake words and the ultracode mode, now or when it drains from the queue.
     prompt = str(text) if params.get("automated") is True else TypedPrompt(text, _paste_spans(params, text))

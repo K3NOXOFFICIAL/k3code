@@ -10,12 +10,13 @@ import logging
 import os
 import re
 import stat
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from k3code import checkpoints, compaction, context_budget
+from k3code import checkpoints, compaction, context_budget, spans
 from k3code.paths import home as k3code_home
 from k3code.permissions import EXIT_PLAN_TOOL, Decision, PermissionMode
 from k3code.permissions.engine import home_read_only
@@ -399,27 +400,44 @@ class AgentLoop:
             # M2: the stream goes through persistent retry (pause/park/resume). The model gets head+tail clips of
             # long tool results; ``messages`` (transcript, session, gateway) keeps every full result.
             specs = self.tool_specs()
+            request_messages = await self._request_messages(messages, specs)
+            spans.mark("context_built", session=self.session_id, turn=turn, estimated_tokens=self._last_estimate)
             stream = self.reliability.stream(
                 self.router,
-                await self._request_messages(messages, specs),
+                request_messages,
                 specs,
                 model=model,
                 max_tokens=max_tokens,
                 temperature=temperature,
+            )
+            # one span per request: the first is request_sent, every later one follows a tool batch
+            spans.mark(
+                "next_request_sent" if turn else "request_sent",
+                session=self.session_id,
+                turn=turn,
+                messages=len(request_messages),
             )
 
             tool_calls: list[ToolCall] = []
             final_message: Message | None = None
             text_parts: list[str] = []
             cut_note = ""  # the loop guard's output-cap note for this step, if any
+            first_event = True
+            first_token = False
 
             async for event in stream:
+                if first_event:
+                    first_event = False
+                    spans.mark("first_byte", session=self.session_id, turn=turn, kind=event.type)
                 if self.interrupted and final_message is None:
                     break  # /stop while the model is still answering: stop reading (and paying for) the rest
                 if event.type == "text_delta" and event.text:
                     text_parts.append(event.text)
                     if self.on_text_delta:
                         await self.on_text_delta(event.text)
+                    if not first_token:
+                        first_token = True
+                        spans.mark("first_token_rendered", session=self.session_id, turn=turn)
                 elif event.type == "reset":
                     # the router is retrying after partial output: forget what this attempt streamed
                     text_parts.clear()
@@ -533,6 +551,9 @@ class AgentLoop:
                 for _ in batch:  # in call order, before dispatch: the "unchanged since the read at step N" pointers
                     self._step += 1
                     steps.append(self._step)
+                names = ",".join(tc.name for tc in batch)
+                spans.mark("tool_start", session=self.session_id, turn=turn, tools=names, calls=len(batch))
+                started = time.monotonic()
                 if self._guard_stop is not None:  # the guard stopped the turn: the rest get a result, not a run
                     results = [{"error": GUARD_SKIPPED} for _ in batch]
                 elif len(batch) == 1:
@@ -541,6 +562,14 @@ class AgentLoop:
                     results = await asyncio.gather(
                         *(self._execute_tool(tc, step=n) for tc, n in zip(batch, steps, strict=True))
                     )
+                spans.mark(
+                    "tool_end",
+                    session=self.session_id,
+                    turn=turn,
+                    tools=names,
+                    calls=len(batch),
+                    ms=round((time.monotonic() - started) * 1000, 3),
+                )
                 for tc, result in zip(batch, results, strict=True):
                     tool_msg = Message(
                         role="tool",
