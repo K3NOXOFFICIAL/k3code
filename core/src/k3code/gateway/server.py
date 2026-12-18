@@ -762,6 +762,8 @@ class GatewayServer:
         self._netwatch: Any = None
         self._netwatch_built = False
         self.mcp = McpManager(mcpjson.merged(self.config.mcp.servers, default_project_dir()))
+        #: Notices the start-up MCP warm-up took; the first turn shows them (there was no turn yet to show them in).
+        self._mcp_notices: list[tuple[str, str]] = []
         # one pooled client, cache and rate budget per gateway, shared by every session's web tools
         self.web_fetcher = WebFetcher.from_config(self.config.research, self.config.web)
         self.browser = BrowserManager.from_config(self.config)  # launched on first use, never at start-up
@@ -1092,6 +1094,9 @@ class GatewayServer:
         self._running = True
         if not stdio:
             self.clients.remove(self._stdio_client)
+        # connect the MCP servers while the person is still typing: the first prompt otherwise waits up to
+        # mcp.turn_wait_s for them (ensure_started is idempotent and single-flight)
+        warm = asyncio.get_running_loop().create_task(self._warm_mcp(), name="k3-mcp-warm")
         self._idle_sweeper = asyncio.get_running_loop().create_task(self._idle_sweep_loop(), name="k3-idle-sweeper")
         reaper = asyncio.get_running_loop().create_task(self._reap_at_start(), name="k3-worktree-reaper")
         try:
@@ -1106,8 +1111,21 @@ class GatewayServer:
             await self.stop_socket()
             self.shutdown()
         finally:
+            warm.cancel()
             self._idle_sweeper.cancel()
             reaper.cancel()
+
+    async def _warm_mcp(self) -> None:
+        """Start the configured MCP servers before the first prompt asks for them; keep their notices for it."""
+        try:
+            self._mcp_notices.extend(await self.mcp.ensure_started(wait=0))
+        except Exception:  # noqa: BLE001 - warming is an optimization; the turn starts them anyway
+            logger.exception("warming the MCP servers failed")
+
+    async def _mcp_start(self, wait: float) -> list[tuple[str, str]]:
+        """``ensure_started(wait)`` plus the notices the warm-up took (it had no turn to show them in)."""
+        notices, self._mcp_notices = self._mcp_notices, []
+        return [*notices, *await self.mcp.ensure_started(wait=wait)]
 
     #: How many of the newest sessions' working directories the start-up reap looks at.
     REAP_SESSIONS = 200
@@ -2578,7 +2596,7 @@ class GatewayServer:
             reliability.retry_config.retry_forever = True
             reliability.retry_config.max_wait = None  # forever ignores any bound (incl. --max-wait)
         # a hung or slow server does not hold up the turn: its tools join a later one (mcp.turn_wait_s)
-        for name, notice in await self.mcp.ensure_started(wait=self.config.mcp.turn_wait_s):
+        for name, notice in await self._mcp_start(self.config.mcp.turn_wait_s):
             # one warning per failed server and back-off period: the turn goes on without that server's tools
             payload = {"text": notice, "level": "warn", "kind": "ttl", "ttl_ms": 10000, "key": f"k3.mcp.{name}"}
             session.emit("notification.show", payload, importance="essential")
