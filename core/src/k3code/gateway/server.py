@@ -3533,7 +3533,8 @@ class GatewayServer:
                 session.stored.meta.pop("goal", None)
             else:
                 session.stored.meta["goal"] = state
-            self.store.save(session.stored)
+            # meta only: a full save would re-encode the whole transcript for a few small fields, on the event loop
+            self.store.save_meta(session.session_id, session.stored.meta)
 
         return GoalManager(
             load,
