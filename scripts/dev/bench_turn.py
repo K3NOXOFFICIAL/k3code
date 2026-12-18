@@ -16,11 +16,16 @@ scenarios then depend on the model choosing to call the tools, so the call count
 Scenarios (each warm, ``--runs`` times, median reported): ``a_text`` (no tools), ``b_read_edit`` (read a file,
 edit it), ``c_bash`` (one bash call), ``d_20_turns`` (20 turns in one session, one small tool call each; turn 1, 10
 and 20 are reported apart so growth with history shows), ``d_big_history`` (the same, on a session that starts
-with a ~2 MB transcript).
+with a ~2 MB transcript), ``e_parallel_reads`` (8 reads in one reply, one parallel batch), ``h_<size>`` (one tool turn
+on a session seeded with 50k, 200k, 1M, 2M or 3.5M tokens of history; a 4M window keeps compaction out of the way,
+except ``h_3_5m`` which is past 70% of it and specifically measures that), and ``g_compact`` (the /compact command on a
+300k-token session).
 
-Metrics per scenario (milliseconds): ``ttft_ms`` (prompt RPC sent to the first streamed event), ``wall_ms`` (prompt
+Metrics per scenario (milliseconds): ``ttft_ms`` (prompt RPC sent to the first streamed event), ``ttft_token_ms``
+(the same to the first streamed text delta, i.e. what a reader sees first), ``wall_ms`` (prompt
 RPC sent to message.complete), ``tool_rtt_ms`` (a tool.start event to the next tool.start or message.complete, i.e.
-one tool run plus the next provider call), ``provider_calls`` (the turn's own calls; ``background_calls`` counts the
+one tool run plus the next provider call), ``compact_ms`` (/compact's RPC round trip, 0 elsewhere),
+``provider_calls`` (the turn's own calls; ``background_calls`` counts the
 rest, e.g. the goal_judge call after each turn), ``tokens_in``/``tokens_out`` (from usage.db), and
 ``loop_lag_count``/``loop_lag_max_ms`` (the gateway's K3CODE_LOOP_LAG_LOG lines: event loop blocked >= 50 ms).
 Cold start (gateway spawn to gateway.ready) is its own row.
@@ -44,9 +49,22 @@ from pathlib import Path
 from typing import Any
 
 CORE = Path(__file__).resolve().parents[2] / "core"
-SCENARIOS = ["a_text", "b_read_edit", "c_bash", "d_20_turns", "d_big_history"]
+#: Seeded-history scenarios: name -> tokens of transcript the session starts with (about 4 bytes each).
+HISTORY_TOKENS = {"h_50k": 50_000, "h_200k": 200_000, "h_1m": 1_000_000, "h_2m": 2_000_000, "h_3_5m": 3_500_000}
+SCENARIOS = [
+    "a_text",
+    "b_read_edit",
+    "c_bash",
+    "d_20_turns",
+    "d_big_history",
+    "e_parallel_reads",
+    *HISTORY_TOKENS,
+    "g_compact",
+]
 TOOL_RESULT_SCRIPT_TURNS = 20
 BIG_HISTORY_BYTES = 2_000_000
+#: History of the /compact scenario, in tokens: past the default 128k window's 70%.
+COMPACT_HISTORY_TOKENS = 300_000
 LAG_RE = re.compile(r"loop-lag: event loop blocked (\d+) ms")
 USAGE = {"type": "usage", "prompt_tokens": 100, "completion_tokens": 10}
 
@@ -70,7 +88,22 @@ def fake_script(scenario: str, work: Path, delay_ms: int) -> list[dict[str, Any]
             {"type": "text", "text": "edited", "when": "turn_after_tool", **d},
             USAGE,
         ]
-    # c_bash, d_*: one small bash call, then a text answer, every turn
+    if scenario == "e_parallel_reads":
+        return [
+            *(
+                {
+                    "type": "tool_call",
+                    "id": f"r{i}",
+                    "name": "read",
+                    "arguments": {"path": str(work / f"r{i}.txt")},
+                    "when": "turn_first",
+                }
+                for i in range(8)
+            ),
+            {"type": "text", "text": "read them", "when": "turn_after_tool", **d},
+            USAGE,
+        ]
+    # c_bash, d_*, h_*: one small bash call, then a text answer, every turn
     return [
         {
             "type": "tool_call",
@@ -85,14 +118,26 @@ def fake_script(scenario: str, work: Path, delay_ms: int) -> list[dict[str, Any]
     ]
 
 
-def write_home(home: Path, script: list[dict[str, Any]] | None, live: bool) -> None:
+def write_home(
+    home: Path,
+    script: list[dict[str, Any]] | None,
+    live: bool,
+    *,
+    model_window: int | None = None,
+    autocompact: bool | None = None,
+) -> None:
     home.mkdir(parents=True, exist_ok=True)
     if live:
         return
     (home / "fake.json").write_text(json.dumps(script))
+    extra = ""
+    if model_window:  # the seeded-history scenarios: a big window, so turn cost is not compaction cost
+        extra += f"models:\n  m:\n    context_window: {model_window}\n"
+    if autocompact is not None:
+        extra += f"context:\n  autocompact: {str(autocompact).lower()}\n"
     (home / "config.yaml").write_text(
         "providers:\n  - {name: fake, kind: openai, base_url: 'http://fake', api_key_env: FAKE_KEY,"
-        " models: {default: m}}\npermission_mode: yolo\nreliability: {flags: {netwatch: false}}\n"
+        " models: {default: m}}\npermission_mode: yolo\nreliability: {flags: {netwatch: false}}\n" + extra
     )
 
 
@@ -189,10 +234,12 @@ class Gateway:
             window = self.events[start_idx : end_idx + 1]
             lags = [ms for at, ms in self.lags if t0 <= at <= window[-1][0] + 0.5]
         first = window[0][0]
+        first_token = next((at for at, e in window if e.get("type") == "message.delta"), window[-1][0])
         tool_starts = [at for at, e in window if e.get("type") == "tool.start"]
         marks = [*tool_starts, window[-1][0]]
         return {
             "ttft_ms": (first - t0) * 1000,
+            "ttft_token_ms": (first_token - t0) * 1000,
             "wall_ms": (window[-1][0] - t0) * 1000,
             "tool_rtt_ms": statistics.mean((b - a) * 1000 for a, b in zip(marks, marks[1:], strict=False))
             if tool_starts
@@ -201,6 +248,15 @@ class Gateway:
             "loop_lag_count": len(lags),
             "loop_lag_max_ms": max(lags, default=0),
         }
+
+    def command(self, name: str, arg: str = "", *, session_id: str | None = None) -> float:
+        """Run one slash command through the gateway; its RPC round trip in ms."""
+        params: dict[str, Any] = {"name": name, "arg": arg}
+        if session_id:
+            params["session_id"] = session_id
+        t0 = time.perf_counter()
+        self.call("command.dispatch", **params)
+        return (time.perf_counter() - t0) * 1000
 
     def close(self) -> None:
         with contextlib.suppress(Exception):
@@ -256,8 +312,24 @@ def run_scenario(scenario: str, runs: int, latency_ms: int, live: bool, model: s
             home, work = root / "home", root / "work"
             work.mkdir()
             (work / "target.txt").write_text("alpha\n")
-            write_home(home, None if live else fake_script(scenario, work, latency_ms), live)
-            seeded = seed_history(home, work, BIG_HISTORY_BYTES) if scenario == "d_big_history" else None
+            for i in range(8):
+                (work / f"r{i}.txt").write_text(f"file {i}\n" * 100)
+            history_tokens = HISTORY_TOKENS.get(scenario)
+            write_home(
+                home,
+                None if live else fake_script(scenario, work, latency_ms),
+                live,
+                model_window=4_000_000 if history_tokens else None,
+                autocompact=False if scenario == "h_3_5m" else None,
+            )
+            if scenario == "d_big_history":
+                seeded = seed_history(home, work, BIG_HISTORY_BYTES)
+            elif scenario == "g_compact":
+                seeded = seed_history(home, work, COMPACT_HISTORY_TOKENS * 4)
+            elif history_tokens:
+                seeded = seed_history(home, work, history_tokens * 4)
+            else:
+                seeded = None
             gw = Gateway(home, work, live=live)
             try:
                 cold.append(gw.cold_start_ms)
@@ -272,7 +344,12 @@ def run_scenario(scenario: str, runs: int, latency_ms: int, live: bool, model: s
                     "a_text": ["Say ok."],
                     "b_read_edit": ["Read target.txt and change alpha to beta."],
                     "c_bash": ["Run echo hi."],
+                    "e_parallel_reads": ["Read the 8 files."],
                 }.get(scenario) or [f"Run echo hi (turn {i + 1})." for i in range(TOOL_RESULT_SCRIPT_TURNS)]
+                if history_tokens or scenario == "g_compact":
+                    prompts = ["Run echo hi."]
+                # /compact first: a turn on a 300k history would compact on its own before the command runs
+                compact_ms = gw.command("compact", "", session_id=sid) if scenario == "g_compact" else 0.0
                 turns = [gw.turn(sid, p) for p in prompts]
                 usage = usage_totals(home)
             finally:
@@ -283,11 +360,13 @@ def run_scenario(scenario: str, runs: int, latency_ms: int, live: bool, model: s
         samples.append(
             {
                 "ttft_ms": statistics.median(t["ttft_ms"] for t in turns),
+                "ttft_token_ms": statistics.median(t["ttft_token_ms"] for t in turns),
                 "wall_ms": sum(t["wall_ms"] for t in turns)
                 if len(turns) == 1
                 else statistics.median(t["wall_ms"] for t in turns),
                 "tool_rtt_ms": statistics.mean(t["tool_rtt_ms"] for t in turns),
                 "tool_calls": sum(t["tool_calls"] for t in turns),
+                "compact_ms": compact_ms,
                 "loop_lag_count": sum(t["loop_lag_count"] for t in turns),
                 "loop_lag_max_ms": max(t["loop_lag_max_ms"] for t in turns),
                 **usage,
@@ -304,8 +383,10 @@ def run_scenario(scenario: str, runs: int, latency_ms: int, live: bool, model: s
 def table(result: dict[str, Any]) -> str:
     cols = [
         "ttft_ms",
+        "ttft_token_ms",
         "wall_ms",
         "tool_rtt_ms",
+        "compact_ms",
         "provider_calls",
         "background_calls",
         "tokens_in",
