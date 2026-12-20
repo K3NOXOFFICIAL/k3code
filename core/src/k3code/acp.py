@@ -1,0 +1,441 @@
+"""``k3code acp``: k3code as an Agent Client Protocol (ACP) agent on stdio.
+
+An ACP client (an editor, an app such as Omnibot, the panes ACP client) starts ``k3code acp`` and speaks
+newline-delimited JSON-RPC 2.0 on its stdin/stdout:
+
+    initialize                  client to agent: protocol version and capabilities
+    session/new                 client to agent: opens a conversation in ``cwd``; answers with a sessionId
+    session/prompt              client to agent: one turn; answers with a stopReason once the turn ends
+    session/cancel              client to agent, notification: stops the running turn ("cancelled")
+    session/update              agent to client, notification: message chunks, tool calls and their results
+    session/request_permission  agent to client, request: a tool call the permission engine says to ask about
+
+stdout carries the protocol only: anything else the process prints goes to stderr. A call the engine would ask about
+is put to the client; nothing is approved without its answer, and a turn that is cancelled denies what it was asking.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import sys
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+PROTOCOL_VERSION = 1
+#: tool result text sent to the client in a tool_call_update (the transcript keeps all of it)
+RESULT_CHARS = 4000
+
+#: ACP ToolKind of k3code's tools; anything else is "other"
+_KINDS = {
+    "read": "read",
+    "write": "edit",
+    "edit": "edit",
+    "multi_edit": "edit",
+    "bash": "execute",
+    "grep": "search",
+    "glob": "search",
+    "ls": "search",
+    "web_fetch": "fetch",
+    "web_search": "fetch",
+    "task": "think",
+}
+
+#: permission options offered to the client, and the k3code approval choice each one stands for
+PERMISSION_OPTIONS = [
+    {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+    {"optionId": "allow_session", "name": "Allow for this session", "kind": "allow_always"},
+    {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+]
+_CHOICE = {"allow_once": "once", "allow_session": "session", "reject_once": "deny"}
+
+
+class RpcError(Exception):
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def tool_kind(name: str) -> str:
+    return _KINDS.get(name, "other")
+
+
+def tool_title(name: str, args: dict[str, Any]) -> str:
+    """A short line for the client's tool card: the command, path or pattern when the call has one."""
+    for key in ("command", "file_path", "path", "pattern", "url", "query", "description"):
+        value = args.get(key)
+        if isinstance(value, str) and value:
+            return f"{name}: {value.splitlines()[0][:120]}"
+    return name
+
+
+def prompt_text(blocks: list[dict[str, Any]]) -> str:
+    """The user's turn as text: text blocks as they are, resources and links as references k3code's tools can open."""
+    parts: list[str] = []
+    for block in blocks or []:
+        kind = block.get("type")
+        if kind == "text":
+            parts.append(str(block.get("text", "")))
+        elif kind == "resource_link":
+            parts.append(f"[file: {block.get('uri', '')}]")
+        elif kind == "resource":
+            res = block.get("resource") or {}
+            if "text" in res:
+                parts.append(f'<file uri="{res.get("uri", "")}">\n{res["text"]}\n</file>')
+            else:
+                parts.append(f"[file: {res.get('uri', '')}]")
+    return "\n\n".join(p for p in parts if p)
+
+
+@dataclass
+class Session:
+    id: str
+    cwd: Path
+    history: list[Any] = field(default_factory=list)
+    task: asyncio.Task[Any] | None = None
+    #: permission requests this session is waiting on (cancelled with the turn)
+    pending: set[asyncio.Future[Any]] = field(default_factory=set)
+    #: set by session/cancel: the running turn ends with stopReason "cancelled", however its runner returns
+    cancelled: bool = False
+
+
+class AcpServer:
+    """One ACP connection. ``write`` sends one encoded line; ``runner`` runs one turn (see :func:`run_turn`)."""
+
+    def __init__(self, write: Callable[[bytes], None], runner: Callable[..., Any]) -> None:
+        self._write = write
+        self._runner = runner
+        self.sessions: dict[str, Session] = {}
+        self._next_id = 0
+        self._calls: dict[int, asyncio.Future[Any]] = {}
+        self._tasks: set[asyncio.Task[Any]] = set()
+
+    # -- wire -------------------------------------------------------------------------------------------------------
+
+    def send(self, msg: dict[str, Any]) -> None:
+        self._write((json.dumps({"jsonrpc": "2.0", **msg}, ensure_ascii=False, default=str) + "\n").encode())
+
+    def notify(self, method: str, params: dict[str, Any]) -> None:
+        self.send({"method": method, "params": params})
+
+    def update(self, session_id: str, update: dict[str, Any]) -> None:
+        self.notify("session/update", {"sessionId": session_id, "update": update})
+
+    async def call(self, method: str, params: dict[str, Any]) -> Any:
+        """A request to the client; the answer arrives through :meth:`handle_line`."""
+        self._next_id += 1
+        rid = self._next_id
+        fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._calls[rid] = fut
+        try:
+            self.send({"id": rid, "method": method, "params": params})
+            return await fut
+        finally:
+            self._calls.pop(rid, None)
+
+    async def serve(self, reader: asyncio.StreamReader) -> None:
+        while line := await reader.readline():
+            self.handle_line(line)
+        for task in list(self._tasks):
+            task.cancel()
+        with contextlib.suppress(Exception):
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    def handle_line(self, line: bytes) -> None:
+        text = line.strip()
+        if not text:
+            return
+        try:
+            msg = json.loads(text)
+        except json.JSONDecodeError:
+            self.send({"id": None, "error": {"code": -32700, "message": "parse error"}})
+            return
+        if not isinstance(msg, dict):
+            self.send({"id": None, "error": {"code": -32600, "message": "invalid request"}})
+            return
+        if "method" not in msg:  # an answer to one of our calls
+            fut = self._calls.get(msg.get("id"))  # type: ignore[arg-type]
+            if fut is not None and not fut.done():
+                if "error" in msg:
+                    fut.set_exception(RpcError(msg["error"].get("code", -32000), msg["error"].get("message", "")))
+                else:
+                    fut.set_result(msg.get("result"))
+            return
+        task = asyncio.ensure_future(self._dispatch(msg))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _dispatch(self, msg: dict[str, Any]) -> None:
+        method, params, rid = msg["method"], msg.get("params") or {}, msg.get("id")
+        handler = getattr(self, "on_" + method.replace("/", "_"), None)
+        try:
+            if handler is None:
+                raise RpcError(-32601, f"method not found: {method}")
+            result = await handler(params)
+            if rid is not None:
+                self.send({"id": rid, "result": result if result is not None else {}})
+        except RpcError as e:
+            if rid is not None:
+                self.send({"id": rid, "error": {"code": e.code, "message": e.message}})
+        except Exception as e:  # noqa: BLE001 - one bad request must not end the connection
+            logger.exception("ACP %s failed", method)
+            if rid is not None:
+                self.send({"id": rid, "error": {"code": -32603, "message": f"{type(e).__name__}: {e}"}})
+
+    # -- methods ----------------------------------------------------------------------------------------------------
+
+    async def on_initialize(self, params: dict[str, Any]) -> dict[str, Any]:
+        from k3code._version import __version__
+
+        return {
+            "protocolVersion": PROTOCOL_VERSION,
+            "agentInfo": {"name": "k3code", "title": "k3code", "version": __version__},
+            "agentCapabilities": {
+                "loadSession": False,
+                "promptCapabilities": {"image": False, "audio": False, "embeddedContext": True},
+            },
+            "authMethods": [],
+        }
+
+    async def on_authenticate(self, params: dict[str, Any]) -> dict[str, Any]:
+        return {}  # keys come from the environment (K3CODE_<NAME>_API_KEY), never over the wire
+
+    async def on_session_new(self, params: dict[str, Any]) -> dict[str, Any]:
+        cwd = Path(params.get("cwd") or Path.cwd()).expanduser()
+        if not cwd.is_dir():
+            raise RpcError(-32602, f"cwd is not a directory: {cwd}")
+        sid = f"acp-{uuid.uuid4().hex[:12]}"
+        self.sessions[sid] = Session(id=sid, cwd=cwd.resolve())
+        return {"sessionId": sid}
+
+    def _session(self, params: dict[str, Any]) -> Session:
+        session = self.sessions.get(str(params.get("sessionId", "")))
+        if session is None:
+            raise RpcError(-32602, f"unknown session: {params.get('sessionId')}")
+        return session
+
+    async def on_session_prompt(self, params: dict[str, Any]) -> dict[str, Any]:
+        session = self._session(params)
+        if session.task is not None and not session.task.done():
+            raise RpcError(-32000, "a turn is already running in this session")
+        text = prompt_text(params.get("prompt") or [])
+        if not text.strip():
+            raise RpcError(-32602, "empty prompt")
+        session.cancelled = False
+        session.task = asyncio.ensure_future(self._runner(self, session, text))
+        try:
+            stop = await session.task
+        except asyncio.CancelledError:
+            if asyncio.current_task() is not None and asyncio.current_task().cancelling():  # type: ignore[union-attr]
+                raise  # the connection is closing, not the turn
+            stop = "cancelled"
+        if session.cancelled:
+            stop = "cancelled"
+        return {"stopReason": stop}
+
+    async def on_session_cancel(self, params: dict[str, Any]) -> None:
+        session = self.sessions.get(str(params.get("sessionId", "")))
+        if session is None:
+            return
+        session.cancelled = True
+        for fut in list(session.pending):
+            if not fut.done():
+                fut.cancel()
+        if session.task is not None and not session.task.done():
+            session.task.cancel()
+
+    # -- permission -------------------------------------------------------------------------------------------------
+
+    async def ask_permission(self, session: Session, call_id: str, tool: str, args: dict[str, Any]) -> str:
+        """Put a tool call to the client; returns k3code's approval choice (once | session | deny)."""
+        req = asyncio.ensure_future(
+            self.call(
+                "session/request_permission",
+                {
+                    "sessionId": session.id,
+                    "toolCall": {
+                        "toolCallId": call_id,
+                        "title": tool_title(tool, args),
+                        "kind": tool_kind(tool),
+                        "status": "pending",
+                        "rawInput": args,
+                    },
+                    "options": PERMISSION_OPTIONS,
+                },
+            )
+        )
+        session.pending.add(req)
+        try:
+            answer = await req
+        except (asyncio.CancelledError, RpcError):
+            return "deny"
+        finally:
+            session.pending.discard(req)
+        outcome = (answer or {}).get("outcome") or {}
+        if outcome.get("outcome") != "selected":
+            return "deny"
+        return _CHOICE.get(str(outcome.get("optionId")), "deny")
+
+
+# -- the k3code turn --------------------------------------------------------------------------------------------------
+
+
+def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callable[..., Any]:
+    """The runner that drives k3code's AgentLoop for one ACP turn and streams it as session/update notifications."""
+
+    async def run_turn(server: AcpServer, session: Session, text: str) -> str:
+        from k3code import userhooks
+        from k3code.agent.loop import AgentLoop, ApprovalResult
+        from k3code.cli import (
+            _build_reliability,
+            _close_providers,
+            _cooldown_path,
+            _reap_jobs,
+            _resolve_model_specs,
+            _use_model_key,
+        )
+        from k3code.context_budget import router_window, tool_output_chars
+        from k3code.extratools import register_skill_tool
+        from k3code.permissions.state import PermissionState
+        from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
+        from k3code.providers import make_providers
+        from k3code.providers.types import normalize_tool_pairs
+        from k3code.router import CooldownStore, Router, build_chain
+        from k3code.routing.tiers import router_options
+
+        sid = session.id
+        if model and (err := _use_model_key(config, model)):
+            server.update(sid, _chunk(f"k3code: {err}"))
+            return "refusal"
+        providers = make_providers(config.providers)
+        chain = build_chain(providers, _resolve_model_specs(config))
+        router = Router(chain, cooldowns=CooldownStore(path=_cooldown_path()), **router_options(config))
+        reliability = _build_reliability(config, session=sid)
+        reliability.register_providers(chain)
+        sent: set[str] = set()
+        by_args: dict[str, str] = {}  # json of (tool, args) -> the call id the client knows it by
+
+        def announce(call: Any) -> None:
+            if call.id in sent:
+                return
+            sent.add(call.id)
+            by_args[json.dumps([call.name, call.arguments], sort_keys=True, default=str)] = call.id
+            server.update(
+                sid,
+                {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": call.id,
+                    "title": tool_title(call.name, call.arguments or {}),
+                    "kind": tool_kind(call.name),
+                    "status": "pending",
+                    "rawInput": call.arguments,
+                },
+            )
+
+        async def approve(tool: str, args: dict[str, Any], decision: Any) -> ApprovalResult:
+            call_id = (
+                by_args.get(json.dumps([tool, args], sort_keys=True, default=str)) or f"perm-{uuid.uuid4().hex[:8]}"
+            )
+            choice = await server.ask_permission(session, call_id, tool, args)
+            return ApprovalResult(choice, "" if choice != "deny" else "rejected in the ACP client")
+
+        loop = AgentLoop(
+            router,
+            system_prompt=build_system_prompt(
+                base_prompt(prompt_profile(config)), cwd=session.cwd, config=config, session_id=sid
+            ),
+            max_turns=config.max_turns,
+            nudge_stalled=config.nudge_stalled_turns,
+            permissions=PermissionState(mode=permission_mode, cwd=session.cwd, project_dir=session.cwd),
+            headless=False,  # a person answers in the client: "ask" goes to approval_callback, not to a refusal
+            approval_callback=approve,
+            cwd=session.cwd,
+            reliability=reliability,
+            session=sid,
+            tool_output_chars=tool_output_chars(config),
+            context_window=router_window(config, router, config.default_model),
+        )
+        register_skill_tool(loop.tools, session.cwd, list(config.skills.roots))
+        loop.hooks = userhooks.load(session.cwd, sid)
+
+        async def on_text(delta: str) -> None:
+            server.update(sid, _chunk(delta))
+
+        loop.on_text_delta = on_text
+        try:
+            await reliability.start()
+            async for event in loop.run(
+                text,
+                model=None,
+                max_tokens=config.max_tokens,
+                temperature=config.temperature,
+                history=session.history or None,
+            ):
+                if event.type == "tool_call" and event.tool_call:
+                    announce(event.tool_call)
+                elif event.type == "done" and event.message is not None:
+                    msg = event.message
+                    if msg.role == "assistant":
+                        for call in msg.tool_calls:
+                            announce(call)
+                    elif msg.role == "tool" and msg.tool_call_id:
+                        body = msg.content if isinstance(msg.content, str) else json.dumps(msg.content, default=str)
+                        failed = body.lstrip().startswith(("Error: ", "{'error'", '{"error"'))
+                        server.update(
+                            sid,
+                            {
+                                "sessionUpdate": "tool_call_update",
+                                "toolCallId": msg.tool_call_id,
+                                "status": "failed" if failed else "completed",
+                                "content": [
+                                    {"type": "content", "content": {"type": "text", "text": body[:RESULT_CHARS]}}
+                                ],
+                            },
+                        )
+            return "max_turn_requests" if loop.escalation_reason == "max_turns" else "end_turn"
+        except Exception as e:  # noqa: BLE001 - a provider failure ends the turn with a message, not a dead agent
+            logger.exception("ACP turn failed")
+            server.update(sid, _chunk(f"\n\nk3code: error: {type(e).__name__}: {e}"))
+            return "end_turn"
+        finally:
+            kept = [m for m in (getattr(loop, "turn_messages", None) or []) if m.role != "system"]
+            if kept:
+                session.history = normalize_tool_pairs(kept)
+            await _reap_jobs(sid)
+            await reliability.stop()
+            await _close_providers(providers)
+
+    return run_turn
+
+
+def _chunk(text: str) -> dict[str, Any]:
+    return {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+
+
+async def _amain(runner: Callable[..., Any]) -> None:
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=1 << 24)
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+    out = sys.__stdout__.buffer  # type: ignore[union-attr]
+
+    def write(data: bytes) -> None:
+        out.write(data)
+        out.flush()
+
+    await AcpServer(write, runner).serve(reader)
+
+
+def run_stdio(config: Any, permission_mode: Any, model: str | None) -> None:
+    """Serve ACP on stdin/stdout until the client closes stdin."""
+    sys.stdout = sys.stderr  # stray prints must not corrupt the protocol stream
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(_amain(make_runner(config, permission_mode, model)))

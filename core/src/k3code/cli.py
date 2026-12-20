@@ -1202,6 +1202,36 @@ def gateway(stdio_flag: bool, attach: bool, socket_opt: Path | None, readonly: b
     _run_gateway()
 
 
+@cli.command("acp")
+@click.option("-m", "--model", help="Model override (e.g., 'default', 'cheap')")
+@click.option("--permission", type=click.Choice(PERMISSION_CHOICES), default=None, help=PERMISSION_HELP)
+@click.option("--no-sandbox", "no_sandbox", is_flag=True, help=NO_SANDBOX_HELP)
+@click.option("--config-dir", type=click.Path(path_type=Path), help="Project directory for config")
+def acp(model: str | None, permission: str | None, no_sandbox: bool, config_dir: Path | None) -> None:
+    """Serve the Agent Client Protocol (ACP) on stdin/stdout, for editors and apps that host ACP agents.
+
+    Tool calls the permission mode asks about are put to the client (session/request_permission); none run unanswered.
+    """
+    from k3code.acp import run_stdio
+    from k3code.config import load_config
+    from k3code.permissions import PermissionMode
+
+    _no_sandbox(no_sandbox)
+    config = load_config(project_dir=config_dir or Path.cwd())
+    if not config.providers:
+        from k3code.setup.onboard import NO_CONFIG_HINT
+
+        click.echo(NO_CONFIG_HINT, err=True)
+        sys.exit(78)  # EX_CONFIG
+    if model and (err := _use_model_key(config, model)):
+        raise click.ClickException(err)
+    if permission:
+        mode = PermissionMode(permission)
+    else:
+        mode = _permission_from_config("permission_mode", config.permission_mode)
+    run_stdio(config, mode, model)
+
+
 @cli.command("attach")
 @click.argument("session_id")
 @click.option("--readonly", is_flag=True, help="Watch only: prompts and approvals from this window are refused")
