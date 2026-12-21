@@ -198,7 +198,6 @@ async def _run_headless(
     from k3code.providers import make_providers
     from k3code.reliability import BudgetExceeded, DiskGuardFull
     from k3code.reliability.events import GAVE_UP
-    from k3code.reliability.loopguard import REPEAT_BLOCK_STOP
     from k3code.reliability.persistent_retry import TurnCancelled
     from k3code.router import CooldownStore, Router, build_chain
     from k3code.routing.tiers import router_options
@@ -246,6 +245,10 @@ async def _run_headless(
         context_window=router_window(config, router, config.default_model),
     )
     loop.max_tool_repetitions = max_tool_repetitions
+    if max_tool_repetitions and reliability.loop_guard is not None:
+        # the flag takes precedence: the guard sees at most N-1 identical calls in a row (the blocker hides the
+        # rest), so its same-call check, which would otherwise stop the turn at TOOL_REPEATS + 1, never fires
+        reliability.loop_guard.tool_repeats = max_tool_repetitions + 1
     loop.on_unsandboxed = lambda: _warn_unsandboxed(loop.permissions.mode.value)
     loop.on_home_started = _warn_home_started
     register_skill_tool(loop.tools, Path.cwd(), list(config.skills.roots))
@@ -302,7 +305,7 @@ async def _run_headless(
         if loop.escalation_reason == "max_tool_repetitions":
             return {
                 "error": "max_tool_repetitions",
-                "message": f"stopped after {REPEAT_BLOCK_STOP + 1} blocked calls that repeated an identical tool call "
+                "message": f"stopped after {loop._repeats.blocked} blocked calls that repeated an identical tool call "
                 f"{max_tool_repetitions} times in a row (the max_tool_repetitions cap; 0 = off)",
                 "text": final_text,
                 "tools": tool_results,
@@ -739,11 +742,21 @@ _max_turns_option = click.option(
     default=None,
     help="Headless: model calls this run may make (0 = no limit); overrides max_turns from the config",
 )
+
+
+def _no_single_repetition(_ctx: click.Context, _param: click.Parameter, value: int) -> int:
+    """``--max-tool-repetitions 1`` would block every first call, so no tool could ever run."""
+    if value == 1:
+        raise click.BadParameter("1 blocks every tool call; use 0 to disable or a value >= 2")
+    return value
+
+
 _max_tool_repetitions_option = click.option(
     "--max-tool-repetitions",
     "max_tool_repetitions",
     type=click.IntRange(min=0),
     default=0,
+    callback=_no_single_repetition,
     help="Headless: do not run the N-th identical tool call in a row (same tool, same arguments); the model is told "
     "to change approach, and a run that keeps repeating ends with exit code 1. 0 = off (default)",
 )

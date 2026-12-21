@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from k3code.reliability.loopguard import REPEAT_BLOCK_STOP, RepeatBlocker
 
 # the fake provider asks for this call on every request: only a cap or a guard ends the run
@@ -77,12 +79,31 @@ def test_a_run_that_keeps_repeating_a_blocked_call_ends_with_max_tool_repetition
     assert "--max-tool-repetitions" in result["text"]
 
 
+@pytest.mark.parametrize("limit", [4, 5, 10])
+def test_the_flag_takes_precedence_over_the_default_loop_guard(tmp_path, limit):
+    # the default guard stops a turn at the 4th identical call; with the flag set, a larger N must still block and
+    # end the run with its own error and exit code 1, not a silent success
+    res = _run(tmp_path, [GLOB], "--max-tool-repetitions", str(limit), "--json")
+    assert res.returncode == 1, res.stderr
+    result = json.loads(res.stdout.strip().splitlines()[-1])
+    assert result["error"] == "max_tool_repetitions"
+    assert result["message"].startswith(f"stopped after {REPEAT_BLOCK_STOP + 1} blocked calls")
+    assert f"repeated {limit} times in a row" in result["tools"][-1]["result"]
+
+
+def test_a_max_tool_repetitions_of_one_is_rejected(tmp_path):
+    res = _run(tmp_path, [GLOB], "--max-tool-repetitions", "1")
+    assert res.returncode == 2
+    assert "use 0 to disable or a value >= 2" in res.stderr
+
+
 def test_the_repetition_block_is_off_by_default(tmp_path):
     # existing behaviour: the loop guard warns, then stops the turn (not an error); nothing is blocked
     res = _run(tmp_path, [GLOB], "--json")
     assert res.returncode == 0, res.stderr
     result = json.loads(res.stdout.strip().splitlines()[-1])
     assert "error" not in result and "blocked" not in json.dumps(result)
+    assert result["text"] == "" and result["tools"][-1]["result"] == "(no files)"
 
 
 def test_the_blocker_blocks_the_nth_identical_call_and_not_a_differing_one():
