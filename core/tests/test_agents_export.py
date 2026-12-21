@@ -316,3 +316,112 @@ def test_agents_dir_swapped_for_a_symlink_mid_export_writes_nothing_there(projec
     _export()
     assert list(victim.iterdir()) == []
     assert sorted(p.name for p in agents.with_name("moved").iterdir()) == [f"k3-{n}.md" for n in sorted(BUILTINS)]
+
+
+def test_agents_dir_symlinked_outside_is_refused_and_nothing_written_there(project):
+    outside = project.parent / "outside"
+    outside.mkdir()
+    agents = project / ".claude" / "agents"
+    agents.parent.mkdir()
+    agents.symlink_to(outside)
+    res = _export("--force")
+    assert res.exit_code == 0, res.output
+    assert f"warning: {agents} resolves to {outside}" in res.output and "nothing exported" in res.output
+    assert list(outside.iterdir()) == []
+
+
+def test_open_dir_refuses_a_symlink_that_leads_outside_the_base(project):
+    outside = project.parent / "outside"
+    outside.mkdir()
+    link = project / "agents"
+    link.symlink_to(outside)
+    with pytest.raises(OSError, match="outside"):
+        agents_export._open_dir(link, project.resolve())
+
+
+def test_agents_dir_symlinked_inside_the_project_works(project):
+    inside = project / "dotfiles" / "agents"
+    inside.mkdir(parents=True)
+    agents = project / ".claude" / "agents"
+    agents.parent.mkdir()
+    agents.symlink_to(inside)
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert res.output.count("written     ") == 4
+    assert sorted(p.name for p in inside.iterdir()) == [f"k3-{n}.md" for n in sorted(BUILTINS)]
+
+
+def test_agents_dir_swapped_between_open_and_check_writes_nothing(project, monkeypatch):
+    agents = project / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    victim = project.parent / "victim"
+    victim.mkdir()
+    real_open = os.open
+
+    def open_other_dir(path, flags, *args, **kwargs):
+        if flags & os.O_DIRECTORY and Path(path).name == "agents":
+            path = victim  # the fd lands on another dir than the one the path resolves to
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_other_dir)
+    res = _export()
+    assert res.exit_code == 1, res.output
+    assert res.output.count("failed      ") == 4 and "changed while opening" in res.output
+    assert list(victim.iterdir()) == [] and list(agents.iterdir()) == []
+
+
+def test_export_needs_no_proc_filesystem(project, monkeypatch):
+    def no_proc(*args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(os, "readlink", no_proc)
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert res.output.count("written     ") == 4 and "failed" not in res.output
+
+
+def test_claude_dir_swapped_before_mkdir_creates_nothing_outside(project, monkeypatch):
+    outside = project.parent / "outside"
+    outside.mkdir()
+    claude = project / ".claude"
+    real_resolve = Path.resolve
+
+    def resolve_then_swap(self, *args, **kwargs):
+        resolved = real_resolve(self, *args, **kwargs)
+        if self.name == "agents" and not claude.is_symlink():
+            claude.symlink_to(outside)  # after the up-front check, before the agents dir is made
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", resolve_then_swap)
+    res = _export()
+    assert res.exit_code == 1, res.output
+    assert res.output.count("failed      ") == 4 and "nothing written" in res.output
+    assert list(outside.iterdir()) == []
+
+
+def test_dry_run_that_would_fail_everything_exits_one(project, monkeypatch):
+    (project / ".claude" / "agents").mkdir(parents=True)
+
+    def refuse(*args):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(agents_export, "_open_dir", refuse)
+    res = _export("--dry-run")
+    assert res.exit_code == 1 and isinstance(res.exception, SystemExit), res.output
+    assert res.output.count("would-fail  ") == 4
+
+
+@pytest.mark.parametrize(
+    ("statuses", "failed"),
+    [
+        (["would-fail"], True),
+        (["would-fail", "would-skip"], True),
+        (["would-fail", "would-write"], False),
+        (["would-fail", "unchanged"], False),
+        (["failed", "written"], False),
+        (["failed", "skipped"], True),
+        (["would-write", "would-skip"], False),
+    ],
+)
+def test_export_failed_applies_one_rule_to_real_and_dry_runs(statuses, failed):
+    assert agents_export.export_failed([f"{s:<11} /x/k3-{i}.md" for i, s in enumerate(statuses)]) is failed
