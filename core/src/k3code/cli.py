@@ -1220,11 +1220,14 @@ def attach_cmd(session_id: str, readonly: bool, socket_opt: Path | None) -> None
     )
 
 
-@cli.command("agents")
+@cli.group("agents", invoke_without_command=True)
 @click.option("--readonly", is_flag=True, help="Watch only: prompts and approvals from this window are refused")
 @click.option("--socket", "socket_opt", type=click.Path(path_type=Path), help="Daemon socket path")
-def agents_cmd(readonly: bool, socket_opt: Path | None) -> None:
+@click.pass_context
+def agents_cmd(ctx: click.Context, readonly: bool, socket_opt: Path | None) -> None:
     """Open the TUI on the daemon with the agent view showing (every session by state)."""
+    if ctx.invoked_subcommand is not None:
+        return
     cmd = f"{sys.executable} -m k3code.cli gateway --attach" + (" --readonly" if readonly else "")
     if socket_opt:
         cmd += f" --socket {shlex.quote(str(socket_opt))}"
@@ -1239,6 +1242,21 @@ def agents_cmd(readonly: bool, socket_opt: Path | None) -> None:
         },
         require=True,
     )
+
+
+@agents_cmd.command("export")
+@click.option("--target", default="claude-code", help="Harness to write agent files for (only claude-code for now)")
+@click.option("--scope", type=click.Choice(["project", "user"]), default="project", help="./.claude or ~/.claude")
+@click.option("--dry-run", is_flag=True, help="Print what would happen; change nothing")
+@click.option("--force", is_flag=True, help="Also overwrite k3-*.md files that k3code did not write")
+def agents_export_cmd(target: str, scope: str, dry_run: bool, force: bool) -> None:
+    """Write the agent roster as Claude Code agent files (.claude/agents/k3-<name>.md)."""
+    from k3code.commands.agents_export import export_lines
+
+    try:
+        click.echo("\n".join(export_lines(Path.cwd(), target=target, scope=scope, dry_run=dry_run, force=force)))
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
 
 
 @cli.command("tail")

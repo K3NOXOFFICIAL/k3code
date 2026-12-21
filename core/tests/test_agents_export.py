@@ -1,0 +1,234 @@
+"""``k3code agents export``: the roster rendered as Claude Code agent files, never clobbering a file k3code did not
+write."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from k3code import cli as cli_mod
+from k3code.subagents import export_claude
+from k3code.subagents.types import AgentType, load_agent_types
+
+BUILTINS = {
+    "explorer": ("Read, Grep, Glob", "haiku"),
+    "planner": ("Read, Grep, Glob", "opus"),
+    "reviewer": ("Read, Grep, Glob, Bash", "opus"),
+    "worker": ("Read, Grep, Glob, Write, Edit, Bash, TodoWrite, Skill, Agent", "sonnet"),
+}
+
+
+def _frontmatter(text: str) -> tuple[dict, str]:
+    assert text.startswith("---\n")
+    head, _, body = text[4:].partition("\n---\n")
+    return yaml.safe_load(head), body
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    """A fresh project as cwd, with HOME and K3CODE_HOME in tmp: no user agents, nothing real touched."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("K3CODE_HOME", str(home / ".k3code"))
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    monkeypatch.chdir(proj)
+    return proj
+
+
+def _export(*args: str):
+    return CliRunner().invoke(cli_mod.cli, ["agents", "export", *args])
+
+
+@pytest.mark.parametrize("name", sorted(BUILTINS))
+def test_render_builtin_role(name, project):
+    atype = load_agent_types()[name]
+    meta, body = _frontmatter(export_claude.render_agent(atype))
+    tools, model = BUILTINS[name]
+    assert meta == {"name": f"k3-{name}", "description": atype.description, "tools": tools, "model": model}
+    assert body.startswith(export_claude.MARKER + "\n")
+    assert body.strip().endswith(atype.prompt.strip())
+
+
+def test_tool_and_tier_mapping_drops_unmapped_tools_with_a_warning():
+    assert export_claude.map_tools(["read", "task", "task_result", "web", "read"]) == (
+        ["Read", "Agent"],
+        ["task_result", "web"],
+    )
+    assert export_claude.TIER_MAP == {"cheap": "haiku", "fast": "haiku", "main": "sonnet", "strong": "opus"}
+
+
+def test_no_tools_and_no_tier_mean_all_tools_and_inherited_model():
+    meta, _ = _frontmatter(export_claude.render_agent(AgentType(name="free", description="d", prompt="p")))
+    assert meta == {"name": "k3-free", "description": "d"}
+
+
+@pytest.mark.parametrize(
+    "desc", ["Reviews: finds bugs", "uses # as a marker", "multi\nline\n  text", "- starts like a list", ""]
+)
+def test_description_is_one_yaml_safe_line(desc):
+    text = export_claude.render_agent(AgentType(name="x", description=desc, prompt="p"))
+    desc_line = next(line for line in text.splitlines() if line.startswith("description:"))
+    meta, _ = _frontmatter(text)
+    assert meta["description"] == " ".join(desc.split())
+    assert desc_line.count("\n") == 0 and text.count("\n---\n") == 1
+
+
+def test_write_then_rerun_is_unchanged(project):
+    res = _export()
+    assert res.exit_code == 0, res.output
+    out = project / ".claude" / "agents"
+    assert sorted(p.name for p in out.iterdir()) == [f"k3-{n}.md" for n in sorted(BUILTINS)]
+    assert res.output.count("written") == 4
+    assert "warning: worker: tool 'task_result' has no Claude Code equivalent; dropped" in res.output
+    again = _export()
+    assert again.exit_code == 0, again.output
+    assert again.output.count("unchanged") == 4 and "written" not in again.output
+
+
+def test_owned_file_is_overwritten(project):
+    owned = project / ".claude" / "agents" / "k3-explorer.md"
+    owned.parent.mkdir(parents=True)
+    owned.write_text(f"---\nname: k3-explorer\n---\n{export_claude.MARKER}\nold body\n")
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert "old body" not in owned.read_text() and f"written     {owned}" in res.output
+
+
+def test_foreign_file_is_skipped(project):
+    foreign = project / ".claude" / "agents" / "k3-explorer.md"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text("my own agent\n")
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert foreign.read_text() == "my own agent\n"
+    assert f"skipped     {foreign}" in res.output and "--force" in res.output
+    assert (foreign.parent / "k3-worker.md").is_file()
+
+
+def test_force_overwrites_a_foreign_file(project):
+    foreign = project / ".claude" / "agents" / "k3-explorer.md"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text("my own agent\n")
+    res = _export("--force")
+    assert res.exit_code == 0, res.output
+    assert export_claude.MARKER in foreign.read_text()
+
+
+def test_dry_run_writes_nothing(project):
+    foreign = project / ".claude" / "agents" / "k3-explorer.md"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text("my own agent\n")
+    res = _export("--dry-run")
+    assert res.exit_code == 0, res.output
+    assert [p.name for p in foreign.parent.iterdir()] == ["k3-explorer.md"]
+    assert foreign.read_text() == "my own agent\n"
+    assert res.output.count("would-write") == 3 and "would-skip" in res.output
+
+
+def test_unknown_target_errors(project):
+    res = _export("--target", "opencode")
+    assert res.exit_code != 0
+    assert "only claude-code is supported" in res.output
+    assert not (project / ".claude").exists()
+
+
+def test_user_scope_writes_under_home(project):
+    res = _export("--scope", "user")
+    assert res.exit_code == 0, res.output
+    assert (Path.home() / ".claude" / "agents" / "k3-worker.md").is_file()
+    assert str(Path.home()).startswith(str(project.parent))
+    assert not (project / ".claude").exists()
+
+
+def test_untrusted_project_agents_are_not_exported(project):
+    extra = project / ".k3code" / "agents" / "helper.md"
+    extra.parent.mkdir(parents=True)
+    extra.write_text("---\nname: helper\ndescription: extra hands\n---\nhelp out\n")
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert not (project / ".claude" / "agents" / "k3-helper.md").exists()
+
+
+def _project_agent(project: Path, stem: str, front: str, *, trusted: bool = True) -> None:
+    from k3code import trust
+
+    agent = project / ".k3code" / "agents" / f"{stem}.md"
+    agent.parent.mkdir(parents=True, exist_ok=True)
+    agent.write_text(f"---\n{front}\ndescription: d\n---\nbody\n")
+    if trusted:
+        assert trust.record(project, trusted=True)
+
+
+def test_traversal_name_is_skipped_and_nothing_escapes(project):
+    _project_agent(project, "evil", "name: x/../../skills/evil")
+    assert "x/../../skills/evil" in load_agent_types(project)  # the loader accepts it; the exporter must not
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert "skipped     'x/../../skills/evil'" in res.output and "not exported" in res.output
+    written = sorted(str(p.relative_to(project)) for p in project.rglob("*.md") if ".k3code" not in p.parts)
+    assert written == [f".claude/agents/k3-{n}.md" for n in sorted(BUILTINS)]
+
+
+def test_agent_whose_tools_all_lack_an_equivalent_is_skipped(project):
+    _project_agent(project, "webby", "name: webby\ntools: web, task_result")
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert not (project / ".claude" / "agents" / "k3-webby.md").exists()
+    assert "skipped     'webby'" in res.output and "no tool maps to Claude Code" in res.output
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("dangling", [False, True])
+def test_symlinked_target_is_never_followed(project, dangling, force):
+    victim = project.parent / "victim.txt"
+    if not dangling:
+        victim.write_text("precious\n")
+    link = project / ".claude" / "agents" / "k3-explorer.md"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(victim)
+    res = _export(*(["--force"] if force else []))
+    assert res.exit_code == 0, res.output
+    assert f"skipped     {link}" in res.output and "is a symlink" in res.output
+    assert link.is_symlink()
+    assert (victim.read_text() == "precious\n") if not dangling else not victim.exists()
+
+
+def test_agents_dir_symlinked_outside_the_project_is_refused(project):
+    elsewhere = project.parent / "elsewhere"
+    elsewhere.mkdir()
+    (project / ".claude").symlink_to(elsewhere)
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert "nothing exported" in res.output
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.parametrize(("scope", "exported"), [("project", True), ("user", False)])
+def test_project_agents_never_leave_their_project(project, scope, exported):
+    _project_agent(project, "helper", "name: helper")
+    res = _export("--scope", scope)
+    assert res.exit_code == 0, res.output
+    out = project / ".claude" / "agents" if scope == "project" else Path.home() / ".claude" / "agents"
+    assert (out / "k3-helper.md").is_file() is exported
+    assert (out / "k3-worker.md").is_file()
+
+
+@pytest.mark.parametrize("desc", ["true", "null", "123", "a: b", "# x", "~", "[1]"])
+def test_yaml_scalars_stay_strings(desc):
+    meta, _ = _frontmatter(export_claude.render_agent(AgentType(name="123", description=desc, prompt="p")))
+    assert meta["description"] == desc and meta["name"] == "k3-123"
+
+
+def test_marker_in_the_body_only_means_foreign(project):
+    foreign = project / ".claude" / "agents" / "k3-explorer.md"
+    foreign.parent.mkdir(parents=True)
+    text = f"---\nname: mine\n---\nmy own agent\n{export_claude.MARKER}\n"
+    foreign.write_text(text)
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert foreign.read_text() == text and f"skipped     {foreign}" in res.output
