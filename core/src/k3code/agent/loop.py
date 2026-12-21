@@ -24,6 +24,7 @@ from k3code.permissions.state import PermissionState, log_audit
 from k3code.providers.types import INVALID_TOOL_CALL, SYSTEM_CACHE_KEY, Message, StreamEvent, ToolCall
 from k3code.redact import scrub_text
 from k3code.reliability import Reliability, ReliabilitySettings, sandbox
+from k3code.reliability.journal import interrupted_result
 from k3code.reliability.loopguard import (
     REPEAT_BLOCKED,
     RUN_STOP_KINDS,
@@ -336,6 +337,7 @@ class AgentLoop:
         temperature: float | None = None,
         history: list[Message] | None = None,
         resume: bool = False,
+        continue_session: bool = False,
         prompt_meta: dict[str, Any] | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """Run the agent loop, yielding stream events.
@@ -343,6 +345,10 @@ class AgentLoop:
         ``history`` is prior conversation messages (no system entry); when given,
         the loop continues that conversation instead of starting fresh. ``prompt_meta``: the harness's notes on the
         prompt's message (``Message.meta``; a goal continuation's).
+
+        ``continue_session`` (``k3code term run``) continues the session's saved transcript with ``user_prompt``: a
+        call left open by a Ctrl-C or a crash is closed as interrupted, never run, and a clean finish keeps the
+        transcript for the next call. ``resume`` is crash recovery: it re-runs the open calls instead.
         """
         # The reliability bundle is shared per session; bind its retry wrapper to *this* loop's router
         # (another loop on a different tier may have attached its own since construction).
@@ -371,17 +377,25 @@ class AgentLoop:
         # The same list object the loop keeps appending to: a cancelled or crashed turn can still be persisted
         # (turn_messages used to be assigned only when a step finished, so /stop or SIGTERM lost the whole turn).
         self.turn_messages = messages
-        if resume:
+        if resume or continue_session:
             # M2: continue a crashed session from its persisted transcript.
             saved = self.reliability.load_transcript()
             if saved:
                 messages = saved
+                if continue_session:  # a fresh system prompt: the cwd and project rules may have changed since
+                    system = Message(role="system", content=self.system_prompt, meta=self._system_meta())
+                    messages = [system, *(messages[1:] if messages[0].role == "system" else messages)]
                 answered = {m.tool_call_id for m in messages if m.role == "tool"}
                 last = messages[-1]
+                if continue_session:  # a Ctrl-C between two results of one step leaves a tool message last
+                    last = next((m for m in reversed(messages) if m.role != "tool"), last)
                 open_calls = [c for c in last.tool_calls if c.id not in answered] if last.role == "assistant" else []
                 for tc in open_calls:
                     # Side-effect tools with an intent but no done are NOT re-run.
-                    result = self.reliability.interrupted_for(tc) or await self._execute_tool(tc)
+                    if continue_session:
+                        result = interrupted_result(tc.name)  # the user moved on: never re-run a stale call
+                    else:
+                        result = self.reliability.interrupted_for(tc) or await self._execute_tool(tc)
                     tool_msg = Message(
                         role="tool",
                         content=self._stored_result(tc, result),
@@ -390,7 +404,7 @@ class AgentLoop:
                     )
                     messages.append(tool_msg)
                     yield StreamEvent(type="done", message=tool_msg)
-                if not open_calls and last.role != "tool":
+                if continue_session or (not open_calls and last.role != "tool"):
                     messages.append(Message(role="user", content=user_prompt))
                 self.turn_messages = messages  # the resumed transcript replaced the list
         self.reliability.save_transcript(messages)
@@ -528,6 +542,8 @@ class AgentLoop:
                     if self._guard_assistant("".join(text_parts), messages):
                         for stop_event in self._stop_for_input(messages):
                             yield stop_event
+                    elif continue_session:
+                        self.reliability.save_transcript(messages)  # the next call in this terminal continues it
                     else:
                         self.reliability.clear_transcript()
                     return

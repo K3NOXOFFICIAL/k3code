@@ -172,6 +172,7 @@ async def _run_headless(
     json_output: bool,
     session: str | None = None,
     resume: bool = False,
+    continue_session: bool = False,
     project_dir: Path | None = None,
     max_wait: float | None = None,
     tier: str | None = None,
@@ -299,7 +300,11 @@ async def _run_headless(
             if extra := "\n".join(c for c in (started.context_text(), submitted.context_text()) if c):
                 run_prompt = f"{prompt}\n\n" + fenced("context from the user's hooks:", extra)
         async for event in loop.run(
-            run_prompt, max_tokens=config.max_tokens, temperature=config.temperature, resume=resume
+            run_prompt,
+            max_tokens=config.max_tokens,
+            temperature=config.temperature,
+            resume=resume,
+            continue_session=continue_session,
         ):
             usage.on_stream_event(event)
         if loop.hooks:
@@ -407,13 +412,14 @@ def _read_stdin(wait: float | None) -> str:
         raise click.ClickException("stdin is not UTF-8 text") from None
 
 
-def _headless_prompt(prompt: str | None) -> str | None:
+def _headless_prompt(prompt: str | None, *, literal_dash: bool = False) -> str | None:
     """The prompt a headless run sends: ``-p -`` is read from stdin, and a piped stdin follows a ``-p TEXT`` prompt.
 
     ``echo text | k3code -p summarize`` sends "summarize", a blank line and the text. A terminal is never read for
     ``-p TEXT``, and neither is stdin for a slash command (``-p /stats``), which involves no model.
+    ``literal_dash``: a prompt of ``-`` is the text "-" (``k3code term run`` reads stdin itself).
     """
-    if prompt == "-":
+    if prompt == "-" and not literal_dash:
         if not (text := _read_stdin(wait=None)).strip():
             raise click.UsageError("-p -: no prompt on stdin")
         return text.rstrip()
@@ -789,6 +795,7 @@ _max_tool_repetitions_option = click.option(
 @click.option("--json", "json_output", is_flag=True, help="Output final result as JSON (headless only)")
 @click.option("--session", "session", default=None, help="Session id (journal + transcript name; default: headless)")
 @click.option("--resume", is_flag=True, help="Resume the session's saved transcript after a crash (headless)")
+@click.option("--continue-session", "continue_session", is_flag=True, hidden=True)  # `k3code term run` only
 @click.option(
     "--max-wait",
     "max_wait",
@@ -821,6 +828,7 @@ def main(
     config_dir: Path | None,
     repl: bool,
     stdio_flag: bool,
+    continue_session: bool = False,
 ) -> None:
     """k3code — terminal coding agent.
 
@@ -842,7 +850,7 @@ def main(
     from k3code.config import load_config
     from k3code.permissions import PermissionMode
 
-    prompt = _headless_prompt(prompt)
+    prompt = _headless_prompt(prompt, literal_dash=continue_session)
     # Load config. A project config is applied only once the user trusted this exact file. Interactive opens are
     # asked here, in this process (the TUI's gateway is a piped child and cannot ask); headless runs never ask.
     project_dir = config_dir or Path.cwd()
@@ -886,6 +894,7 @@ def main(
                 json_output=json_output,
                 session=session,
                 resume=resume,
+                continue_session=continue_session,
                 project_dir=project_dir,
                 max_wait=max_wait,
                 max_turns=max_turns,
@@ -1980,6 +1989,85 @@ def trust_cmd(path: Path | None, revoke: bool) -> None:
         click.echo(f"  - {line}")
     trust.record(project_dir, trusted=True)
     click.echo("trusted: the project config applies from the next start")
+
+
+@cli.group("term")
+def term_group() -> None:
+    """Shell integration: ask k3code from your shell with @k3; one session per terminal window."""
+
+
+@term_group.command("init")
+@click.argument("shell", type=click.Choice(["bash", "zsh", "fish"]))
+@click.option("--name", default=None, help="One named session shared by every window (1-64 of A-Z a-z 0-9 . _ -)")
+@click.option("--prefix", default="@k3", show_default=True, help="Name of the shell function")
+def term_init(shell: str, name: str | None, prefix: str) -> None:
+    """Print the shell code that defines @k3: eval "$(k3code term init bash)" (fish: k3code term init fish | source).
+
+    Without --name every window gets its own session, resumed on each @k3 call. Shell history is never sent.
+    """
+    from k3code import term
+
+    try:
+        click.echo(term.snippet(shell, name=name, prefix=prefix), nl=False)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from None
+
+
+@term_group.command("run")
+@click.option("--name", default=None, help="Use the named session")
+@click.option("--key", default=None, help="Terminal window key (default: $K3_TERM_SESSION, set by the snippet)")
+@click.option("--json", "json_output", is_flag=True, help="Output the final result as JSON")
+@click.argument("words", nargs=-1)
+@click.pass_context
+def term_run(ctx: click.Context, name: str | None, key: str | None, json_output: bool, words: tuple[str, ...]) -> None:
+    """Send PROMPT to this terminal's session (created on first use, continued afterwards); piped stdin is the prompt
+    when no words are given. Exits with the headless run's code."""
+    from k3code import term
+
+    try:
+        sid, _existed = term.resolve(term.map_key(name=name, key=key or os.environ.get(term.KEY_ENV)))
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from None
+    prompt = " ".join(words).strip()
+    if not words:  # stdin is the prompt only when no words are given; a lone "-" is the text "-"
+        if sys.stdin is None or sys.stdin.isatty() or not (prompt := _read_stdin(wait=None).strip()):
+            raise click.UsageError("no prompt: give one as arguments or pipe it on stdin")
+    elif not prompt:
+        raise click.UsageError("no prompt: give one as arguments or pipe it on stdin")
+    try:
+        with term.session_locked(sid):  # two calls on one session at once would interleave its transcript
+            ctx.invoke(
+                main,
+                prompt=prompt,
+                model=None,
+                permission=None,
+                no_sandbox=False,
+                json_output=json_output,
+                session=sid,
+                resume=False,
+                max_wait=None,
+                config_dir=None,
+                repl=False,
+                stdio_flag=False,
+                continue_session=True,  # every call continues this terminal's conversation (a new one starts empty)
+            )
+    except term.SessionBusy:
+        click.echo("session busy: another `@k3` call is still running in this session", err=True)
+        ctx.exit(75)
+
+
+@term_group.command("info")
+@click.option("--name", default=None, help="Show the named session")
+def term_info(name: str | None) -> None:
+    """One line for a shell prompt: the session and its message count. Prints nothing when there is no session."""
+    from k3code import term
+
+    try:
+        sid = term.lookup(term.map_key(name=name, key=os.environ.get(term.KEY_ENV)))
+    except ValueError:
+        return
+    if sid:
+        click.echo(f"k3:{name or sid.removeprefix('term-')[:6]} ({term.message_count(sid)} msgs)")
 
 
 @cli.command("config-edit")
