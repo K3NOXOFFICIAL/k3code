@@ -134,9 +134,9 @@ def test_dry_run_writes_nothing(project):
 
 
 def test_unknown_target_errors(project):
-    res = _export("--target", "opencode")
+    res = _export("--target", "vscode")
     assert res.exit_code != 0
-    assert "only claude-code is supported" in res.output
+    assert "supported are claude-code, opencode" in res.output
     assert not (project / ".claude").exists()
 
 
@@ -316,3 +316,188 @@ def test_agents_dir_swapped_for_a_symlink_mid_export_writes_nothing_there(projec
     _export()
     assert list(victim.iterdir()) == []
     assert sorted(p.name for p in agents.with_name("moved").iterdir()) == [f"k3-{n}.md" for n in sorted(BUILTINS)]
+
+
+# --- OpenCode target ----------------------------------------------------------------------------------------------
+
+from k3code.subagents import export_opencode  # noqa: E402
+
+DENY_ALL = {"action": "*", "resource": "*", "effect": "deny"}
+OC_ACTIONS = {
+    "explorer": ["read", "grep", "glob"],
+    "planner": ["read", "grep", "glob"],
+    "reviewer": ["read", "grep", "glob", "shell"],
+    "worker": ["read", "grep", "glob", "edit", "shell", "skill", "subagent"],
+}
+
+
+def _oc_perms(actions: list[str]) -> list[dict]:
+    return [DENY_ALL] + [{"action": a, "resource": "*", "effect": "allow"} for a in actions]
+
+
+def _oc_file(project: Path, name: str) -> Path:
+    return project / ".opencode" / "agents" / f"k3-{name}.md"
+
+
+@pytest.mark.parametrize("name", sorted(OC_ACTIONS))
+def test_opencode_render_builtin_role(name, project):
+    atype = load_agent_types()[name]
+    meta, body = _frontmatter(export_opencode.render_agent(atype))
+    assert meta == {"description": atype.description, "mode": "subagent", "permissions": _oc_perms(OC_ACTIONS[name])}
+    assert body.startswith(export_claude.MARKER + "\n")
+    assert body.strip().endswith(atype.prompt.strip())
+
+
+@pytest.mark.parametrize("name", sorted(OC_ACTIONS))
+def test_opencode_export_writes_v2_files_that_parse_back(name, project):
+    res = _export("--target", "opencode")
+    assert res.exit_code == 0, res.output
+    text = _oc_file(project, name).read_text()
+    meta, _ = _frontmatter(text)
+    assert meta["mode"] == "subagent"
+    assert meta["permissions"] == _oc_perms(OC_ACTIONS[name])
+    assert meta["permissions"][0] == DENY_ALL  # last matching rule wins: the deny-all must come first
+    assert meta["description"] == load_agent_types()[name].description
+    assert not {"tools", "permission", "name", "model"} & set(meta)  # no V1 fields, no name; no model by default
+    assert export_claude.is_owned(text)
+    assert not (project / ".claude").exists()
+
+
+def test_opencode_deny_all_rule_comes_first():
+    atype = AgentType(name="x", description="d", prompt="p", tools=["bash", "read"])
+    meta, _ = _frontmatter(export_opencode.render_agent(atype))
+    assert meta["permissions"] == _oc_perms(["shell", "read"])
+
+
+def test_opencode_write_and_edit_collapse_into_one_edit_rule():
+    assert export_opencode.map_tools(["write", "edit", "todo", "task_result", "write"]) == (
+        ["edit"],
+        ["todo", "task_result"],
+    )
+
+
+def test_opencode_unmapped_tools_warn(project):
+    res = _export("--target", "opencode")
+    assert res.exit_code == 0, res.output
+    assert "warning: worker: tool 'todo' has no OpenCode equivalent; dropped" in res.output
+    assert "warning: worker: tool 'task_result' has no OpenCode equivalent; dropped" in res.output
+
+
+def test_opencode_agent_whose_tools_all_lack_an_equivalent_is_skipped(project):
+    _project_agent(project, "webby", "name: webby\ntools: web, todo")
+    res = _export("--target", "opencode")
+    assert res.exit_code == 0, res.output
+    assert not _oc_file(project, "webby").exists()
+    assert "skipped     'webby'" in res.output and "no tool maps to OpenCode" in res.output
+
+
+def test_opencode_agent_without_tools_gets_deny_all_only(project):
+    _project_agent(project, "bare", "name: bare")
+    res = _export("--target", "opencode")
+    assert res.exit_code == 0, res.output
+    meta, _ = _frontmatter(_oc_file(project, "bare").read_text())
+    assert meta["permissions"] == [DENY_ALL]
+    assert "warning: bare: no tools listed; exported with the deny-all rule only" in res.output
+
+
+@pytest.mark.parametrize(
+    "spec", ["strong=anthropic/claude-x", "strong=openrouter/m:free", "strong=local/qwen4-unc#high"]
+)
+def test_opencode_model_mapping_applies_to_its_tier_only(spec, project):
+    res = _export("--target", "opencode", "--model", spec, "--model", "cheap=local/small")
+    assert res.exit_code == 0, res.output
+    model = spec.split("=", 1)[1]
+    for name, want in {"planner": model, "reviewer": model, "explorer": "local/small"}.items():
+        assert _frontmatter(_oc_file(project, name).read_text())[0]["model"] == want
+    assert "model" not in _frontmatter(_oc_file(project, "worker").read_text())[0]
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        ("huge=a/b", "TIER one of"),
+        ("strong", "TIER one of"),
+        ("strong=nomodel", "PROVIDER/MODEL"),
+        ("strong=a/b c", "PROVIDER/MODEL"),
+        ('strong=a/b"\nx: y', "PROVIDER/MODEL"),
+        ("strong=a/b#", "PROVIDER/MODEL"),
+    ],
+)
+def test_opencode_bad_model_is_rejected(spec, message, project):
+    res = _export("--target", "opencode", "--model", spec)
+    assert res.exit_code != 0
+    assert message in res.output
+    assert not (project / ".opencode").exists()
+
+
+def test_opencode_same_tier_twice_is_rejected(project):
+    res = _export("--target", "opencode", "--model", "main=a/b", "--model", "main=a/c")
+    assert res.exit_code != 0 and "given twice" in res.output
+
+
+def test_model_with_claude_code_target_is_rejected(project):
+    res = _export("--model", "strong=anthropic/x")
+    assert res.exit_code != 0
+    assert "--model only applies to --target opencode" in res.output
+    assert not (project / ".claude").exists()
+
+
+def test_opencode_user_scope_writes_under_config(project):
+    res = _export("--target", "opencode", "--scope", "user")
+    assert res.exit_code == 0, res.output
+    assert (Path.home() / ".config" / "opencode" / "agents" / "k3-worker.md").is_file()
+    assert not (project / ".opencode").exists()
+    assert not (Path.home() / ".opencode").exists()
+
+
+def test_opencode_user_scope_leaves_project_agents_out(project):
+    _project_agent(project, "helper", "name: helper\ntools: read")
+    _export("--target", "opencode")
+    assert _oc_file(project, "helper").is_file()
+    res = _export("--target", "opencode", "--scope", "user")
+    assert res.exit_code == 0, res.output
+    assert not (Path.home() / ".config" / "opencode" / "agents" / "k3-helper.md").exists()
+
+
+def test_opencode_rerun_is_unchanged(project):
+    assert _export("--target", "opencode").exit_code == 0
+    res = _export("--target", "opencode")
+    assert res.exit_code == 0, res.output
+    assert res.output.count("unchanged") == len(OC_ACTIONS) and "written" not in res.output
+
+
+def test_opencode_foreign_file_is_skipped(project):
+    foreign = _oc_file(project, "explorer")
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text("---\ndescription: mine\nmode: subagent\n---\n\nmy own agent\n")
+    res = _export("--target", "opencode")
+    assert res.exit_code == 0, res.output
+    assert foreign.read_text().endswith("my own agent\n")
+    assert "was not written by k3code" in res.output
+
+
+def test_opencode_symlink_target_is_skipped(project, tmp_path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("keep\n")
+    link = _oc_file(project, "explorer")
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside)
+    res = _export("--target", "opencode", "--force")
+    assert res.exit_code == 0, res.output
+    assert link.is_symlink() and outside.read_text() == "keep\n"
+    assert "is a symlink" in res.output
+
+
+def test_opencode_dry_run_writes_nothing(project):
+    res = _export("--target", "opencode", "--dry-run", "--model", "strong=a/b")
+    assert res.exit_code == 0, res.output
+    assert res.output.count("would-write") == len(OC_ACTIONS)
+    assert not (project / ".opencode").exists()
+
+
+def test_claude_code_output_is_unchanged_by_the_opencode_target(project):
+    before = {n: export_claude.render_agent(load_agent_types()[n]) for n in BUILTINS}
+    assert _export("--target", "opencode").exit_code == 0
+    assert _export().exit_code == 0
+    for name, text in before.items():
+        assert (project / ".claude" / "agents" / f"k3-{name}.md").read_text() == text

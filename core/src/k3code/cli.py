@@ -1275,16 +1275,25 @@ def agents_cmd(ctx: click.Context, readonly: bool, socket_opt: Path | None) -> N
 
 
 @agents_cmd.command("export")
-@click.option("--target", default="claude-code", help="Harness to write agent files for (only claude-code for now)")
-@click.option("--scope", type=click.Choice(["project", "user"]), default="project", help="./.claude or ~/.claude")
+@click.option("--target", default="claude-code", help="Harness to write agent files for: claude-code or opencode")
+@click.option("--scope", type=click.Choice(["project", "user"]), default="project", help="This project or your home")
 @click.option("--dry-run", is_flag=True, help="Print what would happen; change nothing")
 @click.option("--force", is_flag=True, help="Also overwrite k3-*.md files that k3code did not write")
-def agents_export_cmd(target: str, scope: str, dry_run: bool, force: bool) -> None:
-    """Write the agent roster as Claude Code agent files (.claude/agents/k3-<name>.md)."""
+@click.option(
+    "--model",
+    "model_specs",
+    multiple=True,
+    metavar="TIER=PROVIDER/MODEL",
+    help="OpenCode only: model for agents of TIER (repeatable); unset tiers inherit the session's model",
+)
+def agents_export_cmd(target: str, scope: str, dry_run: bool, force: bool, model_specs: tuple[str, ...]) -> None:
+    """Write the agent roster as Claude Code or OpenCode agent files (<agents dir>/k3-<name>.md)."""
     from k3code.commands.agents_export import export_failed, export_lines
+    from k3code.subagents.export_opencode import parse_models
 
     try:
-        lines = export_lines(Path.cwd(), target=target, scope=scope, dry_run=dry_run, force=force)
+        models = parse_models(model_specs)
+        lines = export_lines(Path.cwd(), target=target, scope=scope, dry_run=dry_run, force=force, models=models)
     except ValueError as e:
         raise click.ClickException(str(e)) from e
     click.echo("\n".join(lines))
