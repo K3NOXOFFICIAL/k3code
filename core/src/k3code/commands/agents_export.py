@@ -1,4 +1,4 @@
-"""``k3code agents export``: write the agent roster as another harness's agent files (Claude Code only for now)."""
+"""``k3code agents export``: write the agent roster as another harness's agent files (Claude Code or OpenCode)."""
 
 from __future__ import annotations
 
@@ -8,10 +8,17 @@ import secrets
 import stat
 from pathlib import Path
 
-from k3code.subagents import export_claude
+from k3code.subagents import export_claude, export_opencode
 from k3code.subagents.types import load_agent_types
 
-TARGETS = ("claude-code",)
+TARGETS = ("claude-code", "opencode")
+#: Agents dir under the scope's base dir, per target and scope
+TARGET_DIRS = {
+    "claude-code": {"project": Path(".claude", "agents"), "user": Path(".claude", "agents")},
+    "opencode": {"project": Path(".opencode", "agents"), "user": Path(".config", "opencode", "agents")},
+}
+#: Renderer module and the harness name its warnings use, per target
+_RENDERERS = {"claude-code": (export_claude, "Claude Code"), "opencode": (export_opencode, "OpenCode")}
 SCOPES = ("project", "user")
 #: Agent sources each scope exports: project agents never leave their project
 SCOPE_SOURCES = {"project": ("builtin", "user", "project"), "user": ("builtin", "user")}
@@ -23,9 +30,10 @@ def base_dir(scope: str, project_dir: Path) -> Path:
     return Path.home() if scope == "user" else project_dir
 
 
-def out_dir(scope: str, project_dir: Path) -> Path:
-    """``<project>/.claude/agents`` or ``~/.claude/agents``."""
-    return base_dir(scope, project_dir) / ".claude" / "agents"
+def out_dir(scope: str, project_dir: Path, target: str = "claude-code") -> Path:
+    """``<project>/.claude/agents`` or ``~/.claude/agents``; for OpenCode ``.opencode/agents`` or
+    ``~/.config/opencode/agents``."""
+    return base_dir(scope, project_dir) / TARGET_DIRS[target][scope]
 
 
 def _open_dir(dest: Path, base: Path) -> int:
@@ -110,18 +118,25 @@ def export_lines(
     scope: str = "project",
     dry_run: bool = False,
     force: bool = False,
+    models: dict[str, str] | None = None,
 ) -> list[str]:
     """Render every agent ``load_agent_types`` returns (trust rules apply) and write the changed ones.
 
     ``--scope user`` exports built-in and user agents only. Skipped, with a warning: an agent with an unsafe name or
-    whose tools all lack a Claude Code equivalent, a target that is a symlink or not a regular file, an agents dir that
+    whose tools all lack a target equivalent, a target that is a symlink or not a regular file, an agents dir that
     resolves outside the project (or home), and a file without the ownership marker unless ``force``. A file the OS
     refuses to write (or an agents dir it refuses to create) is ``failed``, with a warning; the other agents still
     run. One line per file, then the warnings.
+
+    ``models`` ({tier: provider/model}, OpenCode only) sets ``model`` for agents of those tiers. An OpenCode agent
+    without tools gets the deny-all rule only, with a warning (never all tools).
     """
     if target not in TARGETS:
-        raise ValueError(f"unknown target {target!r}: only {', '.join(TARGETS)} is supported")
-    dest = out_dir(scope, project_dir)
+        raise ValueError(f"unknown target {target!r}: supported are {', '.join(TARGETS)}")
+    if models and target != "opencode":
+        raise ValueError("--model only applies to --target opencode")
+    renderer, harness = _RENDERERS[target]
+    dest = out_dir(scope, project_dir, target)
     base = base_dir(scope, project_dir).resolve()
     resolved = dest.resolve()
     if not resolved.is_relative_to(base):
@@ -146,19 +161,22 @@ def export_lines(
         for atype in load_agent_types(project_dir).values():
             if atype.source not in SCOPE_SOURCES[scope]:
                 continue
-            reason = export_claude.skip_reason(atype)
+            reason = renderer.skip_reason(atype)
             if reason:
                 lines.append(f"{'would-skip' if dry_run else 'skipped':<11} {atype.name!r}")
                 warnings.append(f"warning: {atype.name!r}: {reason}; not exported")
                 continue
-            _, dropped = export_claude.map_tools(atype.tools)
-            warnings += [f"warning: {atype.name}: tool {t!r} has no Claude Code equivalent; dropped" for t in dropped]
+            _, dropped = renderer.map_tools(atype.tools)
+            warnings += [f"warning: {atype.name}: tool {t!r} has no {harness} equivalent; dropped" for t in dropped]
+            if target == "opencode" and not atype.tools:
+                warnings.append(f"warning: {atype.name}: no tools listed; exported with the deny-all rule only")
             path = dest / export_claude.file_name(atype)
             if dir_error:
                 lines.append(f"{failed:<11} {path}")
                 continue
             try:
-                status, warning = _status(dir_fd, path, export_claude.render_agent(atype), dry_run=dry_run, force=force)
+                text = renderer.render_agent(atype, models) if target == "opencode" else renderer.render_agent(atype)
+                status, warning = _status(dir_fd, path, text, dry_run=dry_run, force=force)
             except OSError as e:
                 status, warning = failed, f"warning: {path}: {e}; not written"
             warnings += [warning] if warning else []
