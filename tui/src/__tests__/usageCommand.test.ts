@@ -100,7 +100,9 @@ describe("/usage slash command", () => {
   });
 
   it("says when auto-compact is off", async () => {
-    const { panel, run } = buildCtx({ "session.usage": baseUsage({ autocompact_at: null, calls: 1 }) });
+    const { panel, run } = buildCtx({
+      "session.usage": baseUsage({ autocompact_at: null, calls: 1 }),
+    });
     await run("");
     expect(usagePanel(panel)).toContain("Auto-compact: off");
   });

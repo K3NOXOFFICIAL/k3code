@@ -32,7 +32,8 @@ def test_paused_emits_status_and_notification():
     status = next(e for e in out if e["type"] == "status.update")
     assert status["payload"]["text"] == "⏸ offline — will resume automatically"
     assert status["payload"]["state"] == "working"  # a paused session is still working
-    assert all(e.get("importance") == "essential" for e in out)
+    # the active-list strip push (#504) is a plain broadcast with no importance; every reliability event is essential
+    assert all(e.get("importance") == "essential" for e in out if e["type"] != "session.active_list")
     assert live.paused and live.state == "working"
 
 
