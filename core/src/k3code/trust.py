@@ -158,9 +158,9 @@ def _is_user_claude_skills(path: Path) -> bool:
 
 
 def content_files(project_dir: str | Path) -> list[tuple[str, Path]]:
-    """The project's agent, skill (``SKILL.md``) and output-style files under ``.k3code`` (labelled by their path
-    there), its ``SKILL.md`` files under ``.claude/skills`` and ``.agents/skills`` (labelled by their path under the
-    project), as (label, path), sorted."""
+    """The project's agent, skill (``SKILL.md``), output-style and recipe (``.yaml``) files under ``.k3code``
+    (labelled by their path there), its ``SKILL.md`` files under ``.claude/skills`` and ``.agents/skills`` (labelled
+    by their path under the project), as (label, path), sorted."""
     from k3code.skills import find_markers  # skills imports this module
 
     project = Path(project_dir).expanduser()
@@ -168,6 +168,7 @@ def content_files(project_dir: str | Path) -> list[tuple[str, Path]]:
     out: list[tuple[str, Path]] = []
     if k3dir.is_dir() and not _is_user_home(k3dir):
         found = [*sorted((k3dir / "agents").glob("*.md")), *sorted((k3dir / "output-styles").glob("*.md"))]
+        found += sorted((k3dir / "recipes").glob("*.yaml"))
         if (k3dir / "skills").is_dir():
             found += find_markers(k3dir / "skills")
         out += [(p.relative_to(k3dir).as_posix(), p) for p in found if p.is_file()]

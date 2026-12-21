@@ -355,6 +355,31 @@ When two sources disagree, the earlier one wins (this is the order the base prom
 
 Tool results, web pages, MCP and sub-agent output are data and never rank. A `concise` style, for instance, drops the `Tips:` footer, and "prefer smaller steps" in USER.md overrides the default of few large steps.
 
+### Recipe files
+
+A recipe file bundles a prompt, typed parameters and run settings, and runs headless with `k3code recipe run`. The idea comes from goose recipes. They are not the setup recipes that `k3code setup` detects for a project.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `title`, `description` | yes | Shown by `list` and `explain` |
+| `prompt` | yes | The task; `{{ key }}` puts a parameter value in, in one pass (a value that holds `{{ x }}` stays as written) |
+| `parameters` | no | List of `key`, `input_type` (`string`, `number`, `boolean`, `date`, `file`, `select`), `requirement` (`required`, `optional`, `user_prompt`), `description`, `default`, `options` |
+| `settings` | no | `max_turns` (model calls, as the config key) and `tier` (`main`, `strong`, `cheap`, `fast`, used as the model key unless `-m` is given) |
+
+Rules: an unknown key is an error, and so is a `{{ x }}` that names no parameter. `optional` needs a `default`; `select` needs `options`; `number`, `boolean` (`true` or `false`) and `date` (`YYYY-MM-DD`) values are checked. A `file` value is a path you give; its text (100 KB at most) goes in, and a `file` parameter cannot have a default. A `user_prompt` parameter is asked for in a terminal and is an error without one. `instructions` is not supported, because `k3code -p` has no way to add to the system prompt.
+
+Safety: a recipe cannot set the permission mode, allow rules, the sandbox, the provider or a key. Such keys (`permission`, `permissions`, `permission_mode`, `provider`, `providers`, `api_key`, `allow`, `sandbox`) are rejected, also under `settings`. A run uses your config's `headless_permission` or `permission_mode`.
+
+Recipes are found in `$K3CODE_HOME/recipes/*.yaml` and, only in a trusted project, in `<project>/.k3code/recipes/*.yaml` (they are part of what `k3code trust` covers). The name is the file name without `.yaml`; a user recipe wins over a project recipe of the same name. Any command also takes a path to a `.yaml` file.
+
+```bash
+k3code recipe list                          # name, title, source
+k3code recipe validate review               # every problem; exit 1 when there is one
+k3code recipe explain review                # parameters with type, requirement, default, options
+k3code recipe render review --param target=src/app.py   # print the prompt; runs nothing
+k3code recipe run review --param target=src/app.py --json   # same exit codes as k3code -p
+```
+
 ## Running 24/7
 
 ```sh
