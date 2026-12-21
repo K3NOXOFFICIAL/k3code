@@ -184,3 +184,33 @@ async def test_loopback_drives_the_in_process_acp_server(tmp_path: Path):
     assert {o["kind"] for o in PERMISSION_OPTIONS} >= {"allow_once", "allow_always"}
     assert await client.prompt("there") == TurnResult("hi there [once]", ["bash: ls"], "end_turn")
     await client.close()
+
+
+async def test_session_new_is_bounded_by_init_timeout(tmp_path: Path):
+    client = AcpClient(init_timeout=0.5, kill_grace=0.2)
+    await client.start(sys.executable, [str(FAKE)], env={**os.environ, "FAKE_ACP_SCRIPT": "nosession"}, cwd=tmp_path)
+    try:
+        with pytest.raises(AcpError, match="did not answer session/new"):
+            await client.new_session(tmp_path)
+    finally:
+        await client.close()
+
+
+async def test_turn_output_is_cut_at_the_byte_budget(tmp_path: Path):
+    client = await _client("flood", tmp_path, {"FAKE_ACP_FLOOD": "50"}, turn_budget=10_000)
+    try:
+        result = await client.prompt("go")
+    finally:
+        await client.close()
+    assert result.truncated is True
+    assert len(result.text.encode()) + sum(len(t.encode()) for t in result.tools) < 10_200
+    assert result.text.endswith("[truncated: the agent's output passed 10000 bytes]")
+
+
+async def test_stderr_tail_drops_the_exact_secret_values(tmp_path: Path):
+    client = AcpClient(init_timeout=0.5, kill_grace=0.2, secrets=["plainvalue-7q"])
+    env = {**os.environ, "FAKE_ACP_SCRIPT": "mute", "FAKE_ACP_VALUE": "plainvalue-7q"}
+    with pytest.raises(AcpError, match="did not answer initialize") as err:
+        await client.start(sys.executable, [str(FAKE)], env=env)
+    assert "agent starting" in str(err.value)
+    assert "plainvalue-7q" not in str(err.value)

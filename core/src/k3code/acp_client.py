@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from k3code.acp import PROTOCOL_VERSION, JsonRpcPeer
-from k3code.redact import scrub_text
+from k3code.redact import drop_values, scrub_text
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 STOP_REASONS = ("end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled")
 #: bytes of the agent's stderr kept for error messages
 STDERR_TAIL = 4000
+#: bytes of agent text and tool titles one turn collects; the rest is dropped and the result marked truncated
+TURN_BUDGET = 1 << 20
 CLIENT_CAPABILITIES = {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}
 
 #: the option kinds a permission verdict may pick, in order of preference; "allow_always" is never picked
@@ -57,6 +59,8 @@ class TurnResult(NamedTuple):
     tools: list[str]
     #: an ACP StopReason, or "timeout" / "agent exited"
     stop_reason: str
+    #: the turn's text and tool titles passed the client's ``turn_budget``: what came after was dropped
+    truncated: bool = False
 
 
 class AcpClient(JsonRpcPeer):
@@ -73,6 +77,8 @@ class AcpClient(JsonRpcPeer):
         cancel_grace: float = 10,
         kill_grace: float = 5,
         line_limit: int = 1 << 24,
+        turn_budget: int = TURN_BUDGET,
+        secrets: Sequence[str] = (),
     ) -> None:
         super().__init__(write if write is not None else self._to_child)
         self._permission = permission
@@ -81,6 +87,11 @@ class AcpClient(JsonRpcPeer):
         self.cancel_grace = cancel_grace
         self.kill_grace = kill_grace
         self.line_limit = line_limit
+        self.turn_budget = turn_budget
+        #: exact values (the agent's resolved secrets) removed from its stderr tail before it reaches an error
+        self._secrets = [s for s in secrets if s]
+        self._left = turn_budget
+        self._truncated = False
         self.proc: asyncio.subprocess.Process | None = None
         self.session_id: str | None = None
         self.agent_info: dict[str, Any] = {}
@@ -147,7 +158,12 @@ class AcpClient(JsonRpcPeer):
         return result
 
     async def new_session(self, cwd: str | Path) -> str:
-        result = await self.call("session/new", {"cwd": str(Path(cwd).resolve()), "mcpServers": []})
+        try:
+            result = await asyncio.wait_for(
+                self.call("session/new", {"cwd": str(Path(cwd).resolve()), "mcpServers": []}), self.init_timeout
+            )
+        except TimeoutError:
+            raise AcpError(f"agent did not answer session/new within {self.init_timeout:g}s{self._tail()}") from None
         self.session_id = str((result or {}).get("sessionId", ""))
         return self.session_id
 
@@ -158,6 +174,7 @@ class AcpClient(JsonRpcPeer):
         if self.session_id is None:
             raise AcpError("no session: call new_session first")
         self._text, self._tools, self._cancelled = [], [], False
+        self._left, self._truncated = self.turn_budget, False
         req = asyncio.ensure_future(
             self.call("session/prompt", {"sessionId": self.session_id, "prompt": [{"type": "text", "text": text}]})
         )
@@ -205,7 +222,7 @@ class AcpClient(JsonRpcPeer):
 
     @property
     def stderr_tail(self) -> str:
-        return scrub_text(self._stderr.decode(errors="replace"))
+        return scrub_text(drop_values(self._stderr.decode(errors="replace"), self._secrets))
 
     # -- JSON-RPC ---------------------------------------------------------------------------------------------------
 
@@ -223,9 +240,9 @@ class AcpClient(JsonRpcPeer):
         if kind == "agent_message_chunk":
             content = update.get("content") or {}
             if content.get("type") == "text":
-                self._text.append(str(content.get("text", "")))
+                self._collect(self._text, str(content.get("text", "")))
         elif kind == "tool_call":
-            self._tools.append(str(update.get("title") or update.get("toolCallId") or "tool"))
+            self._collect(self._tools, str(update.get("title") or update.get("toolCallId") or "tool"))
 
     async def on_session_request_permission(self, params: dict[str, Any]) -> dict[str, Any]:
         if self._cancelled:
@@ -298,8 +315,23 @@ class AcpClient(JsonRpcPeer):
             _killpg(proc.pid, signal.SIGKILL)
             await proc.wait()
 
+    def _collect(self, into: list[str], text: str) -> None:
+        """Keep ``text`` within the turn's byte budget; what does not fit is dropped and the turn marked truncated."""
+        data = text.encode()
+        if len(data) > self._left:
+            self._truncated = True
+            data = data[: self._left]
+            text = data.decode(errors="ignore")
+            if not text:
+                return
+        self._left -= len(data)
+        into.append(text)
+
     def _result(self, stop_reason: str) -> TurnResult:
-        return TurnResult("".join(self._text), list(self._tools), stop_reason)
+        text = "".join(self._text)
+        if self._truncated:
+            text += f"\n[truncated: the agent's output passed {self.turn_budget} bytes]"
+        return TurnResult(text, list(self._tools), stop_reason, self._truncated)
 
     def _tail(self) -> str:
         tail = self.stderr_tail.strip()

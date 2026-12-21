@@ -9,7 +9,9 @@ garbage         sends a line that is not JSON, a JSON array and an over-long lin
 env             reports FAKE_ACP_VALUE and its working directory as JSON text
 probe           asks the client for fs/read_text_file; reports the error code, the client capabilities it got and
                 whether authenticate was called, as JSON text
-mute            writes to stderr and never answers initialize
+mute            writes to stderr (FAKE_ACP_VALUE too) and never answers initialize
+nosession       answers initialize, never session/new
+flood           sends FAKE_ACP_FLOOD chunks and tool calls of 1000 bytes each
 version         answers initialize with a protocol version no client speaks
 """
 
@@ -72,6 +74,10 @@ def prompt(sid: str, text: str) -> str:
         sys.stdout.write("this is not json\n[1, 2]\n")
         chunk(sid, "x" * 100_000)
         chunk(sid, "fine")
+    elif SCRIPT == "flood":
+        for i in range(int(os.environ.get("FAKE_ACP_FLOOD", "100"))):
+            update(sid, {"sessionUpdate": "tool_call", "toolCallId": f"t{i}", "title": "t" * 1000})
+            chunk(sid, "x" * 1000)
     elif SCRIPT == "env":
         chunk(sid, json.dumps({"value": os.environ.get("FAKE_ACP_VALUE"), "cwd": os.getcwd()}))
     elif SCRIPT == "probe":
@@ -87,7 +93,7 @@ def prompt(sid: str, text: str) -> str:
 
 def main() -> None:
     if SCRIPT == "mute":
-        sys.stderr.write("agent starting\nDB_PASSWORD=hunter2hunter2\n")
+        sys.stderr.write(f"agent starting\nDB_PASSWORD=hunter2hunter2\nvalue {os.environ.get('FAKE_ACP_VALUE')}\n")
         sys.stderr.flush()
         while sys.stdin.readline():
             pass
@@ -104,6 +110,8 @@ def main() -> None:
         elif method == "authenticate":
             state["authenticated"] = True
             send({"id": rid, "result": {}})
+        elif method == "session/new" and SCRIPT == "nosession":
+            continue
         elif method == "session/new":
             send({"id": rid, "result": {"sessionId": "fake-1"}})
         elif method == "session/prompt":

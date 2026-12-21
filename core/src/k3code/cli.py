@@ -1311,7 +1311,7 @@ def acp_run(agent: str, prompt: str, config_dir: Path | None) -> None:
     """
     import asyncio
 
-    from k3code.acp_bridge import enabled_agents, permission_handler, render, run_agent
+    from k3code.acp_bridge import agent_workdir, enabled_agents, permission_handler, render, run_agent
     from k3code.config import load_config
     from k3code.permissions import PermissionState
 
@@ -1322,7 +1322,8 @@ def acp_run(agent: str, prompt: str, config_dir: Path | None) -> None:
         raise click.ClickException(f"no enabled ACP agent {agent!r} in acp.agents of the user config")
     mode = _permission_from_config("permission_mode", config.headless_permission or config.permission_mode)
     perms = PermissionState(mode=mode, cwd=Path.cwd(), project_dir=project_dir)
-    permission = permission_handler(perms, None, headless=True, agent=agent)
+    workdir = agent_workdir(cfg, Path.cwd())
+    permission = permission_handler(perms, None, headless=True, agent=agent, workdir=workdir)
     try:
         result = asyncio.run(run_agent(cfg, prompt, cwd=Path.cwd(), permission=permission))
     except Exception as e:  # noqa: BLE001 - AcpError, RpcError, SandboxRefused, an unresolved secret

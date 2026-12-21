@@ -13,6 +13,7 @@ import yaml
 
 from k3code import acp_bridge
 from k3code.acp_bridge import agent_env, map_request, permission_handler, register_agent_tools, run_agent
+from k3code.acp_client import AcpError
 from k3code.config import AcpAgentConfig, Settings, load_config
 from k3code.permissions.engine import Decision
 
@@ -171,3 +172,90 @@ def test_agent_run_registered_with_an_agent_and_asks():
     assert reg.names == ["agent_run"]
     assert reg.specs[0].side_effect is True
     assert reg.specs[0].parameters["properties"]["agent"]["enum"] == ["a"]
+
+
+def _agent_run(tmp_path: Path, monkeypatch, agent: dict[str, Any]) -> tuple[Any, list[Path], Path]:
+    session, extra = tmp_path / "session", tmp_path / "extra"
+    session.mkdir()
+    extra.mkdir()
+    ran: list[Path] = []
+
+    async def fake_run(cfg: Any, prompt: str, *, cwd: Path, permission: Any) -> Any:
+        ran.append(cwd)
+        return acp_bridge.TurnResult("ok", [], "end_turn")
+
+    monkeypatch.setattr(acp_bridge, "run_agent", fake_run)
+    fns: list[Any] = []
+    reg = SimpleNamespace(register=lambda spec, fn: fns.append(fn))
+    parent = SimpleNamespace(_approval_cb=Approver(False), perms=SimpleNamespace(cwd=session, add_dirs=[str(extra)]))
+    register_agent_tools(
+        reg, SimpleNamespace(config=Settings.model_validate({"acp": {"agents": {"a": agent}}})), parent
+    )
+    return fns[0], ran, session
+
+
+async def test_agent_run_cwd_must_stay_inside_the_session_roots(tmp_path: Path, monkeypatch):
+    run, ran, session = _agent_run(tmp_path, monkeypatch, {"command": "x"})
+    (session / "out").symlink_to(tmp_path)
+    for bad in ("..", str(tmp_path), "out", "out/extra/..", "/"):
+        res = await run({"agent": "a", "prompt": "p", "cwd": bad})
+        assert "outside the session's directories" in res["error"], bad
+    assert ran == []
+    for good, where in (("sub", session / "sub"), (str(tmp_path / "extra"), tmp_path / "extra"), ("~", session / "~")):
+        assert (await run({"agent": "a", "prompt": "p", "cwd": good})) == {"content": "ok\nStop reason: end_turn"}
+        assert ran[-1] == where.resolve()
+
+
+async def test_agent_run_config_cwd_stays_allowed(tmp_path: Path, monkeypatch):
+    run, ran, session = _agent_run(tmp_path, monkeypatch, {"command": "x", "cwd": str(tmp_path / "elsewhere")})
+    assert (await run({"agent": "a", "prompt": "p"})) == {"content": "ok\nStop reason: end_turn"}
+    assert ran == [session]
+
+
+async def test_permission_is_judged_from_the_agent_workdir(tmp_path: Path, monkeypatch):
+    from k3code.permissions.engine import PermissionMode
+    from k3code.permissions.state import PermissionState
+
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path / "home"))
+    session, other = tmp_path / "session", tmp_path / "other"
+    session.mkdir()
+    other.mkdir()
+    perms = PermissionState(mode=PermissionMode.ACCEPT_EDITS, cwd=session)
+    edit = _req("edit", {"file_path": "a.py"})
+    assert await permission_handler(perms, None, headless=False, agent="a", workdir=session)(edit) == "allow"
+    assert await permission_handler(perms, None, headless=False, agent="a", workdir=other)(edit) == "reject"
+    rec = Perms("allow")
+    await permission_handler(rec, None, headless=False, agent="a", workdir=other)(_req("execute", {"command": "ls"}))
+    assert rec.calls[0][1] == {"command": "ls", "cwd": str(other)}
+
+
+async def test_unknown_request_shows_kind_and_scrubbed_input():
+    seen: list[dict[str, Any]] = []
+
+    async def approve(tool: str, args: dict[str, Any], decision: Any) -> bool:
+        seen.append(args)
+        return False
+
+    req = _req("other", {"target": "prod", "api_key": "sk-ant-api03-" + "a" * 40})
+    await permission_handler(Perms("allow"), approve, headless=False, agent="a")(req)
+    assert seen[0]["kind"] == "other" and '"target": "prod"' in seen[0]["input"]
+    assert "sk-ant-api03" not in seen[0]["input"]
+
+
+async def test_agent_stderr_in_an_error_drops_its_resolved_secrets(monkeypatch, tmp_path: Path):
+    import functools
+
+    monkeypatch.setenv("K3CODE_SANDBOX", "off")
+    monkeypatch.setattr(
+        acp_bridge, "AcpClient", functools.partial(acp_bridge.AcpClient, init_timeout=0.5, kill_grace=0.2)
+    )
+    cfg = AcpAgentConfig(
+        command=sys.executable,
+        args=[str(FAKE)],
+        env={"FAKE_ACP_SCRIPT": "mute"},
+        secrets={"FAKE_ACP_VALUE": "bw:agent-token"},
+    )
+    with pytest.raises(AcpError) as err:
+        await run_agent(cfg, "hi", cwd=tmp_path, permission=Approver(False), resolve=lambda ref: "plainvalue-7q")
+    assert "agent starting" in str(err.value)
+    assert "plainvalue-7q" not in str(err.value)
