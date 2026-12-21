@@ -127,6 +127,8 @@ k3code daemon                            # a long-running host: sessions, schedu
 
 A `-p` prompt whose first word is a slash command runs that command instead of asking the model: `k3code -p "/project"` prints the stored project scan (in a fresh project it says "Not scanned yet"; `k3code -p "/project rescan"` scans and stores; `k3code doctor` shows a read-only scan), and `/skills`, `/stats` and `/help` print their usual output; `k3code -p "/export"` prints the Markdown of the latest session (`--session ID` for another one). A command that needs a live session (`/clear`, `/compact` …) exits with an error that says so.
 
+**Shell integration.** `eval "$(k3code term init bash)"` (zsh: `init zsh`; fish: `k3code term init fish | source`) defines `@k3`: `@k3 why did the build fail` asks k3code from the shell. Every `@k3` call in one terminal window shares one session, resumed on each call; a new window starts a new one. `init --name work` makes one named session that every window shares, and `--prefix` renames the function. With no words, `@k3` reads the prompt from piped stdin. `k3code term info` prints one short line (session and message count) for a shell prompt, and nothing when the window has no session yet. Shell history is never sent to the model.
+
 With a daemon running, `k3code attach <session-id>` opens the TUI on one of its sessions (find ids with `/resume`; add `--readonly` to only watch). Detach any time; the session keeps working.
 
 ---

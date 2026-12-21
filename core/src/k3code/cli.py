@@ -1790,6 +1790,78 @@ def trust_cmd(path: Path | None, revoke: bool) -> None:
     click.echo("trusted: the project config applies from the next start")
 
 
+@cli.group("term")
+def term_group() -> None:
+    """Shell integration: ask k3code from your shell with @k3; one session per terminal window."""
+
+
+@term_group.command("init")
+@click.argument("shell", type=click.Choice(["bash", "zsh", "fish"]))
+@click.option("--name", default=None, help="One named session shared by every window (1-64 of A-Z a-z 0-9 . _ -)")
+@click.option("--prefix", default="@k3", show_default=True, help="Name of the shell function")
+def term_init(shell: str, name: str | None, prefix: str) -> None:
+    """Print the shell code that defines @k3: eval "$(k3code term init bash)" (fish: k3code term init fish | source).
+
+    Without --name every window gets its own session, resumed on each @k3 call. Shell history is never sent.
+    """
+    from k3code import term
+
+    try:
+        click.echo(term.snippet(shell, name=name, prefix=prefix), nl=False)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from None
+
+
+@term_group.command("run")
+@click.option("--name", default=None, help="Use the named session")
+@click.option("--key", default=None, help="Terminal window key (default: $K3_TERM_SESSION, set by the snippet)")
+@click.option("--json", "json_output", is_flag=True, help="Output the final result as JSON")
+@click.argument("words", nargs=-1)
+@click.pass_context
+def term_run(ctx: click.Context, name: str | None, key: str | None, json_output: bool, words: tuple[str, ...]) -> None:
+    """Send PROMPT to this terminal's session (created on first use, resumed afterwards); piped stdin is the prompt
+    when no words are given. Exits with the headless run's code."""
+    from k3code import term
+
+    try:
+        sid, existed = term.resolve(term.map_key(name=name, key=key or os.environ.get(term.KEY_ENV)))
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from None
+    prompt = " ".join(words).strip()
+    if not prompt:
+        if sys.stdin is None or sys.stdin.isatty():
+            raise click.UsageError("no prompt: give one as arguments or pipe it on stdin")
+        prompt = "-"  # main reads the whole prompt from stdin
+    ctx.invoke(
+        main,
+        prompt=prompt,
+        model=None,
+        permission=None,
+        no_sandbox=False,
+        json_output=json_output,
+        session=sid,
+        resume=existed,
+        max_wait=None,
+        config_dir=None,
+        repl=False,
+        stdio_flag=False,
+    )
+
+
+@term_group.command("info")
+@click.option("--name", default=None, help="Show the named session")
+def term_info(name: str | None) -> None:
+    """One line for a shell prompt: the session and its message count. Prints nothing when there is no session."""
+    from k3code import term
+
+    try:
+        sid = term.lookup(term.map_key(name=name, key=os.environ.get(term.KEY_ENV)))
+    except ValueError:
+        return
+    if sid:
+        click.echo(f"k3:{name or sid.removeprefix('term-')[:6]} ({term.message_count(sid)} msgs)")
+
+
 @cli.command("config-edit")
 @click.option("--project", is_flag=True, help="Edit the project config instead of the user config")
 def config_edit_cmd(project: bool) -> None:
