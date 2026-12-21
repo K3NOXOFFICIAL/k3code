@@ -482,3 +482,43 @@ def test_a_root_entry_that_denies_stat_does_not_stop_the_scan(tmp_path, monkeypa
     monkeypatch.setattr(Path, "is_dir", is_dir)
     assert _node_dirs(root) == ["app"]
     assert doctor.check_project(root).status == doctor.OK
+
+
+def test_config_dir_and_cap_flags_reach_the_recipe_commands(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from click.testing import CliRunner
+
+    from k3code import cli
+
+    user = tmp_path / "home" / "recipes"
+    user.mkdir(parents=True)
+    project = tmp_path / "project"
+    (project / ".k3code" / "recipes").mkdir(parents=True)
+    (project / ".k3code" / "recipes" / "local.yaml").write_text(
+        "title: t\ndescription: d\nprompt: hi\nsettings:\n  max_turns: 9\n"
+    )
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr("k3code.trust.content_allowed", lambda _d: True)
+    monkeypatch.chdir(tmp_path)
+    seen: list[tuple] = []
+
+    async def fake_run(prompt, **kw):
+        seen.append((kw["config"].max_turns, kw["max_tool_repetitions"]))
+        return {"text": ""}
+
+    monkeypatch.setattr(cli, "_run_headless", fake_run)
+    config = SimpleNamespace(providers=[1], max_turns=50, headless_permission=None, permission_mode="default")
+    monkeypatch.setattr("k3code.config.load_config", lambda **_kw: SimpleNamespace(**vars(config)))
+
+    def invoke(*args):
+        result = CliRunner().invoke(cli.cli, ["recipe", *args, "--config-dir", str(project)])
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    for name in ("validate", "explain", "render"):
+        invoke(name, "local")
+    assert "local" in invoke("list")
+    invoke("run", "local", "--max-turns", "3", "--max-tool-repetitions", "4")
+    invoke("run", "local", "--max-turns", "20")  # the recipe still only lowers
+    assert seen == [(3, 4), (9, 0)]

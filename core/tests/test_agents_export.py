@@ -610,3 +610,12 @@ def test_dry_run_that_would_fail_everything_exits_one(project, monkeypatch):
 )
 def test_export_failed_applies_one_rule_to_real_and_dry_runs(statuses, failed):
     assert agents_export.export_failed([f"{s:<11} /x/k3-{i}.md" for i, s in enumerate(statuses)]) is failed
+
+
+def test_a_non_utf8_file_in_the_way_is_a_failed_line_not_a_traceback(project):
+    assert _export().exit_code == 0
+    target = next((project / ".claude" / "agents").glob("k3-*.md"))
+    target.write_bytes(b"\xff\xfe")
+    res = _export()
+    assert "Traceback" not in res.output and res.exception is None, res.output
+    assert "failed" in res.output and target.name in res.output

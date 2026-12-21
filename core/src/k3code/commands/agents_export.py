@@ -177,7 +177,7 @@ def export_lines(
             try:
                 text = renderer.render_agent(atype, models) if target == "opencode" else renderer.render_agent(atype)
                 status, warning = _status(dir_fd, path, text, dry_run=dry_run, force=force)
-            except OSError as e:
+            except (OSError, UnicodeError) as e:  # a non-UTF-8 file in the way, or a lone surrogate in a prompt
                 status, warning = failed, f"warning: {path}: {e}; not written"
             warnings += [warning] if warning else []
             lines.append(f"{status:<11} {path}")

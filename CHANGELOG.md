@@ -4,6 +4,10 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ## Unreleased
 
+### Fixed
+- **`k3code term` sessions are capped.** A continued transcript over about 400,000 characters drops its oldest whole turns; a tool call and its result stay together.
+- **Recipe commands honor `--config-dir`**, and `recipe run` takes `--max-turns` and `--max-tool-repetitions`. A recipe's `max_turns` still only lowers the limit.
+
 ### Added
 - **`/maxagents` shows and sets the sub-agent limits.** `/maxagents <1-64|auto>` sets `ultracode.max_agents` (the total one run may start; `auto` sizes it from the plan, up to 24), `/maxagents parallel <1-8>` sets `autonomy.agents.max_parallel` (children running at once), and `--session` keeps either for this session only (in the session's metadata, inherited by nothing). Without it the value is saved in the user config after validation. A fan-out's width and budget follow the session's setting, and /ultracode starts with it.
 
