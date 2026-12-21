@@ -3,6 +3,8 @@ write."""
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,7 @@ import yaml
 from click.testing import CliRunner
 
 from k3code import cli as cli_mod
+from k3code.commands import agents_export
 from k3code.subagents import export_claude
 from k3code.subagents.types import AgentType, load_agent_types
 
@@ -232,3 +235,84 @@ def test_marker_in_the_body_only_means_foreign(project):
     res = _export()
     assert res.exit_code == 0, res.output
     assert foreign.read_text() == text and f"skipped     {foreign}" in res.output
+
+
+def test_mode_kept_on_overwrite_and_umask_respected_on_create(project):
+    owned = project / ".claude" / "agents" / "k3-explorer.md"
+    owned.parent.mkdir(parents=True)
+    owned.write_text(f"---\nname: k3-explorer\n---\n{export_claude.MARKER}\nold body\n")
+    owned.chmod(0o604)
+    old_umask = os.umask(0o027)
+    try:
+        res = _export()
+    finally:
+        os.umask(old_umask)
+    assert res.exit_code == 0, res.output
+    assert stat.S_IMODE(owned.stat().st_mode) == 0o604 and "old body" not in owned.read_text()
+    assert stat.S_IMODE((owned.parent / "k3-worker.md").stat().st_mode) == 0o640
+
+
+def test_target_that_is_not_a_regular_file_is_skipped(project):
+    agents = project / ".claude" / "agents"
+    (agents / "k3-explorer.md").mkdir(parents=True)
+    os.mkfifo(agents / "k3-planner.md")
+    res = _export("--force")
+    assert res.exit_code == 0, res.output
+    for name in ("explorer", "planner"):
+        assert f"skipped     {agents / f'k3-{name}.md'}" in res.output
+    assert res.output.count("is not a regular file") == 2
+    assert (agents / "k3-explorer.md").is_dir() and stat.S_ISFIFO((agents / "k3-planner.md").lstat().st_mode)
+    assert (agents / "k3-worker.md").is_file()
+
+
+def test_dangling_claude_symlink_fails_every_write_without_a_traceback(project):
+    (project / ".claude").symlink_to(project / "missing")
+    res = _export()
+    assert res.exit_code == 1 and isinstance(res.exception, SystemExit), res.output
+    assert res.output.count("failed") == 4 and "nothing written" in res.output
+    assert not (project / "missing").exists()
+
+
+def test_one_failed_write_leaves_the_others_and_exit_zero(project, monkeypatch):
+    real = agents_export._write_atomic
+
+    def flaky(dir_fd, name, *args):
+        if name == "k3-explorer.md":
+            raise PermissionError(13, "Permission denied")
+        real(dir_fd, name, *args)
+
+    monkeypatch.setattr(agents_export, "_write_atomic", flaky)
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert "failed      " in res.output and "Permission denied; not written" in res.output
+    assert res.output.count("written     ") == 3
+
+
+@pytest.mark.parametrize(
+    "desc",
+    ["true", "null", "123", "a: b", "# x", "Überprüfung", "\x85", "\x7f", "\u2028", "emoji 😀", 'quote " and \\ back']
+    + ["a\x80b", "a\x9fb", "lone \ud800 surrogate", "a\ufffeb"],
+)
+def test_frontmatter_round_trips_through_yaml(desc):
+    text = export_claude.render_agent(AgentType(name="x", description=desc, prompt="p"))
+    meta, _ = _frontmatter(text)
+    assert meta["description"] == " ".join(desc.split())  # whitespace (NEL, U+2028 too) collapses by design
+
+
+def test_agents_dir_swapped_for_a_symlink_mid_export_writes_nothing_there(project, monkeypatch):
+    agents = project / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    victim = project.parent / "victim"
+    victim.mkdir()
+    real = agents_export._write_atomic
+
+    def swap_then_write(*args, **kwargs):
+        if not agents.is_symlink():
+            agents.rename(agents.with_name("moved"))
+            agents.symlink_to(victim)
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(agents_export, "_write_atomic", swap_then_write)
+    _export()
+    assert list(victim.iterdir()) == []
+    assert sorted(p.name for p in agents.with_name("moved").iterdir()) == [f"k3-{n}.md" for n in sorted(BUILTINS)]

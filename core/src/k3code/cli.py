@@ -1281,12 +1281,15 @@ def agents_cmd(ctx: click.Context, readonly: bool, socket_opt: Path | None) -> N
 @click.option("--force", is_flag=True, help="Also overwrite k3-*.md files that k3code did not write")
 def agents_export_cmd(target: str, scope: str, dry_run: bool, force: bool) -> None:
     """Write the agent roster as Claude Code agent files (.claude/agents/k3-<name>.md)."""
-    from k3code.commands.agents_export import export_lines
+    from k3code.commands.agents_export import export_failed, export_lines
 
     try:
-        click.echo("\n".join(export_lines(Path.cwd(), target=target, scope=scope, dry_run=dry_run, force=force)))
+        lines = export_lines(Path.cwd(), target=target, scope=scope, dry_run=dry_run, force=force)
     except ValueError as e:
         raise click.ClickException(str(e)) from e
+    click.echo("\n".join(lines))
+    if export_failed(lines):
+        sys.exit(1)
 
 
 @cli.command("tail")
