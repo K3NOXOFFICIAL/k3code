@@ -150,7 +150,11 @@ def test_bad_default_for_type():
 @pytest.mark.parametrize(
     ("kind", "good", "bad"),
     [
-        ("number", ["3", "-1.5", "1e3"], ["x", "nan", "inf", ""]),
+        (
+            "number",
+            ["3", "-1.5", "1e3", "+2", ".5", "1e+20"],
+            ["x", "nan", "inf", "", "1_000", " 1", "1 ", "infinity", "1e999", "\u0663", "0x10"],
+        ),
         ("boolean", ["true", "false"], ["True", "yes", "1"]),
         ("date", ["2026-12-21", "2024-02-29"], ["2026-13-01", "20261221", "2023-02-29", "today"]),
         ("string", ["anything", ""], []),
@@ -251,8 +255,11 @@ def test_cli_list_validate_explain(env):
 def fake_run(env, monkeypatch):
     calls = []
 
+    turns = []
+
     async def fake(prompt, **kw):
         calls.append((prompt, kw))
+        turns.append(kw["config"].max_turns)  # the limit the run gets, read when it starts
         return calls_result[0]
 
     calls_result = [{"text": "done"}]
@@ -260,7 +267,7 @@ def fake_run(env, monkeypatch):
     config = SimpleNamespace(providers=[object()], headless_permission=None, permission_mode="ask", max_turns=0)
     monkeypatch.setattr("k3code.config.load_config", lambda project_dir=None: config)
     _write(env.home / "recipes", "hello", GOOD.replace("{{ body }}", "x").replace("- {key: body,", "#"))
-    return SimpleNamespace(calls=calls, result=calls_result, config=config)
+    return SimpleNamespace(calls=calls, result=calls_result, config=config, turns=turns, env=env)
 
 
 def test_render_runs_nothing(fake_run):
@@ -277,13 +284,13 @@ def test_run_calls_headless_once_and_forwards_exit(fake_run):
     assert len(fake_run.calls) == 1
     prompt, kw = fake_run.calls[0]
     assert prompt.startswith("Review a.py at 3")
-    assert kw["model"] == "cheap"
-    assert fake_run.config.max_turns == 4
+    assert (kw["model"], kw["tier"]) == (None, "cheap")  # the tier goes to the tier routing, not as a model key
+    assert fake_run.turns == [4]
     fake_run.result[0] = {"error": "gave_up", "message": "offline"}
     assert runner.invoke(cli_mod.cli, ["recipe", "run", "hello", "--param", "target=a"]).exit_code == 75
     fake_run.result[0] = {"error": "boom"}
     assert runner.invoke(cli_mod.cli, ["recipe", "run", "hello", "-m", "main", "--param", "target=a"]).exit_code == 1
-    assert fake_run.calls[-1][1]["model"] == "main"
+    assert (fake_run.calls[-1][1]["model"], fake_run.calls[-1][1]["tier"]) == ("main", "cheap")  # -m wins
 
 
 def test_run_refuses_bad_params_without_running(fake_run):
@@ -292,3 +299,100 @@ def test_run_refuses_bad_params_without_running(fake_run):
     assert "no such parameter" in res.output
     assert "missing required parameters: target" in res.output
     assert fake_run.calls == []
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_max_turns_must_be_at_least_one(value):
+    assert "max_turns must be a whole number >= 1" in _problems(BASE + f"settings: {{max_turns: {value}}}\n")
+
+
+@pytest.mark.parametrize(("configured", "in_recipe", "expected"), [(30, 1000, 30), (30, 5, 5), (0, 5, 5)])
+def test_recipe_max_turns_only_lowers_the_limit(fake_run, configured, in_recipe, expected):
+    _write(fake_run.env.home / "recipes", "turns", BASE + f"settings: {{max_turns: {in_recipe}}}\n")
+    fake_run.config.max_turns = configured
+    res = CliRunner().invoke(cli_mod.cli, ["recipe", "run", "turns"])
+    assert res.exit_code == 0, res.output
+    assert fake_run.turns == [expected]
+
+
+class _Stop(Exception):
+    pass
+
+
+def _tier_config(models, tiers):
+    from k3code.config import ProviderEntry, Settings
+
+    entry = ProviderEntry(name="a", kind="openai", base_url="http://a", api_key_env="X", models=models, tiers=tiers)
+    return Settings(providers=[entry])
+
+
+@pytest.mark.parametrize(
+    ("models", "tiers", "model", "expected"),
+    [
+        ({"default": "m-def"}, {"cheap": "c-tier"}, None, ["c-tier"]),  # tiers.cheap, no models.cheap
+        ({"default": "m-def", "cheap": "m-key"}, {"cheap": "c-tier"}, None, ["c-tier"]),  # tiers win over a key
+        ({"default": "m-def", "cheap": "m-key"}, {}, None, ["m-key"]),  # no tiers.cheap: the key of that name
+        ({"default": "m-def"}, {"cheap": "c-tier"}, "default", ["m-def"]),  # -m wins over the tier
+    ],
+)
+def test_headless_tier_goes_through_tier_routing(env, monkeypatch, models, tiers, model, expected):
+    import asyncio
+
+    seen = []
+
+    def fake_chain(providers, specs):
+        seen.append(specs)
+        raise _Stop
+
+    monkeypatch.setattr("k3code.providers.make_providers", lambda entries: [object() for _ in entries])
+    monkeypatch.setattr("k3code.router.build_chain", fake_chain)
+    config = _tier_config(models, tiers)
+    with pytest.raises(_Stop):
+        asyncio.run(
+            cli_mod._run_headless(
+                "hi", model=model, tier="cheap", permission_mode=None, config=config, json_output=True
+            )
+        )
+    assert seen == [expected]
+
+
+def test_headless_tier_without_any_model_names_the_tier(env, monkeypatch):
+    import asyncio
+
+    config = _tier_config({"default": "m-def"}, {})
+    monkeypatch.setattr("k3code.routing.tiers.tier_model_specs", lambda config, tier, key=None: [""])
+    result = asyncio.run(
+        cli_mod._run_headless("hi", model=None, tier="strong", permission_mode=None, config=config, json_output=True)
+    )
+    assert result == {"error": "unknown_model", "message": "tier strong: no provider has a model for it"}
+
+
+def test_file_param_must_be_a_regular_file(tmp_path):
+    import os
+
+    recipe = _recipe("{{ f }}", rf.Param("f", "file"))
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)  # opening it for reading would block until a writer comes
+    for target in (fifo, tmp_path):
+        with pytest.raises(rf.RecipeError, match="not a regular file"):
+            rf.bind(recipe, {"f": str(target)})
+    (tmp_path / "real.txt").write_text("via link")
+    (tmp_path / "link.txt").symlink_to(tmp_path / "real.txt")
+    assert rf.bind(recipe, {"f": str(tmp_path / "link.txt")}) == {"f": "via link"}  # the user named it: a link is fine
+
+
+def test_duplicate_yaml_key_is_an_error(tmp_path):
+    path = tmp_path / "dup.yaml"
+    path.write_text("title: T\ndescription: D\nprompt: first\nprompt: second\n")
+    with pytest.raises(rf.RecipeError, match="duplicate key 'prompt'"):
+        rf.load(path)
+    path.write_text("title: T\ndescription: D\nprompt: P\nsettings: {max_turns: 3, max_turns: 9}\n")
+    with pytest.raises(rf.RecipeError, match="duplicate key 'max_turns'"):
+        rf.load(path)
+
+
+def test_recipe_file_size_cap(tmp_path):
+    path = tmp_path / "big.yaml"
+    path.write_text("title: T\ndescription: D\nprompt: " + "x" * rf.RECIPE_CAP + "\n")
+    with pytest.raises(rf.RecipeError, match="larger than 256 KB"):
+        rf.load(path)

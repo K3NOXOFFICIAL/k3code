@@ -174,6 +174,7 @@ async def _run_headless(
     resume: bool = False,
     project_dir: Path | None = None,
     max_wait: float | None = None,
+    tier: str | None = None,
 ) -> dict[str, Any] | None:
     """Run headless mode and return final result dict.
 
@@ -182,6 +183,9 @@ async def _run_headless(
     all unnamed runs used to be one session, one pooled A/B sample.
 
     ``max_wait`` is the ``--max-wait`` flag; see :func:`_headless_max_wait` for the default.
+
+    ``tier`` (a recipe's ``settings.tier``) picks each provider's model through the tier routing (``tiers.<tier>``,
+    then ``models.<tier>``, then the default); an explicit ``model`` wins over it.
     """
     from k3code import userhooks
     from k3code.agent.loop import AgentLoop
@@ -196,10 +200,15 @@ async def _run_headless(
     from k3code.reliability.events import GAVE_UP
     from k3code.reliability.persistent_retry import TurnCancelled
     from k3code.router import CooldownStore, Router, build_chain
-    from k3code.routing.tiers import router_options
+    from k3code.routing.tiers import router_options, tier_model_specs
 
     if model and (err := _use_model_key(config, model)):
         return {"error": "unknown_model", "message": err}
+    specs = _resolve_model_specs(config)
+    if tier and not model:
+        specs = tier_model_specs(config, tier)
+        if not any(specs):
+            return {"error": "unknown_model", "message": f"tier {tier}: no provider has a model for it"}
     run_id = session or f"{HEADLESS_SESSION}-{uuid.uuid4().hex[:8]}"
     session = session or HEADLESS_SESSION
     system_prompt = build_system_prompt(
@@ -207,7 +216,7 @@ async def _run_headless(
     )
 
     providers = make_providers(config.providers)
-    chain = build_chain(providers, _resolve_model_specs(config))
+    chain = build_chain(providers, specs)
     cooldowns = CooldownStore(path=_cooldown_path())
     usage = _HeadlessUsage(run_id)
     router = Router(chain, cooldowns=cooldowns, on_event=usage.on_router_event, **router_options(config))
@@ -1392,8 +1401,8 @@ def recipe_run(
 
         click.echo(NO_CONFIG_HINT, err=True)
         sys.exit(78)
-    if recipe.max_turns is not None:
-        config.max_turns = recipe.max_turns
+    if recipe.max_turns is not None:  # a recipe can only lower the limit (config 0 = unlimited), never raise it
+        config.max_turns = min(recipe.max_turns, config.max_turns) if config.max_turns > 0 else recipe.max_turns
     if config.headless_permission:
         permission_mode = _permission_from_config("headless_permission", config.headless_permission)
     else:
@@ -1401,7 +1410,8 @@ def recipe_run(
     result = asyncio.run(
         _run_headless(
             prompt,
-            model=model or recipe.tier,
+            model=model,
+            tier=recipe.tier,
             permission_mode=permission_mode,
             config=config,
             json_output=json_output,

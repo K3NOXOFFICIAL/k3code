@@ -3,14 +3,18 @@
 Not the setup recipes of :mod:`k3code.learning.recipes` (stack-detection suggestions). Found in
 ``$K3CODE_HOME/recipes/*.yaml`` and, only when the project is trusted, ``<project>/.k3code/recipes/*.yaml``; a user
 recipe wins over a project recipe of the same name, as user agents do. A recipe can never change permissions, the
-sandbox, the provider or a key: such keys are rejected, as is every other unknown key.
+sandbox, the provider or a key: such keys are rejected, as is every other unknown key. Its ``max_turns`` can only
+lower the configured limit.
 """
 
 from __future__ import annotations
 
 import datetime
+import errno
 import math
+import os
 import re
+import stat
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,9 +34,40 @@ FORBIDDEN_KEYS = frozenset(
     {"permission", "permissions", "permission_mode", "provider", "providers", "api_key", "allow", "sandbox"}
 )
 FILE_CAP = 100_000  # bytes of a file parameter's content
+RECIPE_CAP = 256_000  # bytes of a recipe file
 _KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
+#: what a person writes as a number; float() also takes "1_000", " 1", "infinity" and non-ASCII digits
+_NUMBER = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?\Z")
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """``yaml.safe_load`` that refuses a mapping with the same key twice (the last one silently won)."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
+        seen: set = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                duplicate = key in seen
+            except TypeError:  # unhashable: the base class reports it
+                continue
+            if duplicate:
+                raise yaml.constructor.ConstructorError(None, None, f"duplicate key {key!r}", key_node.start_mark)
+            seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
+def _read_regular(path: Path, cap: int) -> bytes:
+    """Up to ``cap + 1`` bytes of a regular file (a symlink to one is fine). A FIFO, device or socket raises OSError:
+    reading a FIFO would block the run. Opened non-blocking and checked on the open file, so a swap cannot slip in."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(errno.EINVAL, "not a regular file")
+    with os.fdopen(fd, "rb") as f:
+        return f.read(cap + 1)
 
 
 class RecipeError(ValueError):
@@ -79,10 +114,7 @@ def check_value(param: Param, value: str) -> str | None:
     """The problem with ``value`` for ``param`` (the file type checks its path elsewhere), or None."""
     kind = param.input_type
     if kind == "number":
-        try:
-            ok = math.isfinite(float(value))
-        except ValueError:
-            ok = False
+        ok = bool(_NUMBER.match(value)) and math.isfinite(float(value))
         return None if ok else f"parameter {param.key}: {value!r} is not a number"
     if kind == "boolean" and value not in ("true", "false"):
         return f"parameter {param.key}: {value!r} is not true or false"
@@ -183,8 +215,8 @@ def parse(data: object, *, name: str, path: Path | None = None, source: str = "p
     _check_keys(settings, SETTINGS_KEYS, "settings: ", problems)
     if "max_turns" in settings:
         max_turns = settings["max_turns"]
-        if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 0:
-            problems.append("settings: max_turns must be a whole number >= 0")
+        if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
+            problems.append("settings: max_turns must be a whole number >= 1 (it can only lower your own limit)")
     if "tier" in settings:
         tier = settings["tier"]
         if tier not in TIERS:
@@ -217,7 +249,10 @@ def load(path: Path, source: str = "path") -> Recipe:
     if path.suffix != ".yaml":
         raise RecipeError([f"{path}: a recipe file ends in .yaml"])
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = _read_regular(path, RECIPE_CAP)
+        if len(raw) > RECIPE_CAP:
+            raise RecipeError([f"{path}: larger than {RECIPE_CAP // 1000} KB"])
+        data = yaml.load(raw.decode("utf-8"), Loader=_UniqueKeyLoader)
     except OSError as e:
         raise RecipeError([f"{path}: {e.strerror or e}"]) from None
     except (yaml.YAMLError, UnicodeDecodeError) as e:
@@ -272,10 +307,8 @@ def parse_param_args(items: Iterable[str]) -> dict[str, str]:
 
 
 def _read_file_param(param: Param, value: str) -> tuple[str | None, str | None]:
-    path = Path(value).expanduser()
     try:
-        with path.open("rb") as f:
-            raw = f.read(FILE_CAP + 1)
+        raw = _read_regular(Path(value).expanduser(), FILE_CAP)
     except OSError as e:
         return None, f"parameter {param.key}: cannot read {value}: {e.strerror or e}"
     if len(raw) > FILE_CAP:
