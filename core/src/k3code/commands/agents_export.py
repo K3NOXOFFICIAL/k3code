@@ -37,16 +37,20 @@ def out_dir(scope: str, project_dir: Path, target: str = "claude-code") -> Path:
 
 
 def _open_dir(dest: Path, base: Path) -> int:
-    """An fd of ``dest``, checked (by where the fd itself points, Linux /proc) to be under ``base``.
+    """An fd of ``dest``, checked to be under ``base``: ``dest`` resolves under ``base``, and the fd is the very dir
+    found there (same device and inode), so a swap between the open and the check is caught.
 
     Every later stat, read and write is relative to this fd, so a dir swapped for a symlink after the check cannot
     redirect a write. ``dest`` itself may be a symlink, as long as it stays under ``base``.
     """
     fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        real = Path(os.readlink(f"/proc/self/fd/{fd}"))
-        if not real.is_relative_to(base):
-            raise OSError(f"resolves to {real}, outside {base}")
+        resolved = dest.resolve()
+        if not resolved.is_relative_to(base):
+            raise OSError(f"resolves to {resolved}, outside {base}")
+        opened, found = os.fstat(fd), os.stat(resolved)
+        if (opened.st_dev, opened.st_ino) != (found.st_dev, found.st_ino):
+            raise OSError(f"the dir opened is not the one at {resolved} (changed while opening)")
     except BaseException:
         os.close(fd)
         raise
@@ -101,9 +105,10 @@ def _status(dir_fd: int | None, path: Path, text: str, *, dry_run: bool, force: 
 
 
 def export_failed(lines: list[str]) -> bool:
-    """True when a write failed and no file was written or found unchanged: the run achieved nothing (exit 1)."""
+    """True when a write failed (or would fail) and no file was (or would be) written or found unchanged: the run
+    achieved nothing (exit 1). A dry run follows the same rule."""
     statuses = {line.split(" ", 1)[0] for line in lines}
-    return "failed" in statuses and not statuses & {"written", "unchanged"}
+    return bool(statuses & {"failed", "would-fail"}) and not statuses & {"written", "would-write", "unchanged"}
 
 
 def export_lines(
@@ -143,6 +148,9 @@ def export_lines(
     dir_error = False
     try:
         if not dry_run:
+            parent = dest.parent.resolve()  # again: a .claude swapped since the check above must not get an agents dir
+            if not parent.is_relative_to(base):
+                raise OSError(f"{dest.parent} resolves to {parent}, outside {base}")
             dest.mkdir(parents=True, exist_ok=True)
         if not dry_run or dest.is_dir():
             dir_fd = _open_dir(dest, base)
