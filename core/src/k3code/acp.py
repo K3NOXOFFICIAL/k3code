@@ -107,18 +107,18 @@ class Session:
     cancelled: bool = False
 
 
-class AcpServer:
-    """One ACP connection. ``write`` sends one encoded line; ``runner`` runs one turn (see :func:`run_turn`)."""
+class JsonRpcPeer:
+    """One end of a newline-delimited JSON-RPC 2.0 connection, used by both the ACP server and the ACP client.
 
-    def __init__(self, write: Callable[[bytes], None], runner: Callable[..., Any]) -> None:
+    ``write`` sends one encoded line; :meth:`handle_line` takes one received line. A request or notification
+    ``foo/bar`` from the other end runs the subclass's ``on_foo_bar`` coroutine; a method without one is -32601.
+    """
+
+    def __init__(self, write: Callable[[bytes], None]) -> None:
         self._write = write
-        self._runner = runner
-        self.sessions: dict[str, Session] = {}
         self._next_id = 0
         self._calls: dict[int, asyncio.Future[Any]] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
-
-    # -- wire -------------------------------------------------------------------------------------------------------
 
     def send(self, msg: dict[str, Any]) -> None:
         self._write((json.dumps({"jsonrpc": "2.0", **msg}, ensure_ascii=False, default=str) + "\n").encode())
@@ -126,11 +126,8 @@ class AcpServer:
     def notify(self, method: str, params: dict[str, Any]) -> None:
         self.send({"method": method, "params": params})
 
-    def update(self, session_id: str, update: dict[str, Any]) -> None:
-        self.notify("session/update", {"sessionId": session_id, "update": update})
-
     async def call(self, method: str, params: dict[str, Any]) -> Any:
-        """A request to the client; the answer arrives through :meth:`handle_line`."""
+        """A request to the other end; the answer arrives through :meth:`handle_line`."""
         self._next_id += 1
         rid = self._next_id
         fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
@@ -141,13 +138,9 @@ class AcpServer:
         finally:
             self._calls.pop(rid, None)
 
-    async def serve(self, reader: asyncio.StreamReader) -> None:
-        while line := await reader.readline():
-            self.handle_line(line)
-        for task in list(self._tasks):
-            task.cancel()
-        with contextlib.suppress(Exception):
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+    def bad_message(self, code: int, message: str) -> None:
+        """A received line that is not a JSON-RPC message: answered with an error that has no id."""
+        self.send({"id": None, "error": {"code": code, "message": message}})
 
     def handle_line(self, line: bytes) -> None:
         text = line.strip()
@@ -156,10 +149,10 @@ class AcpServer:
         try:
             msg = json.loads(text)
         except json.JSONDecodeError:
-            self.send({"id": None, "error": {"code": -32700, "message": "parse error"}})
+            self.bad_message(-32700, "parse error")
             return
         if not isinstance(msg, dict):
-            self.send({"id": None, "error": {"code": -32600, "message": "invalid request"}})
+            self.bad_message(-32600, "invalid request")
             return
         if "method" not in msg:  # an answer to one of our calls
             fut = self._calls.get(msg.get("id"))  # type: ignore[arg-type]
@@ -189,6 +182,26 @@ class AcpServer:
             logger.exception("ACP %s failed", method)
             if rid is not None:
                 self.send({"id": rid, "error": {"code": -32603, "message": f"{type(e).__name__}: {e}"}})
+
+
+class AcpServer(JsonRpcPeer):
+    """One ACP connection. ``write`` sends one encoded line; ``runner`` runs one turn (see :func:`run_turn`)."""
+
+    def __init__(self, write: Callable[[bytes], None], runner: Callable[..., Any]) -> None:
+        super().__init__(write)
+        self._runner = runner
+        self.sessions: dict[str, Session] = {}
+
+    def update(self, session_id: str, update: dict[str, Any]) -> None:
+        self.notify("session/update", {"sessionId": session_id, "update": update})
+
+    async def serve(self, reader: asyncio.StreamReader) -> None:
+        while line := await reader.readline():
+            self.handle_line(line)
+        for task in list(self._tasks):
+            task.cancel()
+        with contextlib.suppress(Exception):
+            await asyncio.gather(*self._tasks, return_exceptions=True)
 
     # -- methods ----------------------------------------------------------------------------------------------------
 
