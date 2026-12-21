@@ -48,6 +48,7 @@ from pydantic import TypeAdapter, ValidationError
 from k3code import ask_user, checkpoints, compaction, confio, mcpjson, spans, sudo_run, userhooks, wakewords
 from k3code import skills as skills_mod
 from k3code._version import build_version
+from k3code.acp_bridge import register_agent_tools
 from k3code.agent.loop import PERMISSION_CHECK_FAILED, AgentLoop, ApprovalResult
 from k3code.artifacts import ArtifactStore
 from k3code.autonomy import advisor, auto_continue_on, auto_continue_turns, autonomy_cfg, is_plain_question
@@ -567,6 +568,7 @@ class LiveSession:
             register_skill_tool(reg, self.perms.cwd, list(self.server.config.skills.roots))
             register_web_tools(reg, self.server.config)
             register_task_tools(reg, self.server, self, depth=1)
+            register_agent_tools(reg, self.server, self)
             groups: dict[str, list[str]] = {}
             for name in reg.names():
                 groups.setdefault(_TOOL_GROUPS.get(name, "agent"), []).append(name)
@@ -2498,6 +2500,7 @@ class GatewayServer:
         for install in session.extra_tools:
             install(loop.tools)
         register_task_tools(loop.tools, self, session, depth=1)
+        register_agent_tools(loop.tools, self, session)
         register_web_tools(loop.tools, self.config, fetcher=self.web_fetcher, mcp=self.mcp, browser=self.browser)
         session.overhead_tokens = overhead_tokens(loop.system_prompt, loop.tool_specs())
         return loop
