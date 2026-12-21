@@ -199,3 +199,36 @@ async def test_only_the_unanswered_call_of_a_step_is_closed_as_interrupted(tmp_p
     assert sent[-1].role == "user"
     assert sent[-1].content == "next question"
     assert not marker.exists()
+
+
+def test_a_long_session_drops_its_oldest_turns_and_keeps_calls_paired(home, monkeypatch):
+    import k3code.agent.loop as agent_loop
+
+    monkeypatch.setattr(agent_loop, "CONTINUE_MAX_CHARS", len(k3code_system_prompt(home, monkeypatch)) + 600)
+    provider = _model(monkeypatch, [text_reply("a" * 500), text_reply("b" * 500), text_reply("c")])
+    for words in ("first", "second", "third"):
+        assert _run(words).exit_code == 0
+    third = provider.requests[2][0]
+    assert third[0].role == "system"
+    assert [t for t in _texts(third) if t in ("first", "second", "third")] == ["second", "third"]
+
+
+def k3code_system_prompt(home, monkeypatch) -> str:
+    provider = _model(monkeypatch, [text_reply("x")])
+    assert CliRunner().invoke(cli.cli, ["term", "run", "--key", "probe", "--", "x"]).exit_code == 0
+    return provider.requests[0][0][0].content
+
+
+def test_the_cap_cuts_only_before_a_user_message():
+    from k3code.agent.loop import _cap_transcript
+
+    call = ToolCall(id="c1", name="bash", arguments={"command": "true"})
+    old = [
+        Message(role="user", content="o" * 100),
+        Message(role="assistant", content=None, tool_calls=[call]),
+        Message(role="tool", content="r" * 100, tool_call_id="c1", name="bash"),
+    ]
+    new = [Message(role="user", content="n")]
+    system = Message(role="system", content="s")
+    assert _cap_transcript([system, *old, *new], 150) == [system, *new]
+    assert _cap_transcript([system, *old, *new], 10_000) == [system, *old, *new]

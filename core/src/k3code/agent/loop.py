@@ -94,6 +94,26 @@ PERMISSION_CHECK_FAILED = "Permission check failed"
 logger = logging.getLogger(__name__)
 
 
+# A continued (``k3code term``) transcript is cut to about this many characters before the next call.
+CONTINUE_MAX_CHARS = 400_000
+
+
+def _cap_transcript(messages: list[Message], max_chars: int) -> list[Message]:
+    """Drop the oldest whole turns until the rest fits. A cut is only made before a user message, so a tool call and
+    its result stay together. The system prompt and the newest turn are always kept."""
+    sizes = [len(str(m.content or "")) + sum(len(str(c.arguments)) for c in m.tool_calls or []) for m in messages]
+    head = 1 if messages and messages[0].role == "system" else 0
+    total = sum(sizes)
+    start = head
+    for i in range(head + 1, len(messages)):
+        if total <= max_chars:
+            break
+        if messages[i].role == "user":
+            total -= sum(sizes[start:i])
+            start = i
+    return [*messages[:head], *messages[start:]]
+
+
 @dataclass
 class ApprovalResult:
     """User's answer to an approval prompt."""
@@ -406,6 +426,8 @@ class AgentLoop:
                     yield StreamEvent(type="done", message=tool_msg)
                 if continue_session or (not open_calls and last.role != "tool"):
                     messages.append(Message(role="user", content=user_prompt))
+                if continue_session:
+                    messages = _cap_transcript(messages, CONTINUE_MAX_CHARS)
                 self.turn_messages = messages  # the resumed transcript replaced the list
         self.reliability.save_transcript(messages)
         if self.on_turn_start:

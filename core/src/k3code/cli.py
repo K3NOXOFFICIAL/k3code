@@ -1372,19 +1372,19 @@ def recipe_group() -> None:
     """Recipe files: a prompt with typed parameters, run headless (see README, Recipe files)."""
 
 
-def _recipe(ref: str) -> Any:
+def _recipe(ref: str, project_dir: Path | None = None) -> Any:
     from k3code.recipes_file import RecipeError, resolve
 
     try:
-        return resolve(ref, Path.cwd())
+        return resolve(ref, project_dir or Path.cwd())
     except RecipeError as e:
         raise click.ClickException(str(e)) from None
 
 
-def _recipe_prompt(ref: str, params: tuple[str, ...]) -> tuple[Any, str]:
+def _recipe_prompt(ref: str, params: tuple[str, ...], project_dir: Path | None) -> tuple[Any, str]:
     from k3code.recipes_file import RecipeError, bind, parse_param_args, render
 
-    recipe = _recipe(ref)
+    recipe = _recipe(ref, project_dir)
     ask = (lambda p: click.prompt(f"{p.key} ({p.description or p.input_type})")) if _is_interactive() else None
     try:
         return recipe, render(recipe, bind(recipe, parse_param_args(params), ask=ask))
@@ -1393,11 +1393,12 @@ def _recipe_prompt(ref: str, params: tuple[str, ...]) -> tuple[Any, str]:
 
 
 @recipe_group.command("list")
-def recipe_list() -> None:
+@click.option("--config-dir", type=click.Path(path_type=Path), help="Project directory for config")
+def recipe_list(config_dir: Path | None) -> None:
     """Every recipe found: name, title, source."""
     from k3code.recipes_file import RecipeError, discover, load
 
-    for name, (path, source) in sorted(discover(Path.cwd()).items()):
+    for name, (path, source) in sorted(discover(config_dir or Path.cwd()).items()):
         try:
             title = load(path, source).title
         except RecipeError:
@@ -1406,13 +1407,14 @@ def recipe_list() -> None:
 
 
 @recipe_group.command("validate")
+@click.option("--config-dir", type=click.Path(path_type=Path), help="Project directory for config")
 @click.argument("ref")
-def recipe_validate(ref: str) -> None:
+def recipe_validate(ref: str, config_dir: Path | None) -> None:
     """Check a recipe (NAME or PATH); every problem is listed, exit 1 when there is one."""
     from k3code.recipes_file import RecipeError, resolve
 
     try:
-        recipe = resolve(ref, Path.cwd())
+        recipe = resolve(ref, config_dir or Path.cwd())
     except RecipeError as e:
         click.echo("\n".join(f"error: {p}" for p in e.problems), err=True)
         sys.exit(1)
@@ -1420,20 +1422,22 @@ def recipe_validate(ref: str) -> None:
 
 
 @recipe_group.command("explain")
+@click.option("--config-dir", type=click.Path(path_type=Path), help="Project directory for config")
 @click.argument("ref")
-def recipe_explain(ref: str) -> None:
+def recipe_explain(ref: str, config_dir: Path | None) -> None:
     """Title, description and the parameters of a recipe."""
     from k3code.recipes_file import explain_lines
 
-    click.echo("\n".join(explain_lines(_recipe(ref))))
+    click.echo("\n".join(explain_lines(_recipe(ref, config_dir))))
 
 
 @recipe_group.command("render")
 @click.argument("ref")
 @click.option("--param", "params", multiple=True, metavar="KEY=VALUE", help="A parameter value (repeatable)")
-def recipe_render(ref: str, params: tuple[str, ...]) -> None:
+@click.option("--config-dir", type=click.Path(path_type=Path), help="Project directory for config")
+def recipe_render(ref: str, params: tuple[str, ...], config_dir: Path | None) -> None:
     """Print the final prompt; runs nothing."""
-    click.echo(_recipe_prompt(ref, params)[1])
+    click.echo(_recipe_prompt(ref, params, config_dir)[1])
 
 
 @recipe_group.command("run")
@@ -1443,6 +1447,8 @@ def recipe_render(ref: str, params: tuple[str, ...]) -> None:
 @click.option("--json", "json_output", is_flag=True, help="Output final result as JSON")
 @click.option("--session", "session", default=None, help="Session id (journal + transcript name)")
 @click.option("--config-dir", type=click.Path(path_type=Path), help="Project directory for config")
+@_max_turns_option
+@_max_tool_repetitions_option
 def recipe_run(
     ref: str,
     params: tuple[str, ...],
@@ -1450,6 +1456,8 @@ def recipe_run(
     json_output: bool,
     session: str | None,
     config_dir: Path | None,
+    max_turns: int | None,
+    max_tool_repetitions: int,
 ) -> None:
     """Render a recipe and run it as `k3code -p` does, with the same exit codes."""
     import asyncio
@@ -1457,7 +1465,7 @@ def recipe_run(
     from k3code import trust
     from k3code.config import load_config
 
-    recipe, prompt = _recipe_prompt(ref, params)
+    recipe, prompt = _recipe_prompt(ref, params, config_dir)
     project_dir = config_dir or Path.cwd()
     config = load_config(project_dir=project_dir)
     if trust.decision(project_dir) in (trust.UNDECIDED, trust.DECLINED):
@@ -1467,7 +1475,11 @@ def recipe_run(
 
         click.echo(NO_CONFIG_HINT, err=True)
         sys.exit(78)
-    if recipe.max_turns is not None:  # a recipe can only lower the limit (config 0 = unlimited), never raise it
+    if max_turns is not None:
+        config.max_turns = max_turns
+    if (
+        recipe.max_turns is not None
+    ):  # a recipe can only lower the limit (flag or config; 0 = unlimited), never raise it
         config.max_turns = min(recipe.max_turns, config.max_turns) if config.max_turns > 0 else recipe.max_turns
     if config.headless_permission:
         permission_mode = _permission_from_config("headless_permission", config.headless_permission)
@@ -1483,6 +1495,7 @@ def recipe_run(
             json_output=json_output,
             session=session,
             project_dir=project_dir,
+            max_tool_repetitions=max_tool_repetitions,
         )
     )
     _exit_headless(result, json_output)
