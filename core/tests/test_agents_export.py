@@ -3,6 +3,8 @@ write."""
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,7 @@ import yaml
 from click.testing import CliRunner
 
 from k3code import cli as cli_mod
+from k3code.commands import agents_export
 from k3code.subagents import export_claude
 from k3code.subagents.types import AgentType, load_agent_types
 
@@ -232,3 +235,193 @@ def test_marker_in_the_body_only_means_foreign(project):
     res = _export()
     assert res.exit_code == 0, res.output
     assert foreign.read_text() == text and f"skipped     {foreign}" in res.output
+
+
+def test_mode_kept_on_overwrite_and_umask_respected_on_create(project):
+    owned = project / ".claude" / "agents" / "k3-explorer.md"
+    owned.parent.mkdir(parents=True)
+    owned.write_text(f"---\nname: k3-explorer\n---\n{export_claude.MARKER}\nold body\n")
+    owned.chmod(0o604)
+    old_umask = os.umask(0o027)
+    try:
+        res = _export()
+    finally:
+        os.umask(old_umask)
+    assert res.exit_code == 0, res.output
+    assert stat.S_IMODE(owned.stat().st_mode) == 0o604 and "old body" not in owned.read_text()
+    assert stat.S_IMODE((owned.parent / "k3-worker.md").stat().st_mode) == 0o640
+
+
+def test_target_that_is_not_a_regular_file_is_skipped(project):
+    agents = project / ".claude" / "agents"
+    (agents / "k3-explorer.md").mkdir(parents=True)
+    os.mkfifo(agents / "k3-planner.md")
+    res = _export("--force")
+    assert res.exit_code == 0, res.output
+    for name in ("explorer", "planner"):
+        assert f"skipped     {agents / f'k3-{name}.md'}" in res.output
+    assert res.output.count("is not a regular file") == 2
+    assert (agents / "k3-explorer.md").is_dir() and stat.S_ISFIFO((agents / "k3-planner.md").lstat().st_mode)
+    assert (agents / "k3-worker.md").is_file()
+
+
+def test_dangling_claude_symlink_fails_every_write_without_a_traceback(project):
+    (project / ".claude").symlink_to(project / "missing")
+    res = _export()
+    assert res.exit_code == 1 and isinstance(res.exception, SystemExit), res.output
+    assert res.output.count("failed") == 4 and "nothing written" in res.output
+    assert not (project / "missing").exists()
+
+
+def test_one_failed_write_leaves_the_others_and_exit_zero(project, monkeypatch):
+    real = agents_export._write_atomic
+
+    def flaky(dir_fd, name, *args):
+        if name == "k3-explorer.md":
+            raise PermissionError(13, "Permission denied")
+        real(dir_fd, name, *args)
+
+    monkeypatch.setattr(agents_export, "_write_atomic", flaky)
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert "failed      " in res.output and "Permission denied; not written" in res.output
+    assert res.output.count("written     ") == 3
+
+
+@pytest.mark.parametrize(
+    "desc",
+    ["true", "null", "123", "a: b", "# x", "Überprüfung", "\x85", "\x7f", "\u2028", "emoji 😀", 'quote " and \\ back']
+    + ["a\x80b", "a\x9fb", "lone \ud800 surrogate", "a\ufffeb"],
+)
+def test_frontmatter_round_trips_through_yaml(desc):
+    text = export_claude.render_agent(AgentType(name="x", description=desc, prompt="p"))
+    meta, _ = _frontmatter(text)
+    assert meta["description"] == " ".join(desc.split())  # whitespace (NEL, U+2028 too) collapses by design
+
+
+def test_agents_dir_swapped_for_a_symlink_mid_export_writes_nothing_there(project, monkeypatch):
+    agents = project / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    victim = project.parent / "victim"
+    victim.mkdir()
+    real = agents_export._write_atomic
+
+    def swap_then_write(*args, **kwargs):
+        if not agents.is_symlink():
+            agents.rename(agents.with_name("moved"))
+            agents.symlink_to(victim)
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(agents_export, "_write_atomic", swap_then_write)
+    _export()
+    assert list(victim.iterdir()) == []
+    assert sorted(p.name for p in agents.with_name("moved").iterdir()) == [f"k3-{n}.md" for n in sorted(BUILTINS)]
+
+
+def test_agents_dir_symlinked_outside_is_refused_and_nothing_written_there(project):
+    outside = project.parent / "outside"
+    outside.mkdir()
+    agents = project / ".claude" / "agents"
+    agents.parent.mkdir()
+    agents.symlink_to(outside)
+    res = _export("--force")
+    assert res.exit_code == 0, res.output
+    assert f"warning: {agents} resolves to {outside}" in res.output and "nothing exported" in res.output
+    assert list(outside.iterdir()) == []
+
+
+def test_open_dir_refuses_a_symlink_that_leads_outside_the_base(project):
+    outside = project.parent / "outside"
+    outside.mkdir()
+    link = project / "agents"
+    link.symlink_to(outside)
+    with pytest.raises(OSError, match="outside"):
+        agents_export._open_dir(link, project.resolve())
+
+
+def test_agents_dir_symlinked_inside_the_project_works(project):
+    inside = project / "dotfiles" / "agents"
+    inside.mkdir(parents=True)
+    agents = project / ".claude" / "agents"
+    agents.parent.mkdir()
+    agents.symlink_to(inside)
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert res.output.count("written     ") == 4
+    assert sorted(p.name for p in inside.iterdir()) == [f"k3-{n}.md" for n in sorted(BUILTINS)]
+
+
+def test_agents_dir_swapped_between_open_and_check_writes_nothing(project, monkeypatch):
+    agents = project / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    victim = project.parent / "victim"
+    victim.mkdir()
+    real_open = os.open
+
+    def open_other_dir(path, flags, *args, **kwargs):
+        if flags & os.O_DIRECTORY and Path(path).name == "agents":
+            path = victim  # the fd lands on another dir than the one the path resolves to
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_other_dir)
+    res = _export()
+    assert res.exit_code == 1, res.output
+    assert res.output.count("failed      ") == 4 and "changed while opening" in res.output
+    assert list(victim.iterdir()) == [] and list(agents.iterdir()) == []
+
+
+def test_export_needs_no_proc_filesystem(project, monkeypatch):
+    def no_proc(*args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(os, "readlink", no_proc)
+    res = _export()
+    assert res.exit_code == 0, res.output
+    assert res.output.count("written     ") == 4 and "failed" not in res.output
+
+
+def test_claude_dir_swapped_before_mkdir_creates_nothing_outside(project, monkeypatch):
+    outside = project.parent / "outside"
+    outside.mkdir()
+    claude = project / ".claude"
+    real_resolve = Path.resolve
+
+    def resolve_then_swap(self, *args, **kwargs):
+        resolved = real_resolve(self, *args, **kwargs)
+        if self.name == "agents" and not claude.is_symlink():
+            claude.symlink_to(outside)  # after the up-front check, before the agents dir is made
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", resolve_then_swap)
+    res = _export()
+    assert res.exit_code == 1, res.output
+    assert res.output.count("failed      ") == 4 and "nothing written" in res.output
+    assert list(outside.iterdir()) == []
+
+
+def test_dry_run_that_would_fail_everything_exits_one(project, monkeypatch):
+    (project / ".claude" / "agents").mkdir(parents=True)
+
+    def refuse(*args):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(agents_export, "_open_dir", refuse)
+    res = _export("--dry-run")
+    assert res.exit_code == 1 and isinstance(res.exception, SystemExit), res.output
+    assert res.output.count("would-fail  ") == 4
+
+
+@pytest.mark.parametrize(
+    ("statuses", "failed"),
+    [
+        (["would-fail"], True),
+        (["would-fail", "would-skip"], True),
+        (["would-fail", "would-write"], False),
+        (["would-fail", "unchanged"], False),
+        (["failed", "written"], False),
+        (["failed", "skipped"], True),
+        (["would-write", "would-skip"], False),
+    ],
+)
+def test_export_failed_applies_one_rule_to_real_and_dry_runs(statuses, failed):
+    assert agents_export.export_failed([f"{s:<11} /x/k3-{i}.md" for i, s in enumerate(statuses)]) is failed
