@@ -113,6 +113,44 @@ def _normalize(value: Any) -> Any:
     return value
 
 
+#: blocked repeats one run may make before it ends (``--max-tool-repetitions``): the next one stops the run
+REPEAT_BLOCK_STOP = 3
+REPEAT_BLOCKED = (
+    "blocked: identical call repeated {n} times in a row; change approach. This call was not run, and more blocked "
+    "repeats end the run."
+)
+
+
+@dataclass
+class RepeatBlocker:
+    """``k3code -p --max-tool-repetitions N``: the N-th call in a row of one tool with identical (normalized)
+    arguments is not run, and neither is the next identical one; a different call starts the count afresh. More than
+    ``REPEAT_BLOCK_STOP`` blocked calls in one run end it. ``limit`` 0 = off."""
+
+    limit: int = 0
+
+    def __post_init__(self) -> None:
+        self._key: str | None = None
+        self._run = 0
+        self.blocked = 0  # blocked calls in this run
+
+    def blocks(self, tool: str, args: Any) -> bool:
+        """Record a requested call; True when it must not run."""
+        if not self.limit:
+            return False
+        key = f"{tool}:{normalize_args(args)}"
+        self._run = self._run + 1 if key == self._key else 1
+        self._key = key
+        if self._run < self.limit:
+            return False
+        self.blocked += 1
+        return True
+
+    @property
+    def exhausted(self) -> bool:
+        return self.blocked > REPEAT_BLOCK_STOP
+
+
 class Verdict(Enum):
     OK = "ok"  # nothing suspicious
     NOTE = "note"  # first trigger: inject a corrective system note

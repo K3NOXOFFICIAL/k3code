@@ -174,6 +174,8 @@ async def _run_headless(
     resume: bool = False,
     project_dir: Path | None = None,
     max_wait: float | None = None,
+    max_turns: int | None = None,
+    max_tool_repetitions: int = 0,
 ) -> dict[str, Any] | None:
     """Run headless mode and return final result dict.
 
@@ -181,7 +183,9 @@ async def _run_headless(
     own id, which the prompt overlay's A/B arm and the usage rows use, is that name when given and otherwise unique:
     all unnamed runs used to be one session, one pooled A/B sample.
 
-    ``max_wait`` is the ``--max-wait`` flag; see :func:`_headless_max_wait` for the default.
+    ``max_wait`` is the ``--max-wait`` flag; see :func:`_headless_max_wait` for the default. ``max_turns`` (the
+    ``--max-turns`` flag) wins over the config's ``max_turns`` when given; ``max_tool_repetitions`` is
+    ``--max-tool-repetitions`` (0 = off).
     """
     from k3code import userhooks
     from k3code.agent.loop import AgentLoop
@@ -194,6 +198,7 @@ async def _run_headless(
     from k3code.providers import make_providers
     from k3code.reliability import BudgetExceeded, DiskGuardFull
     from k3code.reliability.events import GAVE_UP
+    from k3code.reliability.loopguard import REPEAT_BLOCK_STOP
     from k3code.reliability.persistent_retry import TurnCancelled
     from k3code.router import CooldownStore, Router, build_chain
     from k3code.routing.tiers import router_options
@@ -228,7 +233,7 @@ async def _run_headless(
     loop = AgentLoop(
         router,
         system_prompt=system_prompt,
-        max_turns=config.max_turns,
+        max_turns=config.max_turns if max_turns is None else max_turns,
         nudge_stalled=config.nudge_stalled_turns,
         # the config of the project the run applies (--config-dir) is the one its rules come from
         permissions=PermissionState(mode=permission_mode, cwd=Path.cwd(), project_dir=project_dir),
@@ -240,6 +245,7 @@ async def _run_headless(
         tool_output_chars=tool_output_chars(config),
         context_window=router_window(config, router, config.default_model),
     )
+    loop.max_tool_repetitions = max_tool_repetitions
     loop.on_unsandboxed = lambda: _warn_unsandboxed(loop.permissions.mode.value)
     loop.on_home_started = _warn_home_started
     register_skill_tool(loop.tools, Path.cwd(), list(config.skills.roots))
@@ -290,6 +296,14 @@ async def _run_headless(
             return {
                 "error": "max_turns",
                 "message": f"stopped after {loop.max_turns} model calls (the max_turns cap; 0 = no limit)",
+                "text": final_text,
+                "tools": tool_results,
+            }
+        if loop.escalation_reason == "max_tool_repetitions":
+            return {
+                "error": "max_tool_repetitions",
+                "message": f"stopped after {REPEAT_BLOCK_STOP + 1} blocked calls that repeated an identical tool call "
+                f"{max_tool_repetitions} times in a row (the max_tool_repetitions cap; 0 = off)",
                 "text": final_text,
                 "tools": tool_results,
             }
@@ -717,6 +731,24 @@ def _permission_from_config(key: str, value: str) -> PermissionMode:
         raise click.ClickException(str(e)) from None
 
 
+#: headless run caps, shared by `k3code` (the group) and the command it invokes
+_max_turns_option = click.option(
+    "--max-turns",
+    "max_turns",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Headless: model calls this run may make (0 = no limit); overrides max_turns from the config",
+)
+_max_tool_repetitions_option = click.option(
+    "--max-tool-repetitions",
+    "max_tool_repetitions",
+    type=click.IntRange(min=0),
+    default=0,
+    help="Headless: do not run the N-th identical tool call in a row (same tool, same arguments); the model is told "
+    "to change approach, and a run that keeps repeating ends with exit code 1. 0 = off (default)",
+)
+
+
 @click.command()
 @click.option(
     "-p",
@@ -743,6 +775,8 @@ def _permission_from_config(key: str, value: str) -> PermissionMode:
     help="Headless: seconds to wait for a provider (offline, or every provider down) before giving up with exit "
     "code 75; 0 waits for ever. Default: reliability.max_wait from the config, else 300",
 )
+@_max_turns_option
+@_max_tool_repetitions_option
 @click.option("--config-dir", type=click.Path(path_type=Path), help="Project directory for config")
 @click.option("--repl", is_flag=True, help="Force the legacy line REPL instead of the TUI")
 @click.option(
@@ -760,6 +794,8 @@ def main(
     session: str | None,
     resume: bool,
     max_wait: float | None,
+    max_turns: int | None,
+    max_tool_repetitions: int,
     config_dir: Path | None,
     repl: bool,
     stdio_flag: bool,
@@ -830,6 +866,8 @@ def main(
                 resume=resume,
                 project_dir=project_dir,
                 max_wait=max_wait,
+                max_turns=max_turns,
+                max_tool_repetitions=max_tool_repetitions,
             )
         )
         if json_output and result:
@@ -1105,6 +1143,8 @@ def _print_version(ctx: click.Context, _param: click.Parameter, value: bool) -> 
     help="Headless: seconds to wait for a provider (offline, or every provider down) before giving up with exit "
     "code 75; 0 waits for ever. Default: reliability.max_wait from the config, else 300",
 )
+@_max_turns_option
+@_max_tool_repetitions_option
 def cli(
     ctx: click.Context,
     prompt: str | None,
@@ -1117,6 +1157,8 @@ def cli(
     config_dir: Path | None,
     repl: bool,
     max_wait: float | None,
+    max_turns: int | None,
+    max_tool_repetitions: int,
 ) -> None:
     """k3code — terminal coding agent."""
     from k3code.paths import tighten_home
@@ -1146,6 +1188,8 @@ def cli(
             session=session,
             resume=resume,
             max_wait=max_wait,
+            max_turns=max_turns,
+            max_tool_repetitions=max_tool_repetitions,
             config_dir=config_dir,
             repl=repl,
             stdio_flag=False,
