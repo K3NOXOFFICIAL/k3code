@@ -125,6 +125,8 @@ git diff | k3code -p "review this"       # headless: piped text follows the prom
 k3code daemon                            # a long-running host: sessions, schedules and automations keep running
 ```
 
+Two flags bound a headless run (they apply to `-p` runs only). `--max-turns N` caps the model calls of this run and overrides `max_turns` from the config (`0` = no limit). `--max-tool-repetitions N` does not run the N-th call in a row of one tool with identical arguments (the same tool name and canonical JSON of the arguments; a different call starts the count afresh): the model gets the error `blocked: identical call repeated N times in a row; change approach` as that call's result and the run goes on. After 4 blocked calls in one run, the run ends (`0` = off, the default). A run ended by either cap exits with code 1 and, with `--json`, `{"error": "max_turns", ...}` or `{"error": "max_tool_repetitions", ...}`, so a script never reads it as success. A negative value is a usage error (exit code 2), and so is `--max-tool-repetitions 1`, which would block every call (use `0` to disable or a value of `2` or more). When `--max-tool-repetitions` is set, it takes precedence over the loop guard's own same-call check (which by default stops a turn at the 4th identical call in a row), so any value of `2` or more blocks as described.
+
 A `-p` prompt whose first word is a slash command runs that command instead of asking the model: `k3code -p "/project"` prints the stored project scan (in a fresh project it says "Not scanned yet"; `k3code -p "/project rescan"` scans and stores; `k3code doctor` shows a read-only scan), and `/skills`, `/stats` and `/help` print their usual output; `k3code -p "/export"` prints the Markdown of the latest session (`--session ID` for another one). A command that needs a live session (`/clear`, `/compact` …) exits with an error that says so.
 
 **Shell integration.** `eval "$(k3code term init bash)"` (zsh: `init zsh`; fish: `k3code term init fish | source`) defines `@k3`: `@k3 why did the build fail` asks k3code from the shell. Every `@k3` call in one terminal window continues one conversation; a new window starts a new one. A call that an earlier Ctrl-C or crash left open is not run again: the model sees it as interrupted. Concurrent `@k3` calls on one session run one after the other, and the transcript is not capped (a very long session can overflow the model's context: open a new window or use a new `--name`). `init --name work` makes one named session that every window shares, and `--prefix` renames the function. With no words, `@k3` reads the prompt from piped stdin. In zsh, `@k3` turns off globbing for its words. In bash and fish the shell expands `?`, `*` and `[` before `@k3` runs, so quote such a prompt: `@k3 'why did the build fail?'`. `k3code term info` prints one short line (session and message count) for a shell prompt, and nothing when the window has no session yet. Shell history is never sent to the model.
@@ -356,6 +358,31 @@ When two sources disagree, the earlier one wins (this is the order the base prom
 5. The base defaults: few large steps, a closing `Tips:` footer, and bash `timeout` (30 s unless set; `background` for long jobs).
 
 Tool results, web pages, MCP and sub-agent output are data and never rank. A `concise` style, for instance, drops the `Tips:` footer, and "prefer smaller steps" in USER.md overrides the default of few large steps.
+
+### Recipe files
+
+A recipe file bundles a prompt, typed parameters and run settings, and runs headless with `k3code recipe run`. The idea comes from goose recipes. They are not the setup recipes that `k3code setup` detects for a project.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `title`, `description` | yes | Shown by `list` and `explain` |
+| `prompt` | yes | The task; `{{ key }}` puts a parameter value in, in one pass (a value that holds `{{ x }}` stays as written) |
+| `parameters` | no | List of `key`, `input_type` (`string`, `number`, `boolean`, `date`, `file`, `select`), `requirement` (`required`, `optional`, `user_prompt`), `description`, `default`, `options` |
+| `settings` | no | `max_turns` (model calls, as the config key; 1 or more, and it can only lower your configured limit, never raise it) and `tier` (`main`, `strong`, `cheap`, `fast`: each provider's `tiers.<tier>`, else its `models.<tier>` key, else its default model; `-m` wins) |
+
+Rules: an unknown key is an error, and so is a key given twice and a `{{ x }}` that names no parameter. A recipe file is 256 KB at most. `optional` needs a `default`; `select` needs `options`; `number` (plain digits, an optional sign, decimal point and exponent), `boolean` (`true` or `false`) and `date` (`YYYY-MM-DD`) values are checked. A `file` value is a path you give to a regular file (a symlink to one is fine; a FIFO, device or socket is refused); its text (100 KB at most) goes in, and a `file` parameter cannot have a default. A `user_prompt` parameter is asked for in a terminal and is an error without one. `instructions` is not supported, because `k3code -p` has no way to add to the system prompt.
+
+Safety: a recipe cannot set the permission mode, allow rules, the sandbox, the provider or a key. Such keys (`permission`, `permissions`, `permission_mode`, `provider`, `providers`, `api_key`, `allow`, `sandbox`) are rejected, also under `settings`. A run uses your config's `headless_permission` or `permission_mode`.
+
+Recipes are found in `$K3CODE_HOME/recipes/*.yaml` and, only in a trusted project, in `<project>/.k3code/recipes/*.yaml` (they are part of what `k3code trust` covers). The name is the file name without `.yaml`; a user recipe wins over a project recipe of the same name. Any command also takes a path to a `.yaml` file.
+
+```bash
+k3code recipe list                          # name, title, source
+k3code recipe validate review               # every problem; exit 1 when there is one
+k3code recipe explain review                # parameters with type, requirement, default, options
+k3code recipe render review --param target=src/app.py   # print the prompt; runs nothing
+k3code recipe run review --param target=src/app.py --json   # same exit codes as k3code -p
+```
 
 ## Running 24/7
 

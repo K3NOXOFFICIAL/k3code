@@ -195,3 +195,9 @@ def test_trusted_project_config_cannot_set_mem0_and_summary_names_bearer_env(tmp
     assert "$ANTHROPIC_API_KEY as its bearer token" in text and "user-secret-value" not in text
     check = doctor.check_project(root)
     assert check.status == doctor.WARN and "mem0: ignored" in check.detail
+
+
+def test_trust_names_project_recipes(repo: Path) -> None:
+    _write(repo / ".k3code" / "recipes" / "daily.yaml", "title: T\ndescription: D\nprompt: P\n")
+    assert "project recipes (prompts run by `k3code recipe run`): daily.yaml" in (trust.summary(repo) or [])
+    assert "recipe" in (trust.untrusted_hint(repo) or "")

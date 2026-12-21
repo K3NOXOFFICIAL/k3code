@@ -175,6 +175,9 @@ async def _run_headless(
     continue_session: bool = False,
     project_dir: Path | None = None,
     max_wait: float | None = None,
+    tier: str | None = None,
+    max_turns: int | None = None,
+    max_tool_repetitions: int = 0,
 ) -> dict[str, Any] | None:
     """Run headless mode and return final result dict.
 
@@ -182,7 +185,12 @@ async def _run_headless(
     own id, which the prompt overlay's A/B arm and the usage rows use, is that name when given and otherwise unique:
     all unnamed runs used to be one session, one pooled A/B sample.
 
-    ``max_wait`` is the ``--max-wait`` flag; see :func:`_headless_max_wait` for the default.
+    ``max_wait`` is the ``--max-wait`` flag; see :func:`_headless_max_wait` for the default. ``max_turns`` (the
+    ``--max-turns`` flag) wins over the config's ``max_turns`` when given; ``max_tool_repetitions`` is
+    ``--max-tool-repetitions`` (0 = off).
+
+    ``tier`` (a recipe's ``settings.tier``) picks each provider's model through the tier routing (``tiers.<tier>``,
+    then ``models.<tier>``, then the default); an explicit ``model`` wins over it.
     """
     from k3code import userhooks
     from k3code.agent.loop import AgentLoop
@@ -197,10 +205,15 @@ async def _run_headless(
     from k3code.reliability.events import GAVE_UP
     from k3code.reliability.persistent_retry import TurnCancelled
     from k3code.router import CooldownStore, Router, build_chain
-    from k3code.routing.tiers import router_options
+    from k3code.routing.tiers import router_options, tier_model_specs
 
     if model and (err := _use_model_key(config, model)):
         return {"error": "unknown_model", "message": err}
+    specs = _resolve_model_specs(config)
+    if tier and not model:
+        specs = tier_model_specs(config, tier)
+        if not any(specs):
+            return {"error": "unknown_model", "message": f"tier {tier}: no provider has a model for it"}
     run_id = session or f"{HEADLESS_SESSION}-{uuid.uuid4().hex[:8]}"
     session = session or HEADLESS_SESSION
     system_prompt = build_system_prompt(
@@ -208,7 +221,7 @@ async def _run_headless(
     )
 
     providers = make_providers(config.providers)
-    chain = build_chain(providers, _resolve_model_specs(config))
+    chain = build_chain(providers, specs)
     cooldowns = CooldownStore(path=_cooldown_path())
     usage = _HeadlessUsage(run_id)
     router = Router(chain, cooldowns=cooldowns, on_event=usage.on_router_event, **router_options(config))
@@ -229,7 +242,7 @@ async def _run_headless(
     loop = AgentLoop(
         router,
         system_prompt=system_prompt,
-        max_turns=config.max_turns,
+        max_turns=config.max_turns if max_turns is None else max_turns,
         nudge_stalled=config.nudge_stalled_turns,
         # the config of the project the run applies (--config-dir) is the one its rules come from
         permissions=PermissionState(mode=permission_mode, cwd=Path.cwd(), project_dir=project_dir),
@@ -241,6 +254,11 @@ async def _run_headless(
         tool_output_chars=tool_output_chars(config),
         context_window=router_window(config, router, config.default_model),
     )
+    loop.max_tool_repetitions = max_tool_repetitions
+    if max_tool_repetitions and reliability.loop_guard is not None:
+        # the flag takes precedence: the guard sees at most N-1 identical calls in a row (the blocker hides the
+        # rest), so its same-call check, which would otherwise stop the turn at TOOL_REPEATS + 1, never fires
+        reliability.loop_guard.tool_repeats = max_tool_repetitions + 1
     loop.on_unsandboxed = lambda: _warn_unsandboxed(loop.permissions.mode.value)
     loop.on_home_started = _warn_home_started
     register_skill_tool(loop.tools, Path.cwd(), list(config.skills.roots))
@@ -295,6 +313,14 @@ async def _run_headless(
             return {
                 "error": "max_turns",
                 "message": f"stopped after {loop.max_turns} model calls (the max_turns cap; 0 = no limit)",
+                "text": final_text,
+                "tools": tool_results,
+            }
+        if loop.escalation_reason == "max_tool_repetitions":
+            return {
+                "error": "max_tool_repetitions",
+                "message": f"stopped after {loop._repeats.blocked} blocked calls that repeated an identical tool call "
+                f"{max_tool_repetitions} times in a row (the max_tool_repetitions cap; 0 = off)",
                 "text": final_text,
                 "tools": tool_results,
             }
@@ -723,6 +749,34 @@ def _permission_from_config(key: str, value: str) -> PermissionMode:
         raise click.ClickException(str(e)) from None
 
 
+#: headless run caps, shared by `k3code` (the group) and the command it invokes
+_max_turns_option = click.option(
+    "--max-turns",
+    "max_turns",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Headless: model calls this run may make (0 = no limit); overrides max_turns from the config",
+)
+
+
+def _no_single_repetition(_ctx: click.Context, _param: click.Parameter, value: int) -> int:
+    """``--max-tool-repetitions 1`` would block every first call, so no tool could ever run."""
+    if value == 1:
+        raise click.BadParameter("1 blocks every tool call; use 0 to disable or a value >= 2")
+    return value
+
+
+_max_tool_repetitions_option = click.option(
+    "--max-tool-repetitions",
+    "max_tool_repetitions",
+    type=click.IntRange(min=0),
+    default=0,
+    callback=_no_single_repetition,
+    help="Headless: do not run the N-th identical tool call in a row (same tool, same arguments); the model is told "
+    "to change approach, and a run that keeps repeating ends with exit code 1. 0 = off (default)",
+)
+
+
 @click.command()
 @click.option(
     "-p",
@@ -750,6 +804,8 @@ def _permission_from_config(key: str, value: str) -> PermissionMode:
     help="Headless: seconds to wait for a provider (offline, or every provider down) before giving up with exit "
     "code 75; 0 waits for ever. Default: reliability.max_wait from the config, else 300",
 )
+@_max_turns_option
+@_max_tool_repetitions_option
 @click.option("--config-dir", type=click.Path(path_type=Path), help="Project directory for config")
 @click.option("--repl", is_flag=True, help="Force the legacy line REPL instead of the TUI")
 @click.option(
@@ -767,6 +823,8 @@ def main(
     session: str | None,
     resume: bool,
     max_wait: float | None,
+    max_turns: int | None,
+    max_tool_repetitions: int,
     config_dir: Path | None,
     repl: bool,
     stdio_flag: bool,
@@ -839,18 +897,11 @@ def main(
                 continue_session=continue_session,
                 project_dir=project_dir,
                 max_wait=max_wait,
+                max_turns=max_turns,
+                max_tool_repetitions=max_tool_repetitions,
             )
         )
-        if json_output and result:
-            print(json.dumps(result, ensure_ascii=False))
-        elif result:
-            if result.get("text") and not result["text"].endswith("\n"):
-                sys.stdout.write("\n")  # the streamed answer: end it so the shell prompt starts on its own line
-            if "error" in result:
-                click.echo(f"k3code: error: {result.get('message') or result['error']}", err=True)
-        if result and "error" not in result:
-            sys.exit(0)
-        sys.exit(75 if result and result.get("error") == "gave_up" else 1)  # EX_TEMPFAIL: a scheduler tries again
+        _exit_headless(result, json_output)
     elif repl or not _is_interactive():
         with contextlib.suppress(KeyboardInterrupt):
             asyncio.run(_run_repl(model=model, permission_mode=permission_mode, config=config, project_dir=project_dir))
@@ -1114,6 +1165,8 @@ def _print_version(ctx: click.Context, _param: click.Parameter, value: bool) -> 
     help="Headless: seconds to wait for a provider (offline, or every provider down) before giving up with exit "
     "code 75; 0 waits for ever. Default: reliability.max_wait from the config, else 300",
 )
+@_max_turns_option
+@_max_tool_repetitions_option
 def cli(
     ctx: click.Context,
     prompt: str | None,
@@ -1126,6 +1179,8 @@ def cli(
     config_dir: Path | None,
     repl: bool,
     max_wait: float | None,
+    max_turns: int | None,
+    max_tool_repetitions: int,
 ) -> None:
     """k3code — terminal coding agent."""
     from k3code.paths import tighten_home
@@ -1155,6 +1210,8 @@ def cli(
             session=session,
             resume=resume,
             max_wait=max_wait,
+            max_turns=max_turns,
+            max_tool_repetitions=max_tool_repetitions,
             config_dir=config_dir,
             repl=repl,
             stdio_flag=False,
@@ -1308,6 +1365,141 @@ def agents_export_cmd(target: str, scope: str, dry_run: bool, force: bool, model
     click.echo("\n".join(lines))
     if export_failed(lines):
         sys.exit(1)
+
+
+@cli.group("recipe")
+def recipe_group() -> None:
+    """Recipe files: a prompt with typed parameters, run headless (see README, Recipe files)."""
+
+
+def _recipe(ref: str) -> Any:
+    from k3code.recipes_file import RecipeError, resolve
+
+    try:
+        return resolve(ref, Path.cwd())
+    except RecipeError as e:
+        raise click.ClickException(str(e)) from None
+
+
+def _recipe_prompt(ref: str, params: tuple[str, ...]) -> tuple[Any, str]:
+    from k3code.recipes_file import RecipeError, bind, parse_param_args, render
+
+    recipe = _recipe(ref)
+    ask = (lambda p: click.prompt(f"{p.key} ({p.description or p.input_type})")) if _is_interactive() else None
+    try:
+        return recipe, render(recipe, bind(recipe, parse_param_args(params), ask=ask))
+    except RecipeError as e:
+        raise click.ClickException(str(e)) from None
+
+
+@recipe_group.command("list")
+def recipe_list() -> None:
+    """Every recipe found: name, title, source."""
+    from k3code.recipes_file import RecipeError, discover, load
+
+    for name, (path, source) in sorted(discover(Path.cwd()).items()):
+        try:
+            title = load(path, source).title
+        except RecipeError:
+            title = "(invalid: `k3code recipe validate` says why)"
+        click.echo(f"{name}\t{title}\t{source}")
+
+
+@recipe_group.command("validate")
+@click.argument("ref")
+def recipe_validate(ref: str) -> None:
+    """Check a recipe (NAME or PATH); every problem is listed, exit 1 when there is one."""
+    from k3code.recipes_file import RecipeError, resolve
+
+    try:
+        recipe = resolve(ref, Path.cwd())
+    except RecipeError as e:
+        click.echo("\n".join(f"error: {p}" for p in e.problems), err=True)
+        sys.exit(1)
+    click.echo(f"ok: {recipe.name} ({recipe.source})")
+
+
+@recipe_group.command("explain")
+@click.argument("ref")
+def recipe_explain(ref: str) -> None:
+    """Title, description and the parameters of a recipe."""
+    from k3code.recipes_file import explain_lines
+
+    click.echo("\n".join(explain_lines(_recipe(ref))))
+
+
+@recipe_group.command("render")
+@click.argument("ref")
+@click.option("--param", "params", multiple=True, metavar="KEY=VALUE", help="A parameter value (repeatable)")
+def recipe_render(ref: str, params: tuple[str, ...]) -> None:
+    """Print the final prompt; runs nothing."""
+    click.echo(_recipe_prompt(ref, params)[1])
+
+
+@recipe_group.command("run")
+@click.argument("ref")
+@click.option("--param", "params", multiple=True, metavar="KEY=VALUE", help="A parameter value (repeatable)")
+@click.option("-m", "--model", help="Model override (wins over the recipe's tier)")
+@click.option("--json", "json_output", is_flag=True, help="Output final result as JSON")
+@click.option("--session", "session", default=None, help="Session id (journal + transcript name)")
+@click.option("--config-dir", type=click.Path(path_type=Path), help="Project directory for config")
+def recipe_run(
+    ref: str,
+    params: tuple[str, ...],
+    model: str | None,
+    json_output: bool,
+    session: str | None,
+    config_dir: Path | None,
+) -> None:
+    """Render a recipe and run it as `k3code -p` does, with the same exit codes."""
+    import asyncio
+
+    from k3code import trust
+    from k3code.config import load_config
+
+    recipe, prompt = _recipe_prompt(ref, params)
+    project_dir = config_dir or Path.cwd()
+    config = load_config(project_dir=project_dir)
+    if trust.decision(project_dir) in (trust.UNDECIDED, trust.DECLINED):
+        click.echo(f"k3code: ignoring {trust.subject(project_dir)} (not trusted; `k3code trust` applies it)", err=True)
+    if not config.providers:
+        from k3code.setup.onboard import NO_CONFIG_HINT
+
+        click.echo(NO_CONFIG_HINT, err=True)
+        sys.exit(78)
+    if recipe.max_turns is not None:  # a recipe can only lower the limit (config 0 = unlimited), never raise it
+        config.max_turns = min(recipe.max_turns, config.max_turns) if config.max_turns > 0 else recipe.max_turns
+    if config.headless_permission:
+        permission_mode = _permission_from_config("headless_permission", config.headless_permission)
+    else:
+        permission_mode = _permission_from_config("permission_mode", config.permission_mode)
+    result = asyncio.run(
+        _run_headless(
+            prompt,
+            model=model,
+            tier=recipe.tier,
+            permission_mode=permission_mode,
+            config=config,
+            json_output=json_output,
+            session=session,
+            project_dir=project_dir,
+        )
+    )
+    _exit_headless(result, json_output)
+
+
+def _exit_headless(result: dict[str, Any] | None, json_output: bool) -> NoReturn:
+    """Print a headless run's result and exit: 0 done, 75 gave up waiting for a provider, else 1."""
+    if json_output and result:
+        print(json.dumps(result, ensure_ascii=False))
+    elif result:
+        if result.get("text") and not result["text"].endswith("\n"):
+            sys.stdout.write("\n")  # the streamed answer: end it so the shell prompt starts on its own line
+        if "error" in result:
+            click.echo(f"k3code: error: {result.get('message') or result['error']}", err=True)
+    if result and "error" not in result:
+        sys.exit(0)
+    sys.exit(75 if result and result.get("error") == "gave_up" else 1)  # EX_TEMPFAIL: a scheduler tries again
 
 
 @cli.command("tail")

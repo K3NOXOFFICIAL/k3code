@@ -25,7 +25,13 @@ from k3code.providers.types import INVALID_TOOL_CALL, SYSTEM_CACHE_KEY, Message,
 from k3code.redact import scrub_text
 from k3code.reliability import Reliability, ReliabilitySettings, sandbox
 from k3code.reliability.journal import interrupted_result
-from k3code.reliability.loopguard import RUN_STOP_KINDS, GuardOutcome, Verdict
+from k3code.reliability.loopguard import (
+    REPEAT_BLOCKED,
+    RUN_STOP_KINDS,
+    GuardOutcome,
+    RepeatBlocker,
+    Verdict,
+)
 from k3code.router import Router, RouterEvent
 from k3code.routing.tiers import TaskKind
 from k3code.toolerrors import Failure, describe_call, failure_of
@@ -224,6 +230,10 @@ class AgentLoop:
         self.max_turns = max_turns
         #: end a max_turns stop with an assistant message (off for the planning loop, whose last text is the plan)
         self.max_turns_stop_message = True
+        #: ``-p --max-tool-repetitions``: the N-th identical tool call in a row is not run (see RepeatBlocker); 0 = off
+        self.max_tool_repetitions = 0
+        self._repeats = RepeatBlocker()
+        self._repeat_blocked: set[str] = set()  # ids of the current step's calls the repeat blocker held back
         self.cwd = cwd or Path.cwd()
         self.permissions = permissions or PermissionState(mode=PermissionMode(permission_mode), cwd=self.cwd)
         self.plan_callback = plan_callback
@@ -350,6 +360,7 @@ class AgentLoop:
         self._denied: dict[str, str] = {}
         #: a loop-guard STOP met while the step's tool results were still coming in: applied once they are all in
         self._guard_stop: GuardOutcome | None = None
+        self._repeats, self._repeat_blocked = RepeatBlocker(self.max_tool_repetitions), set()
         self._tell_home_started()
         self._elided, self._pinned, self._reads, self._step, self._learned = set(), set(), {}, 0, set()
         self._max_tokens = max_tokens
@@ -597,7 +608,7 @@ class AgentLoop:
                     # Yield the tool result as a stream event
                     yield StreamEvent(type="done", message=tool_msg)
                     failure = self._observe_result(tc, result, notes, reply)
-                    if result.get("error") == GUARD_SKIPPED:
+                    if result.get("error") == GUARD_SKIPPED or tc.id in self._repeat_blocked:
                         continue  # never ran: not a failed call (it must not turn the guard's stop into tool_errors)
                     if tc.id in self._malformed:
                         self._malformed.discard(tc.id)
@@ -631,6 +642,21 @@ class AgentLoop:
                 for stop_event in self._stop_for_input(messages, self._guard_stop):
                     yield stop_event
                 self.reliability.save_transcript(messages)
+                return
+            if self._repeats.exhausted:
+                # every call of the step has its result: end the run as the max_turns cap does
+                self.escalation_reason = "max_tool_repetitions"
+                text = (
+                    f"I stopped after {self._repeats.blocked} blocked calls: each repeated an identical tool call "
+                    f"{self.max_tool_repetitions} times in a row (the `--max-tool-repetitions` cap)."
+                )
+                if self.on_text_delta:
+                    await self.on_text_delta(text)
+                stop_msg = Message(role="assistant", content=text)
+                messages.append(stop_msg)
+                self.turn_messages = messages
+                self.reliability.save_transcript(messages)
+                yield StreamEvent(type="done", message=stop_msg)
                 return
             messages.extend(notes)
             self.turn_messages = messages
@@ -749,6 +775,8 @@ class AgentLoop:
 
     async def _execute_tool(self, tool_call: ToolCall, *, step: int | None = None) -> dict[str, Any]:
         """Execute a single tool call with permission checking."""
+        if tool_call.id in self._repeat_blocked:
+            return {"error": REPEAT_BLOCKED.format(n=self.max_tool_repetitions)}
         if tool_call.name == INVALID_TOOL_CALL:
             # The provider could not parse the model's <tool_calls> block. Nothing ran, so no permission check, hook
             # or journal intent. The error result counts as a normal failed call (tool-error counter, loop guard),
@@ -1372,7 +1400,10 @@ class AgentLoop:
 
     async def _guard_tool_calls(self, tool_calls: list[ToolCall], notes: list[Message]) -> bool:
         """Observe tool calls; queue one corrective note into ``notes``, or True to stop the turn."""
+        self._repeat_blocked = {tc.id for tc in tool_calls if self._repeats.blocks(tc.name, tc.arguments)}
         for tc in tool_calls:
+            if tc.id in self._repeat_blocked:
+                continue  # never runs: the blocker answers it, the loop guard does not count it
             outcome = self.reliability.observe_tool_request(tc)
             if outcome is None:
                 continue
@@ -1401,7 +1432,7 @@ class AgentLoop:
         there is one, already says to change approach; a lesson does not count against it)."""
         tag = "[learned] "
         failure = failure_of(tc.name, tc.arguments, result)
-        if result.get("error") == GUARD_SKIPPED:
+        if result.get("error") == GUARD_SKIPPED or tc.id in self._repeat_blocked:
             return failure  # never ran: nothing to learn from and nothing for the guard to judge
         if self.on_tool_outcome is not None:
             try:

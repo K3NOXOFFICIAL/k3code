@@ -1,8 +1,8 @@
-"""Trust for a project's ``.k3code/``: its ``config.yaml`` and the agents, skills and output styles it ships.
+"""Trust for a project's ``.k3code/``: its ``config.yaml`` and the agents, skills, output styles and recipes it ships.
 
 A repo you clone can ship a config that starts MCP servers (commands) or adds permission rules that approve tool
-calls without asking, and agent, skill and output-style files whose text reaches the model's prompt. None of it is
-applied until you agree to these exact files. The answer is stored in ``$K3CODE_HOME/trusted_projects.json`` per
+calls without asking, and agent, skill, output-style and recipe files whose text reaches the model's prompt. None of
+it is applied until you agree to these exact files. The answer is stored in ``$K3CODE_HOME/trusted_projects.json`` per
 absolute project path (a linked git worktree, such as a fan-out child's, counts as its main checkout), with a
 SHA-256 over the files, so a changed or added file asks again. (With no agent, skill
 or style files the digest is the config file's own SHA-256, so answers recorded before they were covered still hold.)
@@ -158,9 +158,9 @@ def _is_user_claude_skills(path: Path) -> bool:
 
 
 def content_files(project_dir: str | Path) -> list[tuple[str, Path]]:
-    """The project's agent, skill (``SKILL.md``) and output-style files under ``.k3code`` (labelled by their path
-    there), its ``SKILL.md`` files under ``.claude/skills`` and ``.agents/skills`` (labelled by their path under the
-    project), as (label, path), sorted."""
+    """The project's agent, skill (``SKILL.md``), output-style and recipe (``.yaml``) files under ``.k3code``
+    (labelled by their path there), its ``SKILL.md`` files under ``.claude/skills`` and ``.agents/skills`` (labelled
+    by their path under the project), as (label, path), sorted."""
     from k3code.skills import find_markers  # skills imports this module
 
     project = Path(project_dir).expanduser()
@@ -168,6 +168,7 @@ def content_files(project_dir: str | Path) -> list[tuple[str, Path]]:
     out: list[tuple[str, Path]] = []
     if k3dir.is_dir() and not _is_user_home(k3dir):
         found = [*sorted((k3dir / "agents").glob("*.md")), *sorted((k3dir / "output-styles").glob("*.md"))]
+        found += sorted((k3dir / "recipes").glob("*.yaml"))
         if (k3dir / "skills").is_dir():
             found += find_markers(k3dir / "skills")
         out += [(p.relative_to(k3dir).as_posix(), p) for p in found if p.is_file()]
@@ -267,13 +268,14 @@ def content_allowed(project_dir: str | Path) -> bool:
 
 
 def untrusted_hint(project_dir: str | Path) -> str | None:
-    """One line for /skills and doctor when project agents, skills or output styles are not loaded; else None."""
+    """One line for /skills and doctor when project agents, skills, output styles or recipes are not loaded; else
+    None."""
     files = content_files(project_dir)
     if not files or decision(project_dir) == TRUSTED:
         return None
     where = Path(project_dir).expanduser()
     return (
-        f"project not trusted: {len(files)} agent, skill or output-style file(s) in {where} are not loaded "
+        f"project not trusted: {len(files)} agent, skill, output-style or recipe file(s) in {where} are not loaded "
         "(`k3code trust` shows them and applies them)"
     )
 
@@ -347,6 +349,7 @@ def summary(project_dir: str | Path) -> list[str] | None:
         ("agents/", "agents (added only: a name you or k3code already use is skipped)"),
         ("skills/", "skills (listed in the system prompt)"),
         ("output-styles/", "output styles"),
+        ("recipes/", "recipes (prompts run by `k3code recipe run`)"),
         (".claude/skills/", "skills from .claude/skills (listed in the system prompt)"),
         (".agents/skills/", "skills from .agents/skills (listed in the system prompt)"),
     ):
