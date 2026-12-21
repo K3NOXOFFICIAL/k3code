@@ -172,6 +172,7 @@ async def _run_headless(
     json_output: bool,
     session: str | None = None,
     resume: bool = False,
+    continue_session: bool = False,
     project_dir: Path | None = None,
     max_wait: float | None = None,
 ) -> dict[str, Any] | None:
@@ -281,7 +282,11 @@ async def _run_headless(
             if extra := "\n".join(c for c in (started.context_text(), submitted.context_text()) if c):
                 run_prompt = f"{prompt}\n\n" + fenced("context from the user's hooks:", extra)
         async for event in loop.run(
-            run_prompt, max_tokens=config.max_tokens, temperature=config.temperature, resume=resume
+            run_prompt,
+            max_tokens=config.max_tokens,
+            temperature=config.temperature,
+            resume=resume,
+            continue_session=continue_session,
         ):
             usage.on_stream_event(event)
         if loop.hooks:
@@ -381,13 +386,14 @@ def _read_stdin(wait: float | None) -> str:
         raise click.ClickException("stdin is not UTF-8 text") from None
 
 
-def _headless_prompt(prompt: str | None) -> str | None:
+def _headless_prompt(prompt: str | None, *, literal_dash: bool = False) -> str | None:
     """The prompt a headless run sends: ``-p -`` is read from stdin, and a piped stdin follows a ``-p TEXT`` prompt.
 
     ``echo text | k3code -p summarize`` sends "summarize", a blank line and the text. A terminal is never read for
     ``-p TEXT``, and neither is stdin for a slash command (``-p /stats``), which involves no model.
+    ``literal_dash``: a prompt of ``-`` is the text "-" (``k3code term run`` reads stdin itself).
     """
-    if prompt == "-":
+    if prompt == "-" and not literal_dash:
         if not (text := _read_stdin(wait=None)).strip():
             raise click.UsageError("-p -: no prompt on stdin")
         return text.rstrip()
@@ -735,6 +741,7 @@ def _permission_from_config(key: str, value: str) -> PermissionMode:
 @click.option("--json", "json_output", is_flag=True, help="Output final result as JSON (headless only)")
 @click.option("--session", "session", default=None, help="Session id (journal + transcript name; default: headless)")
 @click.option("--resume", is_flag=True, help="Resume the session's saved transcript after a crash (headless)")
+@click.option("--continue-session", "continue_session", is_flag=True, hidden=True)  # `k3code term run` only
 @click.option(
     "--max-wait",
     "max_wait",
@@ -763,6 +770,7 @@ def main(
     config_dir: Path | None,
     repl: bool,
     stdio_flag: bool,
+    continue_session: bool = False,
 ) -> None:
     """k3code — terminal coding agent.
 
@@ -784,7 +792,7 @@ def main(
     from k3code.config import load_config
     from k3code.permissions import PermissionMode
 
-    prompt = _headless_prompt(prompt)
+    prompt = _headless_prompt(prompt, literal_dash=continue_session)
     # Load config. A project config is applied only once the user trusted this exact file. Interactive opens are
     # asked here, in this process (the TUI's gateway is a piped child and cannot ask); headless runs never ask.
     project_dir = config_dir or Path.cwd()
@@ -828,6 +836,7 @@ def main(
                 json_output=json_output,
                 session=session,
                 resume=resume,
+                continue_session=continue_session,
                 project_dir=project_dir,
                 max_wait=max_wait,
             )
@@ -1819,19 +1828,20 @@ def term_init(shell: str, name: str | None, prefix: str) -> None:
 @click.argument("words", nargs=-1)
 @click.pass_context
 def term_run(ctx: click.Context, name: str | None, key: str | None, json_output: bool, words: tuple[str, ...]) -> None:
-    """Send PROMPT to this terminal's session (created on first use, resumed afterwards); piped stdin is the prompt
+    """Send PROMPT to this terminal's session (created on first use, continued afterwards); piped stdin is the prompt
     when no words are given. Exits with the headless run's code."""
     from k3code import term
 
     try:
-        sid, existed = term.resolve(term.map_key(name=name, key=key or os.environ.get(term.KEY_ENV)))
+        sid, _existed = term.resolve(term.map_key(name=name, key=key or os.environ.get(term.KEY_ENV)))
     except ValueError as exc:
         raise click.UsageError(str(exc)) from None
     prompt = " ".join(words).strip()
-    if not prompt:
-        if sys.stdin is None or sys.stdin.isatty():
+    if not words:  # stdin is the prompt only when no words are given; a lone "-" is the text "-"
+        if sys.stdin is None or sys.stdin.isatty() or not (prompt := _read_stdin(wait=None).strip()):
             raise click.UsageError("no prompt: give one as arguments or pipe it on stdin")
-        prompt = "-"  # main reads the whole prompt from stdin
+    elif not prompt:
+        raise click.UsageError("no prompt: give one as arguments or pipe it on stdin")
     ctx.invoke(
         main,
         prompt=prompt,
@@ -1840,11 +1850,12 @@ def term_run(ctx: click.Context, name: str | None, key: str | None, json_output:
         no_sandbox=False,
         json_output=json_output,
         session=sid,
-        resume=existed,
+        resume=False,
         max_wait=None,
         config_dir=None,
         repl=False,
         stdio_flag=False,
+        continue_session=True,  # every call continues this terminal's conversation (a new session starts empty)
     )
 
 

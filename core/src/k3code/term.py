@@ -2,12 +2,15 @@
 shell. Every ``@k3`` call in one terminal window shares one session (the window's key is exported once at init);
 ``--name`` gives a named session that every window shares. Shell history is never sent.
 
-The key -> session id map is ``$K3CODE_HOME/term/sessions.json`` (0600, replaced atomically). Keys and names are
+The key -> session id map is ``$K3CODE_HOME/term/sessions.json`` (0600, replaced atomically, updated under an
+exclusive lock on ``sessions.json.lock``). Keys and names are
 checked against :data:`NAME_RE` before they reach a shell snippet or the map, and session ids are made here, so
 neither can name a path or inject into a command line."""
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -48,6 +51,14 @@ def snippet(shell: str, *, name: str | None = None, prefix: str = "@k3") -> str:
         load = "k3code term init fish | source"
         # "$argv" is one argument: the words joined by spaces
         body = f'function {prefix}\n    command k3code term run {target} -- "$argv"\nend\n'
+    elif shell == "zsh":
+        load = 'eval "$(k3code term init zsh)"'
+        # noglob: zsh would expand (or reject, "no matches found") ? * [ in the words before the function runs
+        fn = "_k3_term_" + prefix.lstrip("@").replace("-", "_")
+        body = (
+            f"function {fn} {{\n    local IFS=' '\n    command k3code term run {target} -- \"$*\"\n}}\n"
+            f"alias {prefix}='noglob {fn}'\n"
+        )
     else:
         load = f'eval "$(k3code term init {shell})"'
         # "$*" is one argument: the words joined by the first IFS character, a space here
@@ -60,9 +71,16 @@ def _map_path() -> Path:
 
 
 def _load() -> dict[str, str]:
+    path = _map_path()
     try:
-        data = json.loads(_map_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        return {}
+    except ValueError:
+        # kept for the user to inspect, not overwritten by the next save
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
+            os.replace(path, path.with_name(f"{path.name}.corrupt"))
         return {}
     if not isinstance(data, dict):
         return {}
@@ -100,12 +118,25 @@ def lookup(map_key_: str) -> str | None:
 
 def resolve(map_key_: str) -> tuple[str, bool]:
     """``(session id, existed)``: the stored id, or a new one saved for ``map_key_``."""
-    sessions = _load()
-    if found := sessions.get(map_key_):
-        return found, True
-    sid = f"term-{secrets.token_hex(6)}"
-    _save({**sessions, map_key_: sid})
-    return sid, False
+    with _locked():  # two windows' first @k3 at once must not drop each other's entry
+        sessions = _load()
+        if found := sessions.get(map_key_):
+            return found, True
+        sid = f"term-{secrets.token_hex(6)}"
+        _save({**sessions, map_key_: sid})
+        return sid, False
+
+
+@contextlib.contextmanager
+def _locked():
+    path = _map_path()
+    ensure_private_dir(path.parent)
+    fd = os.open(path.with_name(f"{path.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the lock
 
 
 def message_count(session_id: str) -> int:

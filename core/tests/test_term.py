@@ -54,7 +54,7 @@ def test_init_defines_the_function_and_exports_the_key_once(home, shell):
     res = _invoke(["term", "init", shell])
     assert res.exit_code == 0, res.output
     out = res.output
-    assert "function @k3" in out
+    assert ("alias @k3='noglob _k3_term_k3'" if shell == "zsh" else "function @k3") in out
     assert out.count(term.KEY_ENV + (" " if shell == "fish" else "=")) == 1
     assert "term run --key" in out
 
@@ -119,12 +119,13 @@ def test_bash_function_passes_the_prompt_as_one_argument_and_reuses_the_key(home
 # ── run ──
 
 
-def test_run_creates_then_resumes_the_same_session_for_a_key(home, runs):
+def test_run_creates_then_continues_the_same_session_for_a_key(home, runs):
     assert _invoke(["term", "run", "--key", "w1", "--", "first"]).exit_code == 0
     assert _invoke(["term", "run", "--key", "w1", "--", "second"]).exit_code == 0
     assert runs[0]["session"] == runs[1]["session"]
     assert runs[0]["session"].startswith("term-")
-    assert (runs[0]["resume"], runs[1]["resume"]) == (False, True)
+    # continue, never crash recovery: --resume re-runs open calls and drops the new prompt
+    assert [(r["resume"], r["continue_session"]) for r in runs] == [(False, True), (False, True)]
 
 
 def test_run_uses_another_session_for_another_key_or_name(home, runs):
@@ -165,6 +166,12 @@ def test_run_reads_the_prompt_from_piped_stdin(home, runs):
     assert runs[0]["prompt"] == "from stdin"
 
 
+def test_a_lone_dash_is_the_prompt_and_stdin_is_not_read(home, runs):
+    res = _invoke(["term", "run", "--key", "w1", "--", "-"], input="")
+    assert res.exit_code == 0, res.output
+    assert runs[0]["prompt"] == "-"
+
+
 def test_run_forwards_the_exit_code(home, monkeypatch):
     async def failing(prompt, **kw):
         return {"error": "gave_up", "message": "offline"}
@@ -187,6 +194,61 @@ def test_a_foreign_session_id_in_the_map_is_ignored(home, runs):
     _invoke(["term", "run", "--key", "w1", "--", "hi"])
     assert runs[0]["session"].startswith("term-")
     assert runs[0]["resume"] is False
+
+
+def test_an_unreadable_map_is_moved_aside_not_overwritten(home, runs):
+    (home / "term").mkdir(mode=0o700)
+    (home / "term" / "sessions.json").write_text('{"key:w1": "term-0123456789ab",')
+    _invoke(["term", "run", "--key", "w2", "--", "hi"])
+    corrupt = home / "term" / "sessions.json.corrupt"
+    assert corrupt.read_text() == '{"key:w1": "term-0123456789ab",'
+    assert stat.S_IMODE(corrupt.stat().st_mode) == 0o600
+    assert term.lookup("key:w2") == runs[0]["session"]
+
+
+def test_two_windows_starting_at_once_both_keep_their_session(home, monkeypatch):
+    import threading
+    import time
+
+    real_load = term._load
+
+    def slow_load():
+        found = real_load()
+        time.sleep(0.2)  # widen the read-modify-write window: without the lock both writers start from {}
+        return found
+
+    monkeypatch.setattr(term, "_load", slow_load)
+    threads = [threading.Thread(target=term.resolve, args=(f"key:w{i}",)) for i in (1, 2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    monkeypatch.setattr(term, "_load", real_load)
+    assert term.lookup("key:w1") and term.lookup("key:w2")
+    assert stat.S_IMODE((home / "term" / "sessions.json.lock").stat().st_mode) == 0o600
+
+
+ZSH_SNIPPET = """# k3code shell integration (zsh); load it with: eval "$(k3code term init zsh)"
+function _k3_term_ask_me {
+    local IFS=' '
+    command k3code term run --name proj -- "$*"
+}
+alias ask-me='noglob _k3_term_ask_me'
+"""
+
+FISH_SNIPPET = """# k3code shell integration (fish); load it with: k3code term init fish | source
+function @k3
+    command k3code term run --name proj -- "$argv"
+end
+"""
+
+
+def test_zsh_snippet_turns_off_globbing_for_the_words():
+    assert term.snippet("zsh", name="proj", prefix="ask-me") == ZSH_SNIPPET
+
+
+def test_fish_snippet_text():
+    assert term.snippet("fish", name="proj") == FISH_SNIPPET
 
 
 # ── info ──
