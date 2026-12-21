@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import time
 from pathlib import Path
 
 from k3code.paths import ensure_private_dir, home
@@ -134,6 +135,38 @@ def _locked():
     fd = os.open(path.with_name(f"{path.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the lock
+
+
+#: how long a `term run` waits for another call on the same session to finish before it gives up
+BUSY_WAIT = 120.0
+_BUSY_POLL = 0.2
+
+
+class SessionBusy(Exception):
+    """Another `term run` still holds the session after ``BUSY_WAIT`` seconds."""
+
+
+@contextlib.contextmanager
+def session_locked(session_id: str):
+    """Serialise the runs of one session: two at once would interleave their transcript lines (a tool result no
+    longer follows its call) or overwrite each other's turn. Waits up to ``BUSY_WAIT`` seconds, then raises
+    :class:`SessionBusy`."""
+    path = home() / "journal" / f"{session_id}.lock"
+    ensure_private_dir(path.parent)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + BUSY_WAIT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise SessionBusy(session_id) from None
+                time.sleep(_BUSY_POLL)
         yield
     finally:
         os.close(fd)  # closing the descriptor releases the lock

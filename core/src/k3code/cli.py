@@ -1842,21 +1842,26 @@ def term_run(ctx: click.Context, name: str | None, key: str | None, json_output:
             raise click.UsageError("no prompt: give one as arguments or pipe it on stdin")
     elif not prompt:
         raise click.UsageError("no prompt: give one as arguments or pipe it on stdin")
-    ctx.invoke(
-        main,
-        prompt=prompt,
-        model=None,
-        permission=None,
-        no_sandbox=False,
-        json_output=json_output,
-        session=sid,
-        resume=False,
-        max_wait=None,
-        config_dir=None,
-        repl=False,
-        stdio_flag=False,
-        continue_session=True,  # every call continues this terminal's conversation (a new session starts empty)
-    )
+    try:
+        with term.session_locked(sid):  # two calls on one session at once would interleave its transcript
+            ctx.invoke(
+                main,
+                prompt=prompt,
+                model=None,
+                permission=None,
+                no_sandbox=False,
+                json_output=json_output,
+                session=sid,
+                resume=False,
+                max_wait=None,
+                config_dir=None,
+                repl=False,
+                stdio_flag=False,
+                continue_session=True,  # every call continues this terminal's conversation (a new one starts empty)
+            )
+    except term.SessionBusy:
+        click.echo("session busy: another `@k3` call is still running in this session", err=True)
+        ctx.exit(75)
 
 
 @term_group.command("info")

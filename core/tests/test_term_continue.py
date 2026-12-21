@@ -3,6 +3,12 @@ scripted model in place of the provider (no network)."""
 
 from __future__ import annotations
 
+import fcntl
+import os
+import stat
+import threading
+import time
+
 import pytest
 from click.testing import CliRunner
 
@@ -87,3 +93,109 @@ async def test_a_continued_session_keeps_its_transcript_and_a_plain_run_still_cl
     async for _ in loop.run("hello"):
         pass
     assert loop.reliability.load_transcript() is None
+
+
+# ── one call at a time per session (two at once would interleave the transcript) ──
+
+
+def _hold(home, sid: str) -> int:
+    fd = os.open(home / "journal" / f"{sid}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def test_a_second_call_waits_for_the_first_and_gives_up_as_busy(home, monkeypatch):
+    _model(monkeypatch, [text_reply("one"), text_reply("two"), text_reply("three")])
+    assert _run("first").exit_code == 0
+    assert _run("second").exit_code == 0  # sequential calls still work
+    sid = term.lookup("key:w1")
+    lock = home / "journal" / f"{sid}.lock"
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+    monkeypatch.setattr(term, "BUSY_WAIT", 0.5)
+    fd = _hold(home, sid)
+    try:
+        started = time.monotonic()
+        result = CliRunner().invoke(cli.cli, ["term", "run", "--key", "w1", "--", "third"])
+        assert time.monotonic() - started >= 0.4  # it waited before giving up
+    finally:
+        os.close(fd)
+    assert result.exit_code == 75
+    assert "session busy: another `@k3` call is still running in this session" in result.stderr
+    assert "Traceback" not in result.output
+
+
+def test_a_waiting_call_runs_once_the_first_finishes(home, monkeypatch):
+    provider = _model(monkeypatch, [text_reply("one"), text_reply("two")])
+    assert _run("first").exit_code == 0
+    fd = _hold(home, term.lookup("key:w1"))
+    threading.Timer(0.3, os.close, args=(fd,)).start()
+    assert _run("second").exit_code == 0
+    assert len(provider.requests) == 2
+
+
+def test_the_session_lock_is_released_when_the_run_raises(home, monkeypatch):
+    def boom(**_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(cli, "main", boom)
+    with pytest.raises(RuntimeError):
+        _run("first")
+    sid = term.lookup("key:w1")
+    os.close(_hold(home, sid))  # would raise BlockingIOError if the failed run still held it
+
+
+# ── a continued session gets the current system prompt ──
+
+
+def test_a_continued_call_sends_the_current_system_prompt_and_keeps_the_conversation(home, monkeypatch, tmp_path):
+    provider = _model(monkeypatch, [text_reply("the answer is 42"), text_reply("ok")])
+    first, second = tmp_path / "dir-aaa", tmp_path / "dir-bbb"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.chdir(first)
+    assert _run("what is the answer?").exit_code == 0
+    monkeypatch.chdir(second)  # `cd` in the same terminal
+    assert _run("and now?").exit_code == 0
+    sent = provider.requests[1][0]
+    assert sent[0].role == "system"
+    assert "dir-bbb" in sent[0].content  # shown as ~/dir-bbb: HOME is tmp_path
+    assert "dir-aaa" not in sent[0].content
+    assert [m.role for m in sent].count("system") == 1
+    assert _texts(sent)[1] == "the answer is 42"
+
+
+async def test_a_saved_transcript_without_a_system_message_gets_one(tmp_path):
+    second = Recorder([text_reply("ok")])
+    loop = make_loop(tmp_path, second, session="term-000000000003")
+    loop.reliability.save_transcript([Message(role="user", content="hello"), Message(role="assistant", content="hi")])
+    async for _ in loop.run("next question", continue_session=True):
+        pass
+    sent = second.requests[0][0]
+    assert [m.role for m in sent] == ["system", "user", "assistant", "user"]
+    assert sent[0].content == "You are a test agent."
+
+
+async def test_only_the_unanswered_call_of_a_step_is_closed_as_interrupted(tmp_path):
+    marker = tmp_path / "ran"
+    done = ToolCall(id="c1", name="bash", arguments={"command": "true"})
+    open_ = ToolCall(id="c2", name="bash", arguments={"command": f"touch {marker}"})
+    second = Recorder([text_reply("ok")])
+    loop = make_loop(tmp_path, second, session="term-000000000004")
+    loop.reliability.save_transcript(
+        [
+            Message(role="system", content="You are a test agent."),
+            Message(role="user", content="two calls"),
+            Message(role="assistant", content=None, tool_calls=[done, open_]),
+            Message(role="tool", content="done", tool_call_id="c1", name="bash"),
+        ]
+    )
+    async for _ in loop.run("next question", continue_session=True):
+        pass
+    sent = second.requests[0][0]
+    tools = [m for m in sent if m.role == "tool"]
+    assert [m.tool_call_id for m in tools] == ["c1", "c2"]
+    assert tools[0].content == "done"
+    assert "INTERRUPTED" in tools[1].content
+    assert sent[-1].role == "user"
+    assert sent[-1].content == "next question"
+    assert not marker.exists()

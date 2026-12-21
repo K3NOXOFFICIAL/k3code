@@ -371,8 +371,13 @@ class AgentLoop:
             saved = self.reliability.load_transcript()
             if saved:
                 messages = saved
+                if continue_session:  # a fresh system prompt: the cwd and project rules may have changed since
+                    system = Message(role="system", content=self.system_prompt, meta=self._system_meta())
+                    messages = [system, *(messages[1:] if messages[0].role == "system" else messages)]
                 answered = {m.tool_call_id for m in messages if m.role == "tool"}
                 last = messages[-1]
+                if continue_session:  # a Ctrl-C between two results of one step leaves a tool message last
+                    last = next((m for m in reversed(messages) if m.role != "tool"), last)
                 open_calls = [c for c in last.tool_calls if c.id not in answered] if last.role == "assistant" else []
                 for tc in open_calls:
                     # Side-effect tools with an intent but no done are NOT re-run.
