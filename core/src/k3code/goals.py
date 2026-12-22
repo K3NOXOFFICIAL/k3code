@@ -189,6 +189,9 @@ class GoalState:
     #: providers to recover (stays ``active`` so the watchdog re-kicks it; re-kicks consume no tick budget).
     #: Cleared by the next judged turn, any pause, or a manual resume. Old rows load it as False.
     waiting_on_providers: bool = False
+    #: The scope gate refused this goal's plan: its next turn is gated again, also after /goal resume or a daemon
+    #: restart. Cleared once the gate lets a turn proceed.
+    regate: bool = False
     consecutive_parse_failures: int = 0
     consecutive_transport_failures: int = 0
     gates: list[GoalGate] = field(default_factory=list)
@@ -987,6 +990,12 @@ class GoalManager:
         for g in s.gates:
             g.attempts = 0
         return self._save(s)
+
+    def set_regate(self, regate: bool) -> None:
+        s = self.state
+        if s is not None and s.regate != regate:
+            s.regate = regate
+            self._save(s)
 
     def note_wait(self, reason: str) -> GoalState | None:
         """Verify-until-done park: record why the goal is waiting without pausing it.

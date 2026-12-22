@@ -345,6 +345,7 @@ class LiveSession:
         self.goal_continuation = False
         #: what the scope gate made of the latest prompt (None: no gate ran), so an implicit goal whose prompt it rates
         #: trivial, or whose plan was refused or fanned out, ends after its first turn, unjudged (see _run_turn_locked)
+        self.regate = False  # this turn's goal had its plan refused: the scope gate plans and asks again
         self.turn_gate: GateResult | None = None
         #: what this turn's fan-out did (its workers' tests and edits, the merges and the merge tests), for the goal
         #: judge: the turn's stored messages hold only the task and the fan-out's summary (see _run_one_turn)
@@ -2754,14 +2755,24 @@ class GatewayServer:
             prompt_blocked = hooked.blocked
             try:
                 # a goal's continuation is the same task: its prompt was gated (and any plan approved) once
-                if not hooked.blocked and not self._goal_continuation(session):
+                # ... unless that plan was refused (GoalState.regate): the resumed goal is gated again
+                mgr = self.goal_manager(session)
+                session.regate = mgr.is_active() and mgr.state is not None and mgr.state.regate
+                if not hooked.blocked and (session.regate or not self._goal_continuation(session)):
                     gate = await self.autonomy.prepare(session, text)  # M4a: scope gate + planning turn
                     session.turn_gate = gate
+                    if mgr.is_active():
+                        mgr.set_regate(gate.refused)
             except ApprovalTimeout:  # nobody approved the plan: fail closed, unlike any other error of the gate
                 gate = GateResult(prompt=text, proceed=False, refused=True, message="Plan not approved: no answer.")
                 session.turn_gate = gate
+                if (mgr := self.goal_manager(session)).is_active():
+                    mgr.set_regate(True)
             except Exception:  # noqa: BLE001 - the autonomy layer must never block the user's task
                 logger.exception("autonomy gate failed; running the task directly")
+                if session.regate:  # ... but never a task whose plan was refused
+                    gate = GateResult(prompt=text, proceed=False, refused=True, message="Plan not approved.")
+                    session.turn_gate = gate
             session.current_kind = kind.value
             acfg = autonomy_cfg(config)
             if (

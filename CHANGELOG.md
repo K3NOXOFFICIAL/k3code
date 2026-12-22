@@ -9,7 +9,8 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - **A wandering stop no longer stops a /goal.** The next turn starts with a note to change approach and produce a result; the goal pauses at the third stop in a row without a newly changed file (`reliability.loop_limits.wander_stop`).
 
 ### Fixed
-- **A `/goal` no longer stops because it was judged not doable.** The judge has a separate `unachievable` verdict: the goal goes on with a prompt to try a different approach, inside the same permissions. Only `blocked` (nothing is left to do without the user) pauses it. A failing `--check` no longer tells the agent to give up, and unreadable judge replies pause a goal after 20 in a row instead of 3. The turn budget (`--turns`) and the check retry limit still apply.
+-- **A resumed goal whose plan was refused is planned and approved again.** `/goal resume` after "plan not approved" could run the refused task with no approval.
+ **A `/goal` no longer stops because it was judged not doable.** The judge has a separate `unachievable` verdict: the goal goes on with a prompt to try a different approach, inside the same permissions. Only `blocked` (nothing is left to do without the user) pauses it. A failing `--check` no longer tells the agent to give up, and unreadable judge replies pause a goal after 20 in a row instead of 3. The turn budget (`--turns`) and the check retry limit still apply.
 - **`/loop` and `/jobs` end on `LOOP_COMPLETE` only when it is the last line by itself.** A reply such as "I am not ending with LOOP_COMPLETE" used to end them.
 - **`k3code term` sessions are capped.** A continued transcript over about 400,000 characters drops its oldest whole turns; a tool call and its result stay together.
 - **Recipe commands honor `--config-dir`**, and `recipe run` takes `--max-turns` and `--max-tool-repetitions`. A recipe's `max_turns` still only lowers the limit.

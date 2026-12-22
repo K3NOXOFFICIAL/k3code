@@ -325,6 +325,46 @@ async def test_a_denied_plan_pauses_the_goal(tmp_path, monkeypatch):
     await server.close()
 
 
+async def test_a_resumed_goal_with_a_refused_plan_is_gated_again(tmp_path, monkeypatch):
+    write = [_call(9, "write", path="a.txt", content="x")]
+    server, live, provider, _ = _setup(
+        tmp_path, monkeypatch, ["## Goal\ndo it", "## Goal\ndo it", "## Goal\ndo it", write]
+    )
+    choice = "deny"
+
+    async def answer(*a, **k):
+        return {"choice": choice}
+
+    monkeypatch.setattr(server, "_ask_client", answer)
+    _gated(live)
+    await server._run_turn(live, "go")
+    mgr = server.goal_manager(live)
+    mgr.resume()
+    await server.close()
+
+    # a daemon restart between /goal resume and the turn
+    server, _ = make_server(tmp_path, monkeypatch)
+    server.providers = [provider]
+    server.router = Router(build_chain([provider], [["m"]]), max_retries=0)
+    monkeypatch.setattr(server, "_ask_client", answer)
+    live = server.live_for(server.store.get(live.session_id))
+    mgr = server.goal_manager(live)
+
+    async def judge(goal, last, evidence):
+        return "done", "ok", False, False
+
+    server.goal_judge = judge
+    await server._run_turn(live, mgr.continuation_prompt())
+    assert mgr.state.status == "paused" and mgr.state.paused_reason == "plan not approved"
+    assert provider.n == 2 and not (tmp_path / "a.txt").exists()
+
+    choice = "once"
+    mgr.resume()
+    await server._run_turn(live, mgr.continuation_prompt())
+    assert provider.n > 3 and not mgr.state.regate
+    await server.close()
+
+
 async def test_a_wandering_planner_does_not_send_the_goal_on_without_a_plan(tmp_path, monkeypatch):
     server, live, provider, _ = _setup(tmp_path, monkeypatch, [], _search, reliability=LIMITS)
     _gated(live)

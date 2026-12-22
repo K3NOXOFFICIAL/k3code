@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -181,12 +181,15 @@ class PlanFirst:
             return GateResult(
                 prompt=f"{text}\n\nApproved plan (follow it):\n{plan}", verdict=plan_verdict(plan), plan=plan
             )
-        if not self.gate_applies(session):
+        regate = getattr(session, "regate", False)  # this goal's plan was refused: always plan and ask again
+        if not regate and not self.gate_applies(session):
             return GateResult(prompt=text)
         sid = session.session_id
         override = getattr(session, "scope_override", None)
         session.scope_override = None  # applies to the next task only
-        if override:
+        if regate:  # high risk: no mode approves it by itself, and no plan is not a go-ahead
+            verdict = replace(scope.from_override("large", text), risk="high")
+        elif override:
             verdict = scope.from_override(override, text)
         elif cached is not None and cached[0] == text:
             verdict = cached[1]
