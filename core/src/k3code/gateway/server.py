@@ -6112,9 +6112,9 @@ async def _session_undo(server: GatewayServer, params: dict[str, Any]) -> dict[s
     """/undo and /retry: drop the last user message and everything after it.
 
     The goal's continuation prompts and the loop's nudges are no user messages here: after an auto-continued (or
-    /goal) run, /undo drops the whole run back to the prompt the user sent, as the TUI's transcript does (it never showed the continuations).
-    It used to drop only the last continuation turn, so the run's earlier turns stayed in the conversation the next
-    prompt (and /retry) went on from. ``removed``: the number of messages dropped.
+    /goal) run, /undo drops the whole run back to the prompt the user sent, as the TUI's transcript does (it never
+    showed the continuations). It used to drop only the last continuation turn, so the run's earlier turns stayed in
+    the conversation the next prompt (and /retry) went on from. ``removed``: the number of messages dropped.
 
     The files the dropped turns' write/edit calls changed are rewound too (k3code.checkpoints): when there was any,
     or a shell command ran in them (its changes are not rewound), the result also lists the files and has a ``note``
