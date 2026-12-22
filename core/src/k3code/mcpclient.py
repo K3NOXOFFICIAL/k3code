@@ -171,7 +171,7 @@ class _Runner:
         except Exception as e:  # noqa: BLE001
             if not fut.done():
                 fut.set_exception(e)
-            if _is_transport_error(e):
+            if _is_transport_error(e) or (self.cfg.url and _is_session_expired(e)):
                 self._failed(e)  # the server is gone: stop advertising it as connected
                 self.dead.set()
 
@@ -335,6 +335,18 @@ def _annotations(wire: dict[str, Any] | None) -> dict[str, bool | None]:
         value = (wire or {}).get(name)
         out[name] = value if isinstance(value, bool) else None
     return out
+
+
+def _is_session_expired(e: BaseException) -> bool:
+    """A streamable-HTTP server no longer knows our session (its 404): the request was refused, so it did not run.
+    The SDK says "Session terminated", or passes on the server's own JSON-RPC error from the 404 body."""
+    if isinstance(e, BaseExceptionGroup):
+        return any(_is_session_expired(x) for x in e.exceptions)
+    # only the SDK's protocol error: a tool's own failure comes back as a result, not as an exception
+    text = str(e).lower()
+    return type(e).__name__ in ("MCPError", "McpError") and (
+        text.startswith(("session terminated", "session not found", "unknown mcp session"))
+    )
 
 
 def _is_transport_error(e: BaseException) -> bool:
@@ -526,18 +538,46 @@ class McpManager:
         if info is None:
             return {"error": self.miss(qualified)}
         runner = self._runners[info.server]
+        if runner.state.status == "pending":  # it has tools, so it is reconnecting: wait for that
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(runner.ready.wait(), CONNECT_TIMEOUT)
         if runner.state.status != "connected":
             return {"error": f"MCP server {info.server} is {runner.state.status}: {runner.state.error}"}
-        fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-        runner.queue.put_nowait((info.name, args, fut))
         try:
-            res = await asyncio.wait_for(fut, CALL_TIMEOUT + 5)  # never hang a turn on a lost runner
+            try:
+                res = await self._send(runner, info.name, args)
+            except Exception as e:  # noqa: BLE001
+                if not (runner.cfg.url and _is_session_expired(e)):
+                    raise
+                fresh = await self._reconnect(runner)
+                if fresh is None or fresh.state.status != "connected":
+                    raise
+                res = await self._send(fresh, info.name, args)  # once: a second expiry is the caller's error
         except TimeoutError:
             return {"error": f"MCP call timed out: {info.server} did not answer"}
         except Exception as e:  # noqa: BLE001
             return {"error": f"MCP call failed: {_describe(e)}"}
         text = "\n".join(getattr(c, "text", None) or f"[{getattr(c, 'type', 'content')}]" for c in res.content)
         return {"error": text or "MCP tool error"} if _attr(res, "is_error", "isError") else {"content": text}
+
+    async def _send(self, runner: _Runner, tool: str, args: dict[str, Any]) -> Any:
+        fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        runner.queue.put_nowait((tool, args, fut))
+        return await asyncio.wait_for(fut, CALL_TIMEOUT + 5)  # never hang a turn on a lost runner
+
+    async def _reconnect(self, old: _Runner) -> _Runner | None:
+        """Replace a runner whose session expired, now (no back-off), and wait for the new one. Calls that hit the
+        same expiry share one replacement. None when the server was removed or the manager closed meanwhile."""
+        async with self._lock:
+            runner = self._runners.get(old.name)
+            if runner is old:
+                old.notice_due = False
+                self._retire(old)
+                runner = self._runners[old.name] = self._launch(old.name, old.cfg)
+                runner.state.tools = old.state.tools  # stay callable (callers wait) until the new listing arrives
+        if runner is not None:
+            await self._await_ready([runner], CONNECT_TIMEOUT)
+        return runner
 
     def miss(self, qualified: str) -> str:
         """Why ``qualified`` is not callable: its server's state when that server is known but has no such tool (a

@@ -5,6 +5,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 ## Unreleased
 
 ### Fixed
+- **HTTP MCP servers that forget their session are reconnected.** After a 404 "Session terminated", "Session not found" or "Unknown MCP session", k3code connects again and retries the call once.
 - **`k3code term` sessions are capped.** A continued transcript over about 400,000 characters drops its oldest whole turns; a tool call and its result stay together.
 - **Recipe commands honor `--config-dir`**, and `recipe run` takes `--max-turns` and `--max-tool-repetitions`. A recipe's `max_turns` still only lowers the limit.
 
