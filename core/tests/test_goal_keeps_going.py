@@ -305,7 +305,7 @@ async def test_an_unanswered_plan_of_the_scope_gate_pauses_the_goal(tmp_path, mo
     _gated(live)
     await server._run_turn(live, "go")
     state = server.goal_manager(live).state
-    assert state.status == "paused" and state.paused_reason == "approval timeout"
+    assert state.status == "paused" and state.paused_reason == "approval timeout" and state.regate
     assert provider.n == 2 and statuses == []  # the planner's two calls: no judge, no continuation
     await server.close()
 
@@ -362,6 +362,15 @@ async def test_a_resumed_goal_with_a_refused_plan_is_gated_again(tmp_path, monke
     mgr.resume()
     await server._run_turn(live, mgr.continuation_prompt())
     assert provider.n > 3 and not mgr.state.regate
+    await server.close()
+
+
+async def test_resume_marks_a_goal_paused_for_its_plan_before_the_field_existed(tmp_path, monkeypatch):
+    server, live, _, _ = _setup(tmp_path, monkeypatch, [])
+    mgr = server.goal_manager(live)
+    mgr.pause("plan not approved")
+    assert not mgr.state.regate
+    assert mgr.resume().regate
     await server.close()
 
 

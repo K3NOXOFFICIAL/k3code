@@ -2761,13 +2761,12 @@ class GatewayServer:
                 if not hooked.blocked and (session.regate or not self._goal_continuation(session)):
                     gate = await self.autonomy.prepare(session, text)  # M4a: scope gate + planning turn
                     session.turn_gate = gate
-                    if mgr.is_active():
+                    if gate.refused or mgr.is_active():  # an unanswered plan may have paused the goal already
                         mgr.set_regate(gate.refused)
             except ApprovalTimeout:  # nobody approved the plan: fail closed, unlike any other error of the gate
                 gate = GateResult(prompt=text, proceed=False, refused=True, message="Plan not approved: no answer.")
                 session.turn_gate = gate
-                if (mgr := self.goal_manager(session)).is_active():
-                    mgr.set_regate(True)
+                self.goal_manager(session).set_regate(True)
             except Exception:  # noqa: BLE001 - the autonomy layer must never block the user's task
                 logger.exception("autonomy gate failed; running the task directly")
                 if session.regate:  # ... but never a task whose plan was refused

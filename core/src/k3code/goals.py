@@ -982,6 +982,8 @@ class GoalManager:
         s = self.state
         if s is None or s.status == "cleared":
             return None
+        if s.paused_reason == "plan not approved":  # also a goal paused before the field existed
+            s.regate = True
         s.status, s.paused_reason = "active", None
         s.waiting_on_providers = False  # a manual resume restarts the wait from scratch
         s.consecutive_parse_failures = s.consecutive_transport_failures = 0
