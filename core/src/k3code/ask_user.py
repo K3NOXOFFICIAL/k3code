@@ -236,8 +236,9 @@ def register(tools: Any, server: Any, session: Any) -> None:
         except ApprovalTimeout:
             minutes = int(server.approval_timeout_s // 60) or 1
             return {
-                "error": f"The user did not answer within {minutes} min (the questions timed out). Do not ask again "
-                "now: pick the safest, most reversible option, say which one you chose, and continue."
+                "error": f"The user did not answer within {minutes} min (the questions timed out). Nothing was "
+                "approved. Do not ask again now: go on with work that needs no answer; where you must choose, pick the "
+                "safest, most reversible option, say which one you chose, and continue."
             }
         except RuntimeError as exc:  # the client refused the request (one that cannot show questions)
             return {"error": f"The questions could not be shown: {exc}. Continue without asking."}

@@ -15,7 +15,8 @@ whose steps all differ, which nothing above sees:
   note, ``wander_stop`` stop the run (hundreds of distinct reads and searches that lead nowhere);
 - output cap: the ``cut_note``-th model reply in a row cut off at ``max_tokens`` gets a note, the ``cut_stop``-th stops
   the run (degenerate output that runs to the cap every time).
-A threshold of 0 turns that trigger off. These stops end the turn as ``needs_input``; they never climb a tier.
+A threshold of 0 turns that trigger off. These stops end the turn as ``needs_input``; they never climb a tier. A /goal
+goes on after a wandering stop with a note to change approach; the third in a row pauses it (``resume_after_wander``).
 
 Behavior on first trigger: inject a corrective system note telling the model
 what it is repeating and to try a different approach (once). On a second
@@ -185,6 +186,8 @@ class LoopGuard:
         self._note_injected = False  # one note per repeated pattern
         self._note_key: str | None = None
         self.needs_input = False
+        self.stop_kind = ""  # the run-level stop that ended this turn (RUN_STOP_KINDS), "" for none
+        self.progress = 0  # newly changed files over the guard's life: a caller compares it to see progress
         self._reset_results()
         self._reset_run()
 
@@ -193,6 +196,7 @@ class LoopGuard:
         self._idle_calls = 0  # tool calls since the last newly changed file
         self._changed: set[str] = set()  # files this run changed: rewriting one is not progress
         self._wander_noted = False
+        self._wander_stops = 0  # wandering stops a goal went on after, since the last newly changed file
         self._cut_run = 0
 
     def _reset_results(self) -> None:
@@ -210,6 +214,7 @@ class LoopGuard:
         self._note_injected = False
         self._note_key = None
         self.needs_input = False
+        self.stop_kind = ""
         self._reset_results()
         if run:
             self._reset_run()
@@ -268,17 +273,26 @@ class LoopGuard:
     def _observe_progress(self, changed: str | None) -> GuardOutcome:
         if changed and changed not in self._changed:
             self._changed.add(changed)
-            self._idle_calls, self._wander_noted = 0, False
+            self._idle_calls, self._wander_noted, self._wander_stops = 0, False, 0
+            self.progress += 1
             return GuardOutcome(Verdict.OK)
         self._idle_calls += 1
         n = self._idle_calls
         if self.wander_stop and n >= self.wander_stop:
             self.needs_input = True
+            self.stop_kind = self.stop_kind or "wander"  # as in the loop: a refusal or output-cap stop wins
             return GuardOutcome(Verdict.STOP, note=WANDER_STOP_NOTE.format(n=n), key="wander:")
         if self.wander_note and n >= self.wander_note and not self._wander_noted:
             # pending until delivered(): a same-failure/ABAB reminder may win this call, and the note must still come
             return GuardOutcome(Verdict.NOTE, note=WANDER_NOTE_TEXT.format(n=n), key="wander:")
         return GuardOutcome(Verdict.OK)
+
+    def resume_after_wander(self) -> int:
+        """A goal goes on after a wandering stop: count its calls from zero. Returns the stops in a row without a newly
+        changed file between them, this one included."""
+        self._wander_stops += 1
+        self._idle_calls, self._wander_noted, self.stop_kind = 0, False, ""
+        return self._wander_stops
 
     def delivered(self, outcome: GuardOutcome) -> None:
         """The caller put ``outcome``'s note into the conversation: a wandering note is then not repeated."""
@@ -294,6 +308,7 @@ class LoopGuard:
         first = lines[0][:160] if lines else "denied"
         if self._denies >= self.deny_stop:
             self.needs_input = True
+            self.stop_kind = "deny"
             return GuardOutcome(Verdict.STOP, note=DENY_STOP_NOTE.format(n=self._denies, reason=first), key="deny:")
         return GuardOutcome(Verdict.NOTE, note=DENY_NOTE.format(reason=first), key="deny:")
 

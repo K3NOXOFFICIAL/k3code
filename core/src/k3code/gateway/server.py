@@ -213,8 +213,24 @@ _DEFAULT_SKIN = {
     "tool_prefix": "k3",
 }
 
-#: How long an approval, plan or clarify request may wait for an answer before it is denied and the goal pauses.
+#: How long an approval, plan or clarify request may wait for an answer before it is denied (the goal goes on).
 APPROVAL_TIMEOUT_S = 1800.0
+#: Unanswered requests in a row, with no answer and no newly changed file between them, before the goal pauses.
+MAX_UNANSWERED = 5
+#: Wandering stops in a row, with no newly changed file between them, before a /goal pauses.
+MAX_WANDER_STOPS = 3
+#: What the model is told when nobody answered an approval: a refusal, never a yes.
+UNANSWERED = (
+    "nobody answered within {minutes} min, so this was NOT approved and did not run. Do not retry it and do not work "
+    "around it (another tool, command or path). Continue with other work that does not need it, and name it in your "
+    "final report as waiting for the user."
+)
+#: Starts the goal turn after a wandering stop.
+WANDER_CONTINUE = (
+    "[loop guard] Your last turn was stopped: too many tool calls without changing a file. Stop wandering. Change your "
+    "approach, use what you already found instead of searching again, and produce a concrete result in this turn (a "
+    "file changed with write/edit, a check that ran, or the answer)."
+)
 
 
 def _turn_status(result: Any) -> str | None:
@@ -360,6 +376,10 @@ class LiveSession:
         self.user_stopped = False
         #: Approval prompts of the turn in flight the user answered "deny".
         self.turn_denials = 0
+        #: Requests in a row nobody answered, and what they are counted against (goal, files changed so far): see
+        #: ``_block_on_timeout``.
+        self.unanswered = 0
+        self.unanswered_mark: tuple[float, int] = (0.0, 0)
         #: Advisor consultations of the turn in flight (``autonomy.advisor_max_calls`` caps them).
         self.advisor_calls = 0
         #: The latest permission asks and how they were answered (the permissions hub's Recent list); lives as long as
@@ -1733,11 +1753,14 @@ class GatewayServer:
 
     # ── server→client requests ────────────────────────────────────────
 
-    async def _ask_client(self, method: str, params: dict[str, Any], session_id: str) -> dict[str, Any]:
+    async def _ask_client(
+        self, method: str, params: dict[str, Any], session_id: str, *, pause_goal: bool = False
+    ) -> dict[str, Any]:
         """Send an approval/clarify/sudo/secret request to the session's clients and await the answer.
 
         With nobody attached the request stays open (a detached background session
-        waits) and is re-sent when a client attaches to the session.
+        waits) and is re-sent when a client attaches to the session. No answer in time raises ``ApprovalTimeout``: the
+        caller must treat it as a refusal. ``pause_goal``: a timeout also pauses the goal at once.
         """
         req_id = next_request_id(method)
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
@@ -1758,7 +1781,10 @@ class GatewayServer:
                 key=f"k3.approval.{req_id}",
             )
         try:
-            return await asyncio.wait_for(fut, self.approval_timeout_s)
+            answer = await asyncio.wait_for(fut, self.approval_timeout_s)
+            if (asker := self.live.get(session_id)) is not None:
+                asker.unanswered = 0  # somebody is there
+            return answer
         except TimeoutError:
             self._open_requests.pop(req_id, None)
             self.active_list_changed()
@@ -1767,7 +1793,7 @@ class GatewayServer:
             for client in self.clients:
                 if client.session_id == session_id:
                     self._send(client, cancel)
-            self._block_on_timeout(session_id, method)
+            self._block_on_timeout(session_id, method, pause_goal=pause_goal)
             raise ApprovalTimeout(f"no answer to {method} within {int(self.approval_timeout_s)} s") from None
         except asyncio.CancelledError:
             self._open_requests.pop(req_id, None)
@@ -1786,16 +1812,27 @@ class GatewayServer:
                     self._send(client, cancel)
             raise
 
-    def _block_on_timeout(self, session_id: str, method: str) -> None:
-        """An unanswered request timed out: the goal of that session pauses with the reason, and a blocker is stored."""
+    def _unanswered_text(self) -> str:
+        return UNANSWERED.format(minutes=int(self.approval_timeout_s // 60) or 1)
+
+    def _block_on_timeout(self, session_id: str, method: str, *, pause_goal: bool = False) -> None:
+        """An unanswered request timed out: it counts as denied, and a blocker is stored. The session's goal goes on
+        with its other work; it pauses at the ``MAX_UNANSWERED``-th in a row without progress, or if ``pause_goal``."""
         live = self.live.get(session_id)
         minutes = int(self.approval_timeout_s // 60) or 1
-        text = f"No answer to the {method} request within {minutes} min. Answer it, then /goal resume."
-        if live is not None:
-            mgr = self.goal_manager(live)
-            if mgr.is_active():
+        text = f"No answer to the {method} request within {minutes} min: it was denied."
+        if live is not None and (goal := (mgr := self.goal_manager(live)).state) is not None and mgr.is_active():
+            guard = live.reliability.loop_guard if live.reliability is not None else None
+            mark = (goal.created_at, guard.progress if guard is not None else 0)
+            live.unanswered = live.unanswered + 1 if mark == live.unanswered_mark else 1
+            live.unanswered_mark = mark
+            if pause_goal or live.unanswered >= MAX_UNANSWERED:
+                live.unanswered = 0
                 mgr.pause(f"{method} timeout")
                 self.emit_goal(live)
+                text += " The goal is paused: /goal resume to continue."
+            else:
+                text += " The goal goes on without it."
         self.notify_blocker(session_id, text, level="warning", kind="approval", key=f"k3.approval.timeout.{session_id}")
 
     # ── router wiring ─────────────────────────────────────────────────
@@ -2146,6 +2183,10 @@ class GatewayServer:
             if blocked and status == "done":  # nothing was attempted for the goal: no judge call, no continuation
                 self._session_finished(session, status)
                 return status, final_text
+            if status == "needs_input" and (go_on := self._goal_after_wander(session)) is not None:
+                prompt = go_on
+                session.goal_continuation = True
+                continue
             if self.halted and mgr.is_active() and status == "done":
                 status = "halted"  # the halt arrived while the turn ran: no judge call, no continuation
             if status != "done" or not mgr.is_active():
@@ -2322,6 +2363,25 @@ class GatewayServer:
             return bool(raw.get("retry_forever", False))
         except Exception:  # noqa: BLE001 - config shape must never break a turn
             return False
+
+    def _goal_after_wander(self, session: LiveSession) -> str | None:
+        """The next prompt of a /goal whose turn the wandering guard just stopped; None when the stop stands: another
+        kind of stop, no active /goal (an implicit one is an ordinary prompt), a halted daemon, the turn budget spent,
+        or the ``MAX_WANDER_STOPS``-th in a row (the caller pauses the goal)."""
+        guard = session.reliability.loop_guard if session.reliability is not None else None
+        mgr = self.goal_manager(session)
+        state = mgr.state
+        if guard is None or guard.stop_kind != "wander" or state is None or state.status != "active" or state.implicit:
+            return None
+        stops = guard.resume_after_wander()
+        state.turns_used += 1  # no judge call for this turn, but it spends the goal's turn budget like any other
+        mgr._save(state)
+        if self.halted or stops >= MAX_WANDER_STOPS or state.budget_spent():
+            return None
+        self.emit_goal(session)
+        text = f"↻ Goal goes on after a wandering stop ({stops}/{MAX_WANDER_STOPS}): told to change approach."
+        session.emit("notification.show", {"text": text, "level": "info", "kind": "info", "key": "goal"})
+        return f"{WANDER_CONTINUE}\n\n{mgr.continuation_prompt()}"
 
     def _block_goal_for(self, session: LiveSession, status: str) -> None:
         """A turn that did not finish leaves its active goal paused, with the reason and one notification.
@@ -3359,6 +3419,9 @@ class GatewayServer:
                         },
                         session.session_id,
                     )
+            except ApprovalTimeout:  # nobody answered: denied, and the model is told to go on without it
+                _resolve_ask(session, rid, "deny", "no answer in time")
+                return ApprovalResult("deny", self._unanswered_text())
             except (asyncio.CancelledError, RuntimeError):
                 if rid:
                     _resolve_ask(session, rid, "deny", "approval request cancelled")
@@ -3407,6 +3470,8 @@ class GatewayServer:
                     },
                     session.session_id,
                 )
+            except ApprovalTimeout:
+                raise ApprovalTimeout(self._unanswered_text()) from None  # exit_plan answers the model with it
             except (asyncio.CancelledError, RuntimeError):
                 return None
             choice = str(result.get("choice", "deny")).lower()
@@ -3805,6 +3870,9 @@ class GatewayServer:
                     "tool_name": "exit_plan",
                 },
                 session.session_id,
+                # the plan is the whole task, and a goal's next turn is not gated again: going on would run the
+                # high-risk work nobody approved
+                pause_goal=True,
             )
         except (asyncio.CancelledError, RuntimeError):
             return False

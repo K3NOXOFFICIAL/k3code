@@ -4,6 +4,10 @@ All notable changes are listed here. Until version 1.0, any release may change t
 
 ## Unreleased
 
+### Changed
+- **An unanswered request no longer stops a goal.** An approval, plan or question nobody answers within 30 minutes counts as denied; the model is told not to retry or work around it and to go on with other work. The goal pauses after 5 unanswered requests in a row without an answer or a newly changed file, and at once when a high-risk plan goes unanswered.
+- **A wandering stop no longer stops a /goal.** The next turn starts with a note to change approach and produce a result; the goal pauses at the third stop in a row without a newly changed file (`reliability.loop_limits.wander_stop`).
+
 ### Fixed
 - **A `/goal` no longer stops because it was judged not doable.** The judge has a separate `unachievable` verdict: the goal goes on with a prompt to try a different approach, inside the same permissions. Only `blocked` (nothing is left to do without the user) pauses it. A failing `--check` no longer tells the agent to give up, and unreadable judge replies pause a goal after 20 in a row instead of 3. The turn budget (`--turns`) and the check retry limit still apply.
 - **`/loop` and `/jobs` end on `LOOP_COMPLETE` only when it is the last line by itself.** A reply such as "I am not ending with LOOP_COMPLETE" used to end them.
