@@ -65,6 +65,7 @@ class OpenAICompatProvider(Provider):
         self._cache_models = list(cache_models or [])
         #: static effort for a local server that takes one (ProviderEntry.reasoning_effort); /effort wins per turn
         self._reasoning_effort = reasoning_effort
+        self._no_tool_name: set[str] = set()  # models whose endpoint rejected `name` on role:tool messages
         self._tool_profile = tool_profile  # "slim": shorter tool schemas (providers/slim.py)
         #: turn a tool call the model wrote as text into a real one (providers/textcalls.py)
         self._repair_text_calls = repair_text_calls
@@ -107,6 +108,10 @@ class OpenAICompatProvider(Provider):
         temperature: float | None,
     ) -> dict[str, Any]:
         wire = messages_to_openai(messages)
+        if model in self._no_tool_name:
+            for entry in wire:
+                if entry["role"] == "tool":
+                    entry.pop("name", None)
         if tools and self._marks(model):  # a tool-less side call is never read back: no write premium
             _add_cache_breakpoints(wire)
         # Reasoning models (gpt-5, o-series) on api.openai.com reject max_tokens (#171): send
@@ -177,6 +182,10 @@ class OpenAICompatProvider(Provider):
             rejected = response.status_code == 400 and "cache_control" in f"{error.message} {error.body}"
             if cached and self._cache_auto and rejected:
                 self.prompt_cache = False  # an auto guess this relay refuses: drop it for good, resend once
+                continue
+            text = f"{error.message} {error.body}".lower()
+            if response.status_code == 400 and "unsupported field: name" in text and model not in self._no_tool_name:
+                self._no_tool_name.add(model)  # resend once without it, and leave it out from now on
                 continue
             raise error
         try:
