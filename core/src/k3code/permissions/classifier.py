@@ -213,6 +213,25 @@ def parse_verdict(text: str) -> tuple[str, str] | None:
     return verdict, reason.strip()[:500]
 
 
+def _reply_shape(text: str) -> str:
+    """What kind of text an unreadable reply is, for the log: fixed words and counts only, never any of its content (a
+    reply may quote the call's arguments)."""
+    raw = _THINK_RE.sub("", text, count=1).strip()
+    if not raw:
+        return "empty" if not text.strip() else "only a think block"
+    if raw.startswith("<think>"):
+        return "unclosed think block"
+    fence = _FENCE_RE.match(raw)
+    body = fence.group(1).strip() if fence else raw
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        kind = "broken JSON object" if body.startswith("{") else "prose with a brace" if "{" in body else "prose"
+    else:
+        kind = f"JSON object with {len(data)} keys" if isinstance(data, dict) else f"JSON {type(data).__name__}"
+    return f"{kind} in a code fence" if fence else kind
+
+
 def cache_key(
     call: ToolCall, cwd: Path | str, session_id: str, history: Sequence[Message] = ()
 ) -> tuple[str, str, str, str, str]:
@@ -269,7 +288,8 @@ async def classify(
             ),
             timeout_s,
         )
-        parsed = parse_verdict(getattr(res, "text", "") or "")
+        reply = getattr(res, "text", "") or ""
+        parsed = parse_verdict(reply)
     except TimeoutError:
         return _no_verdict("timed out", interactive)
     except Exception as e:  # noqa: BLE001 - a failed check must never crash the tool call or allow it
@@ -278,6 +298,7 @@ async def classify(
     finally:
         NO_THINKING.reset(no_thinking)
     if parsed is None:
+        logger.info("permission classifier: unreadable reply (%d chars, %s)", len(reply), _reply_shape(reply))
         return _no_verdict("unreadable reply", interactive)
     if cache is not None:
         while len(cache) >= CACHE_MAX:

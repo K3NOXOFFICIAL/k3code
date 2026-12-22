@@ -4542,8 +4542,9 @@ async def _session_active_list(server: GatewayServer, params: dict[str, Any]) ->
 def transcript_rows(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Stored (OpenAI-shaped) messages -> the ``{role, text, name, context}`` rows the TUI renders on resume.
 
-    System prompts and assistant tool-call stubs are dropped; a tool result becomes a ``tool`` row named after
-    the call that produced it.
+    System prompts, assistant tool-call stubs and the harness's own user messages (a ``<system-reminder>``: a nudge, a
+    goal's continuation; never shown live either) are dropped; a tool result becomes a ``tool`` row named after the
+    call that produced it.
     """
     names: dict[str, tuple[str, str]] = {}
     rows: list[dict[str, Any]] = []
@@ -4563,6 +4564,8 @@ def transcript_rows(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             name, ctx = names.get(str(m.get("tool_call_id")), (str(m.get("name") or "tool"), ""))
             rows.append({"role": "tool", "name": name, "context": ctx})
         elif role in ("user", "assistant") and isinstance(content, str) and content.strip():
+            if role == "user" and content.startswith("<system-reminder>\n"):
+                continue
             rows.append({"role": role, "text": content})
     return rows
 

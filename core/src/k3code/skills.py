@@ -198,9 +198,10 @@ RECENT_USE_DAYS = 30
 
 
 def rank_skills(skills: list[Skill], cwd: str | Path, *, now: float | None = None) -> list[Skill]:
-    """Best first: skills that fit the project's detected stacks (or that the user pinned for it), then skills used
-    successfully in the last RECENT_USE_DAYS days (curator usage), then by name. Coarse on purpose: a use does not
-    reorder anything unless it crosses one of these lines, so the prompt stays cache-stable."""
+    """The skills worth naming here, best first: those that fit the project's detected stacks (or that the user pinned
+    for it), then those used successfully in the last RECENT_USE_DAYS days (curator usage), each by name. The others are
+    left out. Coarse on purpose: a use changes nothing unless it crosses one of these lines, so the prompt stays
+    cache-stable."""
 
     from k3code.learning import projectstate, recipes
     from k3code.learning.curator import load_usage
@@ -221,7 +222,8 @@ def rank_skills(skills: list[Skill], cwd: str | Path, *, now: float | None = Non
     def fits(s: Skill) -> bool:
         return s.name in pinned or (bool(keywords) and recipes.skill_score(s.name, s.description, keywords) >= 2)
 
-    return sorted(skills, key=lambda s: (not fits(s), not recent_ok(s.name), s.name))
+    worth = [(not fits(s), s.name, s) for s in skills if fits(s) or recent_ok(s.name)]
+    return [s for _, _, s in sorted(worth, key=lambda t: t[:2])]
 
 
 def skills_prompt(
@@ -229,9 +231,10 @@ def skills_prompt(
 ) -> str:
     """Names + descriptions only; full text is loaded on demand via the ``skill`` tool.
 
-    With more than ``limit`` skills, which ones are named is decided by rank (:func:`rank_skills`, its recent-use
-    cutoff counted back from ``now``); the named ones are listed by name, so the section changes only when the chosen
-    set does."""
+    With more than ``limit`` skills, only those that :func:`rank_skills` finds worth naming (its recent-use cutoff
+    counted back from ``now``) are named, at most ``limit``: a filler picked by the alphabet costs tokens on every
+    request and says nothing about the task. The named ones are listed by name, so the section changes only when the
+    chosen set does."""
     skills = discover(cwd, extra_roots)
     if not skills:
         return ""
@@ -240,6 +243,6 @@ def skills_prompt(
     for s in chosen:
         desc = s.description if len(s.description) <= 90 else s.description[:87] + "..."
         lines.append(f"- {s.name}: {desc}")
-    if len(skills) > limit:
-        lines.append(f"- …and {len(skills) - limit} more; use `skill` with a `query` to find them.")
+    if len(skills) > len(chosen):
+        lines.append(f"- …and {len(skills) - len(chosen)} more; use `skill` with a `query` to find them.")
     return "\n".join(lines)

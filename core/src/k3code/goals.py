@@ -50,28 +50,35 @@ KICK_PROMPT_TEMPLATE = (
     "Work toward this goal. Take concrete steps. When the goal is complete, say so explicitly and stop. "
     "If you are blocked and need input from the user, say so clearly and stop."
 )
+#: The harness's own words are in the <system-reminder> tags the system prompt names as k3code's; the judge's reason and
+#: the check's output (model and command text) follow after them, so neither reads as an instruction of the harness. The
+#: kick above has no tags: it carries what the user just asked for with /goal.
 CONTINUATION_PROMPT_TEMPLATE = (
+    "<system-reminder>\n"
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
-    "{reason}"
     "Continue working toward this goal. Take the next concrete step. "
     "If you believe the goal is complete, state so explicitly and stop. "
-    "If you are blocked and need input from the user, say so clearly and stop."
+    "If you are blocked and need input from the user, say so clearly and stop.\n"
+    "</system-reminder>"
+    "{reason}"
 )
 #: The judge's reason in a continuation, so the agent learns what still counts against ``done`` (say, no passing test
 #: after the last edit) instead of being sent on blind.
-_CONTINUATION_REASON_LINE = "Not counted as done yet — the completion judge's reason: {reason}\n\n"
+_CONTINUATION_REASON_LINE = "\n\nNot counted as done yet — the completion judge's reason: {reason}"
 _CONTINUATION_REASON_CHARS = 300
 CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE = (
+    "<system-reminder>\n"
     "[Continuing toward your standing goal — the completion check failed]\n"
     "Goal: {goal}\n\n"
     "The check command below must pass before this goal can be declared done, and it just failed "
     "(attempt {attempt}):\n"
     "  $ {command}\n"
-    "Exit code: {exit_code}\n"
-    "Output (tail):\n```\n{output}\n```\n\n"
+    "Exit code: {exit_code}\n\n"
     "Fix the underlying problem so the check passes, then re-run it to confirm. Do not declare the goal "
-    "complete while the check fails. If the check itself is wrong or cannot pass, say so clearly and stop."
+    "complete while the check fails. If the check itself is wrong or cannot pass, say so clearly and stop.\n"
+    "</system-reminder>\n\n"
+    "Output of the check (tail):\n```\n{output}\n```"
 )
 
 JUDGE_SYSTEM_PROMPT = (

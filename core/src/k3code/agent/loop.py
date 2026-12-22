@@ -49,16 +49,30 @@ from k3code.tools.safe_open import Guard, file_guard, search_roots, write_beneat
 from k3code.tools.validate import Normalized, invalid_arguments, normalize_arguments
 from k3code.userhooks import HookOutcome, HookRunner
 
-CUT_OFF_CONTINUE = (
+
+def _reminder(text: str) -> str:
+    """Harness text sent as a user message, in the tags the system prompt says mark it as k3code's, not the user's."""
+    return f"<system-reminder>\n{text}\n</system-reminder>"
+
+
+CUT_OFF_CONTINUE = _reminder(
     "Your previous answer was cut off at the output token limit. Continue exactly where it stopped; "
     "do not repeat what you already wrote."
 )
-STALLED_CONTINUE = (
+STALLED_CONTINUE = _reminder(
     "Your last message ended without a tool call and without a final answer. "
     "If you were about to act, call the tool now. If the task is done, give your final answer in plain text."
 )
 _ANNOUNCES = re.compile(
     r"(?:now,? |next,? |first,? |ok,? |okay,? )?(?:let me|let's|i'll|i will|i need to|i should)\b", re.I
+)
+#: Openings that _ANNOUNCES also matches but that close a finished answer: an offer, a remark or a wait for the user
+_CLOSES = re.compile(
+    r"let me know\b"
+    r"|i need to know\b"
+    r"|(?:i should|i need to) (?:also |just )?(?:note|mention|point out|clarify|stress|add that)\b"
+    r"|(?:i'll|i will) (?:be (?:happy|glad|here)\b|leave\b|stop here\b|wait (?:for|until) you)",
+    re.I,
 )
 
 
@@ -71,7 +85,8 @@ def looks_stalled(text: str | None) -> bool:
         return True
     if t.startswith("{") and '"name"' in t[:40]:
         return True
-    return t.endswith(":") or bool(_ANNOUNCES.match(t.splitlines()[-1].strip()))
+    last = t.splitlines()[-1].strip().replace("\u2019", "'")
+    return t.endswith(":") or bool(_ANNOUNCES.match(last) and not _CLOSES.match(last))
 
 
 GUARD_SKIPPED = "Not run: the loop guard stopped the turn before this call."
@@ -542,7 +557,7 @@ class AgentLoop:
                         # the answer hit the output limit: it is not finished, so ask for the rest
                         self._continuations += 1
                         logger.info("Answer cut off at max_tokens: asking the model to continue")
-                        content = f"{CUT_OFF_CONTINUE}\n\n{cut_note}" if cut_note else CUT_OFF_CONTINUE
+                        content = f"{CUT_OFF_CONTINUE}\n{_reminder(cut_note)}" if cut_note else CUT_OFF_CONTINUE
                         messages.append(Message(role="user", content=content))
                         continue
                     reply = "".join(text_parts) or (

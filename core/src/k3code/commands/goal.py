@@ -38,6 +38,7 @@ class GoalCommand(CommandDef):
             return {
                 "type": "send",
                 "message": mgr.continuation_prompt() or "",
+                "display": "/goal resume",
                 "notice": "Goal resumed (turn budget reset)." if resumed.max_turns > 0 else "Goal resumed.",
                 "output": "Goal resumed.",
             }
