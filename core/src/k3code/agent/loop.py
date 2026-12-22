@@ -248,6 +248,7 @@ class AgentLoop:
         #: children take no session slot, so they run one after another
         self.parallel_tasks = True
         self._guard_stop: GuardOutcome | None = None
+        self._batch_ns = 0  # see run()
         self.system_prompt = system_prompt
         #: Model calls one run() may make; 0 (the default) = no cap: a task runs until the model answers without a
         #: tool call. A cap that is reached ends the run with a message saying so (it used to end silently).

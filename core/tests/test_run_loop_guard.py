@@ -298,6 +298,11 @@ def test_respelling_a_path_is_not_progress(tmp_path):
     assert loop._guard_stop is not None and loop._guard_stop.key == "wander:"
 
 
+def test_a_bash_result_can_be_observed_before_the_first_wander_batch(tmp_path):
+    loop, _ = _loop(tmp_path, [])  # no run() yet
+    assert loop._observe_result(_call(1, "bash", command="cat a.txt"), {"content": "x"}, [], object()) is None
+
+
 def test_config_validation_rejects_bad_loop_limits():
     import pytest
 
