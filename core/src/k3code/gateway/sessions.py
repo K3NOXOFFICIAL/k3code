@@ -227,6 +227,11 @@ class SessionStore:
         ).fetchall()
         return [s for s in (self.get(row[0]) for row in ids) if s is not None]
 
+    def paused_tasks(self) -> list[StoredSession]:
+        """Full k3task sessions the user paused (``GatewayServer.pause_task``)."""
+        ids = self._db.execute("SELECT session_id FROM sessions WHERE json_extract(meta, '$.task_paused')").fetchall()
+        return [s for s in (self.get(row[0]) for row in ids) if s is not None]
+
     _SUMMARY_COLUMNS = (
         "session_id, title, model, provider, cwd, created_at, updated_at, message_count, preview, archived_at"
     )

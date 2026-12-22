@@ -288,6 +288,8 @@ class AgentLoop:
         self.on_turn_start: Callable[[], Awaitable[None]] | None = None
         #: returns user messages typed mid-turn (session.steer); they join the conversation before the next model call
         self.take_steer: Callable[[], list[str]] | None = None
+        #: true once the user paused the session: the run ends before its next model call, every tool call answered
+        self.pause_requested: Callable[[], bool] | None = None
         self.approval_callback = approval_callback
         #: the user's PreToolUse/PostToolUse hooks (k3code.userhooks); None = none
         self.hooks: HookRunner | None = None
@@ -438,6 +440,9 @@ class AgentLoop:
                 break
             if self.interrupted:
                 logger.info("Turn %d interrupted before start", turn + 1)
+                return
+            if self.pause_requested is not None and self.pause_requested():
+                logger.info("Paused before turn %d", turn + 1)
                 return
             logger.info("Turn %d%s", turn + 1, f"/{self.max_turns}" if self.max_turns > 0 else "")
             self._drain_steer(messages)
