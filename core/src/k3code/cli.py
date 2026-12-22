@@ -1277,6 +1277,7 @@ def acp(model: str | None, permission: str | None, no_sandbox: bool, config_dir:
     """Serve the Agent Client Protocol (ACP) on stdin/stdout, for editors and apps that host ACP agents.
 
     Tool calls the permission mode asks about are put to the client (session/request_permission); none run unanswered.
+    To drive another ACP agent from k3code instead, see `k3code acp-run` and the agent_run tool (acp.agents).
     """
     from k3code.acp import run_stdio
     from k3code.config import load_config
@@ -1296,6 +1297,38 @@ def acp(model: str | None, permission: str | None, no_sandbox: bool, config_dir:
     else:
         mode = _permission_from_config("permission_mode", config.permission_mode)
     run_stdio(config, mode, model)
+
+
+@cli.command("acp-run")
+@click.argument("agent")
+@click.argument("prompt")
+@click.option("--config-dir", type=click.Path(path_type=Path), help="Project directory for config")
+def acp_run(agent: str, prompt: str, config_dir: Path | None) -> None:
+    """Run PROMPT on AGENT (an ACP agent from acp.agents in the user config) and print its answer.
+
+    The agent runs sandboxed, without provider keys. Its permission requests follow k3code's permission rules; one
+    they would ask about is rejected (nobody is asked).
+    """
+    import asyncio
+
+    from k3code.acp_bridge import agent_workdir, enabled_agents, permission_handler, render, run_agent
+    from k3code.config import load_config
+    from k3code.permissions import PermissionState
+
+    project_dir = config_dir or Path.cwd()
+    config = load_config(project_dir=project_dir)
+    cfg = enabled_agents(config).get(agent)
+    if cfg is None:
+        raise click.ClickException(f"no enabled ACP agent {agent!r} in acp.agents of the user config")
+    mode = _permission_from_config("permission_mode", config.headless_permission or config.permission_mode)
+    perms = PermissionState(mode=mode, cwd=Path.cwd(), project_dir=project_dir)
+    workdir = agent_workdir(cfg, Path.cwd())
+    permission = permission_handler(perms, None, headless=True, agent=agent, workdir=workdir)
+    try:
+        result = asyncio.run(run_agent(cfg, prompt, cwd=Path.cwd(), permission=permission))
+    except Exception as e:  # noqa: BLE001 - AcpError, RpcError, SandboxRefused, an unresolved secret
+        raise click.ClickException(f"ACP agent {agent}: {e}") from None
+    click.echo(render(result))
 
 
 @cli.command("attach")

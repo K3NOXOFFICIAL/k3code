@@ -411,20 +411,22 @@ def _show(value: Any) -> str:
 def sensitive_items(bundle: Bundle, existing: dict[str, Any] | None = None) -> list[SensitiveItem]:
     """The user-level settings an import must not apply without an explicit yes, item by item.
 
-    MCP servers (a stdio ``command`` runs on the next start), permission rules (approve tools without asking),
-    providers (``base_url``/``api_key_env``: where a key is sent) and ``hooks``. ``existing`` defaults to the
-    user's config.yaml; an item that would not change anything is not listed.
+    MCP servers and ACP agents (a stdio ``command`` runs on the next start), permission rules (approve tools
+    without asking), providers (``base_url``/``api_key_env``: where a key is sent) and ``hooks``. ``existing``
+    defaults to the user's config.yaml; an item that would not change anything is not listed.
     """
     incoming = bundle.settings.get("user") or {}
     have = confio.read_yaml(user_config_path()) if existing is None else existing
     items: list[SensitiveItem] = []
-    servers = (incoming.get("mcp") or {}).get("servers") if isinstance(incoming.get("mcp"), dict) else None
-    old_servers = (have.get("mcp") or {}).get("servers") or {} if isinstance(have.get("mcp"), dict) else {}
-    for name, spec in servers.items() if isinstance(servers, dict) else []:
-        old = old_servers.get(name) if isinstance(old_servers, dict) else None
-        if spec != old and spec != REDACTED:
-            diff = [f"{k}: {_show((old or {}).get(k))} → {_show(v)}" for k, v in (spec or {}).items()]
-            items.append(SensitiveItem(f"mcp.servers.{name}", ("mcp", "servers", name), diff or [_show(spec)]))
+    # an MCP server's and an ACP agent's command runs (the agent with its secret refs resolved into its env)
+    for section, key in (("mcp", "servers"), ("acp", "agents")):
+        entries = (incoming.get(section) or {}).get(key) if isinstance(incoming.get(section), dict) else None
+        old_entries = (have.get(section) or {}).get(key) or {} if isinstance(have.get(section), dict) else {}
+        for name, spec in entries.items() if isinstance(entries, dict) else []:
+            old = old_entries.get(name) if isinstance(old_entries, dict) else None
+            if spec != old and spec != REDACTED:
+                diff = [f"{k}: {_show((old or {}).get(k))} → {_show(v)}" for k, v in (spec or {}).items()]
+                items.append(SensitiveItem(f"{section}.{key}.{name}", (section, key, name), diff or [_show(spec)]))
     perms = incoming.get("permissions")
     old_perms = have.get("permissions") if isinstance(have.get("permissions"), dict) else {}
     for tool, entry in perms.items() if isinstance(perms, dict) else []:

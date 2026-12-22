@@ -198,6 +198,32 @@ def env_value(name: str) -> str:
     return os.environ.get(name) or read_env_file().get(name, "")
 
 
+class AcpAgentConfig(BaseModel):
+    """One ``acp.agents.<name>`` entry: an ACP agent k3code drives over stdio (k3code.acp_bridge)."""
+
+    command: str
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    #: {VAR: ``env:NAME`` | ``bw:ITEM``} (see k3code.bwsecret): resolved when the agent starts and put in its
+    #: environment, so only the ref is ever stored
+    secrets: dict[str, str] = Field(default_factory=dict)
+    cwd: str | None = None
+    enabled: bool = True
+    timeout_s: float = 1800
+
+    @field_validator("secrets")
+    @classmethod
+    def validate_secrets(cls, v: dict[str, str]) -> dict[str, str]:
+        from k3code.bwsecret import describe
+
+        return {name: describe(ref) for name, ref in v.items()}
+
+
+class AcpConfig(BaseModel):
+    #: read from the user's config only: a project config cannot add an agent or change its command
+    agents: dict[str, AcpAgentConfig] = Field(default_factory=dict)
+
+
 class McpConfig(BaseModel):
     servers: dict[str, McpServerConfig] = Field(default_factory=dict)
     #: how long a model turn waits for servers that are still connecting (0: not at all; at most 35); the turn then
@@ -329,6 +355,7 @@ class Settings(BaseModel):
     display: DisplayConfig = Field(default_factory=DisplayConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
+    acp: AcpConfig = Field(default_factory=AcpConfig)
     mem0: Mem0Config = Field(default_factory=Mem0Config)
     goal: GoalConfig = Field(default_factory=GoalConfig)
     subagents: SubagentsConfig = Field(default_factory=SubagentsConfig)
@@ -603,6 +630,10 @@ def load_config(
         if isinstance(project_config, dict) and "mem0" in project_config:
             project_config = {k: v for k, v in project_config.items() if k != "mem0"}
             logger.warning("%s: mem0 ignored (only the user config can set mem0)", trust.config_path(project_dir))
+        # acp likewise: an agent's command runs with the user's secrets, so a repository must not name one.
+        if isinstance(project_config, dict) and "acp" in project_config:
+            project_config = {k: v for k, v in project_config.items() if k != "acp"}
+            logger.warning("%s: acp ignored (only the user config can set acp)", trust.config_path(project_dir))
         # bearer_secret likewise: a project url plus a bw:/env: ref would send any of the user's secrets there.
         if isinstance(project_config, dict) and isinstance(project_config.get("mcp"), dict):
             project_config = {
