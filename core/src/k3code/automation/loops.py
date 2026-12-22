@@ -19,6 +19,7 @@ from k3code.automation.runner import (
     WaitOnline,
     clamp_pacing,
     judge_condition,
+    signals_complete,
 )
 from k3code.automation.store import AutomationDB, new_id
 
@@ -29,12 +30,12 @@ SELF_PACED_DEFAULT_S = 300.0
 
 _FOOTER_FIXED = (
     "\n\n[loop tick {n}] This prompt is re-sent on a schedule. When the task is fully complete, "
-    f"end your reply with the single word {LOOP_COMPLETE}."
+    f"end your reply with the single word {LOOP_COMPLETE} alone on the last line."
 )
 _FOOTER_PACED = (
     "\n\n[loop tick {n}, self-paced] Do one round of the task, then call the `schedule_next` tool with the number "
     "of seconds until the next tick (60-3600) and a short reason. When the task is fully complete, end your reply "
-    f"with the single word {LOOP_COMPLETE} instead."
+    f"with the single word {LOOP_COMPLETE} alone on the last line instead."
 )
 
 
@@ -225,7 +226,7 @@ class LoopManager:
         if result.status in ("blocked", "needs_input"):
             self._finish(loop_id, "blocked", "needs input: the session is waiting for you")  # notifies once
             return
-        if LOOP_COMPLETE in result.text:
+        if signals_complete(result.text):
             self._finish(loop_id, "done", f"model signalled {LOOP_COMPLETE}")
             return
         if row["times"] and n >= row["times"]:

@@ -5,6 +5,8 @@ All notable changes are listed here. Until version 1.0, any release may change t
 ## Unreleased
 
 ### Fixed
+- **A `/goal` no longer stops because it was judged not doable.** The judge has a separate `unachievable` verdict: the goal goes on with a prompt to try a different approach, inside the same permissions. Only `blocked` (nothing is left to do without the user) pauses it. A failing `--check` no longer tells the agent to give up, and unreadable judge replies pause a goal after 20 in a row instead of 3. The turn budget (`--turns`) and the check retry limit still apply.
+- **`/loop` and `/jobs` end on `LOOP_COMPLETE` only when it is the last line by itself.** A reply such as "I am not ending with LOOP_COMPLETE" used to end them.
 - **`k3code term` sessions are capped.** A continued transcript over about 400,000 characters drops its oldest whole turns; a tool call and its result stay together.
 - **Recipe commands honor `--config-dir`**, and `recipe run` takes `--max-turns` and `--max-tool-repetitions`. A recipe's `max_turns` still only lowers the limit.
 

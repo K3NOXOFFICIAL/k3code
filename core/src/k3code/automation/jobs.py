@@ -22,7 +22,7 @@ from typing import Any
 
 from k3code.automation.clock import Clock
 from k3code.automation.cronexpr import Schedule, parse_schedule
-from k3code.automation.runner import LOOP_COMPLETE, Runner, RunResult, WaitOnline
+from k3code.automation.runner import LOOP_COMPLETE, Runner, RunResult, WaitOnline, signals_complete
 from k3code.automation.store import AutomationDB, new_id
 from k3code.automation.unattended_perms import resolve_unattended
 from k3code.paths import ensure_private_dir, home
@@ -47,11 +47,11 @@ GUARDS_UNAVAILABLE = "guard enforcement is not available in this build yet"
 
 _FOOTER_CONTINUOUS = (
     "\n\n[job tick {n}] This prompt is re-sent automatically as soon as you finish. When the task is fully "
-    f"complete, end your reply with the single word {LOOP_COMPLETE}."
+    f"complete, end your reply with the single word {LOOP_COMPLETE} alone on the last line."
 )
 _FOOTER_INTERVAL = (
     "\n\n[job tick {n}] This prompt is re-sent on a schedule. When the task is fully complete, "
-    f"end your reply with the single word {LOOP_COMPLETE}."
+    f"end your reply with the single word {LOOP_COMPLETE} alone on the last line."
 )
 DEFAULT_TICK_LIST = 20  # ticks the reader returns when no limit is given
 
@@ -562,7 +562,7 @@ class JobManager:
         if result.status == "interrupted":
             self.db.update_agent_job(job_id, next_run_at=now + INTERRUPTED_DELAY_S)
             return
-        if LOOP_COMPLETE in result.text:
+        if signals_complete(result.text):
             self._finish(job_id, "done", f"model signalled {LOOP_COMPLETE}")
         elif (cap := row["caps"].get("max_turns")) and n >= cap:
             self._finish(job_id, "done", f"max turns ({cap}) reached")

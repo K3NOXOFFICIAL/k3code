@@ -8,8 +8,16 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 LOOP_COMPLETE = "LOOP_COMPLETE"
+_LOOP_COMPLETE_LINE_RE = re.compile(rf"[*_`]*{LOOP_COMPLETE}[*_`]*\.?[*_`]*")
 PACING_MIN_S = 60.0
 PACING_MAX_S = 3600.0
+
+
+def signals_complete(text: str) -> bool:
+    """The reply ends with ``LOOP_COMPLETE`` alone on its last non-empty line (markdown emphasis, backticks and a
+    trailing period allowed). A mention anywhere else ("I am not ending with LOOP_COMPLETE") is not the signal."""
+    lines = text.strip().splitlines()
+    return bool(lines) and _LOOP_COMPLETE_LINE_RE.fullmatch(lines[-1].strip()) is not None
 
 
 def clamp_pacing(seconds: float) -> float:
