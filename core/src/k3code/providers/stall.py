@@ -66,8 +66,8 @@ class StreamWatchdog:
         """The limits for one request; an explicit value wins.
 
         A chat-completions reply to a reasoning model (o-series, gpt-5) carries nothing until the reasoning is done,
-        so its first event gets the long limit. An Anthropic stream starts at once, but a long think can show
-        nothing but pings, so there the idle limit is the long one.
+        so its first event gets the long limit. An Anthropic stream opens its thinking block at once, but a long
+        think can show nothing but pings, so there the idle limit is the long one. ``message_start`` is no output.
         """
         reasons = bool(takes_effort(model, kind))
         if first_event is None:

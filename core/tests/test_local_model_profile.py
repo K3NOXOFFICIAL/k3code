@@ -128,8 +128,8 @@ def test_the_anthropic_kind_sends_slim_tools_too():
     assert "description" not in wire["slim"]["input_schema"]["properties"]["path"]
 
 
-def entry(name: str, tool_profile: str = "full") -> ProviderEntry:
-    return ProviderEntry(name=name, kind="openai", base_url="http://x", api_key_env="", tool_profile=tool_profile)
+def entry(name: str, tool_profile: str = "full", **kw) -> ProviderEntry:
+    return ProviderEntry(name=name, kind="openai", base_url="http://x", api_key_env="", tool_profile=tool_profile, **kw)
 
 
 def test_a_slim_provider_selects_the_slim_prompt_and_an_explicit_profile_wins():
@@ -140,6 +140,17 @@ def test_a_slim_provider_selects_the_slim_prompt_and_an_explicit_profile_wins():
     assert prompt_profile(Settings(providers=providers[::-1])) == "full"  # slim, but not the block tried first
     assert prompt_profile(Settings(providers=providers, context={"prompt_profile": "full"})) == "full"
     assert prompt_profile(Settings(providers=providers, context={"prompt_profile": "slim"}), "cloud") == "slim"
+
+
+def test_a_block_that_skips_the_main_tier_does_not_choose_the_prompt(tmp_path):
+    helper = entry("local", "slim", tiers={"main": []})
+    config = Settings(providers=[helper, entry("cloud")])
+    assert prompt_profile(config) == prompt_profile(config, "local") == "full"  # headless and ACP; a session's pick
+    for mode in ("interactive", "headless"):
+        assert assemble_mode(mode, cwd=tmp_path, config=config)[1][0][1] == base_prompt().rstrip()
+    # the next block that does take main-tier turns decides, and when every block skips the tier none is passed over
+    assert prompt_profile(Settings(providers=[entry("c", tiers={"main": []}), entry("l2", "slim")]), "c") == "slim"
+    assert prompt_profile(Settings(providers=[helper])) == "slim"
 
 
 def test_the_prompt_dump_shows_the_profile_a_run_gets(tmp_path):

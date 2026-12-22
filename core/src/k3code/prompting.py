@@ -25,13 +25,13 @@ def prompt_profile(config: Any, provider: str = "") -> str:
 
     ``context.prompt_profile`` decides when it is set. Otherwise it follows the ``tool_profile`` of the block the turns
     try first: ``provider`` (the gateway passes its ``active_provider``), else the first block in config order (what
-    ``-p``, the REPL and ACP start with)."""
+    ``-p``, the REPL and ACP start with); a block that skips the main tier (``tiers: {main: []}``) is passed over."""
+    from k3code.routing.tiers import first_main_block
+
     explicit = (getattr(config, "context", None) or {}).get("prompt_profile")
     if explicit is not None:
         return "slim" if str(explicit).lower() == "slim" else "full"
-    entries = getattr(config, "providers", None) or []
-    entry = next((p for p in entries if p.name == provider), entries[0] if entries else None)
-    return "slim" if getattr(entry, "tool_profile", "full") == "slim" else "full"
+    return "slim" if getattr(first_main_block(config, provider), "tool_profile", "full") == "slim" else "full"
 
 
 _PROMPT_CACHE: dict[Path, tuple[int, int, str]] = {}
@@ -60,6 +60,12 @@ def session_base_prompt(config: Any, provider: str, frozen: dict[str, Any]) -> s
     the profile does (another /provider pick, an edited config), which starts a new cache prefix anyway."""
     profile = prompt_profile(config, provider)
     return str(_frozen(frozen, "base", [profile], lambda: base_prompt(profile)))
+
+
+def session_agent_types(frozen: dict[str, Any] | None, cwd: str | Path, names: Callable[[], list[str]]) -> list[str]:
+    """The agent types the ``task`` tool's schema names, kept in a session's snapshot ``frozen``: the tools array is
+    part of the cached prefix, and the agent files on disk may change under a running session."""
+    return list(_frozen(frozen, "agents", [str(Path(cwd).resolve())], names))
 
 
 def effective_style(config: Any, session_meta: dict[str, Any] | None) -> str:

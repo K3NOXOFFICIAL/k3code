@@ -117,6 +117,16 @@ async def test_anthropic_stream_that_goes_quiet_after_message_start_fails_as_a_t
     await stalls(anthropic(Script([(0, ANTHROPIC_START)], forever=PING), **FAST))
 
 
+async def test_message_start_does_not_end_the_wait_for_the_first_output():
+    # a local server sends message_start at once and then reads the prompt: longer than idle, shorter than first
+    slow = [(0, ANTHROPIC_START), (0.4, ANTHROPIC_HI), (0, ANTHROPIC_END)]
+    events = await run(anthropic(Script(slow), first_event_timeout=3, idle_timeout=0.15))
+    assert events[-1].type == "done" and events[-1].message.content == "Hi"
+
+    err = await stalls(anthropic(Script([(0, ANTHROPIC_START)], hang=True), first_event_timeout=0.15, idle_timeout=30))
+    assert "within 0.15s" in err.message
+
+
 async def test_a_server_that_never_answers_the_request_fails_as_a_timeout():
     async def handler(request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(3600)

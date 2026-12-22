@@ -164,3 +164,54 @@ def test_a_snapshot_is_taken_again_when_its_inputs_change(tmp_path, monkeypatch)
     off = build_system_prompt("BASE", cwd=repo, config=Settings(learning={"enabled": False}), frozen=frozen)
     assert "one" not in off.split("BASE", 1)[1]  # learning turned off: the learned notes leave at once
     assert learned_notes_path(repo).is_file()
+
+
+def agent_file(server, name: str, data: bytes) -> None:
+    folder = server._home() / "agents"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.md").write_bytes(data)
+
+
+def tools_of(server, live) -> list[dict]:
+    """The tools array the session's next loop sends."""
+    loop = server._build_loop(live, None, server.router, TaskKind.INTERACTIVE_TURN, None)
+    return [{"name": s.name, "description": s.description, "parameters": s.parameters} for s in loop.tool_specs()]
+
+
+def agent_types_of(tools: list[dict]) -> list[str]:
+    (task,) = [t for t in tools if t["name"] == "task"]
+    return task["parameters"]["properties"]["agent_type"]["enum"]
+
+
+async def test_a_new_agent_file_leaves_the_sessions_tools_array_alone_until_a_reload(tmp_path, monkeypatch):
+    server, live, _repo = await started(tmp_path, monkeypatch)
+    try:
+        first = tools_of(server, live)
+        agent_file(server, "tester", b"---\nname: tester\n---\nRun the tests.\n")
+        other = tmp_path / "other"
+        other.mkdir()
+        sid = await new_session(server, other)  # another project's session makes the daemon read the agent files again
+        assert "tester" in agent_types_of(tools_of(server, server.live[sid]))
+        assert tools_of(server, live) == first
+
+        await rpc(server, "skills.reload", {"session_id": live.session_id})
+        assert "tester" in agent_types_of(tools_of(server, live))
+        agent_file(server, "second", b"---\nname: second\n---\nHelp.\n")
+        assert "second" not in agent_types_of(tools_of(server, live))
+        await cmd(server, "/clear", live.session_id)
+        assert "second" in agent_types_of(tools_of(server, live))
+    finally:
+        await server.close()
+
+
+async def test_an_agent_file_that_is_not_utf8_is_skipped_and_logged(tmp_path, monkeypatch, caplog):
+    server, live, _repo = await started(tmp_path, monkeypatch)
+    try:
+        agent_file(server, "latin", "---\nname: latin\n---\nPrüfe.\n".encode("latin-1"))
+        agent_file(server, "tester", b"---\nname: tester\n---\nRun the tests.\n")
+        live.refresh_prompt_inputs()
+        names = agent_types_of(tools_of(server, live))
+        assert "tester" in names and "worker" in names and "latin" not in names
+        assert "latin.md skipped" in caplog.text
+    finally:
+        await server.close()

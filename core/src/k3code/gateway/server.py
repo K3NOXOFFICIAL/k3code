@@ -392,10 +392,10 @@ class LiveSession:
         #: /go after /ultraplan: {task, plan, path}; consumed by the next turn's scope gate.
         self.preapproved_plan: dict[str, Any] | None = None
         #: What the session's first prompt read of the inputs that change under it (``prompting.prompt_sections``):
-        #: the base prompt, the custom style text, the skills index, the MCP section and the learned tail (memory files,
-        #: learned notes, facts, gotchas, overlay). Skill files, MCP connections and the background review and distill
-        #: change those mid-session, and the prompt must stay the cached prefix until the conversation is rewritten
-        #: anyway or the user changes an input on purpose.
+        #: the base prompt, the custom style text, the skills index, the MCP section, the learned tail (memory files,
+        #: learned notes, facts, gotchas, overlay) and the agent types the ``task`` tool names. Skill and agent files,
+        #: MCP connections and the background review and distill change those mid-session, and the prompt must stay the
+        #: cached prefix until the conversation is rewritten anyway or the user changes an input on purpose.
         self.prompt_frozen: dict[str, Any] = {}
 
     @property
@@ -409,12 +409,16 @@ class LiveSession:
         """Read the prompt's snapshot afresh at the next loop: all of it when the conversation was rewritten
         (compaction, /clear), the session moved to another project or the user changed its memory on purpose
         (/memory add); only ``slots`` (``style``, ``skills``, ``mcp``, ``learned``) after a command that changed
-        those (/output-style, /reload-skills, /mcp reload, /reload)."""
+        those (/output-style, /reload-skills, /mcp reload, /reload). The agent types go with ``skills``: both are
+        files the user adds."""
         if not slots:
             self.prompt_frozen.clear()
             self.cache_watch.reset()  # a rewritten conversation is a new cache prefix: its first call is a miss
         for slot in slots:
             self.prompt_frozen.pop(slot, None)
+        if not slots or "skills" in slots:
+            self.prompt_frozen.pop("agents", None)
+            self.server.subagents.reload_types()
 
     @property
     def unattended(self) -> bool:
@@ -2513,7 +2517,7 @@ class GatewayServer:
         register_mcp_tools(loop.tools, self.mcp)
         for install in session.extra_tools:
             install(loop.tools)
-        register_task_tools(loop.tools, self, session, depth=1)
+        register_task_tools(loop.tools, self, session, depth=1, frozen=session.prompt_frozen)
         register_agent_tools(loop.tools, self, session)
         register_web_tools(loop.tools, self.config, fetcher=self.web_fetcher, mcp=self.mcp, browser=self.browser)
         session.overhead_tokens = overhead_tokens(loop.system_prompt, loop.tool_specs())

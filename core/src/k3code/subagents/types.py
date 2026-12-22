@@ -60,7 +60,8 @@ def _load_dir(path: Path, source: str, into: dict[str, AgentType], *, add_only: 
     for f in sorted(path.glob("*.md")):
         try:
             agent = parse_agent_md(f.read_text(encoding="utf-8"), f.stem, source)
-        except OSError:
+        except (OSError, UnicodeDecodeError) as e:  # every loop loads these: one bad file must not stop the session
+            logger.warning("agent file %s skipped: %s", f, e)
             continue
         if not agent:
             continue

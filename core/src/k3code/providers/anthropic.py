@@ -186,7 +186,8 @@ class AnthropicProvider(Provider):
                     etype = event.get("type")
                     if etype == "error":
                         raise _inband_error(event)  # overloaded_error etc. after a 200
-                    if etype != "ping":  # a ping is the relay's keepalive, not the model's progress
+                    # a ping is the relay's keepalive; message_start may come before the server has read the prompt
+                    if etype not in ("ping", "message_start"):
                         watchdog.progress()
                     if etype == "message_stop":
                         complete = True

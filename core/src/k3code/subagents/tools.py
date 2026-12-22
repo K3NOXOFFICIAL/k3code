@@ -4,19 +4,28 @@ from __future__ import annotations
 
 from typing import Any
 
+from k3code.prompting import session_agent_types
 from k3code.providers.types import ToolSpec
 from k3code.subagents.runner import DepthLimit
 
 
 def register_task_tools(
-    reg: Any, server: Any, parent: Any, *, depth: int = 1, parent_child_id: str | None = None
+    reg: Any,
+    server: Any,
+    parent: Any,
+    *,
+    depth: int = 1,
+    parent_child_id: str | None = None,
+    frozen: dict[str, Any] | None = None,
 ) -> None:
-    """Register ``task``/``task_result`` on ``reg``. ``depth`` is the depth a child spawned here would have."""
+    """Register ``task``/``task_result`` on ``reg``. ``depth`` is the depth a child spawned here would have. A loop
+    passes its session's snapshot (``LiveSession.prompt_frozen``) as ``frozen``, so its tools array stays the same."""
     if getattr(parent, "no_subagents", False):
         return
     mgr = server.subagents
     #: named in the schema, not only in the prose: slim tool specs (providers/slim.py) keep an enum and drop the prose
-    agent_types = sorted(mgr.agent_types(parent.perms.cwd))
+    cwd = parent.perms.cwd
+    agent_types = session_agent_types(frozen, cwd, lambda: sorted(mgr.agent_types(cwd)))
 
     async def tool_task(arguments: dict[str, Any], *, cwd: Any = None) -> dict[str, Any]:
         description = str(arguments.get("description") or "").strip()
