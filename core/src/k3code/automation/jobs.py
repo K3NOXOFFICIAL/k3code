@@ -477,7 +477,7 @@ class JobManager:
                     row = self.db.get_agent_job(job_id)
                     if row is None or row["state"] != "active":
                         return
-                if self._killed(job_id):
+                if self._killed(job_id) or self._over_budget(row, self.clock.now()):
                     return
                 await self._tick(row)
         except asyncio.CancelledError:
@@ -494,6 +494,13 @@ class JobManager:
             kill.unlink()  # honoured once; a later start is not killed again
         self._finish(job_id, "stopped", "kill")
         return True
+
+    def _over_budget(self, row: dict[str, Any], now: float) -> bool:
+        """Pause a job that reached its budget cap: it must not be scheduled or ticked again."""
+        why = _budget_tripped(row, now)
+        if why is not None:
+            self._finish(row["id"], "paused", f"budget: {why}")
+        return why is not None
 
     async def _tick(self, row: dict[str, Any]) -> None:
         job_id = row["id"]
@@ -590,14 +597,16 @@ class JobManager:
             self._finish(job_id, "paused", "needs input: the session is waiting for you")
             return
         if result.status == "interrupted":
+            if self._over_budget(row, now):
+                return
             self.db.update_agent_job(job_id, next_run_at=now + INTERRUPTED_DELAY_S)
             return
         if signals_complete(result.text) and not endless:
             self._finish(job_id, "done", f"model signalled {LOOP_COMPLETE}")
         elif (cap := row["caps"].get("max_turns")) and n >= cap:
             self._finish(job_id, "done", f"max turns ({cap}) reached")
-        elif (why := _budget_tripped(row, now)) is not None:
-            self._finish(job_id, "paused", f"budget: {why}")
+        elif self._over_budget(row, now):
+            return
         elif endless and row["guard_count"] >= GUARD_TICKS:
             delay = BACKOFF_S[min(row["guard_count"] - GUARD_TICKS, len(BACKOFF_S) - 1)]
             self._log(job_id, f"loop guard: {row['guard_count']} identical ticks in a row, next in {delay:.0f}s")
@@ -612,6 +621,8 @@ class JobManager:
         endless = is_continuous_task(row)
         if streak >= MAX_ERROR_STREAK and not endless:
             self._finish(row["id"], "failed", f"{streak} consecutive failures: {scrub_text(result.error)[:200]}")
+            return
+        if self._over_budget(row, now):
             return
         delay = max(BACKOFF_S[min(streak, len(BACKOFF_S)) - 1], result.retry_after or 0.0)
         self._log(

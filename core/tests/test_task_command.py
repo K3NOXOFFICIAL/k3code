@@ -96,6 +96,28 @@ async def test_the_full_prompt_is_sent_until_a_tick_completed_and_failures_never
     await m.close()
 
 
+@pytest.mark.parametrize("status", ["failed", "blocked", "needs_input", "interrupted"])
+async def test_a_task_over_budget_pauses_whatever_the_tick_returned_and_a_resume_does_not_tick(
+    tmp_path, monkeypatch, status
+):
+    c, db, r, m = paced(tmp_path, monkeypatch, [RunResult(status=status, extra={"cost_usd": 0.6})])
+    row = add(m, budget_usd=1.0)
+    await settle()
+    await c.advance(11)
+    assert db.get_agent_job(row["id"])["state"] == "active"
+    await c.advance(BACKOFF_S[-1])  # past any retry delay: the second tick reaches the cap
+    await c.advance(11)
+    job = db.get_agent_job(row["id"])
+    assert job["state"] == "paused" and job["stop_reason"].startswith("budget: $1.2000")
+    n = len(r.prompts)
+    m.resume(row["id"])
+    await settle()
+    await c.advance(BACKOFF_S[-1])
+    job = db.get_agent_job(row["id"])
+    assert len(r.prompts) == n and job["state"] == "paused" and job["stop_reason"].startswith("budget")
+    await m.close()
+
+
 async def test_identical_ticks_delay_a_task_instead_of_pausing_it(tmp_path, monkeypatch):
     c, db, r, m = mk(tmp_path, monkeypatch, CountingRunner([done("same")]))
     row = add(m)
