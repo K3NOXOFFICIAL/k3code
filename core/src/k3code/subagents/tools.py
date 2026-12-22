@@ -12,6 +12,8 @@ def register_task_tools(
     reg: Any, server: Any, parent: Any, *, depth: int = 1, parent_child_id: str | None = None
 ) -> None:
     """Register ``task``/``task_result`` on ``reg``. ``depth`` is the depth a child spawned here would have."""
+    if getattr(parent, "no_subagents", False):
+        return
     mgr = server.subagents
 
     async def tool_task(arguments: dict[str, Any], *, cwd: Any = None) -> dict[str, Any]:

@@ -37,6 +37,8 @@ export interface ViewRow extends Omit<StripRow, "kind"> {
   /** Seconds since the job's last tick; null/absent when the row has none. */
   lastTickAgeS?: null | number;
   model?: string;
+  /** The user stopped its last turn: the row reads "stopped", not "completed". */
+  stopped?: boolean;
 }
 
 /**
@@ -117,6 +119,7 @@ export function buildViewRows({
       state,
       lastActive: s?.last_active ?? null,
       ...(s?.model ? { model: s.model } : {}),
+      ...(s?.stopped ? { stopped: true } : {}),
     };
   };
 

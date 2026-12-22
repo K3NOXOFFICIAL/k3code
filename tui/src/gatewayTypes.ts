@@ -441,6 +441,8 @@ export interface SessionActiveItem {
   /** When the stored session was created (epoch s): its age, not how long it has been working. */
   started_at?: number;
   status: LiveSessionStatus;
+  /** The user stopped its last turn (x here, /stop, Esc) and no turn has started since. */
+  stopped?: boolean;
   title?: string;
   /** Start of the turn in flight (epoch s); null between turns, when no elapsed time is shown. */
   turn_started_at?: null | number;
