@@ -255,3 +255,95 @@ async def test_a_refusal_stop_in_the_same_step_as_a_wandering_one_still_pauses_t
     assert server._goal_after_wander(live) is None
     live.reliability = None
     await server.close()
+
+
+# ── a plan nobody approved ──
+
+
+def _gated(live) -> None:
+    live.scope_override = "large"  # the scope gate runs a planning turn, and asks for the plan's approval
+
+
+async def test_a_plain_text_plan_nobody_approves_never_runs(tmp_path, monkeypatch):
+    write = [_call(2, "write", path="a.txt", content="x")]
+    server, live, provider, _ = _setup(tmp_path, monkeypatch, ["## Goal\nwrite a.txt", write], goal="")
+    _gated(live)
+    status, text = await server._run_turn(live, "write a.txt")
+    assert status == "done" and "Plan not approved" in text
+    assert provider.n == 1 and live.turn_gate.refused  # the planner's call only
+    await server.close()
+
+
+async def test_an_error_after_an_unanswered_plan_never_runs_the_task(tmp_path, monkeypatch):
+    """The planner's next model call fails: an error of the gate runs the task directly, but not past a refusal."""
+
+    def fail(n):
+        raise ValueError("planner broke")
+
+    steps = [[_call(1, "exit_plan", plan="write a.txt")], fail]
+    server, live, provider, _ = _setup(tmp_path, monkeypatch, steps, goal="")
+    _gated(live)
+    _, text = await server._run_turn(live, "write a.txt")
+    assert provider.n == 2 and "Plan not approved" in text
+    await server.close()
+
+
+async def test_a_gate_that_raises_the_timeout_fails_closed(tmp_path, monkeypatch):
+    server, live, provider, _ = _setup(tmp_path, monkeypatch, [], goal="")
+
+    async def prepare(session, text):
+        raise ApprovalTimeout("nobody")
+
+    monkeypatch.setattr(server.autonomy, "prepare", prepare)
+    _, text = await server._run_turn(live, "write a.txt")
+    assert provider.n == 0 and "Plan not approved" in text and live.turn_gate.refused
+    await server.close()
+
+
+async def test_an_unanswered_plan_of_the_scope_gate_pauses_the_goal(tmp_path, monkeypatch):
+    server, live, provider, statuses = _setup(tmp_path, monkeypatch, [[_call(1, "exit_plan", plan="do it")], "ok"])
+    _gated(live)
+    await server._run_turn(live, "go")
+    state = server.goal_manager(live).state
+    assert state.status == "paused" and state.paused_reason == "approval timeout"
+    assert provider.n == 2 and statuses == []  # the planner's two calls: no judge, no continuation
+    await server.close()
+
+
+async def test_a_denied_plan_pauses_the_goal(tmp_path, monkeypatch):
+    server, live, provider, statuses = _setup(tmp_path, monkeypatch, ["## Goal\ndo it"])
+
+    async def deny(*a, **k):
+        return {"choice": "deny"}
+
+    monkeypatch.setattr(server, "_ask_client", deny)
+    _gated(live)
+    await server._run_turn(live, "go")
+    state = server.goal_manager(live).state
+    assert state.status == "paused" and state.paused_reason == "plan not approved"
+    assert provider.n == 1 and statuses == []
+    await server.close()
+
+
+async def test_a_wandering_planner_does_not_send_the_goal_on_without_a_plan(tmp_path, monkeypatch):
+    server, live, provider, _ = _setup(tmp_path, monkeypatch, [], _search, reliability=LIMITS)
+    _gated(live)
+    status, _ = await server._run_turn(live, "go")
+    state = server.goal_manager(live).state
+    assert status == "needs_input" and provider.n == 4  # the planning turn only
+    assert state.status == "paused" and state.paused_reason == "needs_input"
+    await server.close()
+
+
+async def test_a_wandering_stop_the_goal_goes_on_after_asks_the_user_nothing(tmp_path, monkeypatch):
+    server, live, _, _ = _setup(tmp_path, monkeypatch, [_search] * 4, reliability=LIMITS)
+    sent: list[tuple[str, dict]] = []
+    states: list[str] = []
+    emit = live.emit
+    monkeypatch.setattr(live, "emit", lambda t, p=None, **k: (sent.append((t, p or {})), emit(t, p, **k)))
+    monkeypatch.setattr(server, "active_list_changed", lambda: states.append(live.state))
+    status, _ = await server._run_turn(live, "go")
+    assert status == "done" and any("goes on after a wandering stop" in str(p.get("text")) for _, p in sent)
+    assert not [p for t, p in sent if t == "error"]
+    assert "needs_input" not in states and "needs_input" not in [p.get("state") for _, p in sent]
+    await server.close()

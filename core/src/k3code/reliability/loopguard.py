@@ -287,6 +287,11 @@ class LoopGuard:
             return GuardOutcome(Verdict.NOTE, note=WANDER_NOTE_TEXT.format(n=n), key="wander:")
         return GuardOutcome(Verdict.OK)
 
+    @property
+    def wander_stops(self) -> int:
+        """Wandering stops a goal already went on after, since the last newly changed file."""
+        return self._wander_stops
+
     def resume_after_wander(self) -> int:
         """A goal goes on after a wandering stop: count its calls from zero. Returns the stops in a row without a newly
         changed file between them, this one included."""

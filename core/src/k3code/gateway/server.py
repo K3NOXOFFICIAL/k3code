@@ -446,8 +446,10 @@ class LiveSession:
     @property
     def state(self) -> str:
         """``working`` (also while paused), ``needs_input``, ``completed``/``failed`` (last turn) or ``idle``."""
-        if self.needs_input or self.server.has_open_request(self.session_id):
+        if self.server.has_open_request(self.session_id):
             return "needs_input"
+        if self.needs_input:  # a wandering stop the goal goes on after asks nobody anything
+            return "working" if self.server._wander_goes_on(self) else "needs_input"
         if self.streaming:
             return "working"
         return self.run_result or "idle"
@@ -2091,6 +2093,8 @@ class GatewayServer:
         elif kind in (rev.BUDGET_EXCEEDED, rev.LOOP_DETECTED):
             session.needs_input = True
             self.active_list_changed()
+            if kind == rev.LOOP_DETECTED and self._wander_goes_on(session):
+                return  # the goal says so itself when it goes on
             label = "Budget exceeded" if kind == rev.BUDGET_EXCEEDED else "Loop detected"
             session.emit("error", {"message": f"{label}: {detail}"}, importance=ess)
         elif kind == rev.NEEDS_INPUT:
@@ -2186,9 +2190,15 @@ class GatewayServer:
             if status == "needs_input" and (go_on := self._goal_after_wander(session)) is not None:
                 prompt = go_on
                 session.goal_continuation = True
+                session.needs_input = False
                 continue
             if self.halted and mgr.is_active() and status == "done":
                 status = "halted"  # the halt arrived while the turn ran: no judge call, no continuation
+            if status == "done" and mgr.is_active() and session.turn_gate is not None and session.turn_gate.refused:
+                # a continuation is not gated again: it would run the work whose plan was just not approved
+                self._block_goal_for(session, "refused")
+                self._session_finished(session, status)
+                return status, final_text
             if status != "done" or not mgr.is_active():
                 self._block_goal_for(session, status)  # an active goal never ends silently
                 self._session_finished(session, status)
@@ -2364,19 +2374,33 @@ class GatewayServer:
         except Exception:  # noqa: BLE001 - config shape must never break a turn
             return False
 
+    def _wander_goes_on(self, session: LiveSession) -> bool:
+        """The turn was stopped for wandering and its /goal goes on by itself (see ``_goal_after_wander``)."""
+        guard = session.reliability.loop_guard if session.reliability is not None else None
+        if guard is None or guard.stop_kind != "wander" or self.halted:
+            return False
+        state = self.goal_manager(session).state
+        if state is None or state.status != "active" or state.implicit:
+            return False
+        if session.turn_gate is not None and session.turn_gate.refused:
+            return False  # the planning turn wandered off: the next turn would do the work without an approved plan
+        spent = dataclasses.replace(state, turns_used=state.turns_used + 1).budget_spent()
+        return guard.wander_stops + 1 < MAX_WANDER_STOPS and not spent
+
     def _goal_after_wander(self, session: LiveSession) -> str | None:
         """The next prompt of a /goal whose turn the wandering guard just stopped; None when the stop stands: another
-        kind of stop, no active /goal (an implicit one is an ordinary prompt), a halted daemon, the turn budget spent,
-        or the ``MAX_WANDER_STOPS``-th in a row (the caller pauses the goal)."""
+        kind of stop, no active /goal (an implicit one is an ordinary prompt), a plan nobody approved, a halted daemon,
+        the turn budget spent, or the ``MAX_WANDER_STOPS``-th in a row (the caller pauses the goal)."""
         guard = session.reliability.loop_guard if session.reliability is not None else None
         mgr = self.goal_manager(session)
         state = mgr.state
         if guard is None or guard.stop_kind != "wander" or state is None or state.status != "active" or state.implicit:
             return None
+        goes_on = self._wander_goes_on(session)
         stops = guard.resume_after_wander()
         state.turns_used += 1  # no judge call for this turn, but it spends the goal's turn budget like any other
         mgr._save(state)
-        if self.halted or stops >= MAX_WANDER_STOPS or state.budget_spent():
+        if not goes_on:
             return None
         self.emit_goal(session)
         text = f"↻ Goal goes on after a wandering stop ({stops}/{MAX_WANDER_STOPS}): told to change approach."
@@ -2402,6 +2426,8 @@ class GatewayServer:
             reason, text = "daemon restart", "Goal stopped by the daemon restart; it resumes on the next boot."
         elif status == "interrupted":
             reason, text = "interrupted", "Goal interrupted. /goal resume to continue."
+        elif status == "refused":
+            reason, text = "plan not approved", "Goal paused: its plan was not approved. /goal resume to continue."
         elif status == "halted":
             reason, text = "halted", "Goal paused: the daemon is halted (/daemon pause). /goal resume after resume."
         elif status == "error" and isinstance(session.last_exc, (ChainExhausted, AllProvidersUnreachable)):
@@ -2731,6 +2757,9 @@ class GatewayServer:
                 if not hooked.blocked and not self._goal_continuation(session):
                     gate = await self.autonomy.prepare(session, text)  # M4a: scope gate + planning turn
                     session.turn_gate = gate
+            except ApprovalTimeout:  # nobody approved the plan: fail closed, unlike any other error of the gate
+                gate = GateResult(prompt=text, proceed=False, refused=True, message="Plan not approved: no answer.")
+                session.turn_gate = gate
             except Exception:  # noqa: BLE001 - the autonomy layer must never block the user's task
                 logger.exception("autonomy gate failed; running the task directly")
             session.current_kind = kind.value
@@ -3448,7 +3477,9 @@ class GatewayServer:
 
         return approve
 
-    def _plan_callback_for(self, session: LiveSession) -> Any:
+    def _plan_callback_for(self, session: LiveSession, *, pause_goal: bool = False) -> Any:
+        """``pause_goal``: the plan is a goal's whole task (the scope gate asks), so no answer pauses the goal."""
+
         async def approve_plan(plan: str) -> str | None:
             self.usage.record("approval", session=session.session_id, detail="exit_plan")
             try:
@@ -3469,6 +3500,7 @@ class GatewayServer:
                         "tool_name": "exit_plan",
                     },
                     session.session_id,
+                    pause_goal=pause_goal,
                 )
             except ApprovalTimeout:
                 raise ApprovalTimeout(self._unanswered_text()) from None  # exit_plan answers the model with it

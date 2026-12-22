@@ -59,6 +59,7 @@ class GateResult:
 
     prompt: str
     proceed: bool = True
+    refused: bool = False  # not proceeding because the plan was not approved: no goal may carry the task on
     verdict: ScopeVerdict | None = None
     plan: str = ""
     message: str = ""
@@ -215,6 +216,7 @@ class PlanFirst:
             return GateResult(
                 prompt=text,
                 proceed=False,
+                refused=True,
                 verdict=verdict,
                 scope_hash=h,
                 message="Plan not approved; nothing was executed. Rephrase the task or send it again.",
@@ -271,7 +273,7 @@ class PlanFirst:
                 cap.approved = await server._confirm_plan(session, plan, verdict.risk)
                 cap.mode = "auto" if cap.approved else None
             else:
-                cap.mode = await server._plan_callback_for(session)(plan)  # existing exit_plan approval flow
+                cap.mode = await server._plan_callback_for(session, pause_goal=True)(plan)  # exit_plan approval flow
                 cap.approved = cap.mode is not None
             if cap.approved:
                 loop.interrupt()  # the planning loop must not go on to implement
@@ -327,13 +329,19 @@ class PlanFirst:
         if ctx:
             prompt += f"\n\nConversation so far:\n{ctx}"
         last_text = ""
-        async for event in loop.run(prompt, max_tokens=server.config.max_tokens, history=[]):
-            server._on_stream_event(session, event)
-            if event.type == "done" and event.message and event.message.role == "assistant" and event.message.content:
-                last_text = event.message.content
-        if not cap.plan and last_text.strip() and not loop.interrupted and not loop.escalation_reason:
-            # the model answered with a plan but skipped exit_plan; a loop-guard or tool-error stop notice is not one
-            await on_plan(last_text.strip())
+        try:
+            async for event in loop.run(prompt, max_tokens=server.config.max_tokens, history=[]):
+                server._on_stream_event(session, event)
+                msg = event.message
+                if event.type == "done" and msg and msg.role == "assistant" and msg.content:
+                    last_text = msg.content
+            if not cap.plan and last_text.strip() and not loop.interrupted and not loop.escalation_reason:
+                # the model answered with a plan but skipped exit_plan; a loop-guard or tool-error stop is not one
+                await on_plan(last_text.strip())
+        except Exception:  # noqa: BLE001 - the caller runs the task directly on an error: never past an unapproved plan
+            if not cap.asked or cap.approved:
+                raise
+            logger.warning("planning ended without an approval for session %s", sid, exc_info=True)
         if not cap.approved:
             if cap.plan:
                 show("rejected")
