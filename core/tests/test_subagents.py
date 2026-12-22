@@ -121,7 +121,19 @@ async def test_task_unknown_agent_type_is_a_tool_error(tmp_path, monkeypatch):
     server = make(tmp_path, monkeypatch, steps, **NO_GATE)
     await start(server, tmp_path)
     await run_turn(server, "PARENT")
-    assert "unknown agent_type" in last_tool_result(server)
+    assert "invalid arguments for task: 'agent_type' must be one of" in last_tool_result(server)
+
+
+async def test_task_empty_agent_type_means_worker(tmp_path, monkeypatch):
+    steps = [
+        task_call("CHILD-W work", agent_type=""),
+        final("ok"),
+        {"type": "text", "match": "[agent:worker]", "text": "worked"},
+    ]
+    server = make(tmp_path, monkeypatch, steps, **NO_GATE)
+    await start(server, tmp_path)
+    await run_turn(server, "PARENT")
+    assert "worked" in last_tool_result(server)
 
 
 async def test_task_background_handle_and_task_result(tmp_path, monkeypatch):
@@ -777,3 +789,28 @@ async def test_a_queued_child_held_by_a_pause_says_so(tmp_path, monkeypatch):
     for h in handles:
         await mgr.wait(h)
     assert ("start", "c5") in timeline and len(notes()) == 2
+
+
+async def test_the_slim_task_tool_names_the_loaded_agent_types(tmp_path, monkeypatch):
+    from k3code.providers.slim import slim_tool_specs
+    from k3code.subagents.tools import register_task_tools
+    from k3code.tools import build_registry
+
+    server = make(tmp_path, monkeypatch, [], **NO_GATE)
+    agents = server._home() / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "tester.md").write_text("---\nname: tester\ndescription: runs tests\n---\nRun the tests.\n")
+    project = tmp_path / "proj"
+    project.mkdir()
+    try:
+        await start(server, project)
+        (live,) = server.live.values()
+        reg = build_registry()
+        register_task_tools(reg, server, live)
+        (task,) = slim_tool_specs([s for s in reg.specs() if s.name == "task"])
+        assert task.parameters["properties"]["agent_type"] == {
+            "type": "string",
+            "enum": ["explorer", "planner", "reviewer", "tester", "worker"],
+        }
+    finally:
+        await server.close()

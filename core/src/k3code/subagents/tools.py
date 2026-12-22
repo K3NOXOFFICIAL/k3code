@@ -15,6 +15,8 @@ def register_task_tools(
     if getattr(parent, "no_subagents", False):
         return
     mgr = server.subagents
+    #: named in the schema, not only in the prose: slim tool specs (providers/slim.py) keep an enum and drop the prose
+    agent_types = sorted(mgr.agent_types(parent.perms.cwd))
 
     async def tool_task(arguments: dict[str, Any], *, cwd: Any = None) -> dict[str, Any]:
         description = str(arguments.get("description") or "").strip()
@@ -66,7 +68,7 @@ def register_task_tools(
                 "properties": {
                     "description": {"type": "string", "description": "3-8 word label"},
                     "prompt": {"type": "string", "description": "Everything the sub-agent needs; no other context"},
-                    "agent_type": {"type": "string"},
+                    "agent_type": {"type": "string", "enum": agent_types},
                     "tier": {"type": "string", "enum": ["main", "strong", "cheap", "fast"]},
                     "isolation": {"type": "string", "enum": ["none", "worktree"]},
                     "background": {"type": "boolean"},
