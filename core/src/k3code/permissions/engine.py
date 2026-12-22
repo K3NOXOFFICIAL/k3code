@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import httpx
 
@@ -923,10 +923,13 @@ def parallel_mcp(
     trusted: frozenset[str],
     parallel: frozenset[str],
     lookup: Callable[[str], McpToolInfo | None] | None,
-) -> bool:
-    """May ``tool`` run beside other calls of one reply: a read-only tool of a trusted server, or any tool of a server
-    in the user's mcp.parallel_servers. It only orders calls: whether one may run at all is still :func:`decide`'s."""
-    return _trusted_read_only_mcp(tool, trusted, lookup) or _listed_mcp_tool(tool, parallel, lookup) is not None
+) -> Literal["read", "write"] | None:
+    """Which other calls of one reply ``tool`` may run beside: ``read`` for a read-only tool of a trusted server (any
+    read), ``write`` for any other tool of a server in the user's mcp.parallel_servers (it may write: only its own
+    kind), None for neither. It only orders calls: whether one may run at all is still :func:`decide`'s."""
+    if _trusted_read_only_mcp(tool, trusted, lookup):
+        return "read"
+    return "write" if _listed_mcp_tool(tool, parallel, lookup) is not None else None
 
 
 def _trusted_read_only_mcp(

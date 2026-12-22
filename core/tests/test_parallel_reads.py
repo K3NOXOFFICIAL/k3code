@@ -330,8 +330,121 @@ async def test_mcp_calls_and_sub_agents_never_share_a_batch(tmp_path):
     a, b = calls_for("mcp__docs__a", "mcp__docs__b")
     task = ToolCall(id="c2", name="task", arguments={"n": 2})
     register_task(loop, log)
-    assert loop._batches([a, b, task]) == [[a, b], [task]]
-    assert loop._batches([task, a, b]) == [[task], [a, b]]
+    assert list(loop._batches([a, b, task])) == [[a, b], [task]]
+    assert list(loop._batches([task, a, b])) == [[task], [a, b]]
+
+
+def register_failing(loop: AgentLoop, name: str, log: list[str]) -> None:
+    async def handler(args, cwd=None):
+        log.append(f"start {name}")
+        await asyncio.sleep(0.02)
+        log.append(f"end {name}")
+        return {"error": f"{name} failed"}
+
+    loop.tools.register(ToolSpec(name=name, description=name, parameters=PARAMS, side_effect=True), handler)
+
+
+def recorded(loop: AgentLoop) -> dict[str, str]:
+    """The tool results in the turn's history, by call id."""
+    return {m.tool_call_id: m.content for m in loop.turn_messages if m.role == "tool"}
+
+
+@pytest.mark.asyncio
+async def test_calls_that_may_write_never_run_past_the_failed_call_limit(tmp_path):
+    log: list[str] = []
+    names = [f"t{i}" for i in range(6)]
+    loop = mcp_loop(tmp_path, log, names, hints=dict.fromkeys(names, {}), parallel=["docs"], max_tool_errors=2)
+    for n in names:
+        register_failing(loop, f"mcp__docs__{n}", log)
+    await run(loop)
+    assert most_at_once(log) == 2
+    assert [line for line in log if line.startswith("start")] == ["start mcp__docs__t0", "start mcp__docs__t1"]
+    assert list(recorded(loop)) == ["c0", "c1"]
+    assert loop.escalation_reason == "tool_errors"
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_may_write_counts_the_failures_of_the_calls_before_it(tmp_path):
+    log: list[str] = []
+    names = [f"t{i}" for i in range(5)]
+    loop = make_loop(tmp_path, [calls_for("w", *(f"mcp__docs__{n}" for n in names))], max_tool_errors=3)
+    infos = {i.qualified: i for i in (McpToolInfo("docs", n, n, PARAMS, {}) for n in names)}
+    loop.permissions.mcp_lookup = infos.get
+    loop.permissions.mcp_parallel_servers = frozenset({"docs"})
+    for n in ("w", *infos):
+        register_failing(loop, n, log)
+    await run(loop)
+    assert list(recorded(loop)) == ["c0", "c1", "c2"]  # one failed alone, so two more may
+
+
+@pytest.mark.asyncio
+async def test_every_read_of_a_batch_that_trips_the_failed_call_limit_is_recorded(tmp_path):
+    log: list[str] = []
+    names = [f"t{i}" for i in range(6)]
+    loop = mcp_loop(tmp_path, log, names, trusted=["docs"], max_tool_errors=2)
+    for n in names:
+        register_failing(loop, f"mcp__docs__{n}", log)
+    results = await run(loop)
+    assert most_at_once(log) == 6
+    assert [m.tool_call_id for m in results] == list(recorded(loop)) == [f"c{i}" for i in range(6)]
+    assert loop.escalation_reason == "tool_errors"
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_batch_keeps_the_finished_result_and_marks_the_cut_one(tmp_path):
+    log: list[str] = []
+    loop = mcp_loop(tmp_path, log, ["fast", "slow"], trusted=["docs"])
+    register(loop, "mcp__docs__slow", log, side_effect=True, delay=30)
+    turn = asyncio.create_task(run(loop))
+    async with asyncio.timeout(10):
+        while "end mcp__docs__fast" not in log:
+            await asyncio.sleep(0.01)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    got = recorded(loop)
+    assert list(got) == ["c0", "c1"]
+    assert got["c0"] == "mcp__docs__fast ok"
+    assert "interrupted" in got["c1"].lower()
+    assert "end mcp__docs__slow" not in log
+
+
+@pytest.mark.asyncio
+async def test_a_read_after_an_mcp_call_that_may_write_sees_what_it_wrote(tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("old\n")
+    read = ToolCall(id="c1", name="read", arguments={"path": str(f)})
+    loop = make_loop(tmp_path, [[*calls_for("mcp__docs__w"), read]])
+    loop.permissions.mcp_lookup = {"mcp__docs__w": McpToolInfo("docs", "w", "w", PARAMS, {})}.get
+    loop.permissions.mcp_parallel_servers = frozenset({"docs"})
+
+    async def handler(args, cwd=None):
+        await asyncio.sleep(0.1)
+        f.write_text("new\n")
+        return {"content": "written"}
+
+    loop.tools.register(ToolSpec(name="mcp__docs__w", description="w", parameters=PARAMS, side_effect=True), handler)
+    await run(loop)
+    assert "new" in recorded(loop)["c1"] and "old" not in recorded(loop)["c1"]
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_raises_lets_its_siblings_finish_and_both_are_recorded(tmp_path):
+    log: list[str] = []
+    loop = mcp_loop(tmp_path, log, ["a", "b"], trusted=["docs"])
+    real = loop.reliability.journal_intent
+
+    def journal_intent(call, *, side_effect):
+        if call.id == "c0":
+            raise OSError("disk full")
+        real(call, side_effect=side_effect)
+
+    loop.reliability.journal_intent = journal_intent  # type: ignore[method-assign]
+    with pytest.raises(OSError, match="disk full"):
+        await run(loop)
+    assert log == ["start mcp__docs__b", "end mcp__docs__b"]
+    got = recorded(loop)
+    assert "disk full" in got["c0"] and got["c1"] == "mcp__docs__b ok"
 
 
 @pytest.mark.asyncio

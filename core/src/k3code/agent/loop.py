@@ -11,7 +11,7 @@ import os
 import re
 import stat
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -141,7 +141,7 @@ DeniedCallback = Callable[[str, dict[str, Any], Decision], None]
 
 #: Valid tool names listed in an "Unknown tool" error.
 _UNKNOWN_TOOL_LIST = 30
-#: Starts a sub-agent (subagents.tools): several in one reply run together, see _parallel_ok.
+#: Starts a sub-agent (subagents.tools): several in one reply run together, see _batch_kind.
 TASK_TOOL = "task"
 #: The most calls of one reply that run at once; a longer run of parallel-safe calls is split.
 MAX_PARALLEL_CALLS = 8
@@ -242,7 +242,7 @@ class AgentLoop:
         self._denied: dict[str, str] = {}  # see run()
         #: set by the gateway on the loop that re-runs a stalled task one tier up: it keeps the run-level guard counts
         self.continues_run = False
-        #: several `task` calls of one reply run at once (see _parallel_ok); off in a sub-agent's loop: its own
+        #: several `task` calls of one reply run at once (see _batch_kind); off in a sub-agent's loop: its own
         #: children take no session slot, so they run one after another
         self.parallel_tasks = True
         self._guard_stop: GuardOutcome | None = None
@@ -610,9 +610,7 @@ class AgentLoop:
                 elif len(batch) == 1:
                     results = [await self._execute_tool(batch[0])]
                 else:
-                    results = await asyncio.gather(
-                        *(self._execute_tool(tc, step=n) for tc, n in zip(batch, steps, strict=True))
-                    )
+                    results = await self._run_batch(batch, steps, messages)
                 spans.mark(
                     "tool_end",
                     session=self.session_id,
@@ -621,17 +619,17 @@ class AgentLoop:
                     calls=len(batch),
                     ms=round((time.monotonic() - started) * 1000, 3),
                 )
-                for tc, result in zip(batch, results, strict=True):
-                    tool_msg = Message(
-                        role="tool",
-                        content=self._stored_result(tc, result),
-                        tool_call_id=tc.id,
-                        name=tc.name,
-                    )
-                    messages.append(tool_msg)
+                # every result of the batch is in the history before anything below can end the turn: a call that ran
+                # and is missing there would be made again
+                tool_msgs = [self._tool_message(tc, result) for tc, result in zip(batch, results, strict=True)]
+                messages.extend(tool_msgs)
+                errors_stop = False
+                for tc, result, tool_msg in zip(batch, results, tool_msgs, strict=True):
                     # Yield the tool result as a stream event
                     yield StreamEvent(type="done", message=tool_msg)
                     failure = self._observe_result(tc, result, notes, reply)
+                    if errors_stop:
+                        continue  # ran beside the call that reached the limit: reported, but the stop stands
                     if result.get("error") == GUARD_SKIPPED or tc.id in self._repeat_blocked:
                         continue  # never ran: not a failed call (it must not turn the guard's stop into tool_errors)
                     if tc.id in self._malformed:
@@ -648,13 +646,15 @@ class AgentLoop:
                     else:
                         self._tool_errors, self._failed = 0, []
                     if self.max_tool_errors and self._tool_errors >= self.max_tool_errors and self._guard_stop is None:
-                        self.escalation_reason = "tool_errors"
-                        if self.tool_error_stop_message:
-                            for stop_event in self._stop_for_tool_errors(messages):
-                                yield stop_event
-                        self.turn_messages = messages
-                        self.reliability.save_transcript(messages)
-                        return
+                        errors_stop = True
+                if errors_stop:
+                    self.escalation_reason = "tool_errors"
+                    if self.tool_error_stop_message:
+                        for stop_event in self._stop_for_tool_errors(messages):
+                            yield stop_event
+                    self.turn_messages = messages
+                    self.reliability.save_transcript(messages)
+                    return
 
                 # one write per batch: rewriting the whole conversation after every result made N results cost N full
                 # serialisations of an ever-growing transcript
@@ -713,41 +713,89 @@ class AgentLoop:
     # fans out several sub-agents in one reply and they run at once, as many as the session's limit allows (see
     # subagents.runner.MAX_PARALLEL_TASKS); a child's own approval prompts are shown one at a time by the gateway.
     # Every MCP tool is registered side_effect=True (nothing vouches for it). One batches like a read if the user does:
-    # a read-only tool of a trusted server, or any tool of a server in mcp.parallel_servers (engine.parallel_mcp).
-    def _parallel_ok(self, tc: ToolCall) -> bool:
+    # a read-only tool of a trusted server, or any tool of a server in mcp.parallel_servers (engine.parallel_mcp). What
+    # only the latter vouches for may write, so it batches with its own kind alone, never with a read.
+    # The stop checks (max_tool_errors, the loop guard, an interrupt) act between batches, so the rest of a batch has
+    # run when one of its calls trips a limit. That overshoot (up to MAX_PARALLEL_CALLS - 1 calls) is accepted for
+    # reads; a batch of calls that may write is kept too short to pass max_tool_errors (_batch_cap).
+    def _batch_kind(self, tc: ToolCall) -> str | None:
+        """Which calls ``tc`` may run beside: those of the same kind; None: it runs alone."""
         if tc.name in ("bash", EXIT_PLAN_TOOL) or tc.name == INVALID_TOOL_CALL:
-            return False
+            return None
         found = self.tools.get(tc.name)
         if found is None:
-            return False
+            return None
         if not found[0].side_effect:
-            return True
-        return self.parallel_tasks if tc.name == TASK_TOOL else self.permissions.parallel_mcp(tc.name)
+            return "read"
+        if tc.name == TASK_TOOL:
+            return "task" if self.parallel_tasks else None
+        return self.permissions.parallel_mcp(tc.name)
 
-    def _batches(self, tool_calls: list[ToolCall]) -> list[list[ToolCall]]:
-        """Split the calls of one reply into batches: runs of consecutive parallel-safe calls, and singletons."""
-        batches: list[list[ToolCall]] = []
+    def _batch_cap(self, kind: str | None) -> int:
+        """The most calls of ``kind`` in the next batch."""
+        if kind != "write" or not self.max_tool_errors:
+            return MAX_PARALLEL_CALLS
+        return max(1, min(MAX_PARALLEL_CALLS, self.max_tool_errors - self._tool_errors))
+
+    def _batches(self, tool_calls: list[ToolCall]) -> Iterator[list[ToolCall]]:
+        """Split the calls of one reply into batches: runs of consecutive calls of one kind, and singletons. Lazy: each
+        batch is cut after the one before it ran, so _batch_cap counts that one's errors."""
         run: list[ToolCall] = []
+        run_kind: str | None = None
 
-        def flush() -> None:
-            if len(run) > 1 and all(self._plain_allow(tc) for tc in run):
-                batches.append(list(run))
-            else:
-                batches.extend([tc] for tc in run)
+        def flush() -> list[list[ToolCall]]:
+            calls = list(run)
             run.clear()
+            together = len(calls) > 1 and all(self._plain_allow(tc) for tc in calls)
+            return [calls] if together else [[tc] for tc in calls]
 
         for tc in tool_calls:
-            if self._parallel_ok(tc):
-                if run and (run[0].name == TASK_TOOL) != (tc.name == TASK_TOOL):
-                    flush()  # a sub-agent may change what a read of the same batch would see
-                elif len(run) == MAX_PARALLEL_CALLS:
-                    flush()
-                run.append(tc)
+            kind = self._batch_kind(tc)
+            if run and (kind != run_kind or len(run) >= self._batch_cap(run_kind)):
+                yield from flush()
+            if kind is None:
+                yield [tc]
             else:
-                flush()
-                batches.append([tc])
-        flush()
-        return batches
+                run.append(tc)
+                run_kind = kind
+        yield from flush()
+
+    async def _run_batch(
+        self, batch: list[ToolCall], steps: list[int], messages: list[Message]
+    ) -> list[dict[str, Any]]:
+        """Run the calls of ``batch`` at once. None is left running and none is left out of ``messages``: when the turn
+        is cancelled the unfinished ones are cancelled, when one raises the others finish; every call's result is then
+        recorded here before the exception goes on."""
+        tasks = [asyncio.create_task(self._execute_tool(tc, step=n)) for tc, n in zip(batch, steps, strict=True)]
+        try:
+            await asyncio.wait(tasks)
+        except asyncio.CancelledError:
+            for task in tasks:
+                task.cancel()
+            try:
+                await asyncio.wait(tasks)
+            finally:
+                self._record_cut_batch(batch, tasks, messages)
+            raise
+        if any(t.cancelled() or t.exception() is not None for t in tasks):
+            self._record_cut_batch(batch, tasks, messages)
+        return [t.result() for t in tasks]  # raises what a call raised
+
+    def _record_cut_batch(
+        self, batch: list[ToolCall], tasks: list[asyncio.Task[dict[str, Any]]], messages: list[Message]
+    ) -> None:
+        for tc, task in zip(batch, tasks, strict=True):
+            if not task.done() or task.cancelled():
+                result = interrupted_result(tc.name)
+            elif (exc := task.exception()) is not None:
+                result = {"error": f"Tool execution failed: {type(exc).__name__}: {exc}"}
+            else:
+                result = task.result()
+            messages.append(self._tool_message(tc, result))
+        self.reliability.save_transcript(messages)
+
+    def _tool_message(self, tc: ToolCall, result: dict[str, Any]) -> Message:
+        return Message(role="tool", content=self._stored_result(tc, result), tool_call_id=tc.id, name=tc.name)
 
     def _plain_allow(self, tc: ToolCall) -> bool:
         spec = self.tools.get(tc.name)[0]

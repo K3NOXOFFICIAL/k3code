@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
@@ -395,8 +395,8 @@ class PermissionState:
             kept = kept[-_SESSION_RULES_MAX:]
         self.session_rules = kept
 
-    def parallel_mcp(self, tool: str) -> bool:
-        """May this MCP tool run beside other calls of the same reply (engine.parallel_mcp)?"""
+    def parallel_mcp(self, tool: str) -> Literal["read", "write"] | None:
+        """Which other calls of the same reply this MCP tool may run beside (engine.parallel_mcp)."""
         return parallel_mcp(tool, self.mcp_trusted_servers, self.mcp_parallel_servers, self.mcp_lookup)
 
     def decide(self, tool: str, args: dict[str, object], *, headless: bool = False) -> Decision:

@@ -26,6 +26,9 @@ class _Server(ThreadingHTTPServer):
         self.opened = 0
         self.calls = 0
         self.refuse_calls = False
+        self.held = 0  # calls with {"hold": true}: accepted, answered once `release` is set
+        self.arrived = threading.Event()
+        self.release = threading.Event()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -75,7 +78,13 @@ class _Handler(BaseHTTPRequestHandler):
             if method == "tools/list":
                 result = {"tools": [{"name": "ping", "inputSchema": {"type": "object"}}]}
             elif method == "tools/call":
-                result = {"content": [{"type": "text", "text": "pong"}]}
+                text = "pong"
+                if msg["params"].get("arguments", {}).get("hold"):
+                    srv.held += 1
+                    srv.arrived.set()
+                    srv.release.wait(10)
+                    text = "held"
+                result = {"content": [{"type": "text", "text": text}]}
             else:  # server/discover and friends
                 error = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
                 return self._reply(200, error)
@@ -110,9 +119,22 @@ async def test_an_expired_session_is_reconnected_and_the_call_retried(server):
 async def test_calls_that_hit_the_same_expiry_share_one_reconnect(server):
     srv, mgr = server
     srv.sessions.clear()
-    results = await asyncio.gather(*(mgr.call("mcp__remote__ping", {}) for _ in range(3)))
-    assert {"content": "pong"} in results
+    results = await asyncio.gather(*(mgr.call("mcp__remote__ping", {}) for _ in range(8)))
+    assert results == [{"content": "pong"}] * 8
     assert srv.opened == 2
+
+
+async def test_a_call_accepted_before_the_expiry_keeps_its_result_and_is_sent_once(server):
+    srv, mgr = server
+    held = asyncio.create_task(mgr.call("mcp__remote__ping", {"hold": True}))
+    try:
+        assert await asyncio.to_thread(srv.arrived.wait, 10)
+        srv.sessions.clear()
+        assert await mgr.call("mcp__remote__ping", {}) == {"content": "pong"}
+    finally:
+        srv.release.set()
+    assert await held == {"content": "held"}
+    assert (srv.held, srv.opened) == (1, 2)
 
 
 async def test_a_server_that_keeps_refusing_is_retried_only_once(server):
@@ -121,3 +143,5 @@ async def test_a_server_that_keeps_refusing_is_retried_only_once(server):
     out = await mgr.call("mcp__remote__ping", {})
     assert "MCP call failed" in out["error"]
     assert (srv.opened, srv.calls) == (2, 2)
+    assert "error" in await mgr.call("mcp__remote__ping", {})
+    assert (srv.opened, srv.calls) == (2, 2)  # the next call waits for the back-off, it opens no session of its own
