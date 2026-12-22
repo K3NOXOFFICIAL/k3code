@@ -186,8 +186,10 @@ class AnthropicProvider(Provider):
                     etype = event.get("type")
                     if etype == "error":
                         raise _inband_error(event)  # overloaded_error etc. after a 200
-                    # a ping is the relay's keepalive; message_start may come before the server has read the prompt
-                    if etype not in ("ping", "message_start"):
+                    # a ping is the relay's keepalive. message_start may come before the server has read the prompt:
+                    # an entry that sets its own first-output limit keeps waiting on it; the defaults are unchanged
+                    early = etype == "message_start" and self._first_event_timeout is not None
+                    if etype != "ping" and not early:
                         watchdog.progress()
                     if etype == "message_stop":
                         complete = True

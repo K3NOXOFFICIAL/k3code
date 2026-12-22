@@ -127,6 +127,11 @@ async def test_message_start_does_not_end_the_wait_for_the_first_output():
     assert "within 0.15s" in err.message
 
 
+async def test_without_a_first_output_limit_message_start_still_starts_the_idle_limit():
+    err = await stalls(anthropic(Script([(0, ANTHROPIC_START)], hang=True), idle_timeout=0.15))
+    assert "0.15s" in err.message
+
+
 async def test_a_server_that_never_answers_the_request_fails_as_a_timeout():
     async def handler(request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(3600)
