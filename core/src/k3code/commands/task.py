@@ -1,0 +1,228 @@
+"""/task and `k3code task`: a background agent that keeps working on one task, as a job of the daemon (see /jobs)."""
+
+from __future__ import annotations
+
+import os
+import shlex
+from pathlib import Path
+from typing import Any
+
+from k3code.automation.cronexpr import ScheduleError
+from k3code.automation.unattended_perms import YOLO_WARNING, mode_badge
+from k3code.commands import CommandDef
+from k3code.commands._util import reply, split_args
+from k3code.commands.jobs import (
+    DEFAULT_MODE,
+    JobsUsageError,
+    _daemon_up,
+    _forward,
+    _job_kwargs,
+    _prereq_warnings,
+    _scan_flags,
+    _spec,
+    _table,
+)
+from k3code.commands.tune import (
+    EFFORT_WORDS,
+    TuneError,
+    TuneRequest,
+    _model_rows,
+    _provider_rows,
+    active_provider,
+    apply_tune,
+    normalize_effort,
+)
+from k3code.paths import home
+from k3code.setup.prompter import InteractivePrompter, Prompter
+
+USAGE = (
+    "/task create [flags] <text> | list | stop [id]\n"
+    "/task create [--once] [--provider P] [--model M] [--effort E] [--mode auto|accept-edits] [--yolo] [--name N]\n"
+    "             [--cwd P] [--budget-usd X] [--max-tokens N] [--budget-per job|day]\n"
+    "             [--allow RULE]... [--deny RULE]...\n"
+    "             works on the task until /task stop; --once: one turn. Flags come before the text (-- ends them).\n"
+    "/task stop [id]: stop one task (id, name or unique prefix), without an id all of them"
+)
+PLACEHOLDER = "__TASK__"
+DEFAULT_CHOICE = "default"  # guided prompt: send no flag, so the daemon's default applies
+GUIDED_MODES = (DEFAULT_MODE, "accept-edits")  # yolo needs the --yolo flag
+_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "task.md"
+_VALUE_FLAGS = (
+    *("--provider", "--model", "--effort", "--mode", "--name", "--cwd"),
+    *("--budget-usd", "--max-tokens", "--budget-per", "--allow", "--deny"),
+)
+_BOOL_FLAGS = ("--once", "--yolo")
+
+Flags = tuple[dict[str, list[str]], set[str], list[str]]
+
+
+def task_prompt(task: str) -> str:
+    """The first prompt of a task: ``task_prompt.md`` in the k3code home when it exists, else the packaged one."""
+    own = home() / "task_prompt.md"
+    path = own if own.exists() else _PROMPT_PATH
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise JobsUsageError(f"cannot read {path}: {e}") from e
+    if PLACEHOLDER not in text:
+        raise JobsUsageError(f"{path} has no {PLACEHOLDER} placeholder: add it where the task text belongs")
+    return text.replace(PLACEHOLDER, task)
+
+
+def _scan(tokens: list[str]) -> Flags:
+    values, switches, words = _scan_flags(tokens, prompt_follows=True, value_flags=_VALUE_FLAGS, bool_flags=_BOOL_FLAGS)
+    if values.get("--mode", [""])[-1] == "yolo" and "--yolo" not in switches:
+        raise JobsUsageError("a task runs without any approval only with --yolo")
+    return values, switches, words
+
+
+# ── the shell command ────────────────────────────────────────────────
+
+
+def cli_command(args: list[str], cwd: str, *, interactive: bool, prompter: Prompter | None = None) -> str:
+    """The slash command `k3code task <args>` sends to the daemon. Raises JobsUsageError."""
+    if args and args[0] in ("list", "stop"):
+        return shlex.join(["task", *args])
+    values, switches, words = _scan(args)
+    text = " ".join(words).strip()
+    if not text:
+        if not interactive:
+            raise JobsUsageError('give the task: k3code task "text"')
+        values, switches, text = guided(prompter or InteractivePrompter(), values, switches)
+    where = os.path.realpath(values["--cwd"][-1]) if "--cwd" in values else cwd  # relative to this shell
+    flags = [f"{flag}={v}" for flag, given in values.items() if flag != "--cwd" for v in given]
+    return shlex.join(["task", "create", f"--cwd={where}", *flags, *sorted(switches), "--", text])
+
+
+def guided(
+    prompter: Prompter, values: dict[str, list[str]], switches: set[str]
+) -> tuple[dict[str, list[str]], set[str], str]:
+    """Ask for what the flags leave open; a flag that was given is not asked again."""
+    from k3code.config import load_config
+
+    config = load_config(project_dir=Path.cwd())
+    chosen, on = dict(values), set(switches)
+
+    def ask(flag: str, message: str, choices: list[str], default: str) -> None:
+        if flag in chosen:
+            return
+        answer = prompter.select(flag.lstrip("-"), message, choices, default)
+        if answer != DEFAULT_CHOICE:
+            chosen[flag] = [answer]
+
+    providers = [r["name"] for r in _provider_rows(config, active_provider(config, "")) if r["authenticated"]]
+    ask("--provider", "Provider", [DEFAULT_CHOICE, *providers], DEFAULT_CHOICE)
+    provider = chosen.get("--provider", [""])[-1]
+    rows = _model_rows(config, config.default_model, provider)
+    models = [r["key"] for r in rows if not provider or provider in r["defined_by"]]
+    ask("--model", "Model", [DEFAULT_CHOICE, *(m for m in models if m != DEFAULT_CHOICE)], DEFAULT_CHOICE)
+    ask("--effort", "Effort", [DEFAULT_CHOICE, *(e for e in EFFORT_WORDS if e != DEFAULT_CHOICE)], DEFAULT_CHOICE)
+    if "--yolo" not in on:
+        ask("--mode", "Mode", list(GUIDED_MODES), DEFAULT_MODE)
+    if "--once" not in on and not prompter.confirm("continuous", "Keep going until you stop it?", True):
+        on.add("--once")
+    text = prompter.text("task", "Task").strip()
+    if not text:
+        raise JobsUsageError("no task given: nothing was created")
+    return chosen, on, text
+
+
+# ── the slash command ────────────────────────────────────────────────
+
+
+class TaskCommand(CommandDef):
+    def __init__(self) -> None:
+        super().__init__(name="task", help=USAGE)
+
+    async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
+        args = split_args(arg)
+        sub, rest = (args[0], args[1:]) if args else ("list", [])
+        if sub not in ("create", "list", "stop"):
+            return reply(f"/task {sub}: unknown subcommand.\n{USAGE}")
+        origin = ctx.sessions.get(session_id) if session_id else None
+        parsed: Flags | None = None
+        if sub == "create":
+            try:
+                parsed = _scan(rest)
+                if not " ".join(parsed[2]).strip():
+                    raise JobsUsageError("a task needs a text")
+            except JobsUsageError as e:
+                return reply(f"/task create: {e}\n{USAGE}")
+        elif len(rest) > (1 if sub == "stop" else 0):
+            return reply(f"/task {sub}: too many words.\n{USAGE}")
+        if getattr(ctx, "socket_path", None) is None:  # the daemon owns the ticking: never run a task in here
+            if not _daemon_up():
+                return reply(f"/task {sub}: no k3code daemon is running; start it with `k3code daemon`.")
+            if sub == "create" and origin is not None and origin.stored.cwd:
+                rest = ["--cwd", origin.stored.cwd, *rest]  # a --cwd of your own comes later and wins
+            return reply(await _forward(shlex.join(["task", sub, *rest]), origin))
+        if parsed is not None:
+            return await self._create(ctx, origin, parsed)
+        jobs = (await ctx.ensure_automation()).agent_jobs
+        if sub == "stop":
+            return self._stop(jobs, rest)
+        rows = [r for r in jobs.list() if r["task"]]
+        if not rows:
+            return reply("No tasks.")
+        ids = "\n".join(f"{r['id']}  {' '.join(r['task'].split())[:100]}" for r in rows)
+        return reply(f"{_table(rows, jobs.clock.now())}\n\n{ids}")
+
+    def _stop(self, jobs: Any, rest: list[str]) -> dict[str, Any]:
+        if not rest:
+            running = [r for r in jobs.list() if r["task"] and r["state"] in ("active", "paused")]
+            for row in running:
+                jobs.stop(row["id"])
+            return reply(f"Stopped {len(running)} task(s)." if running else "No task is running.")
+        if not rest[0].strip():  # an unset variable in a script must not stop everything
+            return reply("/task stop: the id is empty; leave it out to stop all tasks.")
+        try:
+            row = jobs.get(rest[0])
+        except KeyError:
+            return reply(f"/task stop: no task matches {rest[0]!r}. List them with /task list.")
+        except ValueError as e:
+            return reply(f"/task stop: {e}")
+        if not row["task"]:
+            return reply(f"/task stop: {row['name']} is a job, not a task: use /jobs stop {row['name']}.")
+        done = jobs.stop(row["id"])
+        return reply(f"Task {row['name']} ({row['id']}) is now {done['state']}.", job=row["id"], state=done["state"])
+
+    async def _create(self, ctx: Any, origin: Any, parsed: Flags) -> dict[str, Any]:
+        if origin is None:
+            return reply("/task create: no active session.")
+        values, switches, words = parsed
+        task, once = " ".join(words).strip(), "--once" in switches
+
+        def last(flag: str) -> str | None:
+            return values[flag][-1] if flag in values else None
+
+        try:
+            spec = _spec({k: v for k, v in values.items() if k != "--model"}, switches, task_prompt(task))
+            spec.forever, spec.max_turns = not once, 1 if once else None
+            effort = last("--effort")
+            tune = TuneRequest(
+                provider=last("--provider"),
+                model=last("--model"),
+                effort=normalize_effort(effort) if effort is not None else None,
+            )
+        except (JobsUsageError, TuneError) as e:
+            return reply(f"/task create: {e}")
+        jobs = (await ctx.ensure_automation()).agent_jobs
+        cwd = os.path.realpath(spec.cwd or origin.stored.cwd or ".")
+        live = ctx.create_job_session(origin, prompt=task, cwd=cwd, model=origin.stored.model or "")
+        try:
+            if not tune.empty:
+                apply_tune(ctx, live, tune)
+            kwargs = _job_kwargs(spec, live.stored.cwd or cwd, live.stored.model or "")
+            row = jobs.create(session_id=live.session_id, task=task, **kwargs)
+        except (ValueError, ScheduleError) as e:  # TuneError is a ValueError; a rejected task leaves no session behind
+            ctx.store.delete(live.session_id)
+            ctx.live.pop(live.session_id, None)
+            return reply(f"/task create: {e}")
+        lines = [
+            f"Task {row['name']} ({row['id']}) started: {'one turn' if once else 'continuous'}, "
+            f"permissions {mode_badge(spec.mode)}, session {live.session_id[:8]}.",
+            f"Stop it with `k3code task stop {row['id']}`; open it with `k3code attach {live.session_id}`.",
+        ]
+        if spec.mode == "yolo":
+            lines.append(YOLO_WARNING)
+        return reply("\n".join(lines + _prereq_warnings()), job=row["id"], session_id=live.session_id)

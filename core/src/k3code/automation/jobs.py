@@ -53,7 +53,32 @@ _FOOTER_INTERVAL = (
     "\n\n[job tick {n}] This prompt is re-sent on a schedule. When the task is fully complete, "
     f"end your reply with the single word {LOOP_COMPLETE} alone on the last line."
 )
+# What a continuous task (`k3code task`) gets from its second tick on: it never ends by itself.
+KEEP_GOING = """[task tick {n}] Continue. There is no end.
+- Done? Test it harder, debug it, simplify it, then look for the next thing that makes it better.
+- Looks impossible? Try another approach.
+- A step needs a destructive, irreversible or outward action? Do not do it. Write it down once and work on the rest.
+- Never wait and never ask: nobody is there to answer.
+
+The task:
+{task}"""
 DEFAULT_TICK_LIST = 20  # ticks the reader returns when no limit is given
+
+
+def is_continuous_task(row: dict[str, Any]) -> bool:
+    """A `k3code task` without --once: only the user, a KILL file or a budget ends it."""
+    return bool(row["task"] and row["forever"])
+
+
+def _tick_prompt(row: dict[str, Any], n: int) -> str:
+    """What tick ``n`` sends. A task has no LOOP_COMPLETE footer; a continuous one gets its full prompt until one
+    tick completed (``guard_hash`` is empty until then), so a failed first tick does not lose it."""
+    if row["task"]:
+        if is_continuous_task(row) and row["guard_hash"]:
+            return KEEP_GOING.format(n=n, task=row["task"])
+        return str(row["prompt"])
+    footer = _FOOTER_INTERVAL if row["mode"] == "interval" else _FOOTER_CONTINUOUS
+    return str(row["prompt"]) + footer.format(n=n)
 
 
 class RequestKeyConflict(ValueError):
@@ -212,6 +237,7 @@ class JobManager:
         description: str = "",
         guards: dict[str, Any] | None = None,
         session_policy: str = "continue",
+        task: str = "",
     ) -> dict[str, Any]:
         """Validate and store a job, and start it. Interval XOR continuous: ``interval`` set means interval mode.
         Without ``forever`` the job gets a turn cap (default 50); with it, none (``max_turns`` is then an error).
@@ -225,7 +251,10 @@ class JobManager:
         ``last_result`` and its log, so nothing the importer could not map is lost.
 
         ``guards`` (an engine spec's guards, see ``jobs_import``) is stored with the row in the same write and only
-        for an imported job: such a job is never started (``guards_refusal``)."""
+        for an imported job: such a job is never started (``guards_refusal``).
+
+        ``task`` (the text of a `k3code task`) makes it a task job; with ``forever`` it never ends by itself
+        (``is_continuous_task``)."""
         imported = imported_notes is not None
         if (not session_id and not imported) or not prompt.strip():
             raise ValueError("a job needs a session and a prompt")
@@ -277,6 +306,7 @@ class JobManager:
             description=description,
             guards=dict(guards or {}),
             session_policy=session_policy,
+            task=task,
             **(
                 {"state": "paused", "stop_reason": IMPORTED_REASON, "last_result": "\n".join(imported_notes or ())}
                 if imported
@@ -468,14 +498,13 @@ class JobManager:
     async def _tick(self, row: dict[str, Any]) -> None:
         job_id = row["id"]
         n = row["ticks"] + 1
-        footer = _FOOTER_INTERVAL if row["mode"] == "interval" else _FOOTER_CONTINUOUS
         started = self.clock.now()
         run_id = self.db.insert(
             "job_runs", owner=job_id, owner_kind="agent_job", started_at=started, scheduled_for=row["next_run_at"]
         )
         try:
             result: RunResult = await self.runner.run_prompt(
-                row["prompt"] + footer.format(n=n),
+                _tick_prompt(row, n),
                 session_id=row["session_id"],
                 cwd=row["cwd"],
                 model=row["model"],
@@ -525,7 +554,7 @@ class JobManager:
 
     def _record(self, row: dict[str, Any], result: RunResult, n: int, now: float) -> dict[str, Any]:
         """Everything one finished tick changes in the row (persisted after every tick)."""
-        failed = result.status == "failed"
+        failed = result.status == "failed" or (is_continuous_task(row) and result.status in ("blocked", "needs_input"))
         fields: dict[str, Any] = {
             "ticks": n,
             "last_tick_at": now,
@@ -553,7 +582,8 @@ class JobManager:
 
     def _decide(self, row: dict[str, Any], result: RunResult, n: int, now: float) -> None:
         job_id = row["id"]
-        if result.status == "failed":
+        endless = is_continuous_task(row)
+        if result.status == "failed" or (endless and result.status in ("blocked", "needs_input")):
             self._backoff(row, result, now)
             return
         if result.status in ("blocked", "needs_input"):
@@ -562,12 +592,16 @@ class JobManager:
         if result.status == "interrupted":
             self.db.update_agent_job(job_id, next_run_at=now + INTERRUPTED_DELAY_S)
             return
-        if signals_complete(result.text):
+        if signals_complete(result.text) and not endless:
             self._finish(job_id, "done", f"model signalled {LOOP_COMPLETE}")
         elif (cap := row["caps"].get("max_turns")) and n >= cap:
             self._finish(job_id, "done", f"max turns ({cap}) reached")
         elif (why := _budget_tripped(row, now)) is not None:
             self._finish(job_id, "paused", f"budget: {why}")
+        elif endless and row["guard_count"] >= GUARD_TICKS:
+            delay = BACKOFF_S[min(row["guard_count"] - GUARD_TICKS, len(BACKOFF_S) - 1)]
+            self._log(job_id, f"loop guard: {row['guard_count']} identical ticks in a row, next in {delay:.0f}s")
+            self.db.update_agent_job(job_id, next_run_at=now + delay)
         elif row["guard_count"] >= GUARD_TICKS:
             self._finish(job_id, "paused", f"loop_guard: {GUARD_TICKS} identical ticks in a row")
         else:
@@ -575,11 +609,14 @@ class JobManager:
 
     def _backoff(self, row: dict[str, Any], result: RunResult, now: float) -> None:
         streak = row["error_streak"]
-        if streak >= MAX_ERROR_STREAK:
+        endless = is_continuous_task(row)
+        if streak >= MAX_ERROR_STREAK and not endless:
             self._finish(row["id"], "failed", f"{streak} consecutive failures: {scrub_text(result.error)[:200]}")
             return
         delay = max(BACKOFF_S[min(streak, len(BACKOFF_S)) - 1], result.retry_after or 0.0)
-        self._log(row["id"], f"backoff {delay:.0f}s after failure {streak}/{MAX_ERROR_STREAK}")
+        self._log(
+            row["id"], f"backoff {delay:.0f}s after failure {streak}" + ("" if endless else f"/{MAX_ERROR_STREAK}")
+        )
         self.db.update_agent_job(row["id"], next_run_at=now + delay)
 
     def _next_run(self, row: dict[str, Any], now: float) -> float:

@@ -398,6 +398,7 @@ def build_registry() -> CommandRegistry:
     from k3code.commands.session_export import SessionExportCommand
     from k3code.commands.settings_cmd import FocusCommand, SettingsCommand
     from k3code.commands.skills_cmd import SkillsCommand
+    from k3code.commands.task import TaskCommand
     from k3code.commands.ultra_cmd import UltraCodeCommand, UltraPlanCommand
 
     reg = CommandRegistry()
@@ -420,6 +421,7 @@ def build_registry() -> CommandRegistry:
         GoalCommand(),
         LoopCommand(),
         JobsCommand(),
+        TaskCommand(),
         ScheduleCommand(),
         K3jobsCommand(),
         PauseCommand(),

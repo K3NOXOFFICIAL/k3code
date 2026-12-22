@@ -94,7 +94,13 @@ def _number(flag: str, raw: str, kind: type) -> Any:
         raise JobsUsageError(f"{flag} needs {want}, not {raw!r}") from None
 
 
-def _scan_flags(tokens: list[str], *, prompt_follows: bool = False) -> tuple[dict[str, list[str]], set[str], list[str]]:
+def _scan_flags(
+    tokens: list[str],
+    *,
+    prompt_follows: bool = False,
+    value_flags: tuple[str, ...] = _VALUE_FLAGS,
+    bool_flags: tuple[str, ...] = _BOOL_FLAGS,
+) -> tuple[dict[str, list[str]], set[str], list[str]]:
     """Split ``tokens`` into flag values, bool flags and the prompt words (everything after the flags).
 
     ``prompt_follows``: the words are a prompt, so a job flag among them (``do it --yolo``) is refused rather than
@@ -109,7 +115,7 @@ def _scan_flags(tokens: list[str], *, prompt_follows: bool = False) -> tuple[dic
             break
         if not tok.startswith("--"):
             if prompt_follows:
-                late = next((w for w in tokens[i:] if w.partition("=")[0] in _VALUE_FLAGS + _BOOL_FLAGS), None)
+                late = next((w for w in tokens[i:] if w.partition("=")[0] in value_flags + bool_flags), None)
                 if late is not None:
                     raise JobsUsageError(
                         f"flags must come before the prompt: found {late.partition('=')[0]!r} after it "
@@ -117,10 +123,10 @@ def _scan_flags(tokens: list[str], *, prompt_follows: bool = False) -> tuple[dic
                     )
             break
         flag, eq, inline = tok.partition("=")
-        if flag in _BOOL_FLAGS and not eq:
+        if flag in bool_flags and not eq:
             switches.add(flag)
             i += 1
-        elif flag in _VALUE_FLAGS:
+        elif flag in value_flags:
             if eq:
                 value = inline
                 i += 1

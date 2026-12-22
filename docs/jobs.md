@@ -46,6 +46,23 @@ This page covers the `/jobs` commands and what a job needs from the machine.
 - Jobs inherit the daemon's guards: restart-storm safe mode (more than 5 daemon starts in 10 minutes pauses background
   work), `/daemon pause`, and the halt file.
 
+## `k3code task`: one task, no end
+
+`k3code task "text"` starts a job that keeps working on the task until you stop it. In a session: `/task create text`.
+
+- After each turn the next one starts with a "keep going" prompt: test harder, debug, simplify, try another approach.
+  `LOOP_COMPLETE` does not end it. It resumes after a daemon restart.
+- Failed, blocked and identical turns are delayed (5 s up to 15 min). They never pause or fail the task.
+- `--once` runs one turn and ends.
+- `k3code task list` shows the tasks. `k3code task stop` stops all of them, `k3code task stop <id>` stops one.
+- `k3code task` without a text asks for provider, model, effort, mode, continuous and the task.
+- Flags come before the text: `--provider`, `--model`, `--effort`, `--mode auto|accept-edits`, `--name`, `--cwd`,
+  `--budget-usd`, `--max-tokens`, `--budget-per`, `--allow`, `--deny`, `--yolo`. Put `--` before a text that starts
+  with a flag or with `list` or `stop`.
+- The mode is `auto`. Nobody can answer a question, so an action that asks is denied. Only `--yolo` removes the checks.
+- A budget is the only limit that pauses a task; without one it spends until you stop it.
+- To change the first prompt, write `task_prompt.md` in the k3code home folder. It must contain `__TASK__`.
+
 ## Yolo
 
 `--yolo` (on `/jobs create`, `/jobs bg`, `/schedule add` and `k3code schedule add`) runs the job without any
