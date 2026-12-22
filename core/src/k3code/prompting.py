@@ -20,10 +20,18 @@ _BASE_PATH = Path(__file__).parent / "prompts" / "system.md"
 _SLIM_PATH = Path(__file__).parent / "prompts" / "system_slim.md"
 
 
-def prompt_profile(config: Any) -> str:
-    """``context.prompt_profile``: "slim" = the short base prompt for a local model, anything else = full."""
-    ctx = getattr(config, "context", None) or {}
-    return "slim" if str(ctx.get("prompt_profile", "full")).lower() == "slim" else "full"
+def prompt_profile(config: Any, provider: str = "") -> str:
+    """Which base prompt to send: "slim" = the short one for a local model, else "full".
+
+    ``context.prompt_profile`` decides when it is set. Otherwise it follows the ``tool_profile`` of the block the turns
+    try first: ``provider`` (the gateway passes its ``active_provider``), else the first block in config order (what
+    ``-p``, the REPL and ACP start with)."""
+    explicit = (getattr(config, "context", None) or {}).get("prompt_profile")
+    if explicit is not None:
+        return "slim" if str(explicit).lower() == "slim" else "full"
+    entries = getattr(config, "providers", None) or []
+    entry = next((p for p in entries if p.name == provider), entries[0] if entries else None)
+    return "slim" if getattr(entry, "tool_profile", "full") == "slim" else "full"
 
 
 _PROMPT_CACHE: dict[Path, tuple[int, int, str]] = {}
@@ -45,6 +53,13 @@ def base_prompt(profile: str = "full") -> str:
     if path.is_file():
         return _read_prompt(path)
     return "You are a helpful coding assistant."
+
+
+def session_base_prompt(config: Any, provider: str, frozen: dict[str, Any]) -> str:
+    """A session's base prompt, kept in its snapshot ``frozen``: the text changes under a running session only when
+    the profile does (another /provider pick, an edited config), which starts a new cache prefix anyway."""
+    profile = prompt_profile(config, provider)
+    return str(_frozen(frozen, "base", [profile], lambda: base_prompt(profile)))
 
 
 def effective_style(config: Any, session_meta: dict[str, Any] | None) -> str:
@@ -357,7 +372,10 @@ def mode_names(project_dir: str | Path | None = None) -> list[str]:
 def assemble_mode(mode: str, *, cwd: str | Path, config: Any) -> tuple[str, list[tuple[str, str]]]:
     """The prompt a loop of ``mode`` starts with and its sections, composed from what is on disk (no session, no MCP
     connection: an MCP server's tool names join the interactive prompt only in a running daemon)."""
-    base = base_prompt()
+    from k3code.routing.tiers import active_provider
+
+    # a headless run starts with the first block in config order, a session with the active one
+    base = base_prompt(prompt_profile(config, "" if mode == "headless" else active_provider(config)))
     if mode in ("interactive", "headless"):
         sections = prompt_sections(base, cwd=cwd, config=config)
     elif mode == "plan":
@@ -409,7 +427,9 @@ def prompt_fingerprints(config: Any, cwd: str | Path) -> dict[str, Any]:
 
     ``hash`` is the first 16 hex digits of the SHA-256: a full 64-digit hash is what the bundle's redaction hides as a
     credential."""
-    base_text = base_prompt()
+    from k3code.routing.tiers import active_provider
+
+    base_text = base_prompt(prompt_profile(config, active_provider(config)))
     out: dict[str, Any] = {"base": {"hash": prompt_hash(base_text)[:16], "chars": len(base_text)}}
     for mode in mode_names(cwd):
         try:

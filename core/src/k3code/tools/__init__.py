@@ -1697,9 +1697,10 @@ def build_registry() -> ToolRegistry:
     reg.register(
         ToolSpec(
             name="write",
-            description="Write a file, creating parents.\n"
-            "Limits: replaces the whole file atomically (an existing file keeps its mode); UTF-8 text only; an "
-            "existing file must be read first and unchanged since.",
+            # the first sentence is all a slim tool spec keeps (providers/slim.py): the rule that refuses calls is in it
+            description="Write a whole file, creating parents; an existing file must be read first.\n"
+            "Limits: replaces the file atomically (an existing file keeps its mode); UTF-8 text only; an existing "
+            "file must be unchanged since it was read.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -1715,9 +1716,9 @@ def build_registry() -> ToolRegistry:
     reg.register(
         ToolSpec(
             name="edit",
-            description="Edit a file by replacing old_string with new_string.\n"
+            description="Edit a file by replacing old_string with new_string; the file must be read first.\n"
             "Limits: old_string must match exactly once unless replace_all (whitespace-tolerant matching is a "
-            "fallback); UTF-8 files only; line endings are kept; the file must be read first and unchanged since.",
+            "fallback); UTF-8 files only; line endings are kept; the file must be unchanged since it was read.",
             parameters={
                 "type": "object",
                 "properties": {

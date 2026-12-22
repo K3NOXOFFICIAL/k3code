@@ -1,4 +1,4 @@
-"""Tool calls a model wrote as plain text instead of as a tool call (``repair_text_calls`` on an openai provider entry).
+"""Tool calls a model wrote as plain text instead of as a tool call (``repair_text_calls`` on a provider entry).
 
 A local model (Maya/Inkling in the real-task pilot of 2026-12-03) sometimes ends a turn with its call as text:
 ``{"name":"bash","args":{"command":"ls"}}`` (also the broken ``"name":":"bash"`` and ``"name":"bash""``), or GLM style
@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from collections.abc import Collection
 from typing import Any
+
+from k3code.providers.types import ToolCall
 
 #: the keys under which a model puts the arguments object of a JSON-style call
 _ARG_KEYS = ("args", "arguments", "parameters", "input")
@@ -73,3 +76,12 @@ def parse_text_tool_calls(text: str | None, names: Collection[str]) -> list[Text
         return []
     found = _glm_calls(text, names) + _json_calls(text, names)
     return sorted(found, key=lambda c: c[2])[-1:]
+
+
+def repair_calls(text: str, names: Collection[str]) -> tuple[str, list[ToolCall]]:
+    """``text`` as ``(the prose before the call, [the call])``, or ``(text, [])`` when it ends in no call. The id is
+    unique per call: the Anthropic API refuses a conversation that uses one twice."""
+    for name, args, start in parse_text_tool_calls(text, names):
+        call = ToolCall(id=f"repair_{uuid.uuid4().hex[:12]}", name=name, arguments=args, raw_arguments=json.dumps(args))
+        return text[:start].rstrip(), [call]
+    return text, []

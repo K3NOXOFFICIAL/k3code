@@ -19,7 +19,8 @@ from k3code.providers.base import (
     to_provider_error,
 )
 from k3code.providers.effort import anthropic_effort
-from k3code.providers.stall import StreamWatchdog
+from k3code.providers.stall import StreamWatchdog, client_timeout
+from k3code.providers.textcalls import repair_calls
 from k3code.providers.types import (
     EPHEMERAL,
     EPHEMERAL_1H,
@@ -54,6 +55,8 @@ class AnthropicProvider(Provider):
         client: httpx.AsyncClient | None = None,
         prompt_cache: str = "auto",
         prompt_cache_ttl: str = "auto",
+        tool_profile: str = "full",
+        repair_text_calls: bool = False,
         first_event_timeout: float | None = None,
         idle_timeout: float | None = None,
     ) -> None:
@@ -61,6 +64,9 @@ class AnthropicProvider(Provider):
         #: stall limits in seconds (see stall.py); None = the defaults for the model
         self._first_event_timeout = first_event_timeout
         self._idle_timeout = idle_timeout
+        self._tool_profile = tool_profile  # "slim": shorter tool schemas (providers/slim.py)
+        #: turn a tool call the model wrote as text into a real one (providers/textcalls.py)
+        self._repair_text_calls = repair_text_calls
         #: auto and on both mark cache breakpoints here (the native API supports them); off sends none
         self.prompt_cache = prompt_cache != "off"
         self.base_url = base_url.rstrip("/")
@@ -70,7 +76,7 @@ class AnthropicProvider(Provider):
         self.long_ttl = ttl_policy(self.base_url, prompt_cache_ttl, prompt_cache)
         self.api_key = api_key
         self.keyless = keyless  # api_key_env "": the endpoint takes no key, send no key header
-        self._client = client or httpx.AsyncClient(timeout=_TIMEOUT)
+        self._client = client or httpx.AsyncClient(timeout=client_timeout(_TIMEOUT, first_event_timeout, idle_timeout))
         self._owns_client = client is None
 
     def __repr__(self) -> str:  # never leak the key
@@ -106,6 +112,10 @@ class AnthropicProvider(Provider):
         if effort := anthropic_effort(model):
             payload["output_config"] = {"effort": effort}
         if tools:
+            if self._tool_profile == "slim":
+                from k3code.providers.slim import slim_tool_specs
+
+                tools = slim_tool_specs(tools)
             payload["tools"] = [
                 {"name": t.name, "description": t.description, "input_schema": t.parameters} for t in tools
             ]
@@ -237,9 +247,14 @@ class AnthropicProvider(Provider):
                 )
                 for _idx, slot in sorted(tool_blocks.items())
             ]
+            content = "".join(content_parts)
+            if self._repair_text_calls and not final_calls:
+                content, final_calls = repair_calls(content, {t.name for t in tools})
+                if final_calls and stop_reason in (None, "end_turn"):
+                    stop_reason = "tool_use"
             final = Message(
                 role="assistant",
-                content="".join(content_parts) or None,
+                content=content or None,
                 tool_calls=final_calls,
                 usage=usage,
                 stop_reason=stop_reason,

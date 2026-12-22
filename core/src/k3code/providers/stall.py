@@ -27,6 +27,13 @@ REASONING_TIMEOUT = 300.0
 T = TypeVar("T")
 
 
+def client_timeout(base: httpx.Timeout, *limits: float | None) -> httpx.Timeout:
+    """``base`` with a read timeout no shorter than a configured stall limit: a server that sends no byte while it
+    reads a long prompt would otherwise hit the read timeout before the limit."""
+    read = max([base.read or 0.0, *(x for x in limits if x is not None)])
+    return httpx.Timeout(connect=base.connect, read=read, write=base.write, pool=base.pool)
+
+
 class StreamStalled(httpx.ReadTimeout):
     """The upstream took the request but the reply stopped making progress. Classified as ``timeout``."""
 

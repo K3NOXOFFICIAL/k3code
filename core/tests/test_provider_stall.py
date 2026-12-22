@@ -12,6 +12,8 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 
+from k3code.config import ProviderEntry
+from k3code.providers import make_providers
 from k3code.providers.anthropic import AnthropicProvider
 from k3code.providers.base import Provider, ProviderError, to_provider_error
 from k3code.providers.openai_compat import OpenAICompatProvider
@@ -264,3 +266,31 @@ async def test_a_plain_timeout_keeps_the_full_retry_budget():
     router = Router(build_chain([slow, good], [["m"], ["m"]]), max_retries=2, sleep=no_sleep)
     await router.complete(MSGS, [])
     assert slow.calls == 3
+
+
+# ── limits from the config ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", ["openai", "anthropic"])
+async def test_a_provider_entry_sets_its_own_stall_limits(kind):
+    kw = {"name": "p", "kind": kind, "base_url": "http://127.0.0.1:1", "api_key_env": ""}
+    (plain,) = make_providers([ProviderEntry(**kw)])
+    assert (plain._first_event_timeout, plain._idle_timeout) == (None, None)  # the defaults for the model
+    assert plain._client.timeout.read == 300
+
+    (slow,) = make_providers([ProviderEntry(**kw, stall_first_seconds=900, stall_idle_seconds=240)])
+    assert (slow._first_event_timeout, slow._idle_timeout) == (900, 240)
+    assert slow._client.timeout.read == 900  # else a silent server hits httpx's 300 s before the limit
+
+    (fast,) = make_providers([ProviderEntry(**kw, stall_first_seconds=0.15)])
+    await fast.aclose()
+    fast._client = client(Script([], hang=True))
+    await stalls(fast)
+    for p in (plain, slow, fast):
+        await p.aclose()
+
+
+@pytest.mark.parametrize("key", ["stall_first_seconds", "stall_idle_seconds"])
+def test_a_stall_limit_must_be_positive(key):
+    with pytest.raises(ValueError, match=key):
+        ProviderEntry(name="p", kind="openai", base_url="http://x", api_key_env="", **{key: 0})
