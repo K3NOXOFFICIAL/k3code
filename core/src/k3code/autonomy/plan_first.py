@@ -172,8 +172,11 @@ class PlanFirst:
     async def prepare(self, session: Any, text: str) -> GateResult:
         cached = getattr(session, "mode_verdict", None)  # classified a moment ago for the ultracode mode
         session.mode_verdict = None
+        regate = getattr(session, "regate", False)  # this goal's plan was refused: always plan and ask again
         pre = getattr(session, "preapproved_plan", None)
-        if pre:  # /go after /ultraplan: the plan is approved, skip the gate and let fan-out take it
+        # /go after /ultraplan: the plan is approved, skip the gate and let fan-out take it. Not for the goal's own
+        # turn after a refusal: another task's plan approves no goal
+        if pre and not (regate and getattr(session, "goal_own_turn", False)):
             from k3code.autonomy.ultra import plan_verdict
 
             session.preapproved_plan = None
@@ -181,7 +184,6 @@ class PlanFirst:
             return GateResult(
                 prompt=f"{text}\n\nApproved plan (follow it):\n{plan}", verdict=plan_verdict(plan), plan=plan
             )
-        regate = getattr(session, "regate", False)  # this goal's plan was refused: always plan and ask again
         if not regate and not self.gate_applies(session):
             return GateResult(prompt=text)
         sid = session.session_id

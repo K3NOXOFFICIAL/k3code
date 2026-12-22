@@ -7,6 +7,7 @@ import asyncio
 
 import pytest
 
+from k3code.autonomy.plan_first import GateResult
 from k3code.gateway.server import MAX_UNANSWERED, MAX_WANDER_STOPS, ApprovalTimeout
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
 from k3code.router import Router, build_chain
@@ -303,7 +304,7 @@ async def test_a_gate_that_raises_the_timeout_fails_closed(tmp_path, monkeypatch
 async def test_an_unanswered_plan_of_the_scope_gate_pauses_the_goal(tmp_path, monkeypatch):
     server, live, provider, statuses = _setup(tmp_path, monkeypatch, [[_call(1, "exit_plan", plan="do it")], "ok"])
     _gated(live)
-    await server._run_turn(live, "go")
+    await server._run_turn(live, server.goal_manager(live).kick_prompt())
     state = server.goal_manager(live).state
     assert state.status == "paused" and state.paused_reason == "approval timeout" and state.regate
     assert provider.n == 2 and statuses == []  # the planner's two calls: no judge, no continuation
@@ -362,6 +363,41 @@ async def test_a_resumed_goal_with_a_refused_plan_is_gated_again(tmp_path, monke
     mgr.resume()
     await server._run_turn(live, mgr.continuation_prompt())
     assert provider.n > 3 and not mgr.state.regate
+    await server.close()
+
+
+@pytest.mark.parametrize("preapproved", [False, True])
+async def test_an_unrelated_prompt_does_not_clear_a_refused_goal_plan(tmp_path, monkeypatch, preapproved):
+    server, live, _, _ = _setup(tmp_path, monkeypatch, [])
+    mgr = server.goal_manager(live)
+    mgr.set_regate(True)
+    mgr.pause("plan not approved")
+    mgr.resume()
+    prepare = server.autonomy.prepare
+    gated: list[tuple[str, bool]] = []
+
+    async def passing(session, text):
+        gated.append((text, session.regate))
+        return GateResult(prompt=text)
+
+    monkeypatch.setattr(server.autonomy, "prepare", passing)
+    await server._run_one_turn(live, "what time is it")
+    assert mgr.state.regate
+
+    if preapproved:  # a plan approved for another task must not stand in for the goal's own
+
+        async def refuse(*a, **k):
+            return {"choice": "deny"}
+
+        monkeypatch.setattr(server, "_ask_client", refuse)
+        monkeypatch.setattr(server.autonomy, "prepare", prepare)
+        live.preapproved_plan = {"plan": "another task"}
+        await server._run_one_turn(live, mgr.continuation_prompt())
+        assert live.turn_gate.refused and mgr.state.regate
+    else:
+        goal_prompt = mgr.continuation_prompt()
+        await server._run_one_turn(live, goal_prompt)
+        assert gated[-1] == (goal_prompt, True) and not mgr.state.regate
     await server.close()
 
 

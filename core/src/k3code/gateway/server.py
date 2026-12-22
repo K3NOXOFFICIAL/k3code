@@ -346,6 +346,7 @@ class LiveSession:
         #: what the scope gate made of the latest prompt (None: no gate ran), so an implicit goal whose prompt it rates
         #: trivial, or whose plan was refused or fanned out, ends after its first turn, unjudged (see _run_turn_locked)
         self.regate = False  # this turn's goal had its plan refused: the scope gate plans and asks again
+        self.goal_own_turn = False  # this turn's prompt is the goal's own (kick, resume, continuation)
         self.turn_gate: GateResult | None = None
         #: what this turn's fan-out did (its workers' tests and edits, the merges and the merge tests), for the goal
         #: judge: the turn's stored messages hold only the task and the fan-out's summary (see _run_one_turn)
@@ -2276,6 +2277,20 @@ class GatewayServer:
         return session.goal_continuation and self.goal_manager(session).state is not None
 
     @staticmethod
+    def _goal_id(mgr: GoalManager) -> tuple[float, str] | None:
+        state = mgr.state
+        return None if state is None else (state.created_at, state.goal)
+
+    def _own_goal(self, session: LiveSession, mgr: GoalManager, text: str) -> tuple[float, str] | None:
+        """The active goal's identity when ``text`` is its own turn (continuation, kick, resume, or the goal itself);
+        None for any other prompt."""
+        state = mgr.state
+        if state is None or not mgr.is_active():
+            return None
+        own = session.goal_continuation or text.strip() == state.goal
+        return self._goal_id(mgr) if own or text in (mgr.kick_prompt(), mgr.continuation_prompt()) else None
+
+    @staticmethod
     def _gate_ended_task(gate: GateResult | None) -> bool:
         """The scope gate settled the prompt: rated it trivial (an answer, one located edit), or ran no task (the plan
         was refused) or the whole of it (a fan-out). Nothing is left for an implicit goal to continue."""
@@ -2749,6 +2764,7 @@ class GatewayServer:
         self.active_list_changed()
         session.current_kind = kind.value
         prompt_blocked = False
+        own_goal: tuple[float, str] | None = None
         try:
             if hooked is None:
                 hooked = await self._prompt_hooks(session, loop.hooks, text)  # before anything spends a model call
@@ -2758,15 +2774,20 @@ class GatewayServer:
                 # ... unless that plan was refused (GoalState.regate): the resumed goal is gated again
                 mgr = self.goal_manager(session)
                 session.regate = mgr.is_active() and mgr.state is not None and mgr.state.regate
+                # only the goal's own turn speaks for the goal: the gate of any other prompt leaves its flag alone
+                own_goal = self._own_goal(session, mgr, text)
+                session.goal_own_turn = own_goal is not None
                 if not hooked.blocked and (session.regate or not self._goal_continuation(session)):
                     gate = await self.autonomy.prepare(session, text)  # M4a: scope gate + planning turn
                     session.turn_gate = gate
-                    if gate.refused or mgr.is_active():  # an unanswered plan may have paused the goal already
+                    # an unanswered plan may have paused the goal already
+                    if (gate.refused or session.regate) and own_goal and self._goal_id(mgr) == own_goal:
                         mgr.set_regate(gate.refused)
             except ApprovalTimeout:  # nobody approved the plan: fail closed, unlike any other error of the gate
                 gate = GateResult(prompt=text, proceed=False, refused=True, message="Plan not approved: no answer.")
                 session.turn_gate = gate
-                self.goal_manager(session).set_regate(True)
+                if own_goal and self._goal_id(self.goal_manager(session)) == own_goal:
+                    self.goal_manager(session).set_regate(True)
             except Exception:  # noqa: BLE001 - the autonomy layer must never block the user's task
                 logger.exception("autonomy gate failed; running the task directly")
                 if session.regate:  # ... but never a task whose plan was refused
