@@ -2,16 +2,31 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 import stat
+from collections.abc import Iterator
 from pathlib import Path
 
-_CD = re.compile(r"(?:^|[;&|(\n])\s*cd\s+([^\s;&|()]+)")
-_NAME = re.compile(r"[\w.~/+@-]*[./][\w.~/+@-]+|\bMakefile\b|\bDockerfile\b")
+# both patterns stay linear: a command is model output of any length, matched on the event loop
+_CD = re.compile(r"(?:^|[;&|(\n])[ \t]*cd[ \t]+([^\s;&|()]+)")
+_TOKEN = re.compile(r"[\w.~/+@-]+")
+#: characters of one command that are read for names
+_MAX_COMMAND = 200_000
 #: names of one command that are looked up (a long heredoc names many)
 _MAX_NAMES = 200
 #: file times come from a coarser clock than time.time_ns()
 _CLOCK_SLACK_NS = 20_000_000
+
+
+def _names(command: str) -> Iterator[str]:
+    """The distinct words of ``command`` that can name a file, in order."""
+    seen: set[str] = set()
+    for match in _TOKEN.finditer(command):
+        word = match.group()
+        if word not in seen and ("." in word or "/" in word or word in ("Makefile", "Dockerfile")):
+            seen.add(word)
+            yield word
 
 
 def bash_changes(command: str, cwd: Path, since_ns: int) -> list[Path]:
@@ -21,13 +36,17 @@ def bash_changes(command: str, cwd: Path, since_ns: int) -> list[Path]:
     another process does in the same tree is not this run's progress; scratch files outside ``cwd`` do not count. A
     command that changes files without naming them (``cargo fmt``) is missed: that errs towards the guard.
     """
+    command = command[:_MAX_COMMAND]
     root = cwd.resolve()
     try:
-        bases = [root, *((root / Path(d.strip("'\"")).expanduser()) for d in _CD.findall(command)[:3])]
+        bases = [
+            root,
+            *((root / Path(m[1].strip("'\"")).expanduser()) for m in itertools.islice(_CD.finditer(command), 3)),
+        ]
     except RuntimeError:  # ``~nobody``
         bases = [root]
     found: dict[Path, None] = {}
-    for name in list(dict.fromkeys(_NAME.findall(command)))[:_MAX_NAMES]:
+    for name in itertools.islice(_names(command), _MAX_NAMES):
         for base in bases:
             try:
                 path = (base / Path(name).expanduser()).resolve()
