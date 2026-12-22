@@ -126,7 +126,7 @@ from k3code.permissions.state import PermissionState, mcp_trusted_servers, persi
 from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
 from k3code.providers import effort as effort_mod
 from k3code.providers import make_providers, provider_signature
-from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
+from k3code.providers.types import CONTINUATION_META, Message, StreamEvent, ToolCall, Usage, is_continuation
 from k3code.redact import REDACTED, redact, scrub_text, scrub_urls
 from k3code.reliability import BudgetExceeded, DiskGuardFull, Reliability, build_reliability, shared_netwatch
 from k3code.reliability import events as rev
@@ -4159,11 +4159,6 @@ def _resolve_model_specs(config: Any, key: str) -> list[str | list[str]]:
     return resolved
 
 
-#: ``Message.meta`` of a user message the harness wrote to continue a goal (implicit or /goal): stored with it as
-#: ``"meta"``, never sent to a provider. /undo skips these to reach the prompt the user sent.
-CONTINUATION_META: dict[str, Any] = {"continuation": True}
-
-
 def _run_level_stop(reason: str) -> bool:
     """A loop-guard stop for refusals, wandering or the output cap (``loop_guard:<kind>``): a stronger tier would hit
     the same wall (and a refused read would go on to a cloud model), so the turn ends as needs_input, no climb."""
@@ -6113,17 +6108,11 @@ async def _shell_exec(server: GatewayServer, params: dict[str, Any]) -> dict[str
     }
 
 
-def _is_continuation(message: dict[str, Any]) -> bool:
-    """A user message the harness wrote to continue a goal (``CONTINUATION_META``), not one the user sent."""
-    meta = message.get("meta")
-    return isinstance(meta, dict) and bool(meta.get("continuation"))
-
-
 async def _session_undo(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
     """/undo and /retry: drop the last user message and everything after it.
 
-    The goal's continuation prompts are no user messages here: after an auto-continued (or /goal) run, /undo drops
-    the whole run back to the prompt the user sent, as the TUI's transcript does (it never showed the continuations).
+    The goal's continuation prompts and the loop's nudges are no user messages here: after an auto-continued (or
+    /goal) run, /undo drops the whole run back to the prompt the user sent, as the TUI's transcript does (it never showed the continuations).
     It used to drop only the last continuation turn, so the run's earlier turns stayed in the conversation the next
     prompt (and /retry) went on from. ``removed``: the number of messages dropped.
 
@@ -6141,7 +6130,7 @@ async def _session_undo(server: GatewayServer, params: dict[str, Any]) -> dict[s
     for i in reversed(users):
         if compaction.is_handoff(messages[i].get("content")):
             break  # the run's own prompt was compacted into this summary: drop only the last turn, as before
-        if not _is_continuation(messages[i]):
+        if not is_continuation(messages[i].get("meta")):
             last_user = i
             break
     if last_user is None:

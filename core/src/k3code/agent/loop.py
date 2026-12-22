@@ -21,7 +21,14 @@ from k3code.paths import home as k3code_home
 from k3code.permissions import EXIT_PLAN_TOOL, Decision, PermissionMode
 from k3code.permissions.engine import home_read_only
 from k3code.permissions.state import PermissionState, log_audit
-from k3code.providers.types import INVALID_TOOL_CALL, SYSTEM_CACHE_KEY, Message, StreamEvent, ToolCall
+from k3code.providers.types import (
+    CONTINUATION_META,
+    INVALID_TOOL_CALL,
+    SYSTEM_CACHE_KEY,
+    Message,
+    StreamEvent,
+    ToolCall,
+)
 from k3code.redact import scrub_text
 from k3code.reliability import Reliability, ReliabilitySettings, sandbox
 from k3code.reliability.journal import interrupted_result
@@ -558,7 +565,7 @@ class AgentLoop:
                         self._continuations += 1
                         logger.info("Answer cut off at max_tokens: asking the model to continue")
                         content = f"{CUT_OFF_CONTINUE}\n{_reminder(cut_note)}" if cut_note else CUT_OFF_CONTINUE
-                        messages.append(Message(role="user", content=content))
+                        messages.append(Message(role="user", content=content, meta=dict(CONTINUATION_META)))
                         continue
                     reply = "".join(text_parts) or (
                         final_message.content if isinstance(final_message.content, str) else ""
@@ -569,7 +576,7 @@ class AgentLoop:
                         logger.info("Turn ended without a tool call or a final answer: asking the model to continue")
                         if not reply.strip():
                             final_message.content = "(no reply)"  # some servers reject an empty assistant message
-                        messages.append(Message(role="user", content=STALLED_CONTINUE))
+                        messages.append(Message(role="user", content=STALLED_CONTINUE, meta=dict(CONTINUATION_META)))
                         continue
                     if self._drain_steer(messages):
                         continue  # the user steered while the model answered: answer that too, in this turn

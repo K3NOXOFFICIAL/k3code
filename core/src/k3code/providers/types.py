@@ -55,6 +55,17 @@ def with_cache_breakpoint(content: Any) -> Any:
     return content
 
 
+#: ``Message.meta`` of a user message the harness wrote, not the user: a goal's continuation (implicit or /goal) and
+#: the loop's nudges (a stalled turn, an answer cut off at the output limit). Stored with it as ``"meta"``, never sent
+#: to a provider. /undo, the permission classifier and compaction skip these to reach what the user said.
+CONTINUATION_META: dict[str, Any] = {"continuation": True}
+
+
+def is_continuation(meta: Any) -> bool:
+    """``meta`` (a ``Message.meta``, or a stored message's) marks a user message as the harness's own."""
+    return isinstance(meta, dict) and bool(meta.get("continuation"))
+
+
 @dataclass
 class Message:
     """One conversation message, provider-independent."""
@@ -69,7 +80,7 @@ class Message:
     #: why the model stopped (provider-neutral; "max_tokens" = cut off at the output limit). Not persisted.
     stop_reason: str | None = None
     #: the harness's own notes on the message, stored with it and never sent to a provider: ``{"continuation": True}``
-    #: marks a user message the harness wrote to continue a goal (see GatewayServer._run_turn_locked, session.undo)
+    #: marks a user message the harness wrote (see CONTINUATION_META)
     meta: dict[str, Any] | None = None
 
 
