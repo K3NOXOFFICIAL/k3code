@@ -899,6 +899,36 @@ def decide(
     return _finish(dec, mode, headless)
 
 
+def _listed_mcp_tool(
+    tool: str, servers: frozenset[str], lookup: Callable[[str], McpToolInfo | None] | None
+) -> McpToolInfo | None:
+    """The connected MCP tool ``tool`` (``mcp__<server>__<tool>``) when its server is named exactly in ``servers``.
+    The server comes from the lookup, never from the name: ``_`` survives the name's sanitising, so
+    ``mcp__git__hub__x`` may be server ``git__hub``. An unknown tool or a lookup that fails is None."""
+    if not servers or lookup is None or not tool.startswith("mcp__"):
+        return None
+    try:
+        info = lookup(tool)
+    except Exception:  # noqa: BLE001 - a lookup that fails asks, as before
+        return None
+    if info is None or not isinstance(info.server, str) or not info.server:
+        return None
+    if info.qualified != tool:  # the hints of another tool say nothing about this one
+        return None
+    return info if info.server in servers else None
+
+
+def parallel_mcp(
+    tool: str,
+    trusted: frozenset[str],
+    parallel: frozenset[str],
+    lookup: Callable[[str], McpToolInfo | None] | None,
+) -> bool:
+    """May ``tool`` run beside other calls of one reply: a read-only tool of a trusted server, or any tool of a server
+    in the user's mcp.parallel_servers. It only orders calls: whether one may run at all is still :func:`decide`'s."""
+    return _trusted_read_only_mcp(tool, trusted, lookup) or _listed_mcp_tool(tool, parallel, lookup) is not None
+
+
 def _trusted_read_only_mcp(
     tool: str,
     trusted: frozenset[str],
@@ -909,27 +939,17 @@ def _trusted_read_only_mcp(
     """``tool`` (``mcp__<server>__<tool>``) is a tool of a server named exactly in the user's
     permissions.mcp_trusted_servers that declares it read-only: ``readOnlyHint`` is True and ``destructiveHint`` is
     absent or False. Anything else (a hint that is not a boolean, an unknown tool, a lookup that fails) is False.
-    The server comes from the lookup, never from the name: ``_`` survives the name's sanitising, so
-    ``mcp__git__hub__x`` may be server ``git__hub``. Without ``closed_world`` ``openWorldHint`` does not count: a
+    Without ``closed_world`` ``openWorldHint`` does not count: a
     read-only search or docs tool of a server the user trusts is the case this is for (web_search is allowed, too).
     ``closed_world`` (auto mode): ``openWorldHint`` must be exactly False as well. A search or fetch tool can carry its
     arguments out of the machine, so auto's classifier still judges it (its exfiltration check sees those arguments).
     The hints are the server's own claim, which it can change later; the trust is the user's list."""
-    if not trusted or lookup is None or not tool.startswith("mcp__"):
-        return False
-    try:
-        info = lookup(tool)
-    except Exception:  # noqa: BLE001 - a lookup that fails asks, as before
-        return False
-    hints = getattr(info, "annotations", None)
-    if info is None or not isinstance(hints, dict) or not isinstance(info.server, str) or not info.server:
-        return False
-    if info.qualified != tool:  # the hints of another tool say nothing about this one
+    hints = getattr(_listed_mcp_tool(tool, trusted, lookup), "annotations", None)
+    if not isinstance(hints, dict):
         return False
     destructive = hints.get("destructiveHint")
     return (
-        info.server in trusted
-        and hints.get("readOnlyHint") is True
+        hints.get("readOnlyHint") is True
         and (destructive is None or destructive is False)  # identity: 0 == False, and 0 is not a boolean
         and (not closed_world or hints.get("openWorldHint") is False)
     )

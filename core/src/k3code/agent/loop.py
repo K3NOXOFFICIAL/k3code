@@ -143,6 +143,8 @@ DeniedCallback = Callable[[str, dict[str, Any], Decision], None]
 _UNKNOWN_TOOL_LIST = 30
 #: Starts a sub-agent (subagents.tools): several in one reply run together, see _parallel_ok.
 TASK_TOOL = "task"
+#: The most calls of one reply that run at once; a longer run of parallel-safe calls is split.
+MAX_PARALLEL_CALLS = 8
 #: The note after a call refused for its shape (unknown tool, invalid block or arguments), not for an execution error.
 RETRY_HINT = "The previous tool call was malformed: {error} Fix the call and retry once; do not repeat the same call."
 
@@ -710,11 +712,17 @@ class AgentLoop:
     # `task` (start a sub-agent) is the one side-effect tool that batches, and only with other `task` calls: the model
     # fans out several sub-agents in one reply and they run at once, as many as the session's limit allows (see
     # subagents.runner.MAX_PARALLEL_TASKS); a child's own approval prompts are shown one at a time by the gateway.
+    # Every MCP tool is registered side_effect=True (nothing vouches for it). One batches like a read if the user does:
+    # a read-only tool of a trusted server, or any tool of a server in mcp.parallel_servers (engine.parallel_mcp).
     def _parallel_ok(self, tc: ToolCall) -> bool:
         if tc.name in ("bash", EXIT_PLAN_TOOL) or tc.name == INVALID_TOOL_CALL:
             return False
         found = self.tools.get(tc.name)
-        return found is not None and (not found[0].side_effect or (tc.name == TASK_TOOL and self.parallel_tasks))
+        if found is None:
+            return False
+        if not found[0].side_effect:
+            return True
+        return self.parallel_tasks if tc.name == TASK_TOOL else self.permissions.parallel_mcp(tc.name)
 
     def _batches(self, tool_calls: list[ToolCall]) -> list[list[ToolCall]]:
         """Split the calls of one reply into batches: runs of consecutive parallel-safe calls, and singletons."""
@@ -732,6 +740,8 @@ class AgentLoop:
             if self._parallel_ok(tc):
                 if run and (run[0].name == TASK_TOOL) != (tc.name == TASK_TOOL):
                     flush()  # a sub-agent may change what a read of the same batch would see
+                elif len(run) == MAX_PARALLEL_CALLS:
+                    flush()
                 run.append(tc)
             else:
                 flush()

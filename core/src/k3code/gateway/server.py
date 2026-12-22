@@ -122,7 +122,13 @@ from k3code.permissions import MODE_CYCLE_NAMES, PermissionMode, Rule, permissio
 from k3code.permissions.classifier import classifier_settings
 from k3code.permissions.classifier import classify as classify_permission
 from k3code.permissions.containment import JobContainment
-from k3code.permissions.state import PermissionState, mcp_trusted_servers, persist_rules, project_config_path
+from k3code.permissions.state import (
+    PermissionState,
+    mcp_parallel_servers,
+    mcp_trusted_servers,
+    persist_rules,
+    project_config_path,
+)
 from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
 from k3code.providers import effort as effort_mod
 from k3code.providers import make_providers, provider_signature
@@ -2483,10 +2489,12 @@ class GatewayServer:
         # (a project must not add a server), and only for a server that runs as the user's own config defines it (a
         # project can define a server under a trusted name); the tools' hints from the servers this gateway connected
         try:
-            own_servers = defined_servers(load_user_section("mcp"))
+            own_mcp = load_user_section("mcp")
+            own_servers = defined_servers(own_mcp)
         except Exception:  # noqa: BLE001 - as above: no server is trusted, the turn goes on
-            own_servers = {}
+            own_mcp, own_servers = None, {}
         session.perms.mcp_trusted_servers = mcp_trusted_servers(user_permissions)
+        session.perms.mcp_parallel_servers = mcp_parallel_servers(own_mcp)
         session.perms.mcp_lookup = lambda qualified: self.mcp.find_defined(qualified, own_servers)
         if classifier.enabled:
             loop.classify_call = lambda call, history, *, cwd, interactive: classify_permission(
