@@ -32,6 +32,7 @@ from k3code.reliability.loopguard import (
     RepeatBlocker,
     Verdict,
 )
+from k3code.reliability.progress import bash_changes
 from k3code.router import Router, RouterEvent
 from k3code.routing.tiers import TaskKind
 from k3code.toolerrors import Failure, describe_call, failure_of
@@ -57,6 +58,8 @@ STALLED_CONTINUE = (
     "Your last message ended without a tool call and without a final answer. "
     "If you were about to act, call the tool now. If the task is done, give your final answer in plain text."
 )
+CHECKPOINT_CONTINUE = "Checkpoint noted. Continue the task: take the next concrete action you named."
+CHECKPOINT_SKIPPED = "Not run: this step is a checkpoint without tools. Say what you learned and what you do next."
 _ANNOUNCES = re.compile(
     r"(?:now,? |next,? |first,? |ok,? |okay,? )?(?:let me|let's|i'll|i will|i need to|i should)\b", re.I
 )
@@ -75,6 +78,7 @@ def looks_stalled(text: str | None) -> bool:
 
 
 GUARD_SKIPPED = "Not run: the loop guard stopped the turn before this call."
+NOT_RUN = (GUARD_SKIPPED, CHECKPOINT_SKIPPED)
 #: ``Message.meta`` of the loop guard's run-level notes (refusal, output cap): they never hold back a repeat reminder
 RUN_NOTE_META: dict[str, Any] = {"loop_guard": "run"}
 CUT_OFF_CALL = (
@@ -380,6 +384,11 @@ class AgentLoop:
         self._denied: dict[str, str] = {}
         #: a loop-guard STOP met while the step's tool results were still coming in: applied once they are all in
         self._guard_stop: GuardOutcome | None = None
+        self._checkpoint = (
+            ""  # the guard's request for a no-tools checkpoint step, sent when this step's results are in
+        )
+        self._in_checkpoint = False  # the model call answers that request: no tool runs in it
+        self._batch_ns = 0  # when the current batch started (wall clock): what bash changed is newer
         self._repeats, self._repeat_blocked = RepeatBlocker(self.max_tool_repetitions), set()
         self._tell_home_started()
         self._elided, self._pinned, self._reads, self._step, self._learned = set(), set(), {}, 0, set()
@@ -538,6 +547,12 @@ class AgentLoop:
                         for stop_event in self._stop_for_input(messages, cut_guard):
                             yield stop_event
                         return
+                    if self._in_checkpoint:
+                        self._in_checkpoint = False
+                        if not final_message.content:
+                            final_message.content = "(no reply)"  # some servers reject an empty assistant message
+                        messages.append(Message(role="user", content=CHECKPOINT_CONTINUE, meta={"continuation": True}))
+                        continue
                     if cut and self._continuations < 3:
                         # the answer hit the output limit: it is not finished, so ask for the rest
                         self._continuations += 1
@@ -602,8 +617,10 @@ class AgentLoop:
                     steps.append(self._step)
                 names = ",".join(tc.name for tc in batch)
                 spans.mark("tool_start", session=self.session_id, turn=turn, tools=names, calls=len(batch))
-                started = time.monotonic()
-                if self._guard_stop is not None:  # the guard stopped the turn: the rest get a result, not a run
+                started, self._batch_ns = time.monotonic(), time.time_ns()
+                if self._in_checkpoint:
+                    results = [{"error": CHECKPOINT_SKIPPED} for _ in batch]
+                elif self._guard_stop is not None:  # the guard stopped the turn: the rest get a result, not a run
                     results = [{"error": GUARD_SKIPPED} for _ in batch]
                 elif len(batch) == 1:
                     results = [await self._execute_tool(batch[0])]
@@ -630,7 +647,7 @@ class AgentLoop:
                     # Yield the tool result as a stream event
                     yield StreamEvent(type="done", message=tool_msg)
                     failure = self._observe_result(tc, result, notes, reply)
-                    if result.get("error") == GUARD_SKIPPED or tc.id in self._repeat_blocked:
+                    if result.get("error") in NOT_RUN or tc.id in self._repeat_blocked:
                         continue  # never ran: not a failed call (it must not turn the guard's stop into tool_errors)
                     if tc.id in self._malformed:
                         self._malformed.discard(tc.id)
@@ -681,6 +698,10 @@ class AgentLoop:
                 yield StreamEvent(type="done", message=stop_msg)
                 return
             messages.extend(notes)
+            self._in_checkpoint = bool(self._checkpoint)
+            if self._checkpoint:  # the first wandering stop: one step without tools, then the run goes on
+                messages.append(Message(role="system", content=self._checkpoint, meta=dict(RUN_NOTE_META)))
+                self._checkpoint = ""
             self.turn_messages = messages
 
         # Only a configured cap gets here. Ending as if the task were finished hid it: the gateway reported the turn
@@ -1454,7 +1475,7 @@ class AgentLoop:
         there is one, already says to change approach; a lesson does not count against it)."""
         tag = "[learned] "
         failure = failure_of(tc.name, tc.arguments, result)
-        if result.get("error") == GUARD_SKIPPED or tc.id in self._repeat_blocked:
+        if result.get("error") in NOT_RUN or tc.id in self._repeat_blocked:
             return failure  # never ran: nothing to learn from and nothing for the guard to judge
         if self.on_tool_outcome is not None:
             try:
@@ -1476,9 +1497,18 @@ class AgentLoop:
         # content: an edit/test cycle on one file is progress each time, flipping it back to an old content is not
         succeeded = failure is None and "error" not in result
         changed = _change_mark(_resolve_path(str(path), self.cwd)) if succeeded and path else None
+        if tc.name == "bash":  # whatever the exit code: an edit followed by a failing test is still an edit
+            edited = bash_changes(str(tc.arguments.get("command", "")), self.cwd or Path.cwd(), self._batch_ns)
+            changed = "|".join(map(_change_mark, edited)) or None
         outcome = self.reliability.observe_tool_result(
-            tc, failure.signature if failure else None, describe_call(tc.name, tc.arguments), changed=changed
+            tc,
+            failure.signature if failure else None,
+            describe_call(tc.name, tc.arguments),
+            changed=changed,
+            output=str(result.get("content") or "") if succeeded else "",
         )
+        if outcome is not None and outcome.verdict is Verdict.RECOVER:
+            self._checkpoint = outcome.note
         if outcome is not None and outcome.verdict is Verdict.STOP:
             self._guard_stop = self._guard_stop or outcome
         # a lesson or a run-level note (refusal, output cap) is not a reminder to change approach: it holds none back
