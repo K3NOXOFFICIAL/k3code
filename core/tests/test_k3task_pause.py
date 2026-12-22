@@ -9,6 +9,7 @@ import pytest
 import m1cmd_helpers as m1
 from k3code.gateway.server import TASK_RESUME_PROMPT, LiveSession
 from test_agent_view_stop import KEEP_GOING, row_of, running
+from test_autonomy_gateway import make
 
 
 async def k3task(server, tmp_path) -> LiveSession:
@@ -29,8 +30,11 @@ def texts(live: LiveSession, role: str) -> list[str]:
 
 
 async def test_pause_ends_the_turn_after_the_step_and_unpause_continues_it(tmp_path, monkeypatch):
-    call = m1.tool_call("bash", {"command": "echo step-one"})
-    server, provider = m1.make_server(tmp_path, monkeypatch, [call, "all finished"])
+    steps = [
+        {"type": "tool_call", "when": "first", "name": "bash", "arguments": {"command": "echo step-one"}},
+        {"type": "text", "when": "after_tool", "text": "all finished"},
+    ]
+    server = make(tmp_path, monkeypatch, steps)
     live = await k3task(server, tmp_path)
     build = server._build_loop
 
