@@ -140,36 +140,58 @@ async def test_distill_ignores_decisions_older_than_the_window(tmp_path):
     clock = FakeClock()
     log = DecisionLog(tmp_path, clock)
     for i in range(3):
-        log.record("interrupt", session=f"s{i}", subject="bash", choice="stop")
+        log.record("scope", session=f"s{i}", subject="override", choice="small")
     clock.advance((distiller.PREFERENCE_WINDOW_DAYS + 1) * 86400)
     assert await distiller.distill(log, home=tmp_path, user_md=tmp_path / "U.md") == []
     for i in range(3):  # the same habit again, inside the window
-        log.record("interrupt", session=f"t{i}", subject="bash", choice="stop")
+        log.record("scope", session=f"t{i}", subject="override", choice="small")
     prefs = await distiller.distill(log, home=tmp_path, user_md=tmp_path / "U.md")
-    assert [p.key for p in prefs] == ["interrupt:bash"]
+    assert [p.key for p in prefs] == ["scope:small"]
 
 
 def test_repeats_inside_one_session_are_one_piece_of_evidence(tmp_path):
     log = DecisionLog(tmp_path)
     for _ in range(9):
-        log.record("interrupt", session="s1", subject="bash", choice="stop")
         log.record("scope", session="s1", subject="override", choice="small")
     assert _keys(log) == set()
     for i in (2, 3):
-        log.record("interrupt", session=f"s{i}", subject="bash", choice="stop")
+        log.record("scope", session=f"s{i}", subject="override", choice="small")
     (pref,) = distiller.derive(log)[0]
-    assert pref.key == "interrupt:bash" and pref.evidence == 3
+    assert pref.key == "scope:small" and pref.evidence == 3
 
 
 def test_a_habit_needs_one_project_not_one_stray_row_in_each(tmp_path):
     log = DecisionLog(tmp_path)
     for i, project in enumerate(("git:a", "git:b", "git:c")):
-        log.record("interrupt", session=f"s{i}", project=project, subject="bash", choice="stop")
+        log.record("scope", session=f"s{i}", project=project, subject="override", choice="small")
     assert _keys(log) == set()
     for i in (3, 4):
-        log.record("interrupt", session=f"s{i}", project="git:a", subject="bash", choice="stop")
+        log.record("scope", session=f"s{i}", project="git:a", subject="override", choice="small")
     (pref,) = distiller.derive(log)[0]
-    assert pref.key == "interrupt:bash" and pref.evidence == 3
+    assert pref.key == "scope:small" and pref.evidence == 3
+
+
+def test_interrupts_do_not_become_a_preference(tmp_path):
+    """A /stop says that a turn was stopped, not why: it ended up in the prompt as "keep bash steps small"."""
+    log = DecisionLog(tmp_path)
+    for i in range(6):
+        log.record("interrupt", session=f"s{i}", subject="bash", choice="stop")
+    assert distiller.derive(log) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("model", "kind", "keys"),
+    [
+        ("default", "review", set()),  # a placeholder, not a model the user turned away from
+        ("m-x", "interactive_turn", set()),  # picking a model for one's own chat
+        ("m-x", "review", {"avoid:m-x:review"}),
+    ],
+)
+def test_only_a_switch_away_from_a_real_model_for_a_task_is_an_aversion(tmp_path, model, kind, keys):
+    log = DecisionLog(tmp_path)
+    for i in range(3):
+        log.record("model_switch", session=f"s{i}", detail={"from": model, "to": "m-y", "task_kind": kind})
+    assert _keys(log) == keys
 
 
 def test_proposal_rate_is_taken_per_project_and_contradictions_are_dropped(tmp_path):

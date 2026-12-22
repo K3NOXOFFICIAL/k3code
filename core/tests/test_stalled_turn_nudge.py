@@ -67,6 +67,33 @@ def test_finished_replies(text):
     assert not looks_stalled(text)
 
 
+@pytest.mark.parametrize(
+    ("last_line", "stalled"),
+    [
+        # an offer, a remark or a wait for the user closes a finished answer
+        ("Let me know if you want the other two fixed as well.", False),
+        ("I need to know which database you use before I can go on.", False),
+        ("I should note that the second test was already failing.", False),
+        ("I should also mention that the cache is not cleared.", False),
+        ("I need to point out one open risk.", False),
+        ("I'll be happy to extend it.", False),
+        ("I\u2019ll leave the config as it is.", False),
+        ("I will stop here.", False),
+        ("I'll wait for your answer.", False),
+        ("I'll wait until you confirm.", False),
+        # an announced action does not, however close its words are
+        ("Let me look at the config.", True),
+        ("I need to check the schema first.", True),
+        ("I should also run the tests.", True),
+        ("I'll wait for the build to finish.", True),
+        ("I\u2019ll run the tests now.", True),
+        ("Next, I'll edit the parser.", True),
+    ],
+)
+def test_a_closing_phrase_is_no_stall_but_an_announced_action_is(last_line, stalled):
+    assert looks_stalled(f"The parser is fixed.\n{last_line}") is stalled
+
+
 @pytest.mark.parametrize("stalled", ["", "Let me check the file.", '{"name":"read","args":{"path":"a"}}'])
 async def test_stalled_turn_is_continued_once_answered(tmp_path, stalled):
     p = Scripted([_reply(stalled), _reply("Done. Nothing else to change.")])
@@ -79,6 +106,12 @@ async def test_stalled_turn_is_continued_once_answered(tmp_path, stalled):
 
 async def test_finished_answer_is_not_nudged(tmp_path):
     p = Scripted([_reply("Done. Nothing else to change.")])
+    [e async for e in _loop(p, tmp_path, 3).run("go")]
+    assert len(p.calls) == 1
+
+
+async def test_an_answer_that_ends_with_an_offer_is_not_nudged(tmp_path):
+    p = Scripted([_reply("Fixed, the tests pass.\nLet me know if you want more."), _reply("never reached")])
     [e async for e in _loop(p, tmp_path, 3).run("go")]
     assert len(p.calls) == 1
 
