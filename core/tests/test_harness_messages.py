@@ -1,5 +1,5 @@
-"""What the harness itself says as a user message (a nudge, a goal's continuation) is in ``<system-reminder>`` tags, which
-the system prompt names as k3code's, and the gateway never shows it as something the user wrote."""
+"""What the harness itself says as a user message (a nudge, a goal's continuation) is in ``<system-reminder>`` tags,
+which the system prompt names as k3code's, and the gateway never shows it as something the user wrote."""
 
 from __future__ import annotations
 
