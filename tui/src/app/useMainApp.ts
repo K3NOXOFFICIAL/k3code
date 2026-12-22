@@ -76,7 +76,7 @@ import type {
   SlashCatalog,
 } from "../types.js";
 
-import { setStripHandlers } from "../k3/agentStripStore.js";
+import { setStripHandlers, type StripRow } from "../k3/agentStripStore.js";
 import { clearProposals, setProposalHandlers } from "../k3/proposalsStore.js";
 
 import { applyAgentSnapshot } from "./agentRoster.js";
@@ -182,6 +182,19 @@ export function applyProposalAccept(
     sys(note);
   }
 }
+
+/**
+ * The request behind the agent view's `x`. `hold` keeps a session stopped that
+ * something would otherwise send on (a k3task keeper, a job): an interrupt
+ * alone ended one turn and the next started right after.
+ */
+export const stopRowRequest = (
+  row: Pick<StripRow, "id" | "kind">,
+  sid: null | string,
+): [string, Record<string, unknown>] =>
+  row.kind === "agent"
+    ? ["subagent.interrupt", { session_id: sid, subagent_id: row.id }]
+    : ["session.interrupt", { hold: true, session_id: row.id }];
 
 /**
  * Answer the open clarify with `answer` ("" is Esc / Ctrl+C cancel). Ctrl+C
@@ -902,18 +915,7 @@ export function useMainApp(gw: GatewayClient) {
         }
       },
       stop: (row) => {
-        const sid = getUiState().sid;
-
-        if (row.kind === "agent") {
-          gw.request("subagent.interrupt", {
-            session_id: sid,
-            subagent_id: row.id,
-          }).catch(() => {});
-        } else {
-          gw.request("session.interrupt", { session_id: row.id }).catch(
-            () => {},
-          );
-        }
+        gw.request(...stopRowRequest(row, getUiState().sid)).catch(() => {});
       },
     });
 

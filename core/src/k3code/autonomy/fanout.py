@@ -220,6 +220,8 @@ class FanoutExecutor:
 
     def applies(self, session: Any, gate: Any) -> list[str]:
         """The subtasks to fan out, or [] when this turn should just run normally."""
+        if getattr(session, "no_subagents", False):
+            return []
         v = getattr(gate, "verdict", None)
         if not self.cfg["enabled"] or v is None or not v.fanout_candidate or not gate.plan:
             return []

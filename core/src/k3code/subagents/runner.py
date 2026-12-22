@@ -234,6 +234,8 @@ class SubagentManager:
             raise RuntimeError("daemon is halted (/daemon pause): sub-agents are not started")
         if self.paused:
             raise RuntimeError("spawning is paused (/agents resume): sub-agents are not started")
+        if getattr(parent, "no_subagents", False):  # the backstop: /ultracode and the like come here without the tool
+            raise RuntimeError("this session may not start sub-agents")
         if depth > MAX_DEPTH:
             raise DepthLimit(f"sub-agent depth limit ({MAX_DEPTH}) reached")
         if isolation not in ("none", "worktree"):

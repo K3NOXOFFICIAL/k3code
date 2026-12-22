@@ -36,6 +36,7 @@ def _session(session_id: str, messages: list[dict], title: str = "", model: str 
         state="idle",
         paused=False,
         streaming=False,
+        user_stopped=False,
         turn_started_wall=0.0,
         offline_protection_error=None,
         background=False,

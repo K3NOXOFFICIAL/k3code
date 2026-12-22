@@ -357,7 +357,8 @@ class LiveSession:
         self.turn_id = ""
         #: The user stopped the turn in flight (/stop, Esc: ``interrupt_turn``); reset when the next turn starts. A
         #: cancellation without it (daemon stop, deleted session) is not the user's verdict on the work (issue #140).
-        self.user_stopped = False
+        #: A session held by the agent view's ``x`` (``hold_session``) still reads stopped after a daemon restart.
+        self.user_stopped = bool(stored.meta.get("held"))
         #: Approval prompts of the turn in flight the user answered "deny".
         self.turn_denials = 0
         #: Advisor consultations of the turn in flight (``autonomy.advisor_max_calls`` caps them).
@@ -415,6 +416,12 @@ class LiveSession:
     def unattended(self) -> bool:
         """A run nobody watches (background, cron/loop/automation task, goal continuation): it asks nobody anything."""
         return bool(self.background or self.task_kind or self.goal_continuation)
+
+    @property
+    def no_subagents(self) -> bool:
+        """This session does all its work itself: no sub-agent, ACP agent, fan-out, ultra mode or further background
+        session (``prompt.background`` with ``no_subagents``, as k3task sends). In the meta, so a resume keeps it."""
+        return bool(self.stored.meta.get("no_subagents"))
 
     @property
     def turn_in_flight(self) -> bool:
@@ -1503,6 +1510,7 @@ class GatewayServer:
                     "turn_started_at": s.turn_started_wall if s.streaming else None,
                     "status": s.state,
                     "state": s.state,
+                    "stopped": s.user_stopped and not s.streaming,  # the user ended its last turn
                     "paused": s.paused,
                     "offline_protection": not s.offline_protection_error,
                     "background": s.background,
@@ -2280,6 +2288,8 @@ class GatewayServer:
 
         ``context``: what the user's UserPromptSubmit hooks added, handed to the job with the task. ``pasted``: offsets
         of pasted text, where a wake word does not count."""
+        if getattr(session, "no_subagents", False):  # every mode here runs on sub-agents
+            return None
         if (hit := wakewords.detect_enabled(self.config, text, pasted)) is not None:
             # `hit.mode` is the wake word; WAKE_WORDS maps it to the command that runs (fanout -> ultracode,
             # ultrasketch -> preview, ultrareview -> review).
@@ -3907,6 +3917,8 @@ class GatewayServer:
     def _fresh_session_like(self, src: LiveSession, *, background: bool = False, cwd: str | None = None) -> LiveSession:
         """A new session with ``src``'s cwd (``cwd`` instead when given), model, permission mode, add-dirs and job
         containment (a guarded job's ``/bg`` or job session stays held to the job's clone, wherever its cwd is)."""
+        if background and getattr(src, "no_subagents", False):
+            raise _InvalidParams("this session may not start sub-agents or background sessions")
         stored = self.store.create(
             model=src.stored.model or self.config.default_model,
             provider=src.stored.provider or "",
@@ -3931,16 +3943,21 @@ class GatewayServer:
         self.active_list_changed()
         return live
 
-    def start_background(self, origin: LiveSession, prompt: str, cwd: str | None = None) -> LiveSession:
+    def start_background(
+        self, origin: LiveSession, prompt: str, cwd: str | None = None, *, no_subagents: bool = False
+    ) -> LiveSession:
         """``/bg <prompt>``: run ``prompt`` in a new background session; notify ``origin`` when it ends.
 
-        ``cwd``: the client's workspace (a TUI attached to a daemon); without it the session inherits ``origin``'s."""
+        ``cwd``: the client's workspace (a TUI attached to a daemon); without it the session inherits ``origin``'s.
+        ``no_subagents``: the new session (not ``origin``) may not start agents, see ``LiveSession.no_subagents``."""
         if self.halted:
             raise _InvalidParams("daemon is halted (/daemon pause); resume with /daemon resume")
         if self.background_paused:
             raise _InvalidParams("background work is paused (restart-storm safe mode); resume with /daemon resume")
         live = self._fresh_session_like(origin, background=True, cwd=cwd)
         live.stored.title = live.stored.title or " ".join(prompt.split())[:60]
+        if no_subagents:
+            live.stored.meta["no_subagents"] = True
         self.store.save(live.stored)
         # typed by the user: a wake word in it runs that mode here (the ultracode mode skips background sessions)
         live.turn_task = asyncio.get_running_loop().create_task(self._run_turn(live, TypedPrompt(prompt)))
@@ -4067,6 +4084,25 @@ class GatewayServer:
             session.reliability.cancel()  # abort a paused/parked wait too
         session.turn_task.cancel()
         return True
+
+    async def hold_session(self, session: LiveSession) -> bool:
+        """The agent view's ``x``: end the running turn and keep the session stopped.
+
+        An interrupt alone does not end a session that something keeps feeding: a keeper outside the daemon (``k3task``)
+        sends the next prompt as soon as the session is idle, a job its next tick. The hold is stored, so it outlives a
+        daemon restart; the job that owns the session is stopped. The session, its files and its worktree stay, and a
+        prompt the user types still runs. Returns whether a turn was running."""
+        session.stored.meta["held"] = True
+        self.store.save(session.stored)
+        if self.automation is not None:
+            jobs = self.automation.agent_jobs
+            for job in jobs.db.rows("agent_jobs", "session_id=?", (session.session_id,)):
+                jobs.stop(job["id"])
+        interrupted = await self.interrupt_turn(session.session_id)
+        session.user_stopped = True  # also between two turns, when there was nothing to interrupt
+        await tool_jobs.reap(session.session_id)  # the commands it left running in the background
+        self.active_list_changed()
+        return interrupted
 
     def _session_for(self, session_id: str | None) -> LiveSession | None:
         if session_id:
@@ -4619,6 +4655,9 @@ async def _session_title(server: GatewayServer, params: dict[str, Any]) -> dict[
 
 
 async def _session_interrupt(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    session = server._session_for(params.get("session_id"))
+    if params.get("hold") is True and session is not None:
+        return {"interrupted": await server.hold_session(session)}
     interrupted = await server.interrupt_turn(params.get("session_id"))
     return {"interrupted": interrupted}
 
@@ -4700,6 +4739,8 @@ async def _prompt_submit(server: GatewayServer, params: dict[str, Any]) -> dict[
     text = _require(params, "text")
     if server.halted:
         raise _InvalidParams("daemon is halted (/daemon pause); resume with /daemon resume")
+    if session.stored.meta.get("held") and params.get("automated") is True and params.get("background"):
+        raise _InvalidParams("the user stopped this session: it takes no more unattended prompts")
     server.last_user_activity = time.time()
     spans.mark("key_enter", session=session.session_id, chars=len(str(text)))
     # `automated`: text the TUI generated (a /skill expansion, the /go send, an accepted proposal), not typed by the
@@ -4727,8 +4768,15 @@ async def _prompt_background(server: GatewayServer, params: dict[str, Any]) -> d
         raise _InvalidParams("no active session")
     text = str(params.get("text") or "").strip()
     if text:
-        live = server.start_background(session, text, cwd=params.get("cwd"))
-        return {"session_id": live.session_id, "status": "started", "info": live.live_info()}
+        live = server.start_background(
+            session, text, cwd=params.get("cwd"), no_subagents=bool(params.get("no_subagents"))
+        )
+        return {
+            "session_id": live.session_id,
+            "status": "started",
+            "no_subagents": live.no_subagents,  # a caller that asked for it sees whether this daemon knows the flag
+            "info": live.live_info(),
+        }
     if not session.streaming or session.turn_task is None or session.turn_task.done():
         raise _InvalidParams("nothing is running in this session; give a prompt: /bg <prompt>")
     fresh = server.background_current(session, _ctx_client.get())

@@ -29,12 +29,12 @@ This document maps every JSON-RPC method and server→client event in the vendor
 | `session.archive` | `{session_ids: string[], archived?}` | `{archived: number, skipped: {id, reason}[]}` | ✅ | Archive stored sessions (`archived` defaults to true; false restores them, which also counts as "keep": they are not proposed again until saved again). A live session is skipped with reason `live` (it is in use; attaching took it out of the archive), an id with no stored row with `unknown`; `archived` counts the rows that changed. Never changes `updated_at`. Needs the daemon token on a socket |
 | `session.archive_decline` | `{session_ids: string[]}` | `{declined: number}` | ✅ | "Keep, stop asking": `session.archive_suggestions` leaves these sessions out until each is saved again. Needs the daemon token on a socket |
 | `session.archive_suggestions` | `{cwd}` | `{days, total, items: {id, title, preview, idle_days, message_count}[]}` | ✅ | Archive proposals: that project's non-empty, non-automation, unarchived sessions not saved for `days` (`retention.session_archive_days`, default 14; `0` = off and an empty reply), oldest first, at most 20 in `items` (`total` counts all). Live, current, attached and loop/automation-bound sessions are never proposed (none at all without the automation engine) |
-| `session.active_list` | `{current_session_id?}` | `{sessions: ActiveSession[]}` | ✅ | Agent strip / switcher; a live session's row carries `offline_protection` (false when its NetWatch failed to start: no offline pause/resume), `started_at` (when the stored session was created: age and sorting only) and `turn_started_at` (epoch s the turn in flight started, also while paused or waiting on an approval; `null` between turns): the "working N" time counts from `turn_started_at`, and a row without one shows no time |
+| `session.active_list` | `{current_session_id?}` | `{sessions: ActiveSession[]}` | ✅ | Agent strip / switcher; a live session's row carries `offline_protection` (false when its NetWatch failed to start: no offline pause/resume), `started_at` (when the stored session was created: age and sorting only) and `turn_started_at` (epoch s the turn in flight started, also while paused or waiting on an approval; `null` between turns): the "working N" time counts from `turn_started_at`, and a row without one shows no time; `stopped` is true when the user ended the last turn |
 | `session.resume` | `{session_id, compact?}` | `{session_id, info: SessionLiveInfo}` | ✅ | Resume stored session; if it was archived it leaves the archive, and counts as "keep" for the archive proposals until it is saved again |
 | `session.activate` | `{session_id}` | `{session_id, info: SessionLiveInfo}` | ✅ | Switch active session; it leaves the archive, as with `session.resume` |
 | `session.delete` | `{session_id}` | `{deleted: boolean}` | ✅ | Delete session |
 | `session.title` | `{session_id, title}` | `{ok: boolean}` | | Auto-titling (server sends `session.title` event) |
-| `session.interrupt` | `{session_id}` | `{interrupted: boolean}` | ✅ | Stop current turn |
+| `session.interrupt` | `{session_id, hold?}` | `{interrupted: boolean}` | ✅ | Stop current turn. `hold: true` (the agent view's `x`) keeps the session stopped: its background commands end, the job that owns it is stopped, and a `prompt.submit` with both `automated` and `background` is refused from then on, also after a daemon restart. Typed prompts still run |
 | `session.steer` | `{session_id, text, automated?, paste_spans?}` | `{steered: boolean}` | ✅ | Inject user text mid-turn. A steering message that no running loop takes runs as the next prompt, so, unless `automated` is true, it is routed like a typed prompt (wake words, ultracode mode) |
 | `session.control.read` | `{session_id}` | `{control: SessionControlSnapshot}` | ✅ | Read goal/loop/heartbeat |
 | `session.control` | `{session_id, goal?, loop?, heartbeat?}` | `{ok: boolean}` | | Write goal/loop/heartbeat |
@@ -364,7 +364,8 @@ These components should be hidden/stubbed in k3code M1. The pet/voice/wake/billi
 
 ## k3code M4b additions (Python gateway; not part of the Hermes contract)
 
-RPC: `prompt.background {session_id, text?}` (with `text`: new background session; without: hand the running turn
+RPC: `prompt.background {session_id, text?, no_subagents?}` (with `text`: new background session; `no_subagents: true`
+bars that session from starting agents or background sessions and is echoed in the reply; without `text`: hand the running turn
 to a background session and attach the client to a fresh one → `{session_id, new_session_id, status, info}`),
 `subagent.list`, `subagent.interrupt`, `subagent.tail` (served for the children of the `task` tool, fan-out and the
 ultra commands). Slash commands: `/bg`, `/ultraplan`, `/ultracode`, `/ultraresearch`, `/artifacts`.

@@ -133,7 +133,9 @@ const baseStateText = (row: ViewRow) =>
   row.kind === "past"
     ? relativeSessionAge(row.lastActive ?? undefined) || "earlier"
     : row.elapsedSeconds == null
-      ? LABEL[row.state]
+      ? row.stopped
+        ? "stopped"
+        : LABEL[row.state]
       : `${LABEL[row.state]} ${fmtDuration(row.elapsedSeconds)}`;
 
 /** A job row reads "active · tick 2m 5s ago": its own state, then how long since the last tick. */

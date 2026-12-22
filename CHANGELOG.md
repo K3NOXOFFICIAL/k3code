@@ -5,6 +5,8 @@ All notable changes are listed here. Until version 1.0, any release may change t
 ## Unreleased
 
 ### Fixed
+- **`x` in the agent view stops a background agent for good.** A session that `k3task` or a job keeps going started its next turn right after the stop. Now the turn and its background commands end, the job is stopped, automated background prompts are refused, and the row reads "stopped". The session and its files stay.
+- **A `k3task` session cannot start sub-agents.** `prompt.background` takes `no_subagents`: the new session gets no `task` or `agent_run` tool, no fan-out, no ultra modes, and `/bg` and `/jobs create` are refused in it. The flag is saved with the session.
 - **HTTP MCP servers that forget their session are reconnected.** After a 404 "Session terminated", "Session not found" or "Unknown MCP session", k3code connects again and retries the call once.
 - **`k3code term` sessions are capped.** A continued transcript over about 400,000 characters drops its oldest whole turns; a tool call and its result stay together.
 - **Recipe commands honor `--config-dir`**, and `recipe run` takes `--max-turns` and `--max-tool-repetitions`. A recipe's `max_turns` still only lowers the limit.

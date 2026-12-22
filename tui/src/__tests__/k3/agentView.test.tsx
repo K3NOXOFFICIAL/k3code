@@ -132,6 +132,26 @@ describe("AgentViewView", () => {
     expect(out).not.toContain(AGENT_VIEW_INPUT_HINT);
   });
 
+  it("reads stopped, not completed, for a session the user stopped", () => {
+    const rows = buildViewRows({
+      currentSid: null,
+      nowMs: Date.now(),
+      past: [],
+      sessions: [
+        {
+          id: "k3task",
+          message_count: 4,
+          status: "completed",
+          stopped: true,
+          title: "endless task",
+        },
+      ],
+      subagents: [],
+    });
+
+    expect(dump(rows)).toMatch(/endless task\s+stopped/);
+  });
+
   it("shows a session with no turn yet as idle (○) inside Completed, not as completed (✓)", () => {
     const out = dump([
       row(1, { title: "busy" }),
