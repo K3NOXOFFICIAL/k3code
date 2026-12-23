@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from typing import Any
 
 from k3code.artifacts import write_artifact_file
@@ -10,7 +11,7 @@ from k3code.autonomy import preview as preview_mod
 from k3code.autonomy.proposals import LEARNED_KINDS, format_proposals
 from k3code.autonomy.scope import SCOPES
 from k3code.commands import CommandDef
-from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
+from k3code.commands.menu import NO_UI_FLAG, Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.commands.ultra_cmd import JobSpec, start_spec
 from k3code.errors import ChainExhausted
 from k3code.learning import curator
@@ -26,6 +27,15 @@ def _live(ctx: Any, session_id: str | None) -> Any:
 
 
 class ScopeCommand(CommandDef):
+    menu = Menu(
+        "How big is the next task?",
+        (
+            *(Action(s, (s,), f"treat the next task as {s}") for s in SCOPES),
+            Action("auto", ("auto",), "classify each task"),
+            Action("Show", (NO_UI_FLAG,), "the scope set for the next task"),
+        ),
+    )
+
     def __init__(self) -> None:
         super().__init__(name="scope", help=f"Override the scope of the next task: /scope <{'|'.join(SCOPES)}|auto>")
 
@@ -359,7 +369,33 @@ def _refused(config: Any, text: str, provider: str) -> dict[str, Any]:
     return _msg(f"'{shown}' can't be used as an advisor. Options: {', '.join(advisor_options(config, provider))}")
 
 
+async def _advisors(state: MenuState) -> list[Choice]:
+    live = _live(state.ctx, state.session_id)
+    names = advisor_options(state.ctx.config, live.stored.provider if live is not None else "")
+    # the handler splits at spaces and knows two words and the flags itself: such a name cannot be typed either
+    return [
+        Choice(n, (n,))
+        for n in dict.fromkeys(names)
+        if shlex.quote(n) == n and n not in ("ask", "accept") and not n.startswith("--")
+    ]
+
+
+_ADVISOR = ((Step("Advisor", "Which advisor may the model consult?", _advisors),),)
+_QUESTION = Step("Question", "What should it look at?", (Choice("the work so far", ("--",)),), text=("--",))
+
+
 class AdvisorCommand(CommandDef):
+    menu = Menu(
+        "What do you want to do with the advisor?",
+        (
+            Action("Set", (), "save it in your config, for new sessions too", _ADVISOR),
+            Action("Set for this session", ("--session",), "not saved", _ADVISOR),
+            Action("Ask", ("ask",), "one critique, not part of the conversation", ((_QUESTION,),)),
+            Action("Accept", ("accept",), "add the last critique to the conversation"),
+            Action("Show", (NO_UI_FLAG,), "the current advisor and all names"),
+        ),
+    )
+
     def __init__(self) -> None:
         super().__init__(
             name="advisor",
@@ -370,6 +406,13 @@ class AdvisorCommand(CommandDef):
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
         live = _live(ctx, session_id)
         words = arg.split()
+        if words[:2] == ["ask", "--"]:  # the menu's form: the question is one shell word; typed text is taken as is
+            rest = arg.split(None, 2)[2] if len(words) > 2 else ""
+            try:
+                parsed = shlex.split(rest)
+            except ValueError:
+                parsed = []
+            return await self._ask(ctx, live, parsed[0] if len(parsed) == 1 else rest)
         session_only = "--session" in words
         words = [w for w in words if w not in ("--default", "--session")]  # --default: the old spelling, a no-op
         head = words[0] if words else ""

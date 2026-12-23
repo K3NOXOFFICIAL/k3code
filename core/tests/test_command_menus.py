@@ -30,9 +30,7 @@ from test_task_command import gateway
 PENDING: frozenset[str] = frozenset(
     [
         "add-dir",
-        "advisor",
         "artifacts",
-        "autocompact",
         "bg",
         "branch",
         "clear",
@@ -55,12 +53,10 @@ PENDING: frozenset[str] = frozenset(
         "k3jobs",
         "learn",
         "learned",
-        "maxagents",
         "mcp",
         "memory",
         "model",
         "optimizer",
-        "output-style",
         "pause",
         "permissions",
         "preview",
@@ -69,8 +65,6 @@ PENDING: frozenset[str] = frozenset(
         "refine",
         "rename",
         "resume",
-        "review",
-        "scope",
         "self-improve",
         "session-export",
         "settings",
@@ -281,7 +275,7 @@ async def test_stop_offers_the_running_tasks_and_pause_uses_jobs(tmp_path, monke
 
 @pytest.mark.parametrize(
     ("command", "menu"),
-    [("task list", True), ("task --no-ui", True), ("task", False), ("task create --once", True), ("maxagents", True)],
+    [("task list", True), ("task --no-ui", True), ("task", False), ("task create --once", True), ("help", True)],
 )
 async def test_arguments_no_ui_and_other_clients_send_no_ui_request(tmp_path, monkeypatch, command, menu):
     result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=command, menu=menu)
@@ -1024,6 +1018,128 @@ async def test_accepting_a_proposal_shows_its_action_and_a_long_text_is_cut(tmp_
     assert text == "pending: " + " ".join(["word"] * 60)[:100] + "…"  # the cut is visible
 
 
+async def only_bare_opens(tmp_path, monkeypatch, name, args):
+    """A bare ``name`` opens its menu, and Esc runs nothing; ``name args`` prints text and asks nothing."""
+    for command in (name, f"{name} {args}"):
+        home = tmp_path / str(len(command))
+        home.mkdir()
+        result, asked, ended, _ = await open_menu(home, monkeypatch, {}, command=command)
+        if command == name:
+            assert (result["type"], len(asked), ended) == ("menu", 1, [{"command": "", "notice": ""}])
+        else:
+            assert result["type"] == "message" and result["output"] and asked == [] and ended == []
+
+
+async def test_autocompact_menu(tmp_path, monkeypatch):
+    await only_bare_opens(tmp_path, monkeypatch, "autocompact", "80% --session")
+    _, choose, run = await session_menu(tmp_path, monkeypatch, "autocompact")
+    _, asked = await choose(Action="Set", Limit="auto")
+    for limit in [*asked[1][0]["choices"], "90k", "100,000", "55.5%"]:
+        assert (await choose(Action="Set", Limit=limit))[0] == f"/autocompact {shlex.quote(limit)}"
+        line, _ = await choose(Action="Set for this session", Limit=limit)
+        assert line.startswith("/autocompact --session ") and "For this session only:" in await run(line)
+    for bad in ("reset", "--session", "soon", "5", "99%"):
+        with pytest.raises(menu_mod.NothingToChoose):
+            await choose(Action="Set", Limit=bad)
+    assert (await choose(Action="Set"))[0] is None
+    line, _ = await choose(Action="Reset this session")
+    assert line == "/autocompact reset --session" and "back to the config" in await run(line)
+
+
+async def test_scope_menu(tmp_path, monkeypatch):
+    await only_bare_opens(tmp_path, monkeypatch, "scope", "huge")
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "scope")
+    live = next(iter(server.live.values()))
+    for level in ("trivial", "small", "medium", "large", "huge", "auto"):
+        line, _ = await choose(Action=level)
+        assert line == f"/scope {level}" and await run(line)
+        assert live.scope_override == (None if level == "auto" else level)
+
+
+async def test_maxagents_menu(tmp_path, monkeypatch):
+    await only_bare_opens(tmp_path, monkeypatch, "maxagents", "status")
+    _, choose, run = await session_menu(tmp_path, monkeypatch, "maxagents")
+    for n in ("auto", "4", "64"):
+        assert (await choose(Action="Per run", Agents=n))[0] == f"/maxagents {n}"
+        line, _ = await choose(Action="Per run, this session", Agents=n)
+        assert line == f"/maxagents --session {n}" and "For this session only:" in await run(line)
+    assert (await choose(Action="At once", Parallel="8"))[0] == "/maxagents parallel 8"
+    line, _ = await choose(Action="At once, this session", Parallel="3")
+    assert line == "/maxagents --session parallel 3" and "3 (this session) running at once" in await run(line)
+    for bad in ("reset", "status", "--session", "parallel", "0", "65"):
+        with pytest.raises(menu_mod.NothingToChoose):
+            await choose(Action="Per run", Agents=bad)
+        with pytest.raises(menu_mod.NothingToChoose):
+            await choose(Action="At once", Parallel=bad)
+    assert (await choose(Action="Per run"))[0] is None
+    assert "back to the config" in await run((await choose(Action="Reset this session"))[0])
+    assert "Sub-agents:" in await run((await choose(Action="Status"))[0])
+
+
+async def test_advisor_menu(tmp_path, monkeypatch):
+    await only_bare_opens(tmp_path, monkeypatch, "advisor", "off --session")
+    _, choose, run = await session_menu(tmp_path, monkeypatch, "advisor")
+    asked_for = []
+
+    async def advise(caller, context, question, **kw):
+        asked_for.append(question)
+        return "looks fine"
+
+    monkeypatch.setattr("k3code.autonomy.advisor.advise", advise)
+    line, asked = await choose(Action="Set", Advisor="strong")
+    assert line == "/advisor strong" and asked[1][0]["choices"][:3] == ["off", "auto", "strong"]
+    line, _ = await choose(Action="Set for this session", Advisor="off")
+    assert line == "/advisor --session off" and await run(line) == "Advisor off for this session only."
+    assert (await choose(Action="Set"))[0] is None and (await choose(Action="Ask"))[0] is None
+    for text in ("is it's --session flag ok?", "--default", "accept"):
+        line, _ = await choose(Action="Ask", Question=text)
+        assert "looks fine" in await run(line) and asked_for[-1] == text
+    await run((await choose(Action="Ask", Question="the work so far"))[0])
+    assert asked_for[-1] == ""
+    line, _ = await choose(Action="Accept")
+    assert line == "/advisor accept" and "added to the conversation" in await run(line)
+
+
+async def test_review_menu(tmp_path, monkeypatch):
+    await only_bare_opens(tmp_path, monkeypatch, "review", "no-such-file")
+    _, choose, _ = await session_menu(tmp_path, monkeypatch, "review")
+    git = {"result": (0, "*work\n main\n")}
+
+    async def fake_git(cwd, *args):
+        return git["result"]
+
+    monkeypatch.setattr("k3code.commands.review._git", fake_git)
+    for action, word in (("All changes", "all"), ("Staged", "staged"), ("Unstaged", "unstaged")):
+        assert (await choose(Action=action))[0] == f"/review {word}"
+    line, asked = await choose(Action="Since a base", Base="main")
+    assert line == "/review main...HEAD" and asked[1][0]["choices"] == ["main"]
+    assert (await choose(Action="Since a base", Base="v1..v2"))[0] == "/review v1..v2"
+    assert (await choose(Action="Path", Path="../my notes.md"))[0] == "/review '../my notes.md'"
+    assert (await choose(Action="Path"))[0] is None and (await choose(Action="Since a base"))[0] is None
+    for bad in ("staged", "--output=x..y"):
+        with pytest.raises(menu_mod.NothingToChoose):
+            await choose(Action="Since a base", Base=bad)
+    for bad in ("all", "staged", "unstaged", "--cached", "main..HEAD"):
+        with pytest.raises(menu_mod.NothingToChoose):
+            await choose(Action="Path", Path=bad)
+    git["result"] = (128, "fatal")
+    with pytest.raises(menu_mod.NothingToChoose, match="Not a git repository"):
+        await choose(Action="Since a base")
+
+
+async def test_output_style_menu(tmp_path, monkeypatch):
+    await only_bare_opens(tmp_path, monkeypatch, "output-style", "concise")
+    _, choose, run = await session_menu(tmp_path, monkeypatch, "output-style")
+    line, asked = await choose(Action="This session", Style="concise")
+    assert line == "/output-style concise" and "set to concise for this session (" in await run(line)
+    assert {"default", "concise", "explanatory", "learning"} <= set(asked[1][0]["choices"])
+    line, asked = await choose(Action="Also the default", Style="learning")
+    assert line == "/output-style --default learning"
+    assert dict(zip(asked[1][0]["choices"], asked[1][0]["descriptions"], strict=True))["concise"] == "current"
+    assert (await choose(Action="Also the default"))[0] is None  # left open: nothing runs
+    assert "Available:" in await run((await choose(Action="Show"))[0].removesuffix(" --no-ui"))
+
+
 _LEARNED = {
     "permission_rule": (
         {"tool": "bash", "pattern": "rm -rf build", "action": "allow", "scope": "user"},
@@ -1067,3 +1183,78 @@ async def test_accepting_a_long_skill_body_is_cut_with_a_pointer(tmp_path, monke
     p = server.autonomy.proposals.add("skill", "t", "a", payload={"op": "save", "name": "n", "body": "x" * 5000})
     _, asked = await choose(Action="Accept", Proposal=f"{p.id} [skill]")
     assert f"… see /proposals show {p.id}" in asked[-1][0]["question"]
+
+
+def _git_repo(path, *steps):
+    """A real repo at ``path``; each step is a git argument list run in it (no GIT_* from the caller)."""
+    import os
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env |= {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    path.mkdir(parents=True, exist_ok=True)
+    for i, step in enumerate(steps):
+        e = env | {
+            "GIT_COMMITTER_DATE": f"2020-01-01T00:{i % 60:02d}:00",
+            "GIT_AUTHOR_DATE": f"2020-01-01T00:{i % 60:02d}:00",
+        }
+        subprocess.run(["git", *step], cwd=path, env=e, check=True, capture_output=True)
+
+
+async def test_review_since_a_base_ignores_what_the_base_gained(tmp_path):
+    from k3code.commands.review import collect_target
+
+    repo = tmp_path / "repo"
+    _git_repo(
+        repo,
+        ["init", "-q", "-b", "main"],
+        ["commit", "-q", "--allow-empty", "-m", "root"],
+        ["checkout", "-q", "-b", "work"],
+        ["commit", "-q", "--allow-empty", "-m", "mine"],
+        ["checkout", "-q", "main"],
+    )
+    (repo / "on_main.txt").write_text("main only\n")
+    _git_repo(repo, ["add", "on_main.txt"], ["commit", "-q", "-m", "main moved"], ["checkout", "-q", "work"])
+    (repo / "mine.txt").write_text("mine\n")
+    _git_repo(repo, ["add", "mine.txt"], ["commit", "-q", "-m", "mine too"])
+    _, text = await collect_target(repo, "main...HEAD")
+    assert "mine.txt" in text and "on_main.txt" not in text
+
+
+async def test_review_base_picker_lists_the_default_branch_first_even_when_old(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    steps = [["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "root"]]
+    for n in range(25):
+        steps += [["checkout", "-q", "-b", f"b{n:02d}", "main"], ["commit", "-q", "--allow-empty", "-m", f"c{n}"]]
+    _git_repo(repo, *steps)
+    monkeypatch.setattr("k3code.commands.review.session_cwd", lambda ctx, sid: repo)
+    from k3code.commands.review import _bases
+
+    choices = await _bases(menu_mod.MenuState(None, "", ()))
+    assert choices[0].label == "main" and choices[0].args == ("main...HEAD",) and len(choices) == 21
+
+
+async def test_hand_typed_advisor_question_keeps_its_quotes_and_backslashes(tmp_path, monkeypatch):
+    _, _, run = await session_menu(tmp_path, monkeypatch, "advisor")
+    seen = []
+
+    async def advise(caller, context, question, **kw):
+        seen.append(question)
+        return "ok"
+
+    monkeypatch.setattr("k3code.autonomy.advisor.advise", advise)
+    typed = r'why does "a b" fail in C:\tmp\x?'
+    await run(f"/advisor ask -- {typed}")
+    await run(f"/advisor ask -- {shlex.quote(typed)}")  # a menu-built line round-trips
+    assert seen == [typed, typed]
+
+
+async def test_autocompact_limits_past_the_window_are_labelled_and_asked_about(tmp_path, monkeypatch):
+    _, choose, _ = await session_menu(tmp_path, monkeypatch, "autocompact")
+    line, asked = await choose(Action="Set", Limit="auto")
+    helps = dict(zip(asked[1][0]["choices"], asked[1][0]["descriptions"], strict=True))
+    assert "never compacts" not in helps["60%"]
+    _, asked = await choose(Action="Set", Limit="900k")
+    assert asked[-1][0]["choices"][0] == "Cancel" and "never compact" in asked[-1][0]["question"]
+    _, asked = await choose(Action="Set", Limit="60%")
+    assert asked[-1][0]["choices"][0] == "Run"

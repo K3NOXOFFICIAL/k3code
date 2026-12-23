@@ -59,6 +59,12 @@ Esc closes the menu.
 | `/goal` (no shell command) | Set, Status, Pause, Resume, Clear |
 | `/automations` (no shell command) | Add, List, Pause, Resume, Test, Remove, Accept a suggestion, Dismiss a suggestion |
 | `/proposals` (no shell command) | Show, Accept, Dismiss, All |
+| `/output-style` (no shell command) | This session, Also the default, Show |
+| `/maxagents` (no shell command) | Per run, At once (each saved or for this session), Reset this session, Status |
+| `/advisor` (no shell command) | Set, Set for this session, Ask, Accept, Show |
+| `/review` (no shell command) | All changes, Staged, Unstaged, Since a base, Path |
+| `/scope` (no shell command) | trivial, small, medium, large, huge, auto, Show |
+| `/autocompact` (no shell command) | Set, Set for this session, Reset this session, Show |
 
 - Actions on something that exists show a list to pick from; you can type an id or name instead, except for a
   suggestion or a proposal.
