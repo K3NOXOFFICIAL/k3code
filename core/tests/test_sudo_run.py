@@ -220,7 +220,10 @@ def test_sudo_is_found_only_when_root_owned_and_setuid(tmp_path, monkeypatch) ->
     planted = tmp_path / "bin"
     planted.mkdir()
     (planted / "sudo").write_text("#!/bin/sh\n")
-    (planted / "sudo").chmod(0o4755)
+    try:
+        (planted / "sudo").chmod(0o4755)
+    except PermissionError:
+        pytest.skip("setuid bit not supported on this filesystem (nosuid tmpfs)")
     monkeypatch.setattr("k3code.sudo_run.SUDO_DIRS", (str(planted),))
     assert sudo_run.find_sudo() is None  # owned by the test user, not root
 
