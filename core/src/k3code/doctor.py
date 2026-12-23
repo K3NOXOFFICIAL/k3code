@@ -636,8 +636,10 @@ def check_journal(home: Path) -> Check:
     paths = _newest_journals(jdir)
     deadline = time.monotonic() + JOURNAL_BUDGET_S
     checked = 0
+    budget_spent = False
     for path in paths[:JOURNAL_MAX_FILES]:
         if time.monotonic() > deadline:
+            budget_spent = True
             break
         checked += 1
         try:
@@ -652,7 +654,12 @@ def check_journal(home: Path) -> Check:
         if pending:
             open_sessions[path.stem] = len(pending)
     unchecked = len(paths) - checked
-    note = f" ({unchecked} older journal(s) not checked)" if unchecked else ""
+    if budget_spent:
+        note = f" ({unchecked} journal(s) not checked: the time budget was spent)"
+    elif unchecked:
+        note = f" ({unchecked} older journal(s) not checked)"
+    else:
+        note = ""
     if open_sessions:
         names = ", ".join(f"{k} ({v if v >= 0 else 'unreadable'})" for k, v in open_sessions.items())
         return Check(
