@@ -189,6 +189,24 @@ def test_browser_check_reports_playwright_and_chromium(monkeypatch, tmp_path):
     assert chk.status == doctor.OK and "Playwright and Chromium" in chk.detail
 
 
+def test_browser_check_counts_only_directories_as_chromium(monkeypatch, tmp_path):
+    """A file named ``chromium*`` in the browsers dir is not a Chromium install: the check reports Chromium missing
+    instead of treating the stray file as a Chromium directory."""
+    import importlib.util
+
+    from k3code import doctor
+
+    monkeypatch.setenv("K3CODE_DATA", str(tmp_path / "data"))
+    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "playwright" else None)
+    browsers = tmp_path / "data" / "browsers"
+    browsers.mkdir(parents=True)
+    (browsers / "chromium_stray").write_text("")  # a file, not a directory
+    chk = doctor.check_browser()
+    assert chk.status == doctor.WARN
+    assert "Chromium is missing" in chk.detail
+
+
 def test_browser_check_finds_the_headless_shell_playwright_installs(monkeypatch, tmp_path):
     """#104: Playwright 1.63 names the binary chrome-headless-shell; the check only knew chrome and headless_shell, so
     every fresh install warned 'no executable browser' and told the user to re-run an installer that skips Chromium."""
