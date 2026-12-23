@@ -65,7 +65,6 @@ PENDING: frozenset[str] = frozenset(
         "refine",
         "rename",
         "resume",
-        "review",
         "self-improve",
         "session-export",
         "settings",
@@ -1098,6 +1097,33 @@ async def test_advisor_menu(tmp_path, monkeypatch):
     assert asked_for[-1] == ""
     line, _ = await choose(Action="Accept")
     assert line == "/advisor accept" and "added to the conversation" in await run(line)
+
+
+async def test_review_menu(tmp_path, monkeypatch):
+    await only_bare_opens(tmp_path, monkeypatch, "review", "no-such-file")
+    _, choose, _ = await session_menu(tmp_path, monkeypatch, "review")
+    git = {"result": (0, "*work\n main\n")}
+
+    async def fake_git(cwd, *args):
+        return git["result"]
+
+    monkeypatch.setattr("k3code.commands.review._git", fake_git)
+    for action, word in (("All changes", "all"), ("Staged", "staged"), ("Unstaged", "unstaged")):
+        assert (await choose(Action=action))[0] == f"/review {word}"
+    line, asked = await choose(Action="Since a base", Base="main")
+    assert line == "/review main..HEAD" and asked[1][0]["choices"] == ["main"]
+    assert (await choose(Action="Since a base", Base="v1..v2"))[0] == "/review v1..v2"
+    assert (await choose(Action="Path", Path="../my notes.md"))[0] == "/review '../my notes.md'"
+    assert (await choose(Action="Path"))[0] is None and (await choose(Action="Since a base"))[0] is None
+    for bad in ("staged", "--output=x..y"):
+        with pytest.raises(menu_mod.NothingToChoose):
+            await choose(Action="Since a base", Base=bad)
+    for bad in ("all", "staged", "unstaged", "--cached", "main..HEAD"):
+        with pytest.raises(menu_mod.NothingToChoose):
+            await choose(Action="Path", Path=bad)
+    git["result"] = (128, "fatal")
+    with pytest.raises(menu_mod.NothingToChoose, match="Not a git repository"):
+        await choose(Action="Since a base")
 
 
 async def test_output_style_menu(tmp_path, monkeypatch):

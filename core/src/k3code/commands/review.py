@@ -10,6 +10,7 @@ from typing import Any
 from k3code.artifacts import write_artifact_file
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, session_cwd, split_args
+from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.commands.ultra_cmd import JobSpec, start_spec
 from k3code.goals import _extract_json_object
 from k3code.reliability.sandbox import child_env
@@ -133,7 +134,61 @@ def render_findings(result: dict[str, Any], desc: str) -> str:
     return "\n".join(lines)
 
 
+async def _bases(state: MenuState) -> list[Choice]:
+    """The other local branches, the last used first."""
+    cwd = session_cwd(state.ctx, state.session_id)
+    fmt = "--format=%(HEAD)%(refname:short)"
+    rc, out = await _git(cwd, "for-each-ref", "--sort=-committerdate", "--count=20", fmt, "refs/heads")
+    if rc != 0:
+        raise NothingToChoose("Not a git repository.")
+    names = [line[1:] for line in out.splitlines() if line.startswith(" ")]  # "*" marks the current branch
+    return [Choice(n, (f"{n}..HEAD",)) for n in names]
+
+
+def _check_range(text: str) -> None:
+    if ".." not in text or text.startswith("-"):
+        raise NothingToChoose(f"{text}: type a range such as main..HEAD.")
+
+
+def _check_path(text: str) -> None:
+    """A typed path is never one of the words, a flag for git or a range."""
+    if text in ("all", "staged", "unstaged") or text.startswith("-"):
+        raise NothingToChoose(f"{text}: for a path of that name, type ./{text}.")
+    if ".." in text and ".." not in Path(text).parts:
+        raise NothingToChoose(f"{text}: that is a range, not a path.")
+
+
+MENU = Menu(
+    "What should be reviewed?",
+    (
+        Action("All changes", ("all",), "staged and unstaged"),
+        Action("Staged", ("staged",), "only what is staged"),
+        Action("Unstaged", ("unstaged",), "only what is not staged"),
+        Action(
+            "Since a base",
+            (),
+            "the commits since a branch",
+            (
+                (
+                    Step(
+                        "Base", "Since which branch? (or type a range: main..HEAD)", _bases, text=(), check=_check_range
+                    ),
+                ),
+            ),
+        ),
+        Action(
+            "Path",
+            (),
+            "a file, or the changes in a directory",
+            ((Step("Path", "Which file or directory?", text=(), check=_check_path),),),
+        ),
+    ),
+)
+
+
 class ReviewCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(
             name="review",

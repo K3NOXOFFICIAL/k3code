@@ -62,6 +62,7 @@ Esc closes the menu.
 | `/output-style` (no shell command) | This session, Also the default, Show |
 | `/maxagents` (no shell command) | Per run, At once (each saved or for this session), Reset this session, Status |
 | `/advisor` (no shell command) | Set, Set for this session, Ask, Accept, Show |
+| `/review` (no shell command) | All changes, Staged, Unstaged, Since a base, Path |
 | `/scope` (no shell command) | trivial, small, medium, large, huge, auto, Show |
 | `/autocompact` (no shell command) | Set, Set for this session, Reset this session, Show |
 
