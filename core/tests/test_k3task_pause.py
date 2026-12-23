@@ -10,6 +10,7 @@ import m1cmd_helpers as m1
 from k3code.gateway.server import TASK_RESUME_PROMPT, LiveSession, transcript_rows
 from k3code.providers.types import RESUME_META
 from test_agent_view_stop import KEEP_GOING, row_of, running
+from test_auto_continue import scripted_judge
 from test_autonomy_gateway import make
 
 
@@ -112,6 +113,24 @@ async def test_stopping_a_paused_k3task_is_final_for_its_goal_too(tmp_path, monk
     await slash(server, live, "stop")
     assert not live.task_paused
     assert await server.watchdog_tick() == []
+
+
+async def test_a_prompt_typed_into_a_paused_goal_task_leaves_the_goal_waiting(tmp_path, monkeypatch):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    live = await k3task(server, tmp_path)
+    judge = server.goal_judge = scripted_judge(["continue", "done"])
+    server.goal_manager(live).set("tidy up")
+    await slash(server, live, "pause")
+
+    await m1.rpc(server, "prompt.submit", {"text": "how far are you?", "session_id": live.session_id})
+    await asyncio.wait_for(live.turn_task, 20)
+    assert texts(live, "user") == ["how far are you?"] and judge.calls == []
+    assert server.goal_manager(live).is_active()
+    assert (await row_of(server, live.session_id))["task_paused"] is True
+
+    await slash(server, live, "unpause")  # now it goes on, judged as before
+    await asyncio.wait_for(live.turn_task, 20)
+    assert len(judge.calls) == 2 and not server.goal_manager(live).is_active()
 
 
 async def test_a_normal_session_keeps_stop_and_pause_as_they_were(tmp_path, monkeypatch):
