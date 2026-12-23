@@ -846,6 +846,8 @@ def main(
 
     import asyncio
 
+    from pydantic import ValidationError
+
     from k3code import confio, trust
     from k3code.config import load_config
     from k3code.permissions import PermissionMode
@@ -858,8 +860,13 @@ def main(
         _offer_project_trust(project_dir)
     try:
         config = load_config(project_dir=project_dir)
-    except confio.ConfigError as e:  # not valid YAML or a failed validation: a clean message, not a traceback
+    except confio.ConfigError as e:  # not valid YAML: a clean message, not a traceback
         click.echo(f"k3code: error: {e}", err=True)
+        sys.exit(78)  # EX_CONFIG
+    except ValidationError as e:  # a value the settings reject; never str(e), it quotes the provider block
+        first = e.errors()[0]
+        loc = ".".join(str(x) for x in first["loc"])
+        click.echo(f"k3code: error: config: {loc}: {first['msg']}", err=True)
         sys.exit(78)  # EX_CONFIG
     if trust.decision(project_dir) in (trust.UNDECIDED, trust.DECLINED):
         click.echo(f"k3code: ignoring {trust.subject(project_dir)} (not trusted; `k3code trust` applies it)", err=True)
