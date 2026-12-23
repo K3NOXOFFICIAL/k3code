@@ -65,6 +65,20 @@ def test_load_config_missing_env_var_yields_empty_key(tmp_path: Path):
     assert config.providers[0].api_key == ""
 
 
+def test_a_malformed_user_config_raises_a_clean_error_not_a_pyyaml_traceback(tmp_path: Path):
+    """A config.yaml that is not valid YAML raises a clean confio.ConfigError naming the path and the line, instead of
+    PyYAML's ParserError reaching the user as a traceback."""
+    from k3code.confio import ConfigError
+
+    cfg_dir = Path(os.environ["K3CODE_HOME"])
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "config.yaml").write_text("providers:\n  - [unclosed\nbad: [yaml\n")
+    with pytest.raises(ConfigError) as exc:
+        load_config(project_dir=tmp_path)
+    assert "not valid YAML" in str(exc.value)
+    assert str(cfg_dir / "config.yaml") in str(exc.value)  # the path is named
+
+
 def _fake_key() -> str:
     return "sk-fake-" + secrets.token_hex(20)  # built at run time: never a real key
 

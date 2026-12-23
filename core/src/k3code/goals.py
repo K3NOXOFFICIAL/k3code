@@ -18,8 +18,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import re
 import shlex
+import signal
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
@@ -201,7 +203,10 @@ async def run_gate(gate: GoalGate, *, cwd: str | None = None) -> tuple[bool, int
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), max(1, int(gate.timeout_seconds)))
         except TimeoutError:
-            proc.kill()
+            # kill the whole group: the gate's shell and the check it ran are separate processes; killing only the
+            # shell leaves the check running and it holds the pipes open, so wait() blocks past the timeout
+            with contextlib.suppress(ProcessLookupError):  # it may have exited while a child held the pipes open
+                os.killpg(proc.pid, signal.SIGKILL)
             await proc.wait()
             return False, -1, f"[check timed out after {gate.timeout_seconds}s]"
         text = out.decode("utf-8", errors="replace")
