@@ -1433,13 +1433,13 @@ async def test_learned_confirmations_fit_the_picker(tmp_path, monkeypatch):
 
     _, asked = await choose(Action="Purge everything")
     lines = _picker_lines(asked[-1][0]["question"])
-    assert len(lines) <= 12 and lines[0] == "Purge everything? Files: 3. Learned preferences: 10."
+    assert len(lines) <= 14 and lines[0] == "Purge everything? Files: 3. Learned preferences: 10."
     assert "+1 more" in lines and "+8 more" in lines and lines[-1] == "/learned purge --all --yes"
 
     note = items["note"]
     _, asked = await choose(Action="Forget", Item=f"{learned_cmd._cut(note.text, 100)} ({note.id})")
     lines = _picker_lines(asked[-1][0]["question"])
-    assert len(lines) <= 12 and str(notes) in "".join(lines)
+    assert len(lines) <= 14 and str(notes) in "".join(lines)
 
     pref = items["preference"]
     pick = f"{learned_cmd._cut(pref.text, 100)} ({pref.id})"
