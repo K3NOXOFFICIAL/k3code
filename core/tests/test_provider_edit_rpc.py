@@ -126,6 +126,18 @@ async def test_bad_edits_are_clean_errors_and_write_nothing(server, params, mess
     assert chain_config.config_path().read_text() == before
 
 
+def test_editing_a_config_that_is_not_valid_yaml_is_a_clean_error(tmp_path, monkeypatch) -> None:
+    """A user config that is not valid YAML must not let PyYAML's ParserError reach the user: edit_config raises a
+    clean ChainEditError naming the file, which the /model chain command already reports."""
+    from k3code.chain_config import ChainEditError
+
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path))
+    chain_config.config_path().write_text("providers:\n  - [unclosed\nbad: [yaml\n")
+    with pytest.raises(ChainEditError) as exc:
+        chain_config.edit_config("add", ["x", "kind=openai"])
+    assert "not valid YAML" in str(exc.value)
+
+
 async def test_key_is_revealed_only_by_provider_key_and_is_not_an_open_method(server):
     from k3code.gateway.server import OPEN_METHODS
 
