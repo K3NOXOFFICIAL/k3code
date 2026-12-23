@@ -266,6 +266,29 @@ def test_persist_rules_refuses_a_user_config_kept_inside_the_project(tmp_path, m
     assert user_config_path().read_text() == "permission_mode: ask\n"
 
 
+def test_persist_rules_refuses_a_link_put_there_while_it_waited_for_the_lock(tmp_path, monkeypatch):
+    import contextlib
+
+    from k3code import confio
+    from k3code.permissions.state import persist_rules
+
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("permission_mode: ask\n")
+    path = project_config_path(tmp_path / "project")
+    locked = confio.locked
+
+    @contextlib.contextmanager
+    def swapped(p):
+        with locked(p):
+            path.symlink_to(outside)
+            yield
+
+    monkeypatch.setattr(confio, "locked", swapped)
+    with pytest.raises(confio.ConfigError, match="leaves the project"):
+        persist_rules(path, [Rule(tool="bash", pattern="*", action="allow")])
+    assert outside.read_text() == "permission_mode: ask\n"
+
+
 def test_persist_rules_follows_a_link_that_stays_in_the_project(tmp_path):
     from k3code.permissions.state import persist_rules
 

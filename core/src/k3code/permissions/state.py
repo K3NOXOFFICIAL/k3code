@@ -247,6 +247,7 @@ def persist_rules(path: Path, rules: list[Rule]) -> None:
     _refuse_link_out_of_project(path)  # first: the directory and the lock file below would follow the link too
     ensure_state_dir(path.parent)  # 0700 for the user config's $K3CODE_HOME, the umask's mode in a project
     with confio.locked(path):  # read-modify-write: two approvals at once must not drop one another's rule
+        _refuse_link_out_of_project(path)  # again: the link may have been put there while this waited for the lock
         data: dict[str, Any] = {}
         if path.is_file():
             data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
