@@ -13,11 +13,23 @@ import yaml
 
 from k3code.mcpclient import McpToolInfo
 from k3code.permissions import PermissionMode, Rule, decide
+from k3code.permissions.state import mcp_parallel_servers, mcp_trusted_servers
 
 CWD = "/proj"
 MODES = ("default", "accept-edits", "auto")
 TOOL = "mcp__docs__search"
 TRUSTED = frozenset({"docs"})
+
+
+def test_mcp_server_name_lists_strip_padding() -> None:
+    """A server name with surrounding spaces in config names the same server as a clean one: the list is stripped,
+    so a padded entry is trusted (and parallel) like a clean one."""
+    assert mcp_trusted_servers({"mcp_trusted_servers": [" docs ", "wiki"]}) == frozenset({"docs", "wiki"})
+    assert mcp_parallel_servers({"parallel_servers": [" docs "]}) == frozenset({"docs"})
+    # a blank entry is rejected (the whole list fails closed), as before
+    assert mcp_trusted_servers({"mcp_trusted_servers": ["docs", "  "]}) == frozenset()
+    assert mcp_trusted_servers({}) == frozenset()
+    assert mcp_trusted_servers({"mcp_trusted_servers": "docs"}) == frozenset()
 
 
 def _r(tool: str, pattern: str, action: str) -> Rule:
