@@ -183,6 +183,36 @@ def test_remove_rule_keeps_the_other_rules_of_its_entry(tmp_path, section, remov
     assert {(r.tool, r.pattern, r.action) for r in rules} == kept
 
 
+@pytest.mark.parametrize("entry", ["deny", {"*": "deny"}, "ask"])
+@pytest.mark.parametrize("replace", [True, False])
+def test_set_rule_over_an_entry_keeps_its_other_rules(tmp_path, monkeypatch, entry, replace):
+    """`mcp__fs: deny` is the whole server `mcp__fs__*` too: an allow written over it must not open the server."""
+    import yaml
+
+    perms = _perms(tmp_path, monkeypatch)
+    path = project_config_path(tmp_path)
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump({"permissions": {"mcp__fs": entry}}))
+    trust.record(tmp_path, trusted=True)
+    perms.reload()
+    old = perms.project_rules[1]
+    assert (old.tool, old.pattern) == ("mcp__fs__*", "*")
+    replace_id = "p1" if replace else None
+    set_rule(perms, action="allow", tool="mcp__fs", pattern="*", scope="project", replace_id=replace_id)
+    assert set(perms.project_rules) == {Rule(tool="mcp__fs", pattern="*", action="allow"), old}
+    assert trust.decision(tmp_path) == trust.TRUSTED
+
+
+def test_set_rule_over_an_entry_adds_nothing_the_new_rule_covers(tmp_path, monkeypatch):
+    import yaml
+
+    perms = _perms(tmp_path, monkeypatch)
+    set_rule(perms, action="ask", tool="mcp__fs", pattern="*", scope="project")
+    set_rule(perms, action="deny", tool="mcp__fs", pattern="*", scope="project", replace_id="p1")
+    config = yaml.safe_load(project_config_path(tmp_path).read_text())
+    assert config["permissions"] == {"mcp__fs": {"*": "deny"}}
+
+
 def test_remove_rule_refuses_when_the_rest_of_its_entry_cannot_be_kept(tmp_path):
     """`mcp__a__b: deny` always reads as `mcp__a__b__*` too, so the server's deny cannot go and the tool's stay."""
     import yaml

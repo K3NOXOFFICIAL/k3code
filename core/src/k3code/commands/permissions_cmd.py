@@ -109,6 +109,25 @@ def _keep_siblings(perms: dict[str, Any], rule: Rule, reading: list[Rule]) -> No
             section[key] = r.action
 
 
+def _lost_by_overwrite(path: Path, rule: Rule) -> list[Rule]:
+    """The rules that go when persist_rules replaces the ``permissions.<tool>`` entry of ``rule``'s pattern: what that
+    entry stands for (``mcp__fs: deny`` is ``mcp__fs__*`` too) besides the pattern being set, and that ``rule`` does
+    not set at least as strictly. Raises ValueError, before anything is written, when they cannot be kept."""
+    data = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+    section = (data.get("permissions") or {}).get(rule.tool)
+    entries = section if isinstance(section, dict) else {} if section is None else {"*": section}
+    if rule.pattern not in entries:
+        return []
+    old = from_config({rule.tool: {rule.pattern: entries[rule.pattern]}}, [])
+    new = {
+        (r.tool, r.pattern): ACTION_RANK[r.action] for r in from_config({rule.tool: {rule.pattern: rule.action}}, [])
+    }
+    new[(rule.tool, rule.pattern)] = ACTION_RANK["deny"]  # the rule being replaced: the user's new action stands
+    lost = [r for r in old if new.get((r.tool, r.pattern), 0) < ACTION_RANK[r.action]]
+    _keep_siblings({}, rule, lost)
+    return lost
+
+
 Scope = Literal["session", "project", "user"]
 _SCOPES = ("session", "project", "user")
 _ACTIONS = ("allow", "ask", "deny")
@@ -171,7 +190,13 @@ def set_rule(
         perms.session_rules.append(rule)
     else:
         path = _config_path(perms, scope)
+        lost = _lost_by_overwrite(path, rule)
         persist_rules(path, [rule])
+        if lost:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            _keep_siblings(data["permissions"], rule, lost)
+            with trust.keeping_trust(path):
+                path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
         perms.reload()
     if old is not None:
         src, old_rule = old
