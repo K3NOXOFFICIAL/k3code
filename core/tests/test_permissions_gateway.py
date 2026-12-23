@@ -142,6 +142,20 @@ async def test_always_persists_project_rule_and_new_session_skips(tmp_path, monk
     assert rows[0]["choice"] == "always" and rows[0]["detail"]["tool"] == "bash" and rows[0]["cwd"] == str(tmp_path)
 
 
+async def test_always_with_a_linked_project_config_runs_the_call_and_stores_nothing(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path, [bash("touch b.txt", "1"), "ok"], monkeypatch)
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.yaml"
+    outside.write_text("permission_mode: ask\n")
+    (tmp_path / ".k3code").mkdir()
+    (tmp_path / ".k3code" / "config.yaml").symlink_to(outside)
+    await call(server, "session.create", {"cwd": str(tmp_path)})
+    seen = await run_turn(server, "go", [{"choice": "always"}])
+    assert len(seen) == 1
+    assert (tmp_path / "b.txt").exists()  # the user approved this call
+    assert outside.read_text() == "permission_mode: ask\n"
+    assert any("leaves the project; no rule was written" in line for line in server._frames)  # and was told
+
+
 async def test_always_prompt_offers_project_and_user_scopes(tmp_path, monkeypatch):
     server, _ = make_server(tmp_path, [bash("git commit -m x", "1"), "ok"], monkeypatch)
     await call(server, "session.create", {"cwd": str(tmp_path)})

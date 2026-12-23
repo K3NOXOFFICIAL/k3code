@@ -278,6 +278,28 @@ async def test_slash_command_git_gets_the_scrubbed_child_env(tmp_path, monkeypat
     assert not names & {"K3CODE_GATEWAY_SOCKET", "HERMES_TUI_GATEWAY_URL", "OMNIROUTE_API_KEY"}, names
 
 
+@pytest.mark.parametrize("module", ["k3code.commands.branch", "k3code.commands.review"])
+async def test_the_command_git_helper_keeps_stderr_out_of_a_zero_exit_answer(tmp_path, monkeypatch, module) -> None:
+    """The helper must not merge stderr into stdout: a warning git prints on stderr would land after a value the
+    command parses (a repository root, a branch name) and corrupt it. On a zero exit the answer is stdout alone; on a
+    non-zero exit it is stderr, so an error message keeps its detail."""
+    import importlib
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake_git = bindir / "git"
+    # stdout "OUT", stderr "ERR", exit 0: the zero-exit answer must be "OUT", never the stderr text.
+    fake_git.write_text("#!/bin/sh\nprintf 'OUT'\nprintf 'ERR' >&2\nexit 0\n")
+    fake_git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    rc, out = await importlib.import_module(module)._git(tmp_path, "rev-parse", "--show-toplevel")
+    assert rc == 0 and out == "OUT"  # stdout alone, no "ERR" mixed in
+    # A non-zero exit returns the stderr text, so an error message keeps its detail.
+    fake_git.write_text("#!/bin/sh\nprintf 'OUT'\nprintf 'ERR' >&2\nexit 1\n")
+    rc2, out2 = await importlib.import_module(module)._git(tmp_path, "rev-parse", "--show-toplevel")
+    assert rc2 == 1 and "ERR" in out2
+
+
 async def test_the_daemon_drops_the_socket_variables_from_its_own_environment(tmp_path, monkeypatch):
     """Children that get the daemon's whole environment (git in /branch, the claude CLI) must not inherit them."""
     from daemon_helpers import _stop_daemon

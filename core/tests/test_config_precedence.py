@@ -129,3 +129,15 @@ def test_cli_flag_beats_env(dirs: dict[str, Path], monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("K3CODE_PERMISSION_MODE", "ask")
     config = load_config(project_dir=dirs["project"], cli_overrides={"permission_mode": "yolo"})
     assert config.permission_mode == "yolo"
+
+
+def test_a_malformed_trusted_project_config_raises_a_clean_error(dirs: dict[str, Path]) -> None:
+    """A trusted project config that is not valid YAML raises a clean confio.ConfigError naming the file and the line,
+    instead of PyYAML's ParserError reaching the user as a traceback."""
+    from k3code.confio import ConfigError
+
+    _write_user(dirs, "permission_mode: auto-edit\n")
+    _write_project(dirs, "rules:\n  - [unclosed\n")
+    with pytest.raises(ConfigError) as exc:
+        load_config(project_dir=dirs["project"])
+    assert "not valid YAML" in str(exc.value)

@@ -316,6 +316,7 @@ async def spawn_unattended_shell(
         stdin=stdin,
         stdout=stdout,
         stderr=stderr,
+        start_new_session=True,  # own process group: a timeout can kill the shell and the command it ran
     )
 
 
