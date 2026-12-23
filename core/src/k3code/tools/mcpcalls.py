@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import itertools
 import re
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,10 +12,10 @@ from k3code.providers.types import ToolCall
 from k3code.tools import clip_head_tail
 
 MAX_BACKGROUND_CALLS = 8
-#: ``Message.meta`` key of a placeholder result: the ``mcpN`` id of the call it stands for
+#: ``Message.meta`` key of a placeholder result: the background id of the call it stands for
+#: (BackgroundCalls.add). The model's own call id is no key: some providers use the same one in every reply.
 PLACEHOLDER_META = "background_call"
 CANCELLED = "Cancelled: the turn ended before this background call finished. Its result is unknown."
-_ids = itertools.count(1)  # one count for the process: two sessions never show the same id
 # the closing ``>`` is optional: a tag cut short must not be completed by the text that follows it
 _TAG_RE = re.compile(r"<\s*/?\s*(?:system-reminder|untrusted_mcp_result)\b\s*/?\s*>?", re.IGNORECASE)
 
@@ -59,7 +59,7 @@ class BackgroundCalls:
         """Take over ``task``; None when MAX_BACKGROUND_CALLS are pending."""
         if len(self.pending) >= MAX_BACKGROUND_CALLS:
             return None
-        call_id = f"mcp{next(_ids)}"
+        call_id = f"mcp-{uuid.uuid4().hex[:12]}"  # stored with the session: unique across restarts too
         self.pending[call_id] = BackgroundCall(call_id, call, task)
         return StillRunning(call_id)
 

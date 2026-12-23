@@ -107,8 +107,8 @@ async def test_the_model_is_asked_again_while_the_call_runs_and_gets_the_result_
     await drain(loop)
     assert seen == [["start"]]
     placeholder = next(m for m in provider.requests[1] if m.tool_call_id == "c0")
-    assert re.search(r"still running as mcp\d+", placeholder.content)
-    assert [m.meta for m in late(loop.turn_messages)] == [{"late_result": "c0"}]
+    assert re.search(r"still running as mcp-[0-9a-f]{12};", placeholder.content)
+    assert [m.meta for m in late(loop.turn_messages)] == [{"late_result": placeholder.meta["background_call"]}]
     assert "slow ok" in late(provider.requests[-1])[0].content
     assert [o for o in outcomes if o[0] == "c0"] == [("c0", "slow ok")]  # observed once, with the real result
 
@@ -225,6 +225,35 @@ async def test_a_placeholder_left_by_a_dead_run_is_closed_at_the_next_start(tmp_
     sent = {m.tool_call_id: m.content for m in provider.requests[0] if m.role == "tool"}
     assert sent["c0"] == "still running" and "Cancelled" in sent["c1"]
     assert history[3].content == "still running"  # the caller's messages are not changed
+
+
+@pytest.mark.asyncio
+async def test_two_calls_with_the_same_id_are_both_closed_by_an_interrupt(tmp_path):
+    """openai_compat falls back to ids like ``repair_0``, the same in every reply."""
+    state: list[str] = []
+    loop, provider = make(tmp_path, [asks(SLOW), asks(SLOW)])
+    gated(loop, asyncio.Event(), state)
+    provider.on_request[2] = loop.interrupt
+    await drain(loop)
+    await asyncio.sleep(0)
+    answers = [m for m in loop.turn_messages if m.role == "tool"]
+    assert state.count("cancelled") == 2 and [m.tool_call_id for m in answers] == ["c0", "c0"]
+    assert all("Cancelled" in m.content and not m.meta for m in answers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ref", "closed"), [("mcp-b", [True, False]), ("c0", [False, True])], ids=["by background id", "old history"]
+)
+async def test_a_dead_runs_placeholders_with_the_same_id_are_told_apart(tmp_path, ref, closed):
+    history = [Message(role="user", content="a")]
+    for background_id in ("mcp-a", "mcp-b"):
+        meta = {"background_call": background_id}
+        history += [asks(SLOW), Message(role="tool", content="still running", tool_call_id="c0", meta=meta)]
+    history.append(Message(role="user", content="LATE", meta={"late_result": ref}))
+    loop, provider = make(tmp_path, [])
+    await drain(loop, history=history)
+    assert ["Cancelled" in m.content for m in provider.requests[0] if m.role == "tool"] == closed
 
 
 def test_the_transcript_keeps_the_meta(tmp_path):

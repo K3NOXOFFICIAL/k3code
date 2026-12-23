@@ -894,7 +894,7 @@ class AgentLoop:
         for late in done:
             result = late.result()
             text = late_message(late.id, late.call.name, str(self._stored_result(late.call, result)), limit)
-            messages.append(Message(role="user", content=text, meta={"late_result": late.call.id}))
+            messages.append(Message(role="user", content=text, meta={"late_result": late.id}))
             failure = self._observe_result(late.call, result, notes, late.reply)
             if not errors_stop:  # as in a batch: a success after the call that reached the limit does not undo it
                 self._count_result(late.call, result, failure)
@@ -913,13 +913,13 @@ class AgentLoop:
     def cancel_background_calls(self) -> None:
         """Stop the calls still in the background and put an outcome where their placeholders are: the result of one
         that finished undelivered, else "cancelled". Safe to call again."""
-        calls = {c.call.id: c for c in self._background_calls.cancel_all()}
+        calls = {c.id: c for c in self._background_calls.cancel_all()}
         if not calls:
             return
         messages = self.turn_messages
         for i, m in enumerate(messages):
-            late = calls.get(m.tool_call_id or "") if m.role == "tool" else None
-            if late is not None and (m.meta or {}).get(PLACEHOLDER_META) == late.id:
+            late = calls.get((m.meta or {}).get(PLACEHOLDER_META, "")) if m.role == "tool" else None
+            if late is not None:
                 result = late.result() if late.task.done() else {"error": CANCELLED}
                 messages[i] = self._tool_message(late.call, result)
         self.reliability.save_transcript(messages)
@@ -1736,10 +1736,18 @@ class AgentLoop:
 
 def _close_placeholders(messages: list[Message]) -> None:
     """Mark the background calls whose result never came as cancelled (new messages: the history's are shared)."""
-    answered = {(m.meta or {}).get("late_result") for m in messages if is_late_result(m)}
+    waiting: dict[int, Message] = {}
     for i, m in enumerate(messages):
-        if m.role == "tool" and PLACEHOLDER_META in (m.meta or {}) and m.tool_call_id not in answered:
-            messages[i] = replace(m, content=format_tool_result({"error": CANCELLED}), meta=None)
+        if m.role == "tool" and PLACEHOLDER_META in (m.meta or {}):
+            waiting[i] = m
+        elif is_late_result(m):
+            ref = (m.meta or {})["late_result"]
+            hit = next((j for j, p in waiting.items() if (p.meta or {})[PLACEHOLDER_META] == ref), None)
+            if hit is None:  # an older history names the model's call id, which may repeat: the oldest one waiting
+                hit = next((j for j, p in waiting.items() if p.tool_call_id == ref), None)
+            waiting.pop(hit, None)
+    for i, m in waiting.items():
+        messages[i] = replace(m, content=format_tool_result({"error": CANCELLED}), meta=None)
 
 
 def _source(decision: Decision) -> str:
