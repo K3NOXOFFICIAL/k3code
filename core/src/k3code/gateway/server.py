@@ -3653,8 +3653,8 @@ class GatewayServer:
         """
         if self.halted or self.background_paused:
             return False
-        if live.task_paused:
-            return False  # its goal goes on when the user resumes it
+        if live.task_paused or live.stored.meta.get("held"):
+            return False  # a paused k3task's goal waits for the unpause, a stopped session starts nothing unattended
         mgr = self.goal_manager(live)
         goal = mgr.state
         if goal is None or goal.status != "active":
@@ -4171,8 +4171,8 @@ class GatewayServer:
             for job in jobs.db.rows("agent_jobs", "session_id=?", (session.session_id,)):
                 jobs.stop(job["id"])
         interrupted = await self.interrupt_turn(session.session_id)
-        if not interrupted:  # an ending turn pauses its goal itself; an idle one's would be started again
-            self._block_goal_for(session, "interrupted")
+        # also with a turn running: one interrupted while the goal's judge is asked does not block the goal itself
+        self._block_goal_for(session, "interrupted")
         session.user_stopped = True  # also between two turns, when there was nothing to interrupt
         await tool_jobs.reap(session.session_id)  # the commands it left running in the background
         self.active_list_changed()

@@ -133,6 +133,29 @@ async def test_a_prompt_typed_into_a_paused_goal_task_leaves_the_goal_waiting(tm
     assert len(judge.calls) == 2 and not server.goal_manager(live).is_active()
 
 
+async def test_a_stop_while_the_goal_is_judged_stops_the_goal(tmp_path, monkeypatch):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    live = await k3task(server, tmp_path)
+    judging = asyncio.Event()
+
+    async def judge(*_args, **_kw):
+        judging.set()
+        await asyncio.Event().wait()
+
+    server.goal_judge = judge
+    mgr = server.goal_manager(live)
+    mgr.set("tidy up")
+    await m1.rpc(server, "prompt.submit", {**KEEP_GOING, "session_id": live.session_id})
+    await asyncio.wait_for(judging.wait(), 20)
+    assert await server.hold_session(live) is True
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(live.turn_task, 10)
+    assert not mgr.is_active()
+
+    mgr.resume()  # an active goal alone starts nothing in a stopped session either
+    assert mgr.is_active() and await server.watchdog_tick() == []
+
+
 async def test_a_normal_session_keeps_stop_and_pause_as_they_were(tmp_path, monkeypatch):
     server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
     live = server.live[await m1.new_session(server, tmp_path)]
