@@ -373,6 +373,22 @@ def test_install_links_check_flags_a_dangling_current_and_a_missing_previous(mon
     assert doctor.check_install_links().status == doctor.OK
 
 
+def test_install_links_check_warns_when_current_points_outside_versions(monkeypatch, tmp_path):
+    """A ``current`` symlink that resolves to a directory outside ``versions/`` runs code from an arbitrary place:
+    the check says so instead of reporting it installed."""
+    from k3code import doctor
+
+    data = tmp_path / "data"
+    (data / "versions").mkdir(parents=True)
+    outside = tmp_path / "somewhere-else"
+    outside.mkdir()
+    monkeypatch.setenv("K3CODE_DATA", str(data))
+    (data / "current").symlink_to(outside)
+    chk = doctor.check_install_links()
+    assert chk.status == doctor.WARN
+    assert "not in" in chk.detail and "arbitrary place" in chk.detail
+
+
 async def test_check_daemon_reports_the_running_version(tmp_path):
     import asyncio
 
