@@ -85,6 +85,8 @@ def transcript(messages: list[dict[str, Any]], limit: int = 9000) -> str:
     lines = []
     for m in messages:
         c = m.get("content")
+        if is_late_result(m):
+            continue  # an MCP server's text: it must not reach what is learned from the conversation
         if isinstance(c, str) and m.get("role") in ("user", "assistant"):
             clip = SUMMARY_CLIP if compaction.is_handoff(c) else 600
             lines.append(f"{m['role']}: {scrub_text(c, opaque=True)[:clip]}")
