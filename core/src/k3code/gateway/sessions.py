@@ -24,6 +24,7 @@ from typing import Any
 
 from k3code import sqlstore
 from k3code.paths import ensure_private_dir
+from k3code.providers.types import is_late_result
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,7 @@ def dump_messages(messages: list[dict[str, Any]]) -> str:
 def summarize_messages(messages: list[dict[str, Any]]) -> tuple[int, str]:
     """``(message count, preview)``: the preview is the first non-empty user message, cut to ``PREVIEW_CHARS``."""
     for m in messages:
-        if m.get("role") == "user" and m.get("content"):
+        if m.get("role") == "user" and m.get("content") and not is_late_result(m):
             return len(messages), str(m["content"])[:PREVIEW_CHARS]
     return len(messages), ""
 

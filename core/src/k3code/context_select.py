@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from k3code.context_budget import ELIDE_AT_RATIO
-from k3code.providers.types import Message
+from k3code.providers.types import Message, is_late_result
 from k3code.routing.tiers import TaskKind
 
 logger = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ def _clip(text: str, limit: int) -> str:
 def _task(messages: Sequence[Message]) -> str:
     """The latest user message: the prompt of this turn (a reused loop's history holds older ones first)."""
     for m in reversed(messages):
-        if m.role == "user" and m.content:
+        if m.role == "user" and m.content and not is_late_result(m):
             return m.content
     return ""
 

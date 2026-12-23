@@ -29,7 +29,7 @@ from typing import Any
 
 from k3code.learning.distiller import _write_private_json
 from k3code.paths import ensure_private_dir
-from k3code.providers.types import Message
+from k3code.providers.types import Message, is_late_result
 from k3code.redact import scrub_text
 from k3code.routing.tiers import TaskKind
 
@@ -71,6 +71,8 @@ def trajectory_text(messages: Iterable[dict[str, Any]]) -> str:
     lines = []
     for m in messages:
         content = m.get("content")
+        if is_late_result(m):
+            continue
         if m.get("role") in TRAJECTORY_ROLES and isinstance(content, str) and content.strip():
             lines.append(f"{m['role']}: {scrub_text(content, opaque=True)[:MESSAGE_CLIP]}")
     return "\n".join(lines)[-TRAJECTORY_LIMIT:]

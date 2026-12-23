@@ -409,6 +409,7 @@ class Reliability:
                         )
                         for c in d.get("tool_calls", [])
                     ],
+                    meta=d.get("meta") if isinstance(d.get("meta"), dict) else None,
                 )
                 for d in raw
             ]
@@ -562,6 +563,7 @@ def _transcript_lines(messages: list[Message]) -> bytes:
                     {"id": c.id, "name": c.name, "arguments": c.arguments, "raw_arguments": c.raw_arguments}
                     for c in m.tool_calls
                 ],
+                **({"meta": m.meta} if m.meta else {}),
             }
         )
         + "\n"

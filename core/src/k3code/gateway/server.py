@@ -132,7 +132,7 @@ from k3code.permissions.state import (
 from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
 from k3code.providers import effort as effort_mod
 from k3code.providers import make_providers, provider_signature
-from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
+from k3code.providers.types import Message, StreamEvent, ToolCall, Usage, is_late_result
 from k3code.redact import REDACTED, redact, scrub_text, scrub_urls
 from k3code.reliability import BudgetExceeded, DiskGuardFull, Reliability, build_reliability, shared_netwatch
 from k3code.reliability import events as rev
@@ -2468,6 +2468,7 @@ class GatewayServer:
         sudo_run.register(loop.tools, self, session)
         loop.hooks = userhooks.load(session.perms.cwd, session.session_id)  # re-read per loop: config edits apply
         loop.tool_error_stop_message = not escalates
+        loop.background_after_s = self.config.mcp.background_after_s
         decision = decision_settings(self.config)
         if decision.enabled:
             loop.elide_at_ratio = decision.at_ratio
@@ -2848,6 +2849,7 @@ class GatewayServer:
             session.idle_since = time.monotonic()
             # Persist whatever the loop accumulated, also on error and on /stop or shutdown (CancelledError):
             # this used to sit after the try block, which a cancellation skipped, so the whole turn vanished.
+            loop.cancel_background_calls()  # a cancelled turn may not have closed its run() yet
             await self._persist_turn(session, loop)
             self.learning.record_turn_replay(
                 session,
@@ -4570,6 +4572,8 @@ def transcript_rows(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if role == "tool":
             name, ctx = names.get(str(m.get("tool_call_id")), (str(m.get("name") or "tool"), ""))
             rows.append({"role": "tool", "name": name, "context": ctx})
+        elif is_late_result(m):
+            continue
         elif role in ("user", "assistant") and isinstance(content, str) and content.strip():
             rows.append({"role": role, "text": content})
     return rows
@@ -6141,7 +6145,7 @@ async def _session_undo(server: GatewayServer, params: dict[str, Any]) -> dict[s
     if session.turn_in_flight:
         raise _InvalidParams("a turn is running in this session; /undo when it ends")
     messages = list(session.messages)
-    users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
+    users = [i for i, m in enumerate(messages) if m.get("role") == "user" and not is_late_result(m)]
     last_user = users[-1] if users else None
     for i in reversed(users):
         if compaction.is_handoff(messages[i].get("content")):

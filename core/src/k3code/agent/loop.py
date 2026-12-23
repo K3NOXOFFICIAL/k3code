@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import difflib
 import hashlib
 import itertools
@@ -11,7 +12,7 @@ import os
 import re
 import stat
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,14 @@ from k3code.paths import home as k3code_home
 from k3code.permissions import EXIT_PLAN_TOOL, Decision, PermissionMode
 from k3code.permissions.engine import home_read_only
 from k3code.permissions.state import PermissionState, log_audit
-from k3code.providers.types import INVALID_TOOL_CALL, SYSTEM_CACHE_KEY, Message, StreamEvent, ToolCall
+from k3code.providers.types import (
+    INVALID_TOOL_CALL,
+    SYSTEM_CACHE_KEY,
+    Message,
+    StreamEvent,
+    ToolCall,
+    is_late_result,
+)
 from k3code.redact import scrub_text
 from k3code.reliability import Reliability, ReliabilitySettings, sandbox
 from k3code.reliability.journal import interrupted_result
@@ -45,10 +53,13 @@ from k3code.tools import (
     clip_tool_results,
     format_tool_result,
 )
+from k3code.tools.mcpcalls import CANCELLED, PLACEHOLDER_META, BackgroundCalls, StillRunning, late_message
 from k3code.tools.safe_open import Guard, file_guard, search_roots, write_beneath
 from k3code.tools.validate import Normalized, invalid_arguments, normalize_arguments
 from k3code.userhooks import HookOutcome, HookRunner
 
+#: how often a turn that waits for its background calls looks for a steering message and an interrupt
+BACKGROUND_POLL_S = 0.25
 CUT_OFF_CONTINUE = (
     "Your previous answer was cut off at the output token limit. Continue exactly where it stopped; "
     "do not repeat what you already wrote."
@@ -245,6 +256,12 @@ class AgentLoop:
         #: several `task` calls of one reply run at once (see _batch_kind); off in a sub-agent's loop: its own
         #: children take no session slot, so they run one after another
         self.parallel_tasks = True
+        #: ``mcp.background_after_s``: a read-only MCP call of a trusted server that runs longer than this goes on in
+        #: the background and its result joins the conversation later (see _call); 0 = every call is waited for
+        self.background_after_s = 0.0
+        self._background_calls = BackgroundCalls()
+        #: tool-call id -> set once the call's intent is journaled (approved, about to be sent): see _call
+        self._sent: dict[str, asyncio.Event] = {}
         self._guard_stop: GuardOutcome | None = None
         self.system_prompt = system_prompt
         #: Model calls one run() may make; 0 (the default) = no cap: a task runs until the model answers without a
@@ -372,6 +389,35 @@ class AgentLoop:
         call left open by a Ctrl-C or a crash is closed as interrupted, never run, and a clean finish keeps the
         transcript for the next call. ``resume`` is crash recovery: it re-runs the open calls instead.
         """
+        events = self._run(
+            user_prompt,
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            history=history,
+            resume=resume,
+            continue_session=continue_session,
+            prompt_meta=prompt_meta,
+        )
+        try:
+            async with contextlib.aclosing(events):
+                async for event in events:
+                    yield event
+        finally:
+            self.cancel_background_calls()  # however the run ended, no call outlives it
+
+    async def _run(
+        self,
+        user_prompt: str,
+        *,
+        model: str | None,
+        max_tokens: int,
+        temperature: float | None,
+        history: list[Message] | None,
+        resume: bool,
+        continue_session: bool,
+        prompt_meta: dict[str, Any] | None,
+    ) -> AsyncGenerator[StreamEvent]:
         # The reliability bundle is shared per session; bind its retry wrapper to *this* loop's router
         # (another loop on a different tier may have attached its own since construction).
         self.reliability.attach_router(self.router)
@@ -431,6 +477,7 @@ class AgentLoop:
                 if continue_session:
                     messages = _cap_transcript(messages, CONTINUE_MAX_CHARS)
                 self.turn_messages = messages  # the resumed transcript replaced the list
+        _close_placeholders(messages)  # of a run that died with calls in the background
         self.reliability.save_transcript(messages)
         if self.on_turn_start:
             await self.on_turn_start()  # the prompt is on disk before a slow first answer: a dropped terminal keeps it
@@ -443,6 +490,10 @@ class AgentLoop:
                 return
             logger.info("Turn %d%s", turn + 1, f"/{self.max_turns}" if self.max_turns > 0 else "")
             self._drain_steer(messages)
+            if (stop_events := self._deliver_late(messages)) is not None:
+                for stop_event in stop_events:
+                    yield stop_event
+                return
             # M2: disk guard + budget check before starting new work.
             self._check_disk_guard()
             self._check_budgets("turn start")
@@ -550,6 +601,12 @@ class AgentLoop:
                     reply = "".join(text_parts) or (
                         final_message.content if isinstance(final_message.content, str) else ""
                     )
+                    if self._background_calls.pending:
+                        # not finished: the results still on their way belong to this turn
+                        if not reply.strip():
+                            final_message.content = "(no reply)"  # some servers reject an empty assistant message
+                        await self._wait_for_background(messages)
+                        continue  # the top of the loop ends an interrupted turn and delivers what is done
                     if self._nudges < self.nudge_stalled and looks_stalled(reply):
                         # the turn ended empty or announcing an action: it is not finished, so ask the model to go on
                         self._nudges += 1
@@ -608,7 +665,7 @@ class AgentLoop:
                 if self._guard_stop is not None:  # the guard stopped the turn: the rest get a result, not a run
                     results = [{"error": GUARD_SKIPPED} for _ in batch]
                 elif len(batch) == 1:
-                    results = [await self._execute_tool(batch[0])]
+                    results = [await self._call(batch[0], steps[0])]
                 else:
                     results = await self._run_batch(batch, steps, messages)
                 spans.mark(
@@ -627,6 +684,10 @@ class AgentLoop:
                 for tc, result, tool_msg in zip(batch, results, tool_msgs, strict=True):
                     # Yield the tool result as a stream event
                     yield StreamEvent(type="done", message=tool_msg)
+                    if isinstance(result, StillRunning):  # neither a success nor a failure yet: see _deliver_late
+                        if (pending := self._background_calls.pending.get(result.call_id)) is not None:
+                            pending.reply = reply
+                        continue
                     failure = self._observe_result(tc, result, notes, reply)
                     if errors_stop:
                         continue  # ran beside the call that reached the limit: reported, but the stop stands
@@ -638,13 +699,7 @@ class AgentLoop:
                             retry_hinted = True
                             first = str(result.get("error", "")).split("\n", 1)[0]
                             notes.append(Message(role="system", content=RETRY_HINT.format(error=first)))
-                    if "error" in result and "content" not in result:
-                        self._tool_errors += 1
-                        self._failed.append(
-                            (describe_call(tc.name, tc.arguments), failure.first_line if failure else "")
-                        )
-                    else:
-                        self._tool_errors, self._failed = 0, []
+                    self._count_result(tc, result, failure)
                     if self.max_tool_errors and self._tool_errors >= self.max_tool_errors and self._guard_stop is None:
                         errors_stop = True
                 if errors_stop:
@@ -766,7 +821,7 @@ class AgentLoop:
         """Run the calls of ``batch`` at once. None is left running and none is left out of ``messages``: when the turn
         is cancelled the unfinished ones are cancelled, when one raises the others finish; every call's result is then
         recorded here before the exception goes on."""
-        tasks = [asyncio.create_task(self._execute_tool(tc, step=n)) for tc, n in zip(batch, steps, strict=True)]
+        tasks = [asyncio.create_task(self._call(tc, n)) for tc, n in zip(batch, steps, strict=True)]
         try:
             await asyncio.wait(tasks)
         except asyncio.CancelledError:
@@ -794,8 +849,93 @@ class AgentLoop:
             messages.append(self._tool_message(tc, result))
         self.reliability.save_transcript(messages)
 
+    async def _call(self, tc: ToolCall, step: int) -> dict[str, Any]:
+        """Run one call. A read-only MCP call of a trusted server that takes longer than ``background_after_s`` goes on
+        in the background: its result is a :class:`StillRunning` now and a message of its own later (_deliver_late).
+        Never a call that may write (mcp.parallel_servers alone): the model would go on without knowing if it did."""
+        if self.background_after_s <= 0 or self.permissions.parallel_mcp(tc.name) != "read":
+            return await self._execute_tool(tc, step=step)
+        sent = self._sent[tc.id] = asyncio.Event()
+        task = asyncio.create_task(self._execute_tool(tc, step=step))
+        waiter = asyncio.create_task(sent.wait())
+        try:
+            # the clock starts when the call is sent: the time a person takes to approve it does not count
+            await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({task}, timeout=self.background_after_s)
+        except asyncio.CancelledError:
+            task.cancel()
+            await asyncio.wait({task})
+            raise
+        finally:
+            waiter.cancel()
+            self._sent.pop(tc.id, None)
+        if not task.done() and (running := self._background_calls.add(tc, task)) is not None:
+            logger.info("Tool %s goes on in the background as %s", tc.name, running.call_id)
+            return running
+        return await task  # done, or too many are in the background: wait for it
+
+    async def _wait_for_background(self, messages: list[Message]) -> None:
+        """Wait until every background call is done, the user steers or the turn is interrupted."""
+        while not self.interrupted and not self._drain_steer(messages):
+            tasks = [c.task for c in self._background_calls.pending.values() if not c.task.done()]
+            if not tasks:
+                return
+            await asyncio.wait(tasks, timeout=BACKGROUND_POLL_S, return_when=asyncio.ALL_COMPLETED)
+
+    def _deliver_late(self, messages: list[Message]) -> list[StreamEvent] | None:
+        """Append the results of the background calls that are done, each observed and counted like any other result.
+        The events that end the turn when one of them trips a stop, else None."""
+        done = self._background_calls.take_done()
+        if not done:
+            return None
+        notes: list[Message] = []
+        errors_stop = False
+        limit = self.tool_output_chars or MAX_TOOL_RESULT_CHARS
+        for late in done:
+            result = late.result()
+            text = late_message(late.id, late.call.name, str(self._stored_result(late.call, result)), limit)
+            messages.append(Message(role="user", content=text, meta={"late_result": late.call.id}))
+            failure = self._observe_result(late.call, result, notes, late.reply)
+            if not errors_stop:  # as in a batch: a success after the call that reached the limit does not undo it
+                self._count_result(late.call, result, failure)
+                errors_stop = bool(self.max_tool_errors) and self._tool_errors >= self.max_tool_errors
+        stop_events: list[StreamEvent] | None = None
+        if self._guard_stop is not None:
+            stop_events = list(self._stop_for_input(messages, self._guard_stop))
+        elif errors_stop:
+            self.escalation_reason = "tool_errors"
+            stop_events = list(self._stop_for_tool_errors(messages)) if self.tool_error_stop_message else []
+        else:
+            messages.extend(notes)
+        self.reliability.save_transcript(messages)
+        return stop_events
+
+    def cancel_background_calls(self) -> None:
+        """Stop the calls still in the background and put an outcome where their placeholders are: the result of one
+        that finished undelivered, else "cancelled". Safe to call again."""
+        calls = {c.call.id: c for c in self._background_calls.cancel_all()}
+        if not calls:
+            return
+        messages = self.turn_messages
+        for i, m in enumerate(messages):
+            late = calls.get(m.tool_call_id or "") if m.role == "tool" else None
+            if late is not None and (m.meta or {}).get(PLACEHOLDER_META) == late.id:
+                result = late.result() if late.task.done() else {"error": CANCELLED}
+                messages[i] = self._tool_message(late.call, result)
+        self.reliability.save_transcript(messages)
+
+    def _count_result(self, tc: ToolCall, result: dict[str, Any], failure: Failure | None) -> None:
+        """Count failed calls in a row (max_tool_errors); a call that worked starts the count afresh."""
+        if "error" in result and "content" not in result:
+            self._tool_errors += 1
+            self._failed.append((describe_call(tc.name, tc.arguments), failure.first_line if failure else ""))
+        else:
+            self._tool_errors, self._failed = 0, []
+
     def _tool_message(self, tc: ToolCall, result: dict[str, Any]) -> Message:
-        return Message(role="tool", content=self._stored_result(tc, result), tool_call_id=tc.id, name=tc.name)
+        meta = {PLACEHOLDER_META: result.call_id} if isinstance(result, StillRunning) else None
+        content = self._stored_result(tc, result)
+        return Message(role="tool", content=content, tool_call_id=tc.id, name=tc.name, meta=meta)
 
     def _plain_allow(self, tc: ToolCall) -> bool:
         spec = self.tools.get(tc.name)[0]
@@ -1105,6 +1245,8 @@ class AgentLoop:
             return {"error": stale}
         # M2: fsync a journal intent before the tool runs.
         self.reliability.journal_intent(tool_call, side_effect=spec.side_effect)
+        if (sent := self._sent.get(tool_call.id)) is not None:
+            sent.set()
         checkpoint_note = None
         try:
             if tool_call.name == "bash":
@@ -1590,6 +1732,14 @@ class AgentLoop:
             return {"error": "User rejected the plan; revise it and call exit_plan again."}
         self.permissions.mode = PermissionMode(target)
         return {"content": f"Plan approved; mode is now {self.permissions.mode.value}. Implement it."}
+
+
+def _close_placeholders(messages: list[Message]) -> None:
+    """Mark the background calls whose result never came as cancelled (new messages: the history's are shared)."""
+    answered = {(m.meta or {}).get("late_result") for m in messages if is_late_result(m)}
+    for i, m in enumerate(messages):
+        if m.role == "tool" and PLACEHOLDER_META in (m.meta or {}) and m.tool_call_id not in answered:
+            messages[i] = replace(m, content=format_tool_result({"error": CANCELLED}), meta=None)
 
 
 def _source(decision: Decision) -> str:

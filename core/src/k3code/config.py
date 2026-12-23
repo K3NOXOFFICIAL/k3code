@@ -229,6 +229,9 @@ class McpConfig(BaseModel):
     #: how long a model turn waits for servers that are still connecting (0: not at all; at most 35); the turn then
     #: starts with the tools of the ready ones, and a later server's tools join from a later turn on
     turn_wait_s: float = 2.0
+    #: seconds after which a read-only call of a permissions.mcp_trusted_servers server goes on in the background: the
+    #: model works on and gets the result when it is there (0: off, every call is waited for)
+    background_after_s: float = Field(default=10.0, ge=0)
     #: servers whose calls may run at the same time when the model sends several in one reply: only those whose calls do
     #: not depend on each other. They may write, so they overlap neither a read nor any other call.
     #: Not needed for read-only tools of permissions.mcp_trusted_servers. It grants nothing (a

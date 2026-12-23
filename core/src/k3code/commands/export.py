@@ -19,6 +19,7 @@ from k3code.bundle import session_redactor
 from k3code.commands import CommandDef
 from k3code.commands._util import pop_flag, pop_option, reply, session_cwd, split_args
 from k3code.gateway.sessions import StoredSession
+from k3code.providers.types import is_late_result
 from k3code.redact import redact as redact_keys
 
 USAGE = "/export [path.md|folder] [--file] [--clipboard] [--session ID] [--force]"
@@ -71,7 +72,7 @@ def render_markdown(session: dict[str, Any]) -> tuple[str, int]:
     shown, last = 0, ""
     for m in session.get("messages") or []:
         role = m.get("role")
-        if role not in ("user", "assistant"):
+        if role not in ("user", "assistant") or is_late_result(m):
             continue
         text = _text(m.get("content")).strip()
         calls = [_tool_line(c) for c in m.get("tool_calls") or [] if isinstance(c, dict)] if role == "assistant" else []

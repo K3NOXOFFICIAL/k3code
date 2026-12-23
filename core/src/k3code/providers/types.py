@@ -73,6 +73,13 @@ class Message:
     meta: dict[str, Any] | None = None
 
 
+def is_late_result(m: Message | dict[str, Any]) -> bool:
+    """A user message the harness wrote to hand in the result of a background MCP call (AgentLoop._deliver_late): tool
+    output, never the user's words. ``m``: a message or its stored form."""
+    role, meta = (m.get("role"), m.get("meta")) if isinstance(m, dict) else (m.role, m.meta)
+    return role == "user" and isinstance(meta, dict) and "late_result" in meta
+
+
 @dataclass
 class ToolSpec:
     """JSON-schema tool description advertised to the model."""
