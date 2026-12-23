@@ -1,4 +1,4 @@
-"""/memory [add <text> [--user] | edit [--user] | mem0 <query>].
+"""/memory [add [--user] [--] <text> | edit [--user] | mem0 [--] <query>]. After ``--`` all is text, never a flag.
 
 ``/memory`` lists every file the prompt's memory section is built from for the session's directory, in the order the
 prompt reads them: the loader's own scan (``k3code.memory.plan_memory``), so the two cannot disagree."""
@@ -6,6 +6,7 @@ prompt reads them: the loader's own scan (``k3code.memory.plan_memory``), so the
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,11 @@ import httpx
 from k3code import memory as mem
 from k3code.commands import CommandDef
 from k3code.commands._util import pop_flag, reply, session_cwd, split_args
+from k3code.commands.menu import NO_UI_FLAG, Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.memory import append_memory, project_memory_path, user_memory_path
+
+USAGE = "/memory | /memory add [--user] [--] <text> | /memory edit [--user] | /memory mem0 [--] <query>"
+MEM0_OFF = "mem0 isn't configured (set mem0.url and mem0.api_key_env in config)."
 
 
 async def mem0_search(cfg: Any, query: str, *, client: httpx.AsyncClient | None = None) -> list[str]:
@@ -103,26 +108,74 @@ def memory_listing(cwd: Path, config: Any) -> tuple[str, list[dict[str, Any]]]:
     return "\n".join(lines), rows
 
 
+async def _files(state: MenuState) -> Sequence[Choice]:
+    project = project_memory_path(session_cwd(state.ctx, state.session_id))
+    return [Choice("Project", (), str(project)), Choice("User", ("--user",), str(user_memory_path()))]
+
+
+async def _mem0_is_set(state: MenuState) -> Sequence[Choice]:
+    """No options, only a typed query; without a server the menu ends before it asks for one."""
+    if not state.ctx.config.mem0.url:
+        raise NothingToChoose(MEM0_OFF)
+    return []
+
+
+MENU = Menu(
+    "What do you want to do with the memory files?",
+    (
+        Action("List", (NO_UI_FLAG,), "the memory files the prompt reads here, in order"),
+        Action(
+            "Add",
+            ("add",),
+            "add a line to a memory file",
+            ((Step("File", "Add to which file?", _files), Step("Text", "What should it remember?", text=("--",))),),
+        ),
+        Action(
+            "Edit",
+            ("edit",),
+            "print the path of a memory file; no editor starts",
+            ((Step("File", "Print the path of which file?", _files),),),
+        ),
+        Action(
+            "Search mem0",
+            ("mem0",),
+            "send a query to your mem0 server",
+            ((Step("Query", "Search for what? The query is sent to the server in mem0.url.", _mem0_is_set, ("--",)),),),
+        ),
+    ),
+)
+
+
+def _parse(args: Sequence[str]) -> tuple[str, bool, str]:
+    """The subcommand, whether ``--user`` was given, and the text. Flags count only before the first ``--``; that
+    ``--`` is left out when it stands before the whole text, and is part of the text (``run x -- -v``) otherwise."""
+    cut = args.index("--") if "--" in args else len(args)
+    head, rest = list(args[:cut]), list(args[cut:])
+    user = pop_flag(head, "--user")
+    if len(head) == 1:
+        rest = rest[1:]
+    words = [*head, *rest]
+    return (words[0] if words else ""), user, " ".join(words[1:]).strip()
+
+
 class MemoryCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(
             name="memory",
-            help="List the memory files the prompt reads here, in order; "
-            "/memory add <text> [--user] | edit [--user] | mem0 <query>",
+            help=f"List the memory files the prompt reads here, in order, or add to one: {USAGE}",
         )
 
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
-        args = split_args(arg)
-        user = pop_flag(args, "--user")
+        sub, user, text = _parse(split_args(arg))
         cwd = session_cwd(ctx, session_id)
         proj = project_memory_path(cwd)
         usr = user_memory_path()
         target = usr if user else proj
-        sub = args[0] if args else ""
         if sub == "add":
-            text = " ".join(args[1:]).strip()
             if not text:
-                return reply("Usage: /memory add <text> [--user]")
+                return reply("Usage: /memory add [--user] [--] <text>")
             append_memory(target, text)
             # the user's own line applies now, not at the next compaction (the session's prompt keeps its memory as
             # first read, against the background writers: LiveSession.prompt_frozen)
@@ -133,17 +186,16 @@ class MemoryCommand(CommandDef):
         if sub == "edit":
             return reply(f"Edit {target} (the CLI opens $EDITOR; here, open it yourself).", path=str(target))
         if sub == "mem0":
-            query = " ".join(args[1:]).strip()
-            if not query:
-                return reply("Usage: /memory mem0 <query>")
+            if not text:
+                return reply("Usage: /memory mem0 [--] <query>")
             if not ctx.config.mem0.url:
-                return reply("mem0 isn't configured (set mem0.url and mem0.api_key_env in config).")
+                return reply(MEM0_OFF)
             try:
-                hits = await mem0_search(ctx.config, query)
+                hits = await mem0_search(ctx.config, text)
             except (httpx.HTTPError, ValueError) as e:
                 return reply(f"mem0 search failed: {e}")
             return reply("\n".join(f"- {h}" for h in hits) or "No mem0 results.", results=hits)
         if sub:
-            return reply("Usage: /memory | add <text> [--user] | edit [--user] | mem0 <query>")
-        text, rows = memory_listing(cwd, ctx.config)
-        return reply(text, files=rows)
+            return reply(f"Usage: {USAGE}")
+        listing, rows = memory_listing(cwd, ctx.config)
+        return reply(listing, files=rows)

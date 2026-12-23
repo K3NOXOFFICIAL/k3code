@@ -534,6 +534,8 @@ export function QuestionPicker({
   // moved cursor); `done` makes sure only one frame is ever sent.
   const live = useRef(view);
   const tops = useRef<number[]>([]);
+  // Per tab: the first line shown of a question that is longer than its rows.
+  const [questionTops, setQuestionTops] = useState<Record<number, number>>({});
   const { stdout } = useStdout();
 
   const apply = (step: PickerStep) => {
@@ -552,6 +554,23 @@ export function QuestionPicker({
       return;
     }
 
+    // Like the approval preview: PgUp/PgDn and Shift+↑/↓ stay transcript scroll.
+    if (maxTop && !live.current.typing && (ch === "[" || ch === "]")) {
+      const { tab } = live.current;
+      // a page minus one row of overlap
+      const step = Math.max(1, questionRows - 1) * (ch === "[" ? -1 : 1);
+
+      setQuestionTops((prev) => ({
+        ...prev,
+        [tab]: Math.max(
+          0,
+          Math.min(maxTop, Math.min(maxTop, prev[tab] ?? 0) + step),
+        ),
+      }));
+
+      return;
+    }
+
     apply(pickerKey(live.current, questions, ch, key));
   });
 
@@ -565,15 +584,14 @@ export function QuestionPicker({
   const questionAll = q
     ? clampLines(visibleControls(q.question), width, Infinity)
     : [];
-  // The whole question, unless it would squeeze the window below MIN_WINDOW: then it gets the rows that remain.
-  const questionLines =
-    questionAll.length <= room - MIN_WINDOW
-      ? questionAll
-      : clampLines(
-          visibleControls(q!.question),
-          width,
-          Math.max(1, room - MIN_WINDOW),
-        );
+  // The whole question, unless it would squeeze the window below MIN_WINDOW: then it scrolls in the rows that remain.
+  const questionRows = Math.max(1, room - MIN_WINDOW);
+  const maxTop = Math.max(0, questionAll.length - questionRows);
+  const questionTop = Math.min(maxTop, questionTops[view.tab] ?? 0);
+  const questionLines = questionAll.slice(
+    questionTop,
+    questionTop + questionRows,
+  );
   const budget = Math.max(
     MIN_WINDOW,
     Math.min(16, room - questionLines.length),
@@ -714,6 +732,10 @@ export function QuestionPicker({
   const typed = d.custom.trim() !== "";
   const typedAnswer = !q.multiSelect && typed && d.answer === d.custom;
   const windowed = win.start > 0 || win.end < options.length;
+  // First in the hint: a narrow terminal cuts the end of it.
+  const questionRange = maxTop
+    ? `lines ${questionTop + 1}-${questionTop + questionLines.length} of ${questionAll.length}`
+    : "";
 
   return (
     <Box flexDirection="column">
@@ -790,11 +812,15 @@ export function QuestionPicker({
       ) : null}
 
       {hint(
-        view.typing
-          ? isTextOnly(q)
-            ? "Enter save · Esc cancel"
-            : "Enter save · Esc back · Tab switch question · Ctrl+C cancel"
+        (view.typing
+          ? [
+              questionRange,
+              isTextOnly(q)
+                ? "Enter save · Esc cancel"
+                : "Enter save · Esc back · Tab switch question · Ctrl+C cancel",
+            ]
           : [
+              questionRange && `[ / ] scroll · ${questionRange}`,
               windowed
                 ? `${win.start + 1}-${win.end} of ${options.length}`
                 : "",
@@ -803,8 +829,9 @@ export function QuestionPicker({
               submitTab ? "Tab switch question" : "",
               "Esc cancel",
             ]
-              .filter(Boolean)
-              .join(" · "),
+        )
+          .filter(Boolean)
+          .join(" · "),
       )}
     </Box>
   );
