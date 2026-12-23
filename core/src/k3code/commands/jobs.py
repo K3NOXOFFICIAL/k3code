@@ -304,6 +304,16 @@ def _take_count(rest: list[str], default: int) -> tuple[int, list[str], str]:
     return default, args, ""
 
 
+def _task_session(ctx: Any, row: dict[str, Any]) -> Any:
+    """The live session of a `k3code task` job, loaded when needed; None for any other job or a deleted session."""
+    if ctx is None or not row["task"] or not row["session_id"]:
+        return None
+    live = ctx.live.get(row["session_id"])
+    if live is None and (stored := ctx.store.get(row["session_id"])) is not None:
+        live = ctx.live_for(stored)
+    return live
+
+
 def _found_lines(found: dict[str, Any], now: float) -> list[str]:
     """What ``JobManager.inspect`` saw, for ``/jobs resume``."""
     last = found["last_run"]
@@ -427,15 +437,25 @@ class JobsCommand(CommandDef):
             jobs.remove(job_id)
             return reply(f"Removed job {name} ({job_id}). Its log stays at {jobs.log_path(job_id)}.", job=job_id)
         if sub == "resume":
-            return self._resume(jobs, job_id)
-        done = {"stop": jobs.stop, "pause": jobs.pause}[sub](job_id)
+            return self._resume(jobs, job_id, ctx)
+        if sub == "pause" and row["state"] == "active" and (live := _task_session(ctx, row)) is not None:
+            ctx.pause_task(live)  # the job and its session: the step in progress ends first
+            done = jobs.get(job_id)
+        else:
+            done = {"stop": jobs.stop, "pause": jobs.pause}[sub](job_id)
         return reply(f"Job {name} ({job_id}) is now {done['state']}.", job=job_id, state=done["state"])
 
-    def _resume(self, jobs: Any, job_id: str) -> dict[str, Any]:
+    def _resume(self, jobs: Any, job_id: str, ctx: Any = None) -> dict[str, Any]:
         """Look at the job (last tick, held, KILL file), retry it only when that allows it, and say what was found."""
         found = jobs.inspect(job_id)
+        waiting = found["state"] == "paused" and not found["kill_pending"]
+        live = _task_session(ctx, jobs.get(job_id)) if waiting else None
         try:
-            done = jobs.resume(job_id)
+            if live is not None:
+                ctx.unpause_task(live)
+                done = jobs.get(job_id)
+            else:
+                done = jobs.resume(job_id)
         except ValueError as e:
             return reply(str(e), job=job_id)
         name = done["name"]
@@ -503,7 +523,7 @@ class JobsCommand(CommandDef):
             if ref:
                 return reply(await _forward(f"jobs bg {shlex.quote(ref)}", origin))
         if ref:
-            return self._resume_in_daemon(await ctx.ensure_automation(), ref)
+            return self._resume_in_daemon(await ctx.ensure_automation(), ref, ctx)
         from k3code.gateway.server import _ctx_client, _InvalidParams
 
         client = _ctx_client.get()
@@ -568,9 +588,16 @@ class JobsCommand(CommandDef):
             lines.append(YOLO_WARNING)
         return "\n".join(lines + _prereq_warnings())
 
-    def _resume_in_daemon(self, eng: Any, ref: str) -> dict[str, Any]:
+    def _resume_in_daemon(self, eng: Any, ref: str, ctx: Any) -> dict[str, Any]:
         try:
-            row = eng.agent_jobs.start(ref)
+            row = eng.agent_jobs.get(ref)
+            if (live := _task_session(ctx, row)) is not None and row["state"] == "paused":
+                ctx.unpause_task(live)
+                row = eng.agent_jobs.get(row["id"])
+            else:
+                row = eng.agent_jobs.start(row["id"])
+                if live is not None:
+                    ctx.release_task(live)
         except KeyError:
             return reply(f"No job matches {ref!r}. List them with /jobs.")
         except ValueError as e:

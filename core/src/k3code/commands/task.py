@@ -306,7 +306,7 @@ class TaskCommand(CommandDef):
             return reply(f"/task create: {e}")
         jobs = (await ctx.ensure_automation()).agent_jobs
         cwd = os.path.realpath(spec.cwd or origin.stored.cwd or ".")
-        live = ctx.create_job_session(origin, prompt=task, cwd=cwd, model=origin.stored.model or "")
+        live = ctx.create_job_session(origin, prompt=task, cwd=cwd, model=origin.stored.model or "", no_subagents=True)
         try:
             if not tune.empty:
                 apply_tune(ctx, live, tune)

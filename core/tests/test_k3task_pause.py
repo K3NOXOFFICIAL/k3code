@@ -1,13 +1,18 @@
-"""Pause, resume and stop of a k3task: a ``no_subagents`` background session that a keeper outside the daemon feeds."""
+"""Pause, resume and stop of a task: a ``no_subagents`` background session that something keeps feeding.
+
+That is a keeper outside the daemon (k3task) or, in the second half, the job of a `k3code task`."""
 
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
 import m1cmd_helpers as m1
+from auto_helpers import clock, make_db
 from k3code import daemon
+from k3code.automation.jobs import JobManager
 from k3code.automation.server_runner import ServerRunner
 from k3code.gateway.server import TASK_RESUME_PROMPT, LiveSession, TypedPrompt, transcript_rows
 from k3code.gateway.sessions import SessionStore
@@ -15,6 +20,7 @@ from k3code.providers.types import RESUME_META
 from test_agent_view_stop import KEEP_GOING, row_of, running
 from test_auto_continue import scripted_judge
 from test_autonomy_gateway import make
+from test_cmd_jobs import NO_GATE
 from test_daemon import _write_fake_config
 
 
@@ -70,7 +76,7 @@ async def test_pause_ends_the_turn_after_the_step_and_unpause_continues_it(tmp_p
     assert "paused" in refused["error"]["message"]
     assert "the user stopped this session" not in refused["error"]["message"]  # the keeper would exit on that
 
-    assert await slash(server, live, "unpause") == "k3task resumed."
+    assert await slash(server, live, "unpause") == "Task resumed."
     await asyncio.wait_for(live.turn_task, 20)
     assert texts(live, "user") == [KEEP_GOING["text"], TASK_RESUME_PROMPT]
     resume = [m for m in live.stored.messages if m["role"] == "user"][-1]
@@ -140,7 +146,7 @@ async def test_stop_in_a_k3task_ends_the_whole_k3task(tmp_path, monkeypatch):
     server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
     live = await k3task(server, tmp_path)
     task = await running(server, {**KEEP_GOING, "session_id": live.session_id})
-    assert "k3task stopped" in await slash(server, live, "stop")
+    assert "Task stopped" in await slash(server, live, "stop")
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, 10)
     refused = await m1.rpc(server, "prompt.submit", {**KEEP_GOING, "session_id": live.session_id})
@@ -206,7 +212,7 @@ async def test_a_normal_session_keeps_stop_and_pause_as_they_were(tmp_path, monk
     assert "held" not in live.stored.meta
     assert (await slash(server, live, "pause")).startswith("Usage: /pause <job|all>")
     refused = await m1.rpc(server, "session.pause", {"session_id": live.session_id})
-    assert "only a k3task session can be paused" in refused["error"]["message"]
+    assert "only a task session can be paused" in refused["error"]["message"]
 
 
 async def test_a_paused_k3task_runs_only_what_the_user_typed(tmp_path, monkeypatch):
@@ -270,3 +276,189 @@ async def test_a_goal_set_after_x_on_a_normal_session_restarts_on_boot(tmp_path,
     server.goal_manager(live).set("tidy up")
     assert await server.resume_goals() == 1
     await asyncio.wait_for(live.turn_task, 20)
+
+
+# ── a `k3code task`: its job is the keeper ──
+
+STEPS = [
+    {"type": "tool_call", "when": "first", "name": "bash", "arguments": {"command": "echo step-one"}},
+    {"type": "text", "when": "after_tool", "text": "all finished"},
+]
+
+
+def job_server(tmp_path, monkeypatch, steps=STEPS):
+    server = make(tmp_path, monkeypatch, steps, **NO_GATE)
+    manager = JobManager(make_db(tmp_path), ServerRunner(server), clock())
+    server.automation = SimpleNamespace(agent_jobs=manager, counts=dict, session_event=lambda *_: None)
+    server.socket_path = tmp_path / "gateway.sock"
+    return server, manager
+
+
+async def new_task(server, manager, tmp_path, flags="--once") -> tuple[LiveSession, str]:
+    """``/task create``; its first tick has not begun yet."""
+    origin = server.live[await m1.new_session(server, tmp_path)]
+    await slash(server, origin, f"task create {flags} tidy up")
+    row = next(r for r in manager.list() if r["task"])
+    return server.live[row["session_id"]], row["id"]
+
+
+def at_first_step(server, monkeypatch, act) -> None:
+    """Run ``act(live)`` once, while the first step of a task's first turn is in progress."""
+    build, done = server._build_loop, []
+
+    def acting_loop(session, *args, **kw):
+        loop = build(session, *args, **kw)
+        checkpoint = loop.on_checkpoint
+
+        def on_checkpoint():
+            if not done:
+                done.append(True)
+                act(session)
+            if checkpoint:
+                checkpoint()
+
+        loop.on_checkpoint = on_checkpoint
+        return loop
+
+    monkeypatch.setattr(server, "_build_loop", acting_loop)
+
+
+async def until(condition) -> None:
+    async def poll():
+        while not condition():
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(poll(), 20)
+
+
+def runs(manager, job_id) -> list[str]:
+    return [r["status"] for r in manager.ticks(job_id)]
+
+
+async def test_p_ends_a_jobs_task_after_the_step_and_the_job_continues_it(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    at_first_step(server, monkeypatch, lambda live: server.pause_task(live))
+    live, job = await new_task(server, m, tmp_path)
+    await until(lambda: m.get(job)["ticks"] == 1)
+    assert m.get(job)["state"] == "paused" and runs(m, job) == ["interrupted"]
+    assert len(texts(live, "tool")) == 1 and "all finished" not in texts(live, "assistant")
+    row = await row_of(server, live.session_id)
+    assert row["k3task"] is True and row["task_paused"] is True and row["job_state"] == "paused"
+
+    assert await slash(server, live, "unpause") == "Task resumed."
+    assert (await row_of(server, live.session_id))["task_paused"] is False
+    await until(lambda: m.get(job)["state"] == "done")
+    assert texts(live, "user")[1:] == [TASK_RESUME_PROMPT]
+    assert [x["meta"] for x in live.stored.messages if x["content"] == TASK_RESUME_PROMPT] == [RESUME_META]
+    assert runs(m, job) == ["interrupted", "completed"]  # the job's own tick: its budget counts it
+    assert live.pending_prompts == [] and "task_resume" not in live.stored.meta
+    await m.close()
+
+
+async def test_an_unpause_before_the_next_step_just_goes_on(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+
+    def pause_and_unpause(live):
+        assert server.pause_task(live) is True
+        server.unpause_task(live)
+
+    at_first_step(server, monkeypatch, pause_and_unpause)
+    live, job = await new_task(server, m, tmp_path)
+    await until(lambda: m.get(job)["state"] == "done")
+    assert runs(m, job) == ["completed"] and len(texts(live, "user")) == 1
+    assert texts(live, "assistant")[-1] == "all finished"
+    await m.close()
+
+
+async def test_a_jobs_task_paused_mid_step_resumes_after_a_daemon_restart(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    at_first_step(server, monkeypatch, lambda live: server.pause_task(live))
+    live, job = await new_task(server, m, tmp_path)
+    await until(lambda: m.get(job)["ticks"] == 1)
+    await m.close()
+
+    def restart():
+        server.live.clear()
+        manager = server.automation.agent_jobs = JobManager(m.db, ServerRunner(server), clock())
+        manager.resume_all()
+        server.load_paused_tasks()
+        return manager
+
+    m2 = restart()
+    again = server.live[live.session_id]
+    assert again is not live and again.task_paused and again.turn_task is None
+    server.unpause_task(again)
+    await m2.close()  # down again before the resumed tick began
+    m3 = restart()
+    await until(lambda: m3.get(job)["state"] == "done")
+    assert texts(server.live_for(server.store.get(live.session_id)), "user")[1:] == [TASK_RESUME_PROMPT]
+    await m3.close()
+
+
+async def test_a_task_paused_before_its_first_turn_still_gets_its_task(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch, [{"type": "text", "text": "ok"}])
+    live, job = await new_task(server, m, tmp_path)
+    server.pause_task(live)
+    server.unpause_task(live)
+    await until(lambda: m.get(job)["state"] == "done")
+    assert len(texts(live, "user")) == 1 and "tidy up" in texts(live, "user")[0]
+    await m.close()
+
+
+async def test_a_refused_plan_holds_the_job_until_the_unpause_asks_for_it_again(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch, [{"type": "text", "text": "ok"}])
+    live, job = await new_task(server, m, tmp_path, "")
+    server.pause_task(live)
+    live.stored.messages.append({"role": "user", "content": "tidy up"})
+    server.goal_judge = scripted_judge(["done"])
+    mgr = server.goal_manager(live)
+    mgr.set("tidy up")
+    mgr.pause("plan not approved")
+    m.resume(job)  # the row alone: the refused plan still holds the tick
+    await until(lambda: runs(m, job) == ["held"])
+    assert texts(live, "user") == ["tidy up"]
+
+    gated = []
+    prepare = server.autonomy.prepare
+
+    async def spy(session, task):
+        gated.append((session.regate, task))
+        return await prepare(session, task)
+
+    async def approve(*_):
+        return True
+
+    server.autonomy.prepare = spy
+    monkeypatch.setattr(server, "_confirm_plan", approve)  # the user accepts the plan this time
+    server.pause_task(live)
+    server.unpause_task(live)
+    assert not mgr.plan_refused
+    await until(lambda: len(texts(live, "user")) > 1)
+    assert gated[0][0] is True and "tidy up" in gated[0][1]
+    # the resume prompt does not name the goal, so the gate asks with the goal's own: it runs with the approved plan
+    resumed = [m for m in live.stored.messages if m["role"] == "user"][1]
+    assert resumed["content"] == f"{gated[0][1]}\n\nApproved plan (follow it):\nok" and resumed["meta"] == RESUME_META
+    await m.close()
+
+
+async def test_a_budget_pause_reads_as_paused_and_is_listed_after_a_restart(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    live, job = await new_task(server, m, tmp_path)
+    m.pause(job, "budget: $1 of $1 per job spent")
+    assert "task_paused" not in live.stored.meta
+    assert (await row_of(server, live.session_id))["task_paused"] is True
+    server.live.clear()
+    server.load_paused_tasks()
+    assert server.live[live.session_id].task_paused
+    await m.close()
+
+
+async def test_a_waiting_kill_file_keeps_the_task_paused(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    live, job = await new_task(server, m, tmp_path)
+    await slash(server, live, "pause")
+    m.jobs_dir().mkdir(parents=True, exist_ok=True)
+    m.kill_path(job).touch()
+    assert "KILL file" in await slash(server, live, "unpause")
+    assert live.task_paused and m.get(job)["state"] == "paused"
+    await m.close()

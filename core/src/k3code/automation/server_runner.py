@@ -23,7 +23,7 @@ _STATUS = {
     "error": "failed",
     "needs_input": "blocked",  # waiting for a human: never reported as completed or silently stopped
     "interrupted": "interrupted",
-    "paused": "interrupted",  # the user paused the k3task mid-run: not a failure
+    "paused": "interrupted",  # the user paused the task mid-run: not a failure
     "halted": "interrupted",  # /daemon pause stopped the run: it is not a failure
 }
 KEEP_FINISHED_RUNS = 20  # finished unattended sessions kept live (visible in the strip)
@@ -154,11 +154,13 @@ class ServerRunner:
             if live.task_paused or refused:  # held, not failed: a job looks again later
                 return RunResult(
                     status="failed",
-                    error="the goal's plan was not approved" if refused else "this k3task session is paused",
+                    error="the goal's plan was not approved" if refused else "this task session is paused",
                     failure_kind="other",
                     session_id=live.session_id,
                     extra={"held": True},
                 )
+            if kind == "job_tick":
+                prompt = srv.take_task_resume(live) or prompt
             apply_unattended(live, perm_mode, perm_rules)
             prev_background = live.background
             live.background = True

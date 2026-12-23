@@ -57,7 +57,10 @@ _FOOTER_INTERVAL = (
 KEEP_GOING = """[task tick {n}] Continue. There is no end.
 - Done? Test it harder, debug it, simplify it, then look for the next thing that makes it better.
 - Looks impossible? Try another approach.
-- A step needs a destructive, irreversible or outward action? Do not do it. Write it down once and work on the rest.
+- The hard stops of your first message stay in force: nothing destructive, irreversible or outward, no spending, no
+  keys or access changes, no merge or publish, no service restarts, nothing that belongs to other people.
+- A step needs one of them, or stays blocked? Append it once to `ASK.md` and work on the rest.
+- Back up before you edit, and append what you finished to `DONE.md`.
 - Never wait and never ask: nobody is there to answer.
 
 The task:
@@ -160,6 +163,7 @@ class JobManager:
         self.on_change = on_change or (lambda: None)
         self.on_tick = on_tick or (lambda job_id, ok: None)  # gamify: a finished tick (never raises)
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._ticking: set[str] = set()  # jobs whose tick is running now (not the ones that sleep until the next)
 
     # ── files ────────────────────────────────────────────────────────
 
@@ -418,10 +422,12 @@ class JobManager:
             return row
         return self.start(ref)
 
-    def pause(self, ref: str, reason: str = "paused by user") -> dict[str, Any]:
+    def pause(self, ref: str, reason: str = "paused by user", *, finish_tick: bool = False) -> dict[str, Any]:
+        """``finish_tick``: a tick that is running ends by itself (its session pauses after the step in progress)
+        instead of being cancelled. A resume before it ended lets it go on and starts no second one."""
         row = self.db.resolve_agent_job_ref(ref)
         if row["state"] == "active":
-            self._finish(row["id"], "paused", reason, notify=False)
+            self._finish(row["id"], "paused", reason, notify=False, finish_tick=finish_tick)
         return self.db.get_agent_job(row["id"]) or row
 
     def stop(self, ref: str, reason: str = "stopped by user") -> dict[str, Any]:
@@ -448,11 +454,12 @@ class JobManager:
 
     # ── the job task ─────────────────────────────────────────────────
 
-    def _finish(self, job_id: str, state: str, reason: str, *, notify: bool = True) -> None:
+    def _finish(self, job_id: str, state: str, reason: str, *, notify: bool = True, finish_tick: bool = False) -> None:
         self.db.update_agent_job(job_id, state=state, stop_reason=reason, next_run_at=None)
-        task = self._tasks.pop(job_id, None)
-        if task is not None and task is not asyncio.current_task():
-            task.cancel()
+        if not (finish_tick and job_id in self._ticking):
+            task = self._tasks.pop(job_id, None)
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
         self._log(job_id, f"{state}: {reason}")
         if notify:
             self.runner.notify(f"Job {job_id} {state}: {reason}", "info", key=f"job-{job_id}")
@@ -509,6 +516,7 @@ class JobManager:
         run_id = self.db.insert(
             "job_runs", owner=job_id, owner_kind="agent_job", started_at=started, scheduled_for=row["next_run_at"]
         )
+        self._ticking.add(job_id)
         try:
             result: RunResult = await self.runner.run_prompt(
                 _tick_prompt(row, n),
@@ -526,6 +534,8 @@ class JobManager:
             raise
         except Exception as e:  # noqa: BLE001
             result = RunResult(status="failed", error=str(e))
+        finally:
+            self._ticking.discard(job_id)
         held = bool(result.extra.get("held"))
         now = self.clock.now()
         self.db.update(
@@ -551,6 +561,8 @@ class JobManager:
             return
         self.db.update_agent_job(job_id, **fields)
         self.on_change()
+        if result.status == "interrupted" and current["next_run_at"] != row["next_run_at"]:
+            return  # paused and resumed while the tick ran: the resume set when the next one is due
         self._decide(self.db.get_agent_job(job_id) or current, result, n, now)
 
     def _hold(self, row: dict[str, Any], result: RunResult, now: float) -> None:

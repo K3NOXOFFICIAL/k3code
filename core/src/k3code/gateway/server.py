@@ -491,9 +491,11 @@ class LiveSession:
 
     @property
     def task_paused(self) -> bool:
-        """The user paused this k3task (``pause_task``). In the meta, so it outlives a daemon restart. Not ``paused``,
-        which is a turn waiting on the network."""
-        return bool(self.stored.meta.get("task_paused"))
+        """The user paused this task (``pause_task``). In the meta, so it outlives a daemon restart; a session that a
+        `k3code task` job ticks in is paused when that job is, whatever paused it (a budget too). Not ``paused``, which
+        is a turn waiting on the network."""
+        job = self.server.task_job(self)
+        return job["state"] == "paused" if job is not None else bool(self.stored.meta.get("task_paused"))
 
     @property
     def turn_in_flight(self) -> bool:
@@ -1547,6 +1549,13 @@ class GatewayServer:
             return {}
         return {"job_name": job["name"], "job_state": job["state"], "last_tick_at": job["last_tick_at"]}
 
+    def task_job(self, session: LiveSession) -> dict[str, Any] | None:
+        """The `k3code task` job that ticks in ``session``; None for any other session (an external keeper's too)."""
+        if session.stored.meta.get("origin") != "job" or self.automation is None:
+            return None
+        jobs = self.automation.agent_jobs.db.rows("agent_jobs", "session_id=?", (session.session_id,))
+        return next((job for job in jobs if job["task"]), None)
+
     def _active_rows(
         self, current: str | None, cwd: str | None = None, now: float | None = None
     ) -> list[dict[str, Any]]:
@@ -2354,6 +2363,7 @@ class GatewayServer:
     @staticmethod
     def _drop_task_resume(session: LiveSession) -> None:
         """This turn's outcome decides how the goal goes on: a resume an unpause queued meanwhile would run it twice."""
+        session.stored.meta.pop("task_resume", None)
         if TASK_RESUME_PROMPT in session.pending_prompts:
             session.pending_prompts.remove(TASK_RESUME_PROMPT)
 
@@ -2538,7 +2548,7 @@ class GatewayServer:
         self.emit_goal(session)
         text = f"↻ Goal goes on after a wandering stop ({stops}/{MAX_WANDER_STOPS}): told to change approach."
         if session.task_paused:
-            text = f"Wandering stop ({stops}/{MAX_WANDER_STOPS}): the goal goes on when the k3task is continued."
+            text = f"Wandering stop ({stops}/{MAX_WANDER_STOPS}): the goal goes on when the task is continued."
         session.emit("notification.show", {"text": text, "level": "info", "kind": "info", "key": "goal"})
         return f"{WANDER_CONTINUE}\n\n{mgr.continuation_prompt()}"
 
@@ -4228,14 +4238,23 @@ class GatewayServer:
         return live
 
     def create_job_session(
-        self, origin: LiveSession, *, prompt: str, cwd: str | None = None, model: str = ""
+        self,
+        origin: LiveSession,
+        *,
+        prompt: str,
+        cwd: str | None = None,
+        model: str = "",
+        no_subagents: bool = False,
     ) -> LiveSession:
         """``/jobs create``: the session a background job ticks in. No turn starts; the job manager sends the prompts.
 
         It inherits ``origin``'s settings like ``/bg`` does, with ``cwd`` and ``model`` when given, and is marked
-        ``origin=job`` so the agents view can tell it from an ordinary background session."""
+        ``origin=job`` so the agents view can tell it from an ordinary background session. ``no_subagents``: as in
+        ``start_background`` (`k3code task`)."""
         live = self._fresh_session_like(origin, background=True, cwd=cwd)
         live.stored.meta["origin"] = "job"
+        if no_subagents:
+            live.stored.meta["no_subagents"] = True
         if model:
             live.stored.model = model
         live.stored.title = " ".join(prompt.split())[:60]
@@ -4357,6 +4376,7 @@ class GatewayServer:
         prompt the user types still runs. Returns whether a turn was running."""
         session.stored.meta["held"] = True
         session.stored.meta.pop("task_paused", None)  # stopped, not paused
+        session.stored.meta.pop("task_resume", None)
         session.pausing = False
         self.store.save(session.stored)
         if self.automation is not None:
@@ -4374,13 +4394,19 @@ class GatewayServer:
         return interrupted
 
     def pause_task(self, session: LiveSession) -> bool:
-        """Pause a k3task: its turn ends after the step in progress (the model's reply and its tool calls), and its
-        keeper's prompts and its goal wait. Stored at once, so a daemon that restarts mid-step finds it paused. A prompt
+        """Pause a task: its turn ends after the step in progress (the model's reply and its tool calls), and its
+        keeper's prompts and its goal wait. The keeper is k3task, outside the daemon, or the `k3code task` job that owns
+        the session: the job is paused too. Stored at once, so a daemon that restarts mid-step finds it paused. A prompt
         the user types still runs. Returns whether a turn is still finishing its step."""
-        if not session.no_subagents:
-            raise ValueError("only a k3task session can be paused")
+        job = self.task_job(session)
+        if job is None and not session.no_subagents:
+            raise ValueError("only a task session can be paused")
         if session.stored.meta.get("held"):
-            raise ValueError("this k3task is stopped")
+            raise ValueError("this task is stopped")
+        if job is not None:
+            if job["state"] not in ("active", "paused"):
+                raise ValueError(f"this task is {job['state']}")
+            self.automation.agent_jobs.pause(job["id"], finish_tick=True)
         session.stored.meta["task_paused"] = True
         session.pausing = session.turn_in_flight
         # an unpause that has not run yet is taken back
@@ -4390,23 +4416,62 @@ class GatewayServer:
         return session.pausing
 
     def unpause_task(self, session: LiveSession) -> None:
-        """Continue a paused k3task in its transcript. The daemon starts the turn itself: a ``k3task --once`` has no
-        keeper to send one."""
+        """Continue a paused task in its transcript. The daemon starts the turn itself: a ``k3task --once`` has no
+        keeper to send one. A task that a job ticks gets it as that job's next tick, so nothing runs beside the job."""
         if not session.task_paused:
-            raise ValueError("this session is not a paused k3task")
+            raise ValueError("this session is not a paused task")
         # a turn that has not reached its next step yet just goes on
         resume = not session.pausing or session.pause_ended
-        if resume and (why := _queue_automated_turn(self, session, TASK_RESUME_PROMPT)) is not None:
+        if (job := self.task_job(session)) is not None:
+            self._unpause_job(session, job, resume)
+        elif resume and (why := _queue_automated_turn(self, session, TASK_RESUME_PROMPT)) is not None:
             raise ValueError(why)
         session.pausing = False
         session.stored.meta.pop("task_paused", None)
         self.store.save(session.stored)
         self.active_list_changed()
 
+    def _unpause_job(self, session: LiveSession, job: dict[str, Any], resume: bool) -> None:
+        """``unpause_task`` for a session that a job ticks in. ``resume``: no turn goes on by itself, so the next tick
+        continues the transcript (``take_task_resume``)."""
+        jobs = self.automation.agent_jobs
+        if jobs.kill_path(job["id"]).exists():
+            raise ValueError(f"the task's KILL file is still there ({jobs.kill_path(job['id'])}): remove it first")
+        mgr = self.goal_manager(session)
+        if mgr.plan_refused:  # a tick is held while the plan is refused: the resumed goal is gated again
+            resume = True
+            mgr.resume()
+            self.emit_goal(session)
+        # an empty transcript has nothing to continue: the next tick sends the task itself
+        if resume and session.stored.messages:
+            session.stored.meta["task_resume"] = True
+            self.store.save_meta(session.session_id, session.stored.meta)  # before the job may tick
+        jobs.resume(job["id"])
+
+    def take_task_resume(self, session: LiveSession) -> str | None:
+        """The prompt of the first tick after an unpause; None for every other tick."""
+        if not session.stored.meta.pop("task_resume", None):
+            return None
+        self.store.save_meta(session.session_id, session.stored.meta)
+        return TASK_RESUME_PROMPT
+
+    def release_task(self, session: LiveSession) -> None:
+        """The user started a stopped task again: the stop of ``hold_session`` is over, so it can be paused."""
+        session.stored.meta.pop("held", None)
+        session.stored.meta.pop("task_paused", None)
+        session.user_stopped = False
+        self.store.save_meta(session.session_id, session.stored.meta)
+        self.active_list_changed()
+
     def load_paused_tasks(self) -> None:
-        """Boot: paused k3tasks are live again, so the agent view lists them. Nothing is started."""
+        """Boot: paused tasks are live again, so the agent view lists them. Nothing is started."""
         for stored in self.store.paused_tasks():
             self.live_for(stored)
+        if self.automation is None:
+            return
+        for job in self.automation.agent_jobs.list("paused"):  # also one its budget paused: no meta says so
+            if job["task"] and (stored := self.store.get(job["session_id"])) is not None:
+                self.live_for(stored)
 
     def _session_for(self, session_id: str | None) -> LiveSession | None:
         if session_id:
@@ -5063,7 +5128,7 @@ async def _prompt_submit(server: GatewayServer, params: dict[str, Any]) -> dict[
     if session.stored.meta.get("held") and params.get("automated") is True and params.get("background"):
         raise _InvalidParams("the user stopped this session: it takes no more unattended prompts")
     if session.task_paused and params.get("automated") is True and params.get("background"):
-        raise _InvalidParams("this k3task is paused: it takes no unattended prompts until /unpause")
+        raise _InvalidParams("this task is paused: it takes no unattended prompts until /unpause")
     unattended = params.get("automated") is True and bool(params.get("background"))
     if unattended and server.goal_manager(session).plan_refused:  # a paused goal is not gated: its task would just run
         raise _InvalidParams(

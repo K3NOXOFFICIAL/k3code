@@ -68,6 +68,9 @@ async def test_a_finished_tick_schedules_the_next_with_keep_going_and_a_loop_com
     assert first == "FULL fix {it}"  # no footer
     assert "There is no end" in second and "fix {it}" in second and "FULL" not in second
     assert "destructive" in second and LOOP_COMPLETE not in second
+    assert (
+        "hard stops of your first message stay in force" in second and "`ASK.md`" in second and "Never wait" in second
+    )
     assert db.get_agent_job(row["id"])["state"] == "active"
     await m.close()
 
@@ -151,6 +154,28 @@ async def test_once_runs_one_turn(tmp_path, monkeypatch):
     await m.close()
 
 
+async def test_a_pause_lets_the_running_tick_end_and_a_resume_starts_no_second_one(tmp_path, monkeypatch):
+    c, db, r, m = paced(tmp_path, monkeypatch, [done("same")])
+    row = add(m)
+    await settle()
+    m.pause(row["id"], finish_tick=True)
+    m.resume(row["id"])
+    await settle()
+    m.pause(row["id"], finish_tick=True)
+    await c.advance(11)
+    job = db.get_agent_job(row["id"])
+    assert (len(r.prompts), job["ticks"], job["state"]) == (1, 1, "paused")
+    m.resume(row["id"])
+    for _ in range(3):
+        await c.advance(11)
+    assert db.get_agent_job(row["id"])["next_run_at"] > c.now()  # identical ticks: it sleeps now
+    task = m._tasks[row["id"]]
+    m.pause(row["id"], finish_tick=True)
+    await settle()
+    assert task.cancelled()
+    await m.close()
+
+
 # ── /task ──
 
 
@@ -187,6 +212,35 @@ async def test_create_list_and_stop(tmp_path, monkeypatch):
     assert (m.get(row["id"])["state"], m.get(once["id"])["state"]) == ("stopped", "active")
     await run("stop")
     assert (m.get(once["id"])["state"], m.get(job["id"])["state"]) == ("stopped", "active")
+    await m.close()
+
+
+async def test_a_task_session_starts_no_agents_and_a_jobs_session_may(tmp_path, monkeypatch):
+    server, m, run = await gateway(tmp_path, monkeypatch)
+    task = server.live[(await run("create do it"))["session_id"]]
+    assert task.no_subagents and server.store.get(task.session_id).meta["no_subagents"] is True
+    sid = next(iter(server.live))
+    await rpc(server, "slash.exec", {"session_id": sid, "command": "jobs create --name plain keep it tidy"})
+    assert not server.live[m.get("plain")["session_id"]].no_subagents
+    await m.close()
+
+
+async def test_jobs_pause_and_resume_keep_the_task_session_in_step(tmp_path, monkeypatch):
+    server, m, run = await gateway(tmp_path, monkeypatch)
+    out = await run("create do it")
+    live, sid = server.live[out["session_id"]], next(iter(server.live))
+    await settle()
+
+    async def jobs(line):
+        res = await rpc(server, "slash.exec", {"session_id": sid, "command": f"jobs {line} {out['job']}"})
+        return res["result"]["output"]
+
+    assert "now paused" in await jobs("pause")
+    assert live.stored.meta["task_paused"] is True and m.get(out["job"])["state"] == "paused"
+    assert "now active" in await jobs("resume")
+    assert "task_paused" not in live.stored.meta and not live.task_paused
+    await settle()
+    assert len(m.runner.prompts) == 1  # the tick was never cancelled, so no second one began
     await m.close()
 
 
