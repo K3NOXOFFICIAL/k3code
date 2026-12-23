@@ -217,16 +217,21 @@ _HOST_SURFACES = ("/proc", "/sys", "/dev", "/run", "/var/run", "/var/lib/docker"
 #: How much of a mount the socket scan reads: a deeper or larger tree is refused, not trusted unread.
 _MAX_SOCKET_SCAN = 20_000
 _MAX_SOCKET_DEPTH = 8
+#: The same for a git dir (``git_dir`` of :func:`mount_refusal`): it has many loose objects, and refs named ``a/b/c``
+#: with their logs.
+_MAX_GIT_DIR_SCAN = 100_000
+_MAX_GIT_DIR_DEPTH = 32
 
 
-def _holds_socket(directory: str) -> bool:
+def _holds_socket(directory: str, *, git_dir: bool = False) -> bool:
     """Whether a read-only bind of ``directory`` might hand the job a unix socket (``connect()`` on one reaches the
     service behind it however the bind is flagged). Every entry below it is looked at, by descriptor and without
-    following a link, down to :data:`_MAX_SOCKET_DEPTH` levels and :data:`_MAX_SOCKET_SCAN` entries. It fails closed:
-    a directory it cannot read, a tree past either bound and a bind mount it cannot tell from a plain directory count
-    as holding one, so the mount is refused. A point-in-time scan is not the only defence: the same check runs again
-    when the sandbox's argv is built (``sandbox.build_argv``)."""
-    budget = [_MAX_SOCKET_SCAN]
+    following a link, down to :data:`_MAX_SOCKET_DEPTH` levels and :data:`_MAX_SOCKET_SCAN` entries (more for a
+    ``git_dir``). It fails closed: a directory it cannot read, a tree past either bound and a bind mount it cannot
+    tell from a plain directory count as holding one, so the mount is refused. A point-in-time scan is not the only
+    defence: the same check runs again when the sandbox's argv is built (``sandbox.build_argv``)."""
+    max_scan, max_depth = (_MAX_GIT_DIR_SCAN, _MAX_GIT_DIR_DEPTH) if git_dir else (_MAX_SOCKET_SCAN, _MAX_SOCKET_DEPTH)
+    budget = [max_scan]
 
     def scan(fd: int, depth: int) -> bool:
         try:
@@ -244,7 +249,7 @@ def _holds_socket(directory: str) -> bool:
             if stat.S_ISSOCK(st.st_mode):
                 return True
             if stat.S_ISDIR(st.st_mode):
-                if depth >= _MAX_SOCKET_DEPTH:
+                if depth >= max_depth:
                     return True
                 try:
                     sub = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
@@ -267,31 +272,39 @@ def _holds_socket(directory: str) -> bool:
         os.close(top)
 
 
-def mount_refusal(mount: str, home: str | Path) -> str | None:
+def mount_refusal(mount: str, home: str | Path, *, git_dir: bool = False) -> str | None:
     """Why ``mount`` may not be shown read-only to a guarded job's bash, or None. Refused, as written and resolved:
     the home directory, the k3code home or any directory above one; anything below a hidden entry of the home directory
     (``~/.config/gh``, ``~/.gnupg``, ``~/.aws``, ``~/.local/share/keyrings``: credential stores and agent config); a
     credential location the engine knows (:func:`engine.sensitive_path`); a host surface (:data:`_HOST_SURFACES`, the
     runtime directory, the host's ``/tmp``), one of them above it; a directory with a unix socket in it.
-    ``home``: the sandbox's ``$HOME``."""
+    ``home``: the sandbox's ``$HOME``.
+
+    ``git_dir``: ``mount`` is the git dir of a linked worktree or submodule that the caller has already matched to its
+    checkout (``sandbox._git_metadata``). Such a path always has a hidden part (``~/src/app/.git``), so only a hidden
+    entry directly in the home directory refuses it, a home directory of ``/root`` is no host surface, and the socket
+    scan reads further."""
+    homes = list(dict.fromkeys(os.path.normpath(h) for h in (str(home), os.path.realpath(home))))
     forms = list(dict.fromkeys((os.path.normpath(mount), os.path.realpath(mount))))
     runtime = os.environ.get("XDG_RUNTIME_DIR", "")
     surfaces = (*_HOST_SURFACES, *([os.path.normpath(runtime)] if os.path.isabs(runtime) else []))
+    if git_dir:
+        surfaces = tuple(x for x in surfaces if x not in homes)
     for form in forms:
         above = form.rstrip("/") + "/"
         if any(form == x or form.startswith(x + "/") or x.startswith(above) for x in surfaces) or (
             form == "/tmp" or "/tmp".startswith(above)
         ):
             return "it is a host surface (/run, /proc, /sys, /dev, a container socket directory, /tmp) or above one"
-        if os.path.isdir(form) and _holds_socket(form):
+        if os.path.isdir(form) and _holds_socket(form, git_dir=git_dir):
             return "it holds a unix socket or is too big or unreadable to check (a read-only bind keeps connect())"
-    homes = list(dict.fromkeys(os.path.normpath(h) for h in (str(home), os.path.realpath(home))))
     kept = [*homes, *dict.fromkeys(os.path.normpath(h) for h in (str(paths.home()), os.path.realpath(paths.home())))]
     for form in forms:
         if any(form == k or k.startswith(form.rstrip("/") + "/") for k in kept):
             return "it is or contains $HOME or the k3code home"
         for h in homes:
-            if form.startswith(h + "/") and any(p.startswith(".") for p in form[len(h) + 1 :].split("/")):
+            below = form[len(h) + 1 :].split("/") if form.startswith(h + "/") else []
+            if any(p.startswith(".") for p in (below[:1] if git_dir else below)):
                 return "it lies in a hidden entry of $HOME (credentials, keys, agent config)"
         if form.startswith(tuple(k + "/" for k in kept[len(homes) :])) or sensitive_path(form):
             return "it is a key or credential location"
