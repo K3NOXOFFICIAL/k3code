@@ -672,6 +672,18 @@ def test_from_git_on_a_commit_installed_from_source_becomes_a_git_install(tmp_pa
     assert not (data / "source_path").exists()
 
 
+def test_the_source_fetch_starts_no_auto_maintenance(tmp_path: Path) -> None:
+    """Its worktree prune deletes files through a linked ``.git/worktrees``."""
+    argv = tmp_path / "fetch-argv"
+    body = f'case "$*" in *" fetch "*) echo "$*" >"{argv}"; exit 128 ;; esac\nexec {shutil.which("git")} "$@"\n'
+    home = tmp_path / "home"
+    home.mkdir()
+    url = "https://example.invalid/x.git"
+    stubs = stub_bin(tmp_path, "git", body)
+    run(home, INSTALL, "--yes", "--from-git", url, "--ref", "main", path_front=stubs)
+    assert argv.read_text().startswith("-c maintenance.auto=false -c gc.auto=0 ")
+
+
 def test_fetch_errors_separate_no_network_from_private_repo(tmp_path: Path) -> None:
     real_git = shutil.which("git")
     assert real_git is not None
