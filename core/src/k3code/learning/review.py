@@ -21,7 +21,7 @@ from k3code.learning.ranking import jaccard, tokens
 from k3code.memory import MAX_FACT_CHARS as MAX_FACT_CHARS  # the cap lives in memory, which re-applies it on read
 from k3code.memory import MAX_LEARNED_NOTES, Note, clean_fact, read_notes, write_learned
 from k3code.paths import ensure_private_dir, home, private_file
-from k3code.providers.types import Message
+from k3code.providers.types import Message, is_harness_text
 from k3code.redact import scrub_text
 from k3code.routing.tiers import TaskKind
 
@@ -56,9 +56,11 @@ SUMMARY_CLIP = 3000
 
 
 def user_turns(messages: list[dict[str, Any]]) -> int:
-    """User messages, not the blocks a compaction wrote (the user's words kept verbatim, the controller's state)."""
+    """User messages, not the blocks a compaction wrote (the user's words kept verbatim, the controller's state) or
+    what the harness said (a continuation, a background call's late result)."""
     blocks = (compaction.USER_WORDS_PREFIX, compaction.STATE_PREFIX)
-    return sum(1 for m in messages if m.get("role") == "user" and not str(m.get("content") or "").startswith(blocks))
+    said = [m for m in messages if m.get("role") == "user" and not is_harness_text(m)]
+    return sum(1 for m in said if not str(m.get("content") or "").startswith(blocks))
 
 
 def session_turns(meta: dict[str, Any], messages: list[dict[str, Any]]) -> int:
@@ -83,6 +85,8 @@ def transcript(messages: list[dict[str, Any]], limit: int = 9000) -> str:
     lines = []
     for m in messages:
         c = m.get("content")
+        if is_harness_text(m):
+            continue  # the harness's words or an MCP server's text: neither must reach what is learned
         if isinstance(c, str) and m.get("role") in ("user", "assistant"):
             clip = SUMMARY_CLIP if compaction.is_handoff(c) else 600
             lines.append(f"{m['role']}: {scrub_text(c, opaque=True)[:clip]}")

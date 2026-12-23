@@ -12,7 +12,7 @@ from typing import Any
 
 from k3code import compaction
 from k3code.autonomy.advisor import SUMMARY_SYSTEM, transcript_text
-from k3code.providers.types import Message, is_continuation
+from k3code.providers.types import Message, is_continuation, is_harness_text, is_late_result
 from k3code.routing.tiers import TaskKind
 
 logger = logging.getLogger(__name__)
@@ -55,19 +55,24 @@ COMPACT_KEEP_TOOL_RESULTS = 6
 def split_for_compaction(messages: list[dict[str, Any]], keep: int = 6) -> int:
     """Index where the kept tail starts: the latest user turn boundary at or before ``len - keep``.
 
-    Cutting only at a user message keeps assistant tool calls together with their tool results.
+    Cutting only at a user message keeps assistant tool calls together with their tool results. A late result is not
+    one: a tail that starts inside a turn makes /undo take the kept user words for that turn's prompt. A continuation
+    is one: a goal's run may hold no other user message, and it must stay compactable.
     The last COMPACT_KEEP_TOOL_RESULTS tool results are kept even if older than ``keep``.
     """
-    cut = max(0, min(len(messages) - keep, len(messages) - 1))  # keep <= 0 (config) must not index past the end
-    while cut > 0 and messages[cut].get("role") != "user":
-        cut -= 1
+
+    def turn_start(cut: int) -> int:
+        while cut > 0 and (messages[cut].get("role") != "user" or is_late_result(messages[cut])):
+            cut -= 1
+        return cut
+
+    # keep <= 0 (config) must not index past the end
+    cut = turn_start(max(0, min(len(messages) - keep, len(messages) - 1)))
     tool_idx = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
     if len(tool_idx) > COMPACT_KEEP_TOOL_RESULTS:
         need = tool_idx[-COMPACT_KEEP_TOOL_RESULTS]
         if need < cut:
-            cut = need
-            while cut > 0 and messages[cut].get("role") != "user":
-                cut -= 1
+            cut = turn_start(need)
     return cut
 
 
@@ -82,7 +87,7 @@ def task_anchor(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The first user message that is a real task, not an earlier summary or the harness's own words."""
     for m in messages:
         content = str(m.get("content") or "")
-        if m.get("role") != "user" or not content or is_continuation(m.get("meta")):
+        if m.get("role") != "user" or not content or is_harness_text(m):
             continue
         if not compaction.is_handoff(content):
             return m
@@ -153,7 +158,7 @@ async def compact_messages(
         summary_text += f"\n\n[the full earlier messages are saved in {ref}; read it when a detail is missing]"
     blocks = [{"role": "user", "content": summary_text}]
     earlier = [e for m in old if _is_user_words(m) for e in compaction.parse_user_words(str(m["content"]))]
-    said = [str(m["content"]) for m in fresh if m.get("role") == "user" and not is_continuation(m.get("meta"))]
+    said = [str(m["content"]) for m in fresh if m.get("role") == "user" and not is_harness_text(m)]
     if earlier or said:
         entries, dropped = compaction.merge_user_words(earlier, said)
         blocks.append({"role": "user", "content": compaction.build_user_words(entries, dropped, ref)})

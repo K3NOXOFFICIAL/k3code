@@ -11,7 +11,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from k3code.providers.types import Message, ToolSpec
+from k3code.providers.types import Message, ToolSpec, is_late_result, late_result_tool, result_id
 
 #: Built-in context windows by model family (prefix of the model id, after any "vendor/" part); see context_window.
 #: sonnet, opus and haiku are the Claude Code aliases the claude-cli provider sends.
@@ -188,18 +188,33 @@ def elide_marker(name: str | None, chars: int) -> str:
     )
 
 
+def _old_results(messages: Sequence[Message]) -> list[int]:
+    """Where the tool results (late ones included) older than the last ELIDE_KEEP_CALLS are."""
+    return [i for i, m in enumerate(messages) if m.role == "tool" or is_late_result(m)][:-ELIDE_KEEP_CALLS]
+
+
+def _elided(m: Message, note: str) -> Message:
+    """``m`` with its content replaced by the marker and ``note``."""
+    late = is_late_result(m)
+    marker = elide_marker(late_result_tool(m) if late else m.name, len(m.content or ""))
+    text = f"{marker}\nStill relevant: {note}" if note else marker
+    if late:  # still a user message: fenced as before, or it would read as the user's words
+        from k3code.tools.mcpcalls import late_message  # local: k3code.tools is heavy and this module is not
+
+        text = late_message(str((m.meta or {})["late_result"]), late_result_tool(m), text, ELIDE_MIN_CHARS)
+    return dataclasses.replace(m, content=text)
+
+
 def elision_candidates(
     messages: Sequence[Message], *, elided: set[str], keep: set[str] | frozenset[str] = frozenset()
 ) -> list[Message]:
     """The tool results a request over the threshold would newly elide (see elide_old_results), in order."""
-    tool_idx = [i for i, m in enumerate(messages) if m.role == "tool"]
-    old = tool_idx[:-ELIDE_KEEP_CALLS] if len(tool_idx) > ELIDE_KEEP_CALLS else []
     return [
         messages[i]
-        for i in old
-        if messages[i].tool_call_id  # an id-less result is never elided (see elide_old_results): not a candidate
-        and messages[i].tool_call_id not in keep
-        and messages[i].tool_call_id not in elided
+        for i in _old_results(messages)
+        if result_id(messages[i])  # an id-less result is never elided (see elide_old_results): not a candidate
+        and result_id(messages[i]) not in keep
+        and result_id(messages[i]) not in elided
         and len(messages[i].content or "") > ELIDE_MIN_CHARS
     ]
 
@@ -220,18 +235,16 @@ def elide_old_results(
     elided (a later "unchanged since" read points at them). ``notes`` (from the decision model, see
     k3code.context_select) holds what is still worth knowing of an elided result; it follows the marker.
     """
-    tool_idx = [i for i, m in enumerate(messages) if m.role == "tool"]
-    old = set(tool_idx[:-ELIDE_KEEP_CALLS]) if len(tool_idx) > ELIDE_KEEP_CALLS else set()
+    old = set(_old_results(messages))
     out: list[Message] = []
     for i, m in enumerate(messages):
         # A result with no id cannot be tracked across requests: eliding it rewrites the prefix every step for no
         # gain (every id-less result collapses to "" in `elided`). Leave it whole.
-        candidate = i in old and bool(m.tool_call_id) and m.tool_call_id not in keep and bool(m.content)
-        if candidate and (m.tool_call_id in elided or (over and len(m.content or "") > ELIDE_MIN_CHARS)):
-            elided.add(m.tool_call_id or "")
-            marker = elide_marker(m.name, len(m.content or ""))
-            note = ((notes or {}).get(m.tool_call_id or "") or "")[:_NOTE_CHARS]
-            m = dataclasses.replace(m, content=f"{marker}\nStill relevant: {note}" if note else marker)
+        rid = result_id(m)
+        candidate = i in old and bool(rid) and rid not in keep and bool(m.content)
+        if candidate and (rid in elided or (over and len(m.content or "") > ELIDE_MIN_CHARS)):
+            elided.add(rid)
+            m = _elided(m, ((notes or {}).get(rid) or "")[:_NOTE_CHARS])
         out.append(m)
     return out
 

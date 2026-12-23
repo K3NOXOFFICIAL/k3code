@@ -11,7 +11,7 @@ import re
 from typing import Any
 
 from k3code.context_budget import context_window
-from k3code.providers.types import Message, ToolSpec
+from k3code.providers.types import Message, ToolSpec, is_late_result, late_result_tool
 from k3code.routing.tiers import TaskKind, Tier, active_provider, tier_model_specs
 
 ADVISOR_SYSTEM = (
@@ -150,8 +150,8 @@ def _clip(text: str, limit: int | None, mark: bool) -> str:
     return text[:limit] + (f" [... {len(text) - limit} chars cut]" if mark else "")
 
 
-def _role(m: Message | dict[str, Any]) -> Any:
-    return m.get("role") if isinstance(m, dict) else m.role
+def _is_tool_output(m: Message | dict[str, Any]) -> bool:
+    return (m.get("role") if isinstance(m, dict) else m.role) == "tool" or is_late_result(m)
 
 
 def _message_lines(
@@ -168,6 +168,8 @@ def _message_lines(
         tool_name = getattr(m, "name", None) or ""
     if role == "system" and not call_items:
         return []
+    if is_late_result(m):
+        return [f"tool {late_result_tool(m)}: late result: {_clip(str(content), per_message, mark)}"]
     lines: list[str] = []
     if content:
         lines.append(f"{role}: {_clip(str(content), per_message, mark)}")
@@ -192,14 +194,14 @@ def budgeted_transcript(messages: list[Message] | list[dict[str, Any]], budget_t
     not fit (the caller then summarizes)."""
 
     def render(m: Message | dict[str, Any], cap: int) -> str:
-        return "\n".join(_message_lines(m, cap if _role(m) == "tool" else None, RESULT_CAP_CHARS, mark=True))
+        return "\n".join(_message_lines(m, cap if _is_tool_output(m) else None, RESULT_CAP_CHARS, mark=True))
 
     parts = [render(m, RESULT_CAP_CHARS) for m in messages]
     size = sum(len(p.encode("utf-8")) + 1 for p in parts)
     for i, m in enumerate(messages):
         if size // 4 <= budget_tokens:
             break
-        if _role(m) == "tool":
+        if _is_tool_output(m):
             short = render(m, SHORT_RESULT_CHARS)
             size -= len(parts[i].encode("utf-8")) - len(short.encode("utf-8"))
             parts[i] = short

@@ -87,6 +87,33 @@ class Message:
     meta: dict[str, Any] | None = None
 
 
+def is_late_result(m: Message | dict[str, Any]) -> bool:
+    """A user message the harness wrote to hand in the result of a background MCP call (AgentLoop._deliver_late): tool
+    output, never the user's words. ``m``: a message or its stored form."""
+    role, meta = (m.get("role"), m.get("meta")) if isinstance(m, dict) else (m.role, m.meta)
+    return role == "user" and isinstance(meta, dict) and "late_result" in meta
+
+
+def is_harness_text(m: Message | dict[str, Any]) -> bool:
+    """A user message the user did not write: a harness continuation or a background call's late result. Every reader
+    of what the user said skips both. ``m``: a message or its stored form."""
+    return is_continuation(m.get("meta") if isinstance(m, dict) else m.meta) or is_late_result(m)
+
+
+def late_result_tool(m: Message | dict[str, Any]) -> str:
+    """The tool a late result (is_late_result) is of."""
+    meta = m.get("meta") if isinstance(m, dict) else m.meta
+    return str((meta or {}).get("tool") or "unknown tool")
+
+
+def result_id(m: Message) -> str:
+    """What tells a tool result from the others of a conversation, "" for any other message. A late result has an id
+    of its own: its call's id is its placeholder's."""
+    if is_late_result(m):
+        return f"late:{(m.meta or {})['late_result']}"
+    return (m.tool_call_id or "") if m.role == "tool" else ""
+
+
 @dataclass
 class ToolSpec:
     """JSON-schema tool description advertised to the model."""
