@@ -118,4 +118,5 @@ async def test_a_normal_session_keeps_stop_and_pause_as_they_were(tmp_path, monk
         await asyncio.wait_for(task, 10)
     assert "held" not in live.stored.meta
     assert (await slash(server, live, "pause")).startswith("Usage: /pause <job|all>")
-    assert "error" in await m1.rpc(server, "session.pause", {"session_id": live.session_id})
+    refused = await m1.rpc(server, "session.pause", {"session_id": live.session_id})
+    assert "only a k3task session can be paused" in refused["error"]["message"]
