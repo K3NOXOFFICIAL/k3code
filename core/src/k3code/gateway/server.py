@@ -1820,7 +1820,7 @@ class GatewayServer:
 
         With nobody attached the request stays open (a detached background session
         waits) and is re-sent when a client attaches to the session. No answer in time raises ``ApprovalTimeout``: the
-        caller must treat it as a refusal. ``pause_goal``: a timeout also pauses the goal at once.
+        caller must treat it as a refusal. ``pause_goal``: the request is a plan, so a timeout pauses the goal at once.
         """
         req_id = next_request_id(method)
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
@@ -1888,7 +1888,8 @@ class GatewayServer:
             live.unanswered_mark = mark
             if pause_goal or live.unanswered >= MAX_UNANSWERED:
                 live.unanswered = 0
-                mgr.pause(f"{method} timeout")
+                # an unanswered plan is a refused one: the resumed goal is gated again (GoalManager.resume)
+                mgr.pause("plan not approved" if pause_goal else f"{method} timeout")
                 self.emit_goal(live)
                 text += " The goal is paused: /goal resume to continue."
             else:
@@ -2210,6 +2211,10 @@ class GatewayServer:
         prompt = text if isinstance(text, HarnessPrompt) else str(text)  # _run_one_turn stores who wrote it
         text = str(text)  # the marker only says who wrote it (and which parts were pasted)
         mgr = self.goal_manager(session)
+        if text == TASK_RESUME_PROMPT and mgr.plan_refused:
+            # the unpause resumes this goal too: a paused goal is not gated, and its task would run with no approval
+            mgr.resume()
+            self.emit_goal(session)
         # a new prompt moves the session on: an /undo now removes its turn, never an earlier one, so the earlier turns'
         # outcomes stop waiting for one (issue #140). A goal's continuations are not new prompts: an /undo after the
         # run removes all of its turns, and marks every one of them undone.
@@ -3619,8 +3624,8 @@ class GatewayServer:
 
         return approve
 
-    def _plan_callback_for(self, session: LiveSession, *, pause_goal: bool = False) -> Any:
-        """``pause_goal``: the plan is a goal's whole task (the scope gate asks), so no answer pauses the goal."""
+    def _plan_callback_for(self, session: LiveSession) -> Any:
+        """Asks for a plan's approval (the scope gate's, or the model's own exit_plan). No answer pauses the goal."""
 
         async def approve_plan(plan: str) -> str | None:
             self.usage.record("approval", session=session.session_id, detail="exit_plan")
@@ -3642,7 +3647,7 @@ class GatewayServer:
                         "tool_name": "exit_plan",
                     },
                     session.session_id,
-                    pause_goal=pause_goal,
+                    pause_goal=True,
                 )
             except ApprovalTimeout:
                 raise ApprovalTimeout(self._unanswered_text()) from None  # exit_plan answers the model with it

@@ -1029,6 +1029,12 @@ class GoalManager:
             g.attempts = 0
         return self._save(s)
 
+    @property
+    def plan_refused(self) -> bool:
+        """Paused with a plan nobody approved: its task must not run before the plan is asked for again."""
+        s = self.state
+        return s is not None and s.status == "paused" and (s.regate or s.paused_reason == "plan not approved")
+
     def set_regate(self, regate: bool) -> None:
         s = self.state
         if s is not None and s.regate != regate:

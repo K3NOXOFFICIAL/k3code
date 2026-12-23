@@ -186,12 +186,26 @@ async def test_an_unanswered_high_risk_plan_still_pauses_the_goal(tmp_path, monk
 async def test_an_unanswered_exit_plan_is_not_a_rejection_to_revise(tmp_path, monkeypatch):
     from k3code.permissions.engine import PermissionMode
 
-    server, live, provider, _ = _setup(tmp_path, monkeypatch, [[_call(1, "exit_plan", plan="do it")]])
+    server, live, provider, statuses = _setup(tmp_path, monkeypatch, [[_call(1, "exit_plan", plan="do it")]])
     live.set_mode(PermissionMode.PLAN)
     await server._run_turn(live, "go")
     assert live.perms.mode is PermissionMode.PLAN  # still no edits
     told = _tool_results(provider)
     assert "NOT approved" in told and "call exit_plan again" not in told
+    mgr = server.goal_manager(live)
+    assert mgr.state.status == "paused" and mgr.state.paused_reason == "plan not approved"
+    assert provider.n == 2 and statuses == []  # no judge, no continuation
+    assert mgr.resume().regate  # /goal resume asks for the plan again
+    await server.close()
+
+
+async def test_an_unanswered_exit_plan_without_a_goal_changes_nothing_else(tmp_path, monkeypatch):
+    from k3code.permissions.engine import PermissionMode
+
+    server, live, provider, _ = _setup(tmp_path, monkeypatch, [[_call(1, "exit_plan", plan="do it")]], goal="")
+    live.set_mode(PermissionMode.PLAN)
+    status, _ = await server._run_turn(live, "go")
+    assert status == "done" and provider.n == 2 and server.goal_manager(live).state is None
     await server.close()
 
 
@@ -353,6 +367,47 @@ async def test_a_refused_plan_of_a_paused_k3task_is_asked_again_for_the_goal(tmp
     await server.close()
 
 
+@pytest.mark.parametrize("goal_cmd", ["", "resume, then pause"])
+@pytest.mark.parametrize("answer", ["deny", None])
+async def test_an_unpaused_k3task_asks_again_for_the_plan_that_was_refused(tmp_path, monkeypatch, answer, goal_cmd):
+    """Paused after the refusal: the goal is paused too, and the unpause prompt must not run its task ungated."""
+    plan = "## Goal\nwrite a.txt"
+    write = [_call(9, "write", path="a.txt", content="x")]
+    gate = {"gate_unattended": True}  # else a background session is never gated in the first place
+    server, live, provider, _ = _setup(tmp_path, monkeypatch, [plan, plan, plan, write], autonomy=gate)
+    _k3task(server, live)
+    asked: list[str] = []
+
+    async def client(method, params, session_id, *, pause_goal=False):
+        asked.append(params["command"])
+        if answer is None:
+            server._block_on_timeout(session_id, method, pause_goal=pause_goal)
+            raise ApprovalTimeout("nobody")
+        return {"choice": answer}
+
+    monkeypatch.setattr(server, "_ask_client", client)
+    _gated(live)
+    mgr = server.goal_manager(live)
+    await server._run_turn(live, mgr.kick_prompt())
+    assert mgr.state.status == "paused" and mgr.state.paused_reason == "plan not approved" and mgr.state.regate
+    if goal_cmd:
+        mgr.resume()
+        mgr.pause()
+
+    server.pause_task(live)
+    server.unpause_task(live)
+    await asyncio.wait_for(live.turn_task, 20)
+    assert len(asked) == 2 and provider.n == 2  # planned and asked again; refused again, so nothing ran
+    assert mgr.state.status == "paused" and mgr.state.regate and not (tmp_path / "a.txt").exists()
+
+    answer = "session"
+    server.pause_task(live)
+    server.unpause_task(live)
+    await asyncio.wait_for(live.turn_task, 20)
+    assert len(asked) == 3 and (tmp_path / "a.txt").exists() and not mgr.state.regate
+    await server.close()
+
+
 # ── a plan nobody approved ──
 
 
@@ -401,7 +456,7 @@ async def test_an_unanswered_plan_of_the_scope_gate_pauses_the_goal(tmp_path, mo
     _gated(live)
     await server._run_turn(live, server.goal_manager(live).kick_prompt())
     state = server.goal_manager(live).state
-    assert state.status == "paused" and state.paused_reason == "approval timeout" and state.regate
+    assert state.status == "paused" and state.paused_reason == "plan not approved" and state.regate
     assert provider.n == 2 and statuses == []  # the planner's two calls: no judge, no continuation
     await server.close()
 

@@ -83,6 +83,8 @@ def cli_command(args: list[str], cwd: str, *, interactive: bool, prompter: Promp
     """The slash command `k3code task <args>` sends to the daemon. Raises JobsUsageError."""
     if args and args[0] in ("list", "stop"):
         return shlex.join(["task", *args])
+    if args and args[0] == "create":  # as in /task create; a text that starts with the word goes after --
+        args = args[1:]
     values, switches, words = _scan(args)
     text = " ".join(words).strip()
     if not text:

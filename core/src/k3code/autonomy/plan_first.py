@@ -278,7 +278,7 @@ class PlanFirst:
                 cap.approved = await server._confirm_plan(session, plan, verdict.risk)
                 cap.mode = "auto" if cap.approved else None
             else:
-                cap.mode = await server._plan_callback_for(session, pause_goal=True)(plan)  # exit_plan approval flow
+                cap.mode = await server._plan_callback_for(session)(plan)  # exit_plan approval flow
                 cap.approved = cap.mode is not None
             if cap.approved:
                 loop.interrupt()  # the planning loop must not go on to implement

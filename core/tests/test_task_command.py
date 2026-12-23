@@ -284,6 +284,20 @@ def test_guided_prompt_asks_only_what_the_flags_leave_open(monkeypatch, tmp_path
     ]
 
 
+@pytest.mark.parametrize(
+    ("args", "flags", "text"),
+    [
+        (["create", "fix it"], [], "fix it"),
+        (["create", "--once", "x"], ["--once"], "x"),
+        (["--", "create", "a", "file"], [], "create a file"),
+        (["create", "--", "create", "a", "file"], [], "create a file"),
+    ],
+)
+def test_the_shell_command_takes_create_as_the_subcommand(args, flags, text):
+    command = shlex.split(task_mod.cli_command(args, "/w", interactive=False))
+    assert command == ["task", "create", "--cwd=/w", *flags, "--", text]
+
+
 def test_a_database_without_the_task_column_is_migrated(tmp_path):
     db = make_db(tmp_path)
     db._db.execute("ALTER TABLE agent_jobs DROP COLUMN task")
