@@ -125,3 +125,21 @@ async def test_stopping_a_jobs_session_stops_the_job(tmp_path, monkeypatch):
     assert m.get("nightly")["state"] == "stopped"  # not active: no next tick
     assert server.store.get(sid) is not None
     await m.close()
+
+
+async def test_a_stopped_task_that_is_started_again_can_be_paused(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
+    await call(server, "slash.exec", {"command": "task create keep it tidy"})
+    job = m.list()[0]
+    live = server.live[job["session_id"]]
+    await call(server, "slash.exec", {"session_id": live.session_id, "command": "stop"})
+    assert m.get(job["id"])["state"] == "stopped" and live.stored.meta["held"] is True
+    with pytest.raises(ValueError, match="this task is stopped"):
+        server.pause_task(live)
+
+    assert "active" in await jobs(server, f"bg {job['id']}")
+    assert "held" not in server.store.get(live.session_id).meta
+    assert (await row_of(server, live.session_id))["stopped"] is False
+    server.pause_task(live)
+    assert m.get(job["id"])["state"] == "paused"
+    await m.close()

@@ -80,13 +80,13 @@ def prune_drafts(store: ProposalStore, now: float, root: Path | None = None, gra
     return pruned
 
 
-def _usage_path() -> Path:
-    return skills_dir() / ".usage.json"
+def _usage_path(root: Path | None = None) -> Path:
+    return (root or skills_dir()) / ".usage.json"
 
 
-def load_usage() -> dict[str, dict[str, Any]]:
+def load_usage(root: Path | None = None) -> dict[str, dict[str, Any]]:
     try:
-        return json.loads(_usage_path().read_text(encoding="utf-8"))
+        return json.loads(_usage_path(root).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -162,7 +162,7 @@ def curate(
     now = time.time() if now is None else now
     root = root or skills_dir()
     skills = list_skills(root)
-    usage = load_usage()
+    usage = load_usage(root)
     stale = find_stale(skills, usage, now, stale_days)
     marks = {name: {"state": "stale", "reason": why, "at": now} for name, why in stale}
     if root.is_dir():

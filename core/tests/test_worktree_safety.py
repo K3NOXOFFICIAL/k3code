@@ -7,6 +7,9 @@ import contextlib
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from k3code.reliability import sandbox
 from k3code.subagents import worktree as wt
 from m1cmd_helpers import git_repo
 
@@ -91,3 +94,63 @@ async def test_concurrent_creates_on_one_repo_both_succeed(tmp_path, monkeypatch
     listed = sh(repo, "worktree", "list", "--porcelain")
     for w in made:
         assert w.path.is_dir() and f"worktree {w.path.resolve()}" in listed
+
+
+def linked_worktrees_repo(base: Path) -> tuple[Path, Path]:
+    """A repository under ``base`` whose ``.git/worktrees`` links to another folder, with a branch ``side`` to merge.
+    Its config makes auto-maintenance prune worktrees every time and in the foreground, so a git command that starts
+    it has finished the prune when it returns. Returns the repository and the file in the linked folder."""
+    repo, outside = base / "repo", base / "outside"
+    repo.mkdir(parents=True)
+    env = sandbox.harness_git_env()  # no GIT_* from the environment: git stays in ``repo``
+
+    def run(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout
+
+    run("init", "-q", "-b", "main")
+    assert Path(run("rev-parse", "--absolute-git-dir").strip()) == (repo / ".git").resolve()
+    for key, value in {
+        "user.name": "T",
+        "user.email": "t@example.com",
+        "maintenance.auto": "true",
+        "maintenance.autoDetach": "false",
+        "gc.autoDetach": "false",
+        "maintenance.worktree-prune.enabled": "true",
+        "maintenance.worktree-prune.auto": "-1",
+    }.items():
+        run("config", key, value)
+    quiet = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
+    run(*quiet, "commit", "-q", "--allow-empty", "-m", "init")
+    run("switch", "-q", "-c", "side")
+    run(*quiet, "commit", "-q", "--allow-empty", "-m", "side")
+    run("switch", "-q", "main")
+    victim = outside / "notes" / "keep.txt"
+    victim.parent.mkdir(parents=True)
+    victim.write_text("keep\n")
+    (repo / ".git" / "worktrees").symlink_to(outside, target_is_directory=True)
+    return repo, victim
+
+
+@pytest.mark.parametrize(
+    "args",
+    [("commit", "-q", "--allow-empty", "-m", "x"), ("merge", "-q", "--no-ff", "-m", "x", "side")],
+    ids=["commit", "merge"],
+)
+async def test_harness_git_starts_no_maintenance_that_prunes_through_a_worktrees_link(tmp_path, args):
+    """A commit or merge started ``git maintenance run --auto``, whose worktree prune deleted the contents of the
+    folder a planted ``.git/worktrees`` link pointed to."""
+    repo, victim = linked_worktrees_repo(tmp_path / "plain")
+    subprocess.run(["git", *args], cwd=repo, env=sandbox.harness_git_env(), check=True, capture_output=True)
+    if victim.exists():
+        pytest.skip("this git's auto-maintenance does not prune worktrees")
+
+    repo, victim = linked_worktrees_repo(tmp_path / "harness")
+    rc, out = await wt.git(repo, *args)
+    assert rc == 0, out
+    assert victim.exists() and victim.read_text() == "keep\n"
+
+
+def test_harness_git_turns_auto_maintenance_off():
+    argv = sandbox.harness_git_argv("commit")
+    configs = {argv[i + 1] for i, arg in enumerate(argv) if arg == "-c"}
+    assert {"maintenance.auto=false", "gc.auto=0"} <= configs

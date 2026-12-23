@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from k3code.automation.cronexpr import ScheduleError, parse_schedule
+from k3code.automation.job_limits import CYCLE_TIMEOUT_RANGE_S
 from k3code.automation.jobs import GUARDS_UNAVAILABLE
 from k3code.paths import home as k3code_home
 
@@ -244,7 +245,6 @@ SESSION_POLICY = "fresh"  # imported engine jobs: a new session per cycle, as th
 DESCRIPTION_MAX = 300
 DEFAULT_CYCLE_TIMEOUT_S = 1500  # the engine's defaults (cyclelib parse_duration / max cycles)
 DEFAULT_MAX_CYCLES = 48
-CYCLE_TIMEOUT_RANGE_S = (30, 86400)
 
 # A spec without ``prompt`` but with one of these is an engine spec.
 # An engine job's name is a path segment (``<work_root>/<name>/work``) and a branch name (``k3jobs/<name>``).

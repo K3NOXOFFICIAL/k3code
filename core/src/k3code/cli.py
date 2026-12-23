@@ -846,7 +846,9 @@ def main(
 
     import asyncio
 
-    from k3code import trust
+    from pydantic import ValidationError
+
+    from k3code import confio, trust
     from k3code.config import load_config
     from k3code.permissions import PermissionMode
 
@@ -856,7 +858,16 @@ def main(
     project_dir = config_dir or Path.cwd()
     if not prompt and _is_interactive():
         _offer_project_trust(project_dir)
-    config = load_config(project_dir=project_dir)
+    try:
+        config = load_config(project_dir=project_dir)
+    except confio.ConfigError as e:  # not valid YAML: a clean message, not a traceback
+        click.echo(f"k3code: error: {e}", err=True)
+        sys.exit(78)  # EX_CONFIG
+    except ValidationError as e:  # a value the settings reject; never str(e), it quotes the provider block
+        first = e.errors()[0]
+        loc = ".".join(str(x) for x in first["loc"])
+        click.echo(f"k3code: error: config: {loc}: {first['msg']}", err=True)
+        sys.exit(78)  # EX_CONFIG
     if trust.decision(project_dir) in (trust.UNDECIDED, trust.DECLINED):
         click.echo(f"k3code: ignoring {trust.subject(project_dir)} (not trusted; `k3code trust` applies it)", err=True)
     # `-p "/project"` runs the command, as the TUI would, before the provider check: no model is involved
@@ -2470,9 +2481,10 @@ def jobs_create(ctx: click.Context, args: tuple[str, ...]) -> None:
 def task_cmd(ctx: click.Context, args: tuple[str, ...]) -> None:
     """Give the daemon a task and let it work: `k3code task "text"` keeps going until `k3code task stop`.
 
-    `--once` runs one turn. `k3code task list` and `k3code task stop [id]` manage the tasks. `k3code task` alone opens a
-    menu; `--no-ui` or K3CODE_NO_UI=1 prevents it. Other flags (before the text): --provider, --model, --effort, --mode,
-    --name, --cwd, --budget-usd, --max-tokens, --budget-per, --allow, --deny, --yolo.
+    `--once` runs one turn; `--until-done` goes on until a judge says the task is done. `k3code task list` and
+    `k3code task stop [id]` manage the tasks. `k3code task` alone opens a menu; `--no-ui` or K3CODE_NO_UI=1 prevents it.
+    Other flags (before the text): --provider, --model, --effort, --mode, --name, --cwd, --budget-usd, --max-tokens,
+    --budget-per, --allow, --deny, --yolo.
     """
     import asyncio
 
