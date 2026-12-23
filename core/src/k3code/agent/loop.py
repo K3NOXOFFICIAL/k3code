@@ -557,7 +557,8 @@ class AgentLoop:
                         self._in_checkpoint = False
                         if not final_message.content:
                             final_message.content = "(no reply)"  # some servers reject an empty assistant message
-                        messages.append(Message(role="user", content=CHECKPOINT_CONTINUE, meta={"continuation": True}))
+                        content = f"{CHECKPOINT_CONTINUE}\n\n{cut_note}" if cut_note else CHECKPOINT_CONTINUE
+                        messages.append(Message(role="user", content=content, meta={"continuation": True}))
                         continue
                     if cut and self._continuations < 3:
                         # the answer hit the output limit: it is not finished, so ask for the rest
