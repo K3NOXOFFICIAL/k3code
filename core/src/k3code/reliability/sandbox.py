@@ -30,7 +30,6 @@ import contextlib
 import errno
 import logging
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -85,7 +84,7 @@ HARNESS_GIT_DIFF_FLAGS = ("--no-ext-diff", "--no-textconv")
 #: A failed probe is retried after this many seconds (one slow probe used to disable the sandbox for the whole
 #: daemon lifetime: every unattended session then ran bash on the real $HOME).
 REPROBE_AFTER_S = 60.0
-_GITDIR_LINE = re.compile(r"^gitdir:\s*(.+?)\s*$", re.MULTILINE)
+_MAX_GIT_FILE = 16_384  # a ``.git``, ``commondir`` or ``gitdir`` file holds one path; a command can write a huge one
 #: Files the C library reads to resolve a host name. Any of them may be a link out of the bound system dirs (WSL 2:
 #: /etc/resolv.conf -> /mnt/wsl/resolv.conf; Debian resolvconf: -> ../run/resolvconf/resolv.conf): see
 #: :func:`_name_lookup_argv`.
@@ -356,25 +355,126 @@ def root_refusal(cwd: Path | str, add_dirs: Iterable[Path | str] = (), *, home: 
     return None
 
 
-def _git_metadata(root: Path) -> list[Path]:
-    """The git metadata of a checkout: ``.git`` itself, or for a linked worktree its gitdir and common dir."""
+def _git_metadata(root: Path, roots: Sequence[Path], home: Path) -> list[Path]:
+    """The git metadata of the checkout ``root`` that the sandbox may show: ``.git`` itself and, when that is a file
+    (a linked worktree, a submodule), the git dir it names and that one's common dir.
+
+    A sandboxed command can write ``.git``, and everything else below ``roots``, so for the next command the pointer
+    is only a claim. What lies inside ``roots`` is visible anyway. A directory outside them is returned only when it
+    confirms the claim itself (:func:`_owned_git_dirs`) and :func:`mount_refusal` allows it. Everything else is left
+    out with a warning: git then finds no repository there, and the command runs without the metadata."""
     dot = root / ".git"
-    if dot.is_dir():
-        return [dot]
-    if not dot.is_file():
-        return []
-    found = [dot]
     try:
-        match = _GITDIR_LINE.search(dot.read_text(encoding="utf-8", errors="replace"))
-    except OSError:
-        match = None
-    if match is not None:
-        gitdir = (root / match.group(1)).resolve()
-        found.append(gitdir)
-        common = gitdir / "commondir"
-        if common.is_file():
-            found.append((gitdir / common.read_text(encoding="utf-8").strip()).resolve())
-    return [p for p in found if p.exists()]
+        if dot.is_symlink() and not _inside(dot.resolve(), roots):
+            logger.warning("sandbox: not showing the git metadata of %s: .git links out of the project", root)
+            return []
+        if dot.is_dir():
+            return [dot]
+        if not dot.is_file():
+            return []
+        return [dot, *_pointed_git_dirs(root, roots, home)]
+    except (OSError, ValueError, RuntimeError) as exc:  # a link loop, a NUL in the path, no permission
+        # the type only: a pointer file may be a planted link to a private file, whose text the message would quote
+        logger.warning("sandbox: not showing the git metadata of %s: %s", root, type(exc).__name__)
+        return [dot] if dot.is_file() and not dot.is_symlink() else []
+
+
+def _inside(path: Path, roots: Iterable[Path]) -> bool:
+    return any(path.is_relative_to(r) for r in roots)
+
+
+def _read_git_path(file: Path) -> str:
+    """The path a small git pointer file holds."""
+    with file.open("rb") as f:
+        return os.fsdecode(f.read(_MAX_GIT_FILE)).strip()
+
+
+def _pointed_git_dirs(root: Path, roots: Sequence[Path], home: Path) -> list[Path]:
+    """The git dir the ``.git`` file of ``root`` names, and its common dir; see :func:`_git_metadata`."""
+    pointer = _read_git_path(root / ".git")
+    if not pointer.startswith("gitdir:"):
+        return []
+    gitdir = (root / pointer.removeprefix("gitdir:").strip()).resolve()
+    if not gitdir.is_dir():
+        return []
+    if _inside(gitdir, roots):
+        # the command can write this git dir: its ``commondir`` proves nothing and may only name a visible place
+        if not (gitdir / "commondir").is_file():
+            return [gitdir]
+        common = (gitdir / _read_git_path(gitdir / "commondir")).resolve()
+        if common.is_dir() and _inside(common, roots):
+            return [gitdir, common]
+        # not the path itself: ``commondir`` may be a planted link to a private file
+        logger.warning("sandbox: not showing the common dir of %s: it lies outside the project", gitdir)
+        return [gitdir]
+    dirs = _owned_git_dirs(gitdir, root / ".git")
+    if not dirs:
+        logger.warning("sandbox: not showing %s: %s names it, but it is not that checkout's git dir", gitdir, root)
+    for d in dirs:
+        if why := mount_refusal(str(d), home, git_dir=True):
+            logger.warning("sandbox: not showing the git metadata of %s: %s: %s", root, d, why)
+            return []
+    return dirs
+
+
+def _owned_git_dirs(gitdir: Path, dot: Path) -> list[Path]:
+    """``gitdir`` (free of links, outside the project) and its common dir when git set it up for the checkout whose
+    ``.git`` file is ``dot``, else ``[]``:
+
+    - a linked worktree: ``<common>/worktrees/<name>``, whose ``gitdir`` file names ``dot`` and whose ``commondir``
+      names ``<common>``;
+    - a submodule: a git dir whose ``core.worktree`` names the checkout. Without that setting (``git init
+      --separate-git-dir``) nothing ties the two together, so it does not count.
+
+    The recorded paths are compared as written: git records real paths, and following links here would let a link in
+    the project turn another checkout's record into this one's."""
+
+    def names(recorded: str, path: Path) -> bool:
+        return bool(recorded) and os.path.normpath(gitdir / recorded) == str(path)
+
+    if (gitdir / "commondir").is_file():
+        common = gitdir.parent.parent
+        if (
+            gitdir.parent.name == "worktrees"
+            and (gitdir / "HEAD").is_file()
+            and (gitdir / "gitdir").is_file()
+            and names(_read_git_path(gitdir / "gitdir"), dot)
+            and names(_read_git_path(gitdir / "commondir"), common)
+            and _is_git_dir(common)
+        ):
+            return [gitdir, common]
+        return []
+    if _is_git_dir(gitdir) and any(names(w, dot.parent) for w in _core_worktrees(gitdir)):
+        return [gitdir]
+    return []
+
+
+def _is_git_dir(path: Path) -> bool:
+    """git's own test for a repository: ``HEAD``, ``objects`` and ``refs``."""
+    head = path / "HEAD"
+    return (head.is_file() or head.is_symlink()) and (path / "objects").is_dir() and (path / "refs").is_dir()
+
+
+def _core_worktrees(gitdir: Path) -> list[str]:
+    """``core.worktree`` of ``gitdir``: from its ``config``, or ``config.worktree`` where a sparse checkout moves it.
+    ``--file`` follows no include."""
+    found: list[str] = []
+    for name in ("config", "config.worktree"):
+        if not (gitdir / name).is_file():
+            continue
+        try:
+            read = subprocess.run(
+                harness_git_argv("config", "--file", str(gitdir / name), "--get", "core.worktree"),
+                capture_output=True,
+                env=harness_git_env(),
+                stdin=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if read.returncode == 0:
+            found.append(os.fsdecode(read.stdout).removesuffix("\n"))
+    return found
 
 
 #: Entries of a git dir that stay read-only when the rest of it is writable (``sandbox.git_writable``): what git runs
@@ -487,10 +587,9 @@ def _git_metadata_argv(root: Path, roots: Sequence[Path], home: Path, writable: 
     Read-only metadata (``writable`` False) is bound read-only whole. Writable metadata stays as the project bind
     left it; only its :data:`GIT_CODE_ENTRIES` are bound read-only, so ``git add``/``commit``/``branch`` work and a
     command still cannot plant a hook or a driver. A linked worktree's ``.git`` file (the pointer to its git dir)
-    stays read-only, and its git dir and common dir, which live outside the checkout, are bound read-write only when
-    they are a real worktree admin dir below a real common dir (``<common>/worktrees/<name>`` with a ``HEAD``, next to
-    ``<common>/objects``); a pointer anywhere else would hand the command a writable host folder, so that metadata
-    stays read-only as before.
+    stays read-only, and its git dir and common dir, which live outside the checkout, are bound read-write (a
+    submodule's git dir stays read-only). Either way :func:`_git_metadata` names a directory outside the project only
+    when it is that checkout's own git dir: a planted pointer adds no bind.
 
     A missing entry is made empty on the host first (:func:`_make_git_standins`), so the command cannot create it.
 
@@ -504,7 +603,7 @@ def _git_metadata_argv(root: Path, roots: Sequence[Path], home: Path, writable: 
     The directories above the read-only entries are bound onto themselves (:func:`_pinned_parents`), so the command
     cannot rename ``.git`` (or a common dir's ``worktrees`` folder) away and recreate it with its own hooks and config.
     """
-    meta = _git_metadata(root)
+    meta = _git_metadata(root, roots, home)
     if not writable:
         return [op for m in meta for op in ("--ro-bind", str(m), str(m))]
     argv: list[str] = []
@@ -548,7 +647,7 @@ class _GitDirSnapshot:
 def _writable_gitdirs(root: Path, roots: Sequence[Path], home: Path) -> list[Path]:
     """The git dirs :func:`_git_metadata_argv` left writable for ``root`` under ``git_writable`` (the main ``.git``,
     and a linked worktree's own admin dir and common dir): the ones a sandboxed command could have written to."""
-    meta = _git_metadata(root)
+    meta = _git_metadata(root, roots, home)
     gitdirs = [m for m in meta if m.is_dir() and not m.is_symlink()]
     inside = [d for d in gitdirs if any(d.resolve().is_relative_to(r) for r in roots)]
     outside = [d for d in gitdirs if d not in inside]
@@ -866,6 +965,14 @@ def _name_lookup_argv(shown: Sequence[str], hidden: Sequence[Path]) -> list[str]
     return out
 
 
+def _writable_binds_first(ops: Sequence[str]) -> list[str]:
+    """The ``--bind``/``--ro-bind`` triples of every root, reordered: all read-write ones, then all read-only ones,
+    each shallowest first. A later bind covers what is mounted below it, so with one root after the other the
+    read-write bind of one (a root above it, a pin in its git dir) would undo the read-only binds of another."""
+    binds = dict.fromkeys(zip(ops[::3], ops[1::3], ops[2::3], strict=True))
+    return [a for op in sorted(binds, key=lambda op: (op[0] != "--bind", len(Path(op[2]).parts))) for a in op]
+
+
 def build_argv(
     cwd: Path | str,
     add_dirs: Iterable[Path | str] = (),
@@ -971,6 +1078,8 @@ def build_argv(
     if git_writable is None:
         git_writable = configured_git_writable()
     seen: set[str] = set()
+    bound: list[Path] = []
+    binds: list[str] = []
     for root in roots:
         p = str(root)
         if p not in seen and os.path.isdir(p):
@@ -978,15 +1087,21 @@ def build_argv(
             if exposes_home(p, home):
                 logger.warning("sandbox: not binding %s (it would expose $HOME)", p)
                 continue
-            argv += ["--bind", p, p]
+            bound.append(root)
+            binds += ["--bind", p, p]
             # the git metadata is read-only (only its hooks, config and info with sandbox.git_writable true): a
             # sandboxed command cannot plant a hook or change core.* config
-            argv += _git_metadata_argv(root, roots, home, git_writable)
+            binds += _git_metadata_argv(root, roots, home, git_writable)
             protected = protected_entries(root)
             for parent in _pinned_parents(protected, [root]):  # not renamable (see _pinned_parents)
-                argv += ["--bind", str(parent), str(parent)]
+                binds += ["--bind", str(parent), str(parent)]
             for meta in protected:
-                argv += ["--ro-bind", str(meta), str(meta)]
+                binds += ["--ro-bind", str(meta), str(meta)]
+    # the directories between a root and one nested below it: renaming one would take the nested root's read-only
+    # entries along (see _pinned_parents)
+    for parent in _pinned_parents(bound, bound):
+        binds += ["--bind", str(parent), str(parent)]
+    argv += _writable_binds_first(binds)
     # Listed $HOME entries come back read-only after the project binds, so a project bind cannot make one writable
     extra = configured_home_readonly() if home_readonly is None else list(home_readonly)
     for path in _home_readonly_paths(home, extra, [*roots, cache]):

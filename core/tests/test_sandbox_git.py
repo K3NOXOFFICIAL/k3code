@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
 
+from k3code.permissions import containment
 from k3code.reliability import sandbox
 from k3code.tools import tool_bash
 
@@ -87,16 +89,15 @@ def test_a_project_config_cannot_turn_git_writes_on_or_off(tmp_path, monkeypatch
     assert sandbox.configured_git_writable() is False
 
 
-def test_a_gitdir_pointer_outside_a_worktree_admin_dir_stays_read_only(tmp_path):
-    """A planted ``.git`` file must not turn an arbitrary host folder writable."""
+def test_a_gitdir_pointer_outside_a_worktree_admin_dir_is_not_bound(tmp_path):
+    """A planted ``.git`` file must not show an arbitrary host folder, let alone writable."""
     proj = tmp_path / "proj"
     proj.mkdir()
     target = tmp_path / "home" / ".config" / "systemd"
     target.mkdir(parents=True)
     (proj / ".git").write_text(f"gitdir: {target}\n")
     argv = sandbox.build_argv(proj, home=tmp_path / "home", bwrap=BWRAP, git_writable=True)
-    assert str(target) in _ro_binds(argv)
-    assert not any(a == "--bind" and argv[i + 1] == str(target) for i, a in enumerate(argv))
+    assert str(target) not in argv
 
 
 @needs_bwrap
@@ -642,3 +643,254 @@ async def test_background_git_readonly_note_mentions_foreground(tmp_path, fake_s
     await asyncio.sleep(0.05)
     out = (await tool_bash_output({"job_id": job_id}, session_id="s"))["content"]
     assert "foreground" in out and "git_writable: true" not in out
+
+
+# ── a ``.git`` file the command wrote itself must not show the next command anything outside the project ──
+
+
+def _private(tmp_path: Path) -> Path:
+    """A folder in the fake $HOME with a secret, shaped so that every weak "is it a git dir" test accepts it."""
+    private = tmp_path / "home" / "private"
+    for d in ("objects", "refs", "worktrees"):
+        (private / d).mkdir(parents=True)
+    (private / "HEAD").write_text("ref: refs/heads/main\n")
+    (private / "secret.txt").write_text("TOPSECRET\n")
+    return private
+
+
+#: How a command points ``.git`` at ``{private}`` (``{up}``: the same as a path relative to the project).
+_POINTERS = {
+    "gitdir": "echo 'gitdir: {private}' > .git",
+    "relative gitdir": "echo 'gitdir: {up}' > .git",
+    "gitdir through a link": "ln -s {up} link; echo 'gitdir: link' > .git",
+    "commondir of a git dir in the project": (
+        "mkdir -p fake/objects fake/refs; echo x > fake/HEAD; echo {private} > fake/commondir; "
+        'echo "$PWD/.git" > fake/gitdir; echo "gitdir: fake" > .git'
+    ),
+    "worktree admin dir in the project": (
+        "mkdir -p g/worktrees/w g/objects g/refs; echo x | tee g/HEAD > g/worktrees/w/HEAD; "
+        'echo {private} > g/worktrees/w/commondir; echo "$PWD/.git" > g/worktrees/w/gitdir; '
+        "echo 'gitdir: g/worktrees/w' > .git"
+    ),
+    "core.worktree of a git dir in the project": (
+        "mkdir -p g/refs; echo x > g/HEAD; ln -s ../{up} g/objects; echo {private} > g/commondir; "
+        "printf '[core]\\n\\tworktree = ..\\n' > g/config; echo 'gitdir: g' > .git"
+    ),
+    ".git link": "ln -s {up} .git",
+}
+
+
+@needs_bwrap
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="the sandbox has no python3 to connect with")
+@pytest.mark.parametrize("git_writable", [False, True])
+@pytest.mark.parametrize("plant", _POINTERS.values(), ids=_POINTERS.keys())
+async def test_a_planted_git_pointer_shows_the_next_command_nothing_new(tmp_path, monkeypatch, plant, git_writable):
+    """Two runs: the first writes ``.git``, the second must not read a file or connect to a unix socket (a mounted one
+    answers although the network is off) in the folder it names."""
+    private = _private(tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    server = socket.socket(socket.AF_UNIX)
+    monkeypatch.chdir(private)  # a relative name: the full path may be longer than a socket address
+    try:
+        server.bind("sock")
+        server.listen()
+
+        def argv() -> list[str]:
+            return sandbox.build_argv(proj, home=tmp_path / "home", network=False, git_writable=git_writable)
+
+        planted = await tool_bash(
+            {"command": plant.format(private=private, up="../home/private")}, cwd=proj, sandbox=argv()
+        )
+        assert planted["exit_code"] == 0, planted
+        assert (proj / ".git").is_symlink() or (proj / ".git").is_file()
+        second = argv()
+        assert not [a for a in second if a.startswith(str(private))]
+        connect = "import socket; socket.socket(socket.AF_UNIX).connect('sock'); print('CONNECTED')"
+        res = await tool_bash(
+            {"command": f'echo ran; cat {private}/secret.txt; cd {private} && /usr/bin/python3 -c "{connect}"'},
+            cwd=proj,
+            sandbox=second,
+        )
+    finally:
+        server.close()
+    assert "ran" in res["stdout"], res  # the sandbox itself still starts
+    assert "TOPSECRET" not in res["stdout"] and "CONNECTED" not in res["stdout"], res
+
+
+def _bound(root: Path, home: Path, path: Path, **kw) -> bool:
+    argv = sandbox.build_argv(root, home=home, bwrap=BWRAP, **kw)
+    return any(a in ("--bind", "--ro-bind") and argv[i + 1] == str(path) for i, a in enumerate(argv))
+
+
+def test_a_project_shaped_like_a_worktree_admin_dir_does_not_show_the_directory_above_it(tmp_path):
+    """``<x>/worktrees/<name>`` is also what k3code calls its own worktrees (``.k3code/worktrees/<id>``)."""
+    above = _private(tmp_path)
+    proj = above / "worktrees" / "w"
+    proj.mkdir()
+    (proj / "HEAD").write_text("x\n")
+    (proj / "commondir").write_text("../..\n")
+    (proj / "gitdir").write_text(f"{proj}/.git\n")
+    (proj / ".git").write_text("gitdir: .\n")
+    assert not _bound(proj, tmp_path / "home", above)
+
+
+@pytest.mark.parametrize("git_writable", [False, True])
+def test_a_pointer_to_another_checkouts_git_dir_is_not_bound(tmp_path, git_writable):
+    """A real repository, worktree or submodule git dir is not enough: it must record this checkout, as written. A
+    worktree that used to live in the project can be replaced by a link that makes its record resolve to the project."""
+    victim, proj = _repo(tmp_path / "victim"), tmp_path / "proj"
+    _git(victim, "worktree", "add", "-q", str(proj / "sub" / "wt"), "-b", "work")
+    admin = victim / ".git" / "worktrees" / "wt"
+    shutil.rmtree(proj / "sub" / "wt")
+    (proj / "sub" / "wt").symlink_to(proj)
+    assert Path((admin / "gitdir").read_text().strip()).parent.resolve() == proj.resolve()
+    for target in (admin, victim / ".git"):
+        (proj / ".git").write_text(f"gitdir: {target}\n")
+        assert not _bound(proj, tmp_path / "home", victim / ".git", git_writable=git_writable), target
+        assert not _bound(proj, tmp_path / "home", admin, git_writable=git_writable), target
+        assert sandbox.snapshot_git_writable(proj, home=tmp_path / "home") == {"gitdirs": []}
+
+
+def test_a_planted_link_to_a_private_file_does_not_reach_the_log(tmp_path, caplog):
+    private, proj = _private(tmp_path), tmp_path / "proj"
+    (proj / "fake").mkdir(parents=True)
+    (proj / ".git").write_text("gitdir: fake\n")
+    (proj / "fake" / "commondir").symlink_to(private / "secret.txt")
+    for secret in ("TOPSECRET\n", "TOPSECRET" * 1000):  # the second is too long for a file name
+        (private / "secret.txt").write_text(secret)
+        sandbox.build_argv(proj, home=tmp_path / "home", bwrap=BWRAP)
+    assert "TOPSECRET" not in caplog.text
+
+
+@pytest.mark.parametrize("text", ["gitdir: \0\n", "gitdir: loop\n", "gitdir:\n", "", "gitdir: " + "a" * 99_999])
+def test_an_unreadable_pointer_still_gives_a_sandbox(tmp_path, text):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "loop").symlink_to("loop")
+    (proj / ".git").write_text(text)
+    assert _bound(proj, tmp_path / "home", proj / ".git")
+
+
+def test_a_worktrees_git_dir_in_a_hidden_home_entry_or_with_a_socket_is_not_bound(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    for repo in (_repo(home / ".private" / "repo"), _repo(home / "src" / "repo")):
+        wt = tmp_path / f"wt-{repo.parent.name}"
+        _git(repo, "worktree", "add", "-q", str(wt), "-b", "work")
+        assert _bound(wt.resolve(), home, repo / ".git") is (repo.parent.name == "src")
+    monkeypatch.chdir(repo / ".git")
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind("sock")
+    assert not _bound(wt.resolve(), home, repo / ".git")
+
+
+def test_a_worktrees_git_dir_is_scanned_deeper_than_a_mount_but_not_without_end(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    repo, wt = _repo(home / "src" / "repo"), tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "/".join("abcdefghij"))  # deeper than a plain mount may be
+    assert containment.mount_refusal(str(repo / ".git"), home, git_dir=True) is None
+    assert _bound(wt.resolve(), home, repo / ".git")
+    for bound, low in (("_MAX_GIT_DIR_DEPTH", containment._MAX_SOCKET_DEPTH), ("_MAX_GIT_DIR_SCAN", 5)):
+        with monkeypatch.context() as m:
+            m.setattr(containment, bound, low)
+            assert not _bound(wt.resolve(), home, repo / ".git"), bound
+
+
+@needs_bwrap
+@pytest.mark.parametrize("git_writable", [False, True])
+@pytest.mark.parametrize("relative", ["false", "true"])
+async def test_a_real_linked_worktree_below_home_keeps_its_git_metadata(tmp_path, git_writable, relative):
+    home = tmp_path / "home"
+    repo = _repo(home / "src" / "repo")
+    (tmp_path / "alias").symlink_to(home / "src")  # git records the real path, however the worktree was named
+    _git(repo, "-c", f"worktree.useRelativePaths={relative}", "worktree", "add", "-q", str(tmp_path / "alias" / "wt"))
+    wt = (home / "src" / "wt").resolve()
+    argv = sandbox.build_argv(wt, home=home, git_writable=git_writable)
+    res = await tool_bash({"command": "git log -1 --format=%s && git status --short"}, cwd=wt, sandbox=argv)
+    assert res["exit_code"] == 0 and res["stdout"].strip() == "init", res
+
+
+@needs_bwrap
+@pytest.mark.parametrize("git_writable", [False, True])
+async def test_a_real_submodule_keeps_its_git_metadata(tmp_path, git_writable):
+    home = tmp_path / "home"
+    lib, sup = _repo(tmp_path / "lib"), _repo(home / "src" / "sup")
+    _git(sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "sub")
+    sub = sup / "sub"
+    argv = sandbox.build_argv(sub, home=home, git_writable=git_writable)
+    res = await tool_bash({"command": "git log -1 --format=%s"}, cwd=sub, sandbox=argv)
+    assert res["exit_code"] == 0 and res["stdout"].strip() == "init", res
+    assert _bound(sub, home, sup / ".git" / "modules" / "sub", git_writable=git_writable)
+    assert not _bound(sub, home, sup / ".git", git_writable=git_writable)
+
+
+# ── several roots: a read-write bind of one root must not cover a read-only bind of another ──
+
+
+async def _plant_in(targets: list[Path], roots: list[Path], home: Path, git_writable: bool) -> None:
+    """A command in a sandbox for ``roots`` can write the first root but creates or changes none of ``targets``."""
+    before = {t: t.read_bytes() if t.exists() else None for t in targets}
+    argv = sandbox.build_argv(roots[0], roots[1:], home=home, git_writable=git_writable)
+    plant = "; ".join(f"echo pwned >> '{t}'" for t in targets)
+    res = await tool_bash({"command": f"echo ok > written; {plant}"}, cwd=roots[0], sandbox=argv)
+    assert (roots[0] / "written").read_text() == "ok\n", res
+    assert {t: t.read_bytes() if t.exists() else None for t in targets} == before, res
+
+
+def _code_files(gitdir: Path) -> list[Path]:
+    return [gitdir / "hooks" / "pre-commit", gitdir / "config"]
+
+
+@needs_bwrap
+@pytest.mark.parametrize("inside", [".git/x", ".k3code", ".husky"])
+async def test_a_pointer_into_another_root_does_not_make_its_code_files_writable(tmp_path, inside):
+    a, b = _repo(tmp_path / "a"), tmp_path / "b"
+    for d in (".k3code", ".husky"):
+        (a / d).mkdir()
+    (a / ".k3code" / "config.yaml").write_text("{}\n")
+    (a / inside).mkdir(exist_ok=True)
+    b.mkdir()
+    (b / ".git").write_text(f"gitdir: {a / inside}\n")
+    targets = [*_code_files(a / ".git"), a / ".k3code" / "config.yaml", a / ".husky" / "pre-commit"]
+    await _plant_in(targets, [a, b], tmp_path / "home", True)
+
+
+@needs_bwrap
+@pytest.mark.parametrize("git_writable", [False, True])
+@pytest.mark.parametrize("sub_first", [False, True])
+async def test_a_submodule_and_its_superproject_as_roots_keep_both_git_dirs_code_read_only(
+    tmp_path, git_writable, sub_first
+):
+    lib, sup = _repo(tmp_path / "lib"), _repo(tmp_path / "sup")
+    _git(sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "sub")
+    sub = sup / "sub"
+    targets = [*_code_files(sup / ".git"), *_code_files(sup / ".git" / "modules" / "sub"), sub / ".git"]
+    await _plant_in(targets, [sub, sup] if sub_first else [sup, sub], tmp_path / "home", git_writable)
+
+
+@needs_bwrap
+@pytest.mark.parametrize("git_writable", [False, True])
+async def test_a_root_above_an_earlier_root_does_not_uncover_its_code_files(tmp_path, git_writable):
+    top, sub = _repo(tmp_path / "top"), _repo(tmp_path / "top" / "sub")
+    (sub / ".envrc").write_text("x\n")
+    targets = [*_code_files(sub / ".git"), *_code_files(top / ".git"), sub / ".envrc"]
+    await _plant_in(targets, [sub, top], tmp_path / "home", git_writable)
+
+
+@needs_bwrap
+@pytest.mark.parametrize("git_writable", [False, True])
+@pytest.mark.parametrize("sub_first", [False, True])
+async def test_a_directory_between_nested_roots_cannot_be_renamed_and_recreated(tmp_path, git_writable, sub_first):
+    top, sub = _repo(tmp_path / "top"), _repo(tmp_path / "top" / "x" / "sub")
+    config = (sub / ".git" / "config").read_bytes()
+    roots = [sub, top] if sub_first else [top, sub]
+    argv = sandbox.build_argv(roots[0], roots[1:], home=tmp_path / "home", git_writable=git_writable)
+    command = (
+        f"cd '{top}'; echo ok > x/written; mv x y; mkdir -p x/sub/.git/hooks; "
+        "echo pwned > x/sub/.git/hooks/pre-commit; echo pwned > x/sub/.git/config"
+    )
+    res = await tool_bash({"command": command}, cwd=roots[0], sandbox=argv)
+    assert not (top / "y").exists(), res
+    assert not (sub / ".git" / "hooks" / "pre-commit").exists(), res
+    assert (sub / ".git" / "config").read_bytes() == config, res
+    assert (top / "x" / "written").read_text() == "ok\n", res  # still writable, only not renamable
