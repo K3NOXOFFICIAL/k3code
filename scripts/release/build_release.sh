@@ -122,16 +122,23 @@ mkdir "$stage"
 # so fall back to a member-wise copy (mkdir for directories, tar -xO for each file's content).
 git -C "$repo" archive --format=tar "$ref" >"$work/src.tar"
 if ! tar -xf "$work/src.tar" -C "$stage" 2>/dev/null; then
+  # One verbose pass lists every member with its mode and any symlink target (tab-separated), so the loop runs only
+  # tar -xO per file. The name is the fields after the time column; a symlink's line ends in "name -> target".
   _br_list="$work/tarlist"
-  tar -tf "$work/src.tar" >"$_br_list" || die "could not list the source archive"
-  while IFS= read -r _br_m; do
+  tar -tvf "$work/src.tar" 2>/dev/null | awk '{
+    mode = $1
+    name = ""
+    for (i = 6; i <= NF; i++) name = name (name == "" ? "" : " ") $i
+    target = ""
+    p = index(name, " -> ")
+    if (p > 0) { target = substr(name, p + 4); name = substr(name, 1, p - 1) }
+    print name "\t" mode "\t" target
+  }' >"$_br_list" || die "could not list the source archive"
+  while IFS="$(printf '\t')" read -r _br_m _br_mode _br_target; do
     [ -n "$_br_m" ] || continue
     case "$_br_m" in
       */) mkdir -p "$stage/$_br_m" ;;
       *)
-        _br_line=$(tar -tvf "$work/src.tar" "$_br_m" 2>/dev/null | awk 'NR==1 { print }')
-        _br_mode=${_br_line%% *}; _br_target=""
-        case "$_br_line" in *" -> "*) _br_target=${_br_line#* -> } ;; esac
         case "$_br_m" in */*) mkdir -p "$stage/${_br_m%/*}" ;; esac
         case "$_br_mode" in
           l*) rm -f "$stage/$_br_m"; ln -s "$_br_target" "$stage/$_br_m" || die "could not link $_br_m" ;;

@@ -189,10 +189,21 @@ tar_extract() { # tar_extract TARBALL DIR [STRIP]: unpack a tar archive (gz or n
   else
     if tar -xf "$tb" -C "$dir" --strip-components="$strip" 2>/dev/null; then return 0; fi
   fi
+  # One verbose pass lists every member with its mode and any symlink target (tab-separated: name, mode, target),
+  # so the loop below runs only tar -xO per file. The name is the fields after the time column; a symlink's line
+  # ends in "name -> target", whose target becomes the third field.
   _te_list=$(mktemp "${TMPDIR:-/tmp}/k3code-tarlist.XXXXXX") || return 1
-  tar -tf "$tb" >"$_te_list" 2>/dev/null || { rm -f "$_te_list"; return 1; }
+  tar -tvf "$tb" 2>/dev/null | awk '{
+    mode = $1
+    name = ""
+    for (i = 6; i <= NF; i++) name = name (name == "" ? "" : " ") $i
+    target = ""
+    p = index(name, " -> ")
+    if (p > 0) { target = substr(name, p + 4); name = substr(name, 1, p - 1) }
+    print name "\t" mode "\t" target
+  }' >"$_te_list" || { rm -f "$_te_list"; return 1; }
   _te_rc=0
-  while IFS= read -r _te_m; do
+  while IFS="$(printf '\t')" read -r _te_m _te_mode _te_target; do
     [ -n "$_te_m" ] || continue
     # Drop the first STRIP components of the member path (a directory keeps its trailing slash).
     _te_out="$_te_m"; _te_i=0; _te_dir=0
@@ -206,10 +217,6 @@ tar_extract() { # tar_extract TARBALL DIR [STRIP]: unpack a tar archive (gz or n
       mkdir -p "$dir/$_te_out"
       continue
     fi
-    # One verbose line: its first field is the mode, and a symlink's line ends in "name -> target".
-    _te_line=$(tar -tvf "$tb" "$_te_m" 2>/dev/null | awk 'NR==1 { print }')
-    _te_mode=${_te_line%% *}; _te_target=""
-    case "$_te_line" in *" -> "*) _te_target=${_te_line#* -> } ;; esac
     case "$_te_out" in */*) mkdir -p "$dir/${_te_out%/*}" ;; esac
     case "$_te_mode" in
       l*) # a symlink: recreate the link, its target as the archive lists it
