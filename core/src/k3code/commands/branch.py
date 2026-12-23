@@ -18,17 +18,23 @@ _NAME_OK = re.compile(r"^[A-Za-z0-9._/-]+$")
 
 
 async def _git(cwd: Path, *args: str) -> tuple[int, str]:
+    """git without a terminal; (returncode, text). On a zero exit the text is stdout alone, so a value the caller
+    parses (a repository root, a branch name) is never polluted by a warning git prints on stderr; on a non-zero exit
+    the text is stderr (or stdout when stderr is empty), so an error message keeps its detail."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *args,
         cwd=str(cwd),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stderr=asyncio.subprocess.PIPE,
         env=child_env(),  # no provider keys, no daemon socket: the TUI's stdio gateway still has them
     )
-    out, _ = await proc.communicate()
-    return proc.returncode or 0, out.decode(errors="replace").strip()
+    out, err = await proc.communicate()
+    rc = proc.returncode or 0
+    stdout = out.decode(errors="replace").strip()
+    stderr = err.decode(errors="replace").strip()
+    return rc, (stderr or stdout) if rc != 0 else stdout
 
 
 class BranchCommand(CommandDef):
