@@ -57,6 +57,8 @@ This page covers the `/jobs` commands and what a job needs from the machine.
 - `--until-done` sets the task as the session's `/goal` and ends when the goal's judge says it is done. Failed turns are
   retried. The task pauses when the goal waits for you: you paused or cleared it, its plan was refused, or it needs input.
   `/unpause`, `/goal resume` or `/jobs bg <id>` continues both; a cleared goal is set to the task again.
+- A budget cap or a KILL file ends an `--until-done` task after the turn in progress. `/goal resume` during a retry delay
+  starts the next tick at once. `/jobs rm` pauses the goal of a task that is not done.
 - A goal has no turn limit by default. With `goal.max_turns` above 0 in the config, an `--until-done` task pauses at that
   many turns; continuing it starts the count again.
 - A task session gets no sub-agents: no `task` or `agent_run` tool, no fan-out, no ultra modes, no `/bg` or

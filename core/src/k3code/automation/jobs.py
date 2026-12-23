@@ -431,6 +431,17 @@ class JobManager:
             return row
         return self.start(ref)
 
+    def tick_now(self, ref: str) -> None:
+        """An active job that waits for its next tick (a backoff, a hold) ticks now; a running tick just goes on."""
+        row = self.db.resolve_agent_job_ref(ref)
+        if row["state"] != "active" or row["id"] in self._ticking:
+            return
+        self.db.update_agent_job(row["id"], next_run_at=self.clock.now())
+        if (task := self._tasks.pop(row["id"], None)) is not None:
+            task.cancel()  # it sleeps until the old time
+        self._spawn(row["id"])
+        self.on_change()
+
     def pause(self, ref: str, reason: str = "paused by user", *, finish_tick: bool = False) -> dict[str, Any]:
         """``finish_tick``: a tick that is running ends by itself (its session pauses after the step in progress)
         instead of being cancelled. A resume before it ended lets it go on and starts no second one."""
@@ -588,11 +599,12 @@ class JobManager:
     def _record(self, row: dict[str, Any], result: RunResult, n: int, now: float) -> dict[str, Any]:
         """Everything one finished tick changes in the row (persisted after every tick)."""
         failed = result.status == "failed" or (is_continuous_task(row) and result.status in ("blocked", "needs_input"))
+        streak = 0 if result.extra.get("progress") else row["error_streak"]  # a good turn before the failure ends it
         fields: dict[str, Any] = {
             "ticks": n,
             "last_tick_at": now,
             "last_result": scrub_text(result.text[-LAST_RESULT_CHARS:] or result.error[-LAST_RESULT_CHARS:]),
-            "error_streak": row["error_streak"] + 1 if failed else 0,
+            "error_streak": streak + 1 if failed else 0,
             "spent": _add_spent(row["spent"], result.extra, now),
         }
         if result.status == "completed":

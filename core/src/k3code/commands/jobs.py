@@ -437,7 +437,10 @@ class JobsCommand(CommandDef):
         if sub == "status":
             return reply(_detail(row, jobs.clock.now(), str(jobs.log_path(job_id))), job=job_id)
         if sub == "rm":
+            live = _task_session(ctx, row) if row["state"] != "done" else None
             jobs.remove(job_id)
+            if live is not None:
+                ctx.task_removed(live)
             return reply(f"Removed job {name} ({job_id}). Its log stays at {jobs.log_path(job_id)}.", job=job_id)
         if sub == "resume":
             return self._resume(jobs, job_id, ctx)

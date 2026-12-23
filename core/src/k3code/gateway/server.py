@@ -2316,7 +2316,7 @@ class GatewayServer:
             over = session.task_over  # the job was stopped while the turn ran: its goal does not go on without it
             if status == "needs_input" and not over and (go_on := self._goal_after_wander(session)) is not None:
                 session.needs_input = False
-                if session.task_paused or self._tick_over_budget(session):  # the goal waits, still active
+                if session.task_paused or self._tick_must_end(session):  # the goal waits, still active
                     session.run_result = "completed"
                     self._session_finished(session, "paused")
                     return "paused", final_text
@@ -2374,7 +2374,7 @@ class GatewayServer:
             if over := session.task_over:  # stopped while the goal was judged
                 self._block_goal_for(session, "stopped")
             stop = not decision.should_continue or not decision.prompt or session.task_paused or over
-            if stop or self._tick_over_budget(session):
+            if stop or self._tick_must_end(session):
                 self._session_finished(session, status)
                 return status, final_text
             prompt = decision.prompt
@@ -4541,13 +4541,27 @@ class GatewayServer:
             return None
         return mgr.kick_prompt() if state.turns_used > 0 or state.goal != job["task"].strip() else None
 
-    def _tick_over_budget(self, session: LiveSession) -> bool:
-        """The goal loop is one tick of its task's job, which looks at its budget only between ticks."""
-        job = self.task_job(session) if session.tick_started else None
-        if job is None:
+    def _tick_must_end(self, session: LiveSession) -> bool:
+        """The goal loop is one tick of its task's job, which looks at its budget and its KILL file only between ticks.
+        A turn beside the ticks (the user's own prompt) leaves an until-done task's goal to the next one: what the
+        goal spends outside a tick reaches no budget."""
+        if not session.tick_started:
+            job, state = self.goal_task(session), self.goal_manager(session).state
+            return job is not None and job["state"] == "active" and state is not None and not state.implicit
+        if (job := self.task_job(session)) is None:
             return False
+        jobs = self.automation.agent_jobs
         spent = _turn_usage(self, session.session_id, session.tick_started)
-        return self.automation.agent_jobs.budget_reached(job, spent) is not None
+        return jobs.kill_path(job["id"]).exists() or jobs.budget_reached(job, spent) is not None
+
+    def task_removed(self, session: LiveSession) -> None:
+        """The user deleted the task's job, and its budget with it: its goal waits, or the watchdog would drive it."""
+        mgr = self.goal_manager(session)
+        if self.task_job(session) is not None or (state := mgr.state) is None:
+            return
+        if state.status == "active" or state.paused_reason in RETRY_PAUSES:  # the boot resumes "daemon restart"
+            mgr.pause("task removed")
+            self.emit_goal(session)
 
     def release_task(self, session: LiveSession) -> None:
         """The user started a stopped task again: the stop of ``hold_session`` is over, so it can be paused."""

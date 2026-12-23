@@ -888,3 +888,189 @@ async def test_the_boot_leaves_an_until_done_goal_to_its_job(tmp_path, monkeypat
     await until(lambda: m.get(job)["state"] != "active")
     assert m.get(job)["state"] == "done" and len(texts(live, "user")) == 1
     await m.close()
+
+
+def scripted_turns(server, monkeypatch, outcomes, then="done") -> list[str]:
+    """No model: turn ``i`` ends with ``outcomes[i]`` (a status), every later one with ``then``."""
+    seen: list[str] = []
+
+    async def turn(session, prompt, **_kw):
+        seen.append(prompt)
+        status = outcomes[len(seen) - 1] if len(seen) <= len(outcomes) else then
+        failed = status == "error"
+        session.last_error, session.last_exc = ("boom", RuntimeError("boom")) if failed else ("", None)
+        return status, "" if failed else "ok"
+
+    monkeypatch.setattr(server, "_run_one_turn", turn)
+    return seen
+
+
+def token_use(server, monkeypatch) -> list[dict]:
+    """The usage rows the budget sees; empty until the test adds one."""
+    rows: list[dict] = []
+    monkeypatch.setattr(server.usage, "rows", lambda **_: list(rows))
+    return rows
+
+
+def one_token(live) -> dict:
+    return {"session": live.session_id, "kind": "call", "tokens_in": 1, "tokens_out": 0, "cost_usd": 0.0}
+
+
+async def in_backoff(server, m, tmp_path, flags="") -> tuple[LiveSession, str]:
+    """An until-done task whose first turn failed; its job waits for the retry."""
+    live, job = await new_task(server, m, tmp_path, f"{UNTIL_DONE} {flags}".strip())
+    await until(lambda: runs(m, job) == ["failed"] and m.get(job)["error_streak"] == 1)
+    assert m.get(job)["state"] == "active" and server.goal_manager(live).state.paused_reason == "turn failed"
+    return live, job
+
+
+async def test_a_goal_resume_during_the_backoff_runs_in_a_tick_under_the_budget(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["continue", "continue", "done"])
+    turns, used = scripted_turns(server, monkeypatch, ["error"]), token_use(server, monkeypatch)
+    live, job = await in_backoff(server, m, tmp_path, "--max-tokens 1")
+    used.append(one_token(live))
+    res = await m1.rpc(server, "slash.exec", {"session_id": live.session_id, "command": "goal resume"})
+    assert res["result"].get("type") != "send" and not live.resume_prompt  # the client sends no prompt of its own
+    await until(lambda: m.get(job)["state"] != "active")  # at once: the clock stands still
+    assert m.get(job)["stop_reason"].startswith("budget: ") and m.get(job)["spent"]["tokens"] == 1
+    assert len(turns) == 2 and sorted(runs(m, job)) == ["completed", "failed"]
+    await m.close()
+
+
+async def test_a_prompt_typed_between_two_ticks_does_not_run_the_goal_beside_the_job(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["continue", "continue", "done"])
+    turns = scripted_turns(server, monkeypatch, ["error"])
+    live, job = await in_backoff(server, m, tmp_path)
+    server.goal_manager(live).resume()
+    await asyncio.wait_for(server._run_turn(live, TypedPrompt("status?")), 10)
+    assert turns[1:] == ["status?"] and server.goal_manager(live).is_active() and m.get(job)["state"] == "active"
+    await m.close()
+
+
+@pytest.mark.parametrize("reason", [None, "turn failed", "daemon restart"])
+async def test_removing_a_task_pauses_its_goal(tmp_path, monkeypatch, reason):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["continue"])
+    turns, used = scripted_turns(server, monkeypatch, []), token_use(server, monkeypatch)
+    live, job = await new_task(server, m, tmp_path, f"{UNTIL_DONE} --max-tokens 1")
+    used.append(one_token(live))
+    await until(lambda: m.get(job)["state"] == "paused" and not live.turn_in_flight)
+    mgr = server.goal_manager(live)
+    assert mgr.is_active()  # the budget paused the job, not the goal
+    if reason:
+        mgr.pause(reason)
+    await slash(server, live, f"jobs rm {job}")
+    assert m.list() == [] and mgr.state.paused_reason == "task removed"
+    assert await server.resume_goals() == 0 and await server.kick_goal(live, source="watchdog") is False
+    assert len(turns) == 1
+    await m.close()
+
+
+async def test_removing_a_done_task_leaves_the_users_own_goal_alone(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["done"])
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    await until(lambda: m.get(job)["state"] == "done")
+    server.goal_manager(live).set("something of my own")
+    await slash(server, live, f"jobs rm {job}")
+    assert server.goal_manager(live).is_active()
+    await m.close()
+
+
+async def test_a_kill_file_ends_an_until_done_task_after_the_turn(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    judged = scripted_judge(["continue", "done"])
+    turns = scripted_turns(server, monkeypatch, [])
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+
+    async def judge(*args, **kw):
+        m.kill_path(job).parent.mkdir(parents=True, exist_ok=True)
+        m.kill_path(job).touch()
+        return await judged(*args, **kw)
+
+    server.goal_judge = judge
+    await until(lambda: m.get(job)["state"] != "active")
+    assert (m.get(job)["state"], m.get(job)["stop_reason"], len(turns)) == ("stopped", "kill", 1)
+    await m.close()
+
+
+async def test_a_good_turn_starts_the_backoff_ladder_again(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    ticks = MAX_ERROR_STREAK + 1
+    server.goal_judge = scripted_judge([*["continue"] * ticks, "done"])
+    scripted_turns(server, monkeypatch, ["done", "error"] * ticks)
+    backoff, streaks = m._backoff, []
+
+    def spy(row, *args):
+        streaks.append(row["error_streak"])
+        backoff(row, *args)
+
+    monkeypatch.setattr(m, "_backoff", spy)
+    _live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    await until_ended(m, job)
+    assert m.get(job)["state"] == "done" and streaks == [1] * ticks
+    await m.close()
+
+
+async def test_a_goal_pause_during_the_backoff_is_the_users_and_no_tick_undoes_it(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    turns = scripted_turns(server, monkeypatch, ["error"])
+    live, job = await in_backoff(server, m, tmp_path)
+    await slash(server, live, "goal pause")
+    assert server.goal_manager(live).state.paused_reason == "user-paused"
+    await until_ended(m, job)
+    assert (m.get(job)["state"], m.get(job)["stop_reason"]) == ("paused", "goal paused: user-paused")
+    assert len(turns) == 1 and server.goal_manager(live).state.paused_reason == "user-paused"
+    await m.close()
+
+
+async def test_a_goal_pause_does_not_hide_a_refused_plan(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    live, _job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    mgr = server.goal_manager(live)
+    mgr.pause("plan not approved")
+    await slash(server, live, "goal pause")
+    assert mgr.plan_refused
+    mgr.resume()
+    assert mgr.state.regate  # the plan is asked for again before the task runs
+    await m.close()
+
+
+async def test_a_budget_cap_pauses_an_until_done_task_after_a_wandering_stop(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["done"])
+    turns, used = scripted_turns(server, monkeypatch, ["needs_input"]), token_use(server, monkeypatch)
+    monkeypatch.setattr(server, "_goal_after_wander", lambda _session: "change approach")
+    live, job = await new_task(server, m, tmp_path, f"{UNTIL_DONE} --max-tokens 1")
+    used.append(one_token(live))
+    await until(lambda: m.get(job)["state"] != "active")
+    assert m.get(job)["state"] == "paused" and m.get(job)["stop_reason"].startswith("budget: ")
+    assert len(turns) == 1 and server.goal_manager(live).is_active()
+    await m.close()
+
+
+@pytest.mark.parametrize("reason", ["halted", "provider unavailable"])
+async def test_the_next_tick_retries_a_halted_or_unreachable_goal(tmp_path, monkeypatch, reason):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["done"])
+    monkeypatch.setattr(server, "_retry_forever_on", lambda: False)
+    reasons = []
+
+    async def turn(session, _prompt, **_kw):
+        reasons.append(None)
+        if len(reasons) > 1:
+            return "done", "ok"
+        if reason == "halted":
+            return "halted", ""
+        session.last_error, session.last_exc = "no provider", AllProvidersUnreachable("no provider")
+        return "error", ""
+
+    monkeypatch.setattr(server, "_run_one_turn", turn)
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    await until(lambda: server.goal_manager(live).state.status == "paused")
+    assert server.goal_manager(live).state.paused_reason == reason
+    await until_ended(m, job)
+    assert m.get(job)["state"] == "done" and len(reasons) == 2
+    await m.close()

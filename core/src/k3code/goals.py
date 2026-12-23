@@ -1010,6 +1010,8 @@ class GoalManager:
         if s.implicit:  # nothing to resume later: the user never set this goal (see GoalState.implicit)
             self.clear()
             return None
+        if s.paused_reason == "plan not approved":  # the new reason must not hide that the plan was refused
+            s.regate = True
         s.status, s.paused_reason = "paused", reason
         s.waiting_on_providers = False  # a pause is a real stop: the watchdog only re-kicks active goals
         return self._save(s)

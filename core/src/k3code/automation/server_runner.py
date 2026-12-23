@@ -182,6 +182,7 @@ class ServerRunner:
             live.background = True
             live.extra_tools = [_schedule_next_installer(tick)] if tick is not None else []
             tick_start = time.time()
+            turns_before = state.turns_used if (state := srv.goal_manager(live).state) else 0
             live.tick_started = tick_start if kind == "job_tick" else 0.0
             live.task_kind = kind  # tier policy: loop_tick / cron_job / background_turn (cheap by default)
             if model and not existing:
@@ -231,6 +232,8 @@ class ServerRunner:
         )
         if kind == "job_tick":
             result.extra.update(srv.goal_outcome(live))
+            if (state := srv.goal_manager(live).state) and state.turns_used > turns_before:
+                result.extra["progress"] = True  # the tick's goal loop had good turns, also when its last one failed
         if result.status == "failed":
             result.failure_kind, result.retry_after = classify_failure(result.error or text, exc or live.last_exc)
         return result
