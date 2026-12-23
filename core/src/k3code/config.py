@@ -158,6 +158,10 @@ class ProviderEntry(BaseModel):
             for key in ("base_url", "api_key_env"):
                 if key not in data:
                     raise ValueError(f"{key} is required for provider kind {data.get('kind')!r}")
+            # An empty (or whitespace-only) base_url is not an endpoint: every request would go nowhere.
+            base_url = data.get("base_url")
+            if isinstance(base_url, str) and not base_url.strip():
+                raise ValueError("base_url is required for provider kind " + repr(data.get("kind")))
         return data
 
     @field_validator("models", "tiers")
