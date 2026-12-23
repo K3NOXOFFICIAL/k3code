@@ -715,6 +715,7 @@ const AgentViewOverlayPane = memo(function AgentViewOverlayPane({
           keepAgentView: true,
         });
       }}
+      onPause={(row) => getStripHandlers()?.pause(row)}
       onStop={({ kind, ...row }) => {
         if (kind !== "past") {
           getStripHandlers()?.stop({ ...row, kind });
