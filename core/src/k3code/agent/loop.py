@@ -29,6 +29,7 @@ from k3code.providers.types import (
     StreamEvent,
     ToolCall,
     is_late_result,
+    result_id,
 )
 from k3code.redact import scrub_text
 from k3code.reliability import Reliability, ReliabilitySettings, sandbox
@@ -1437,8 +1438,8 @@ class AgentLoop:
         # single one)
         self._last_estimate = overhead + context_budget.message_tokens([m for m in view if m.role != "system"])
         for m in view:
-            if m.tool_call_id in self._notes and "Still relevant:" in (m.content or ""):
-                self._notes_at[m.tool_call_id] = self._step
+            if (rid := result_id(m)) in self._notes and "Still relevant:" in (m.content or ""):
+                self._notes_at[rid] = self._step
         return view
 
     async def _ask_decision_model(self, wire: list[Message], budget: float) -> set[str]:
@@ -1454,12 +1455,13 @@ class AgentLoop:
         except Exception:  # noqa: BLE001 - the decision model is an optimization: any failure means plain elision
             logger.warning("decision model failed; eliding old tool results without it", exc_info=True)
             return set()
-        kept = [m for m in candidates if decision.get(m.tool_call_id or "") == "keep"]
+        kept = [m for m in candidates if decision.get(result_id(m)) == "keep"]
         for m in candidates:
-            note = decision.get(m.tool_call_id or "")
-            if note and note != "keep" and m.tool_call_id:
-                self._notes[m.tool_call_id] = note
-                self._notes_at[m.tool_call_id] = self._step
+            rid = result_id(m)
+            note = decision.get(rid)
+            if note and note != "keep" and rid:
+                self._notes[rid] = note
+                self._notes_at[rid] = self._step
         # One entry per elided result: evict the stalest-by-last-access past the cap (an id-less result has no
         # stable key, so it is never noted).
         while len(self._notes) > _NOTES_MAX:
@@ -1480,7 +1482,7 @@ class AgentLoop:
             if floor + cost > limit:
                 break
             floor += cost
-            keep.add(m.tool_call_id or "")
+            keep.add(result_id(m))
         logger.info("decision model: %d of %d old results kept, %d noted", len(keep), len(candidates), len(self._notes))
         return keep
 

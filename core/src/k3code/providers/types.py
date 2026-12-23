@@ -86,6 +86,14 @@ def late_result_tool(m: Message | dict[str, Any]) -> str:
     return str((meta or {}).get("tool") or "unknown tool")
 
 
+def result_id(m: Message) -> str:
+    """What tells a tool result from the others of a conversation, "" for any other message. A late result has an id
+    of its own: its call's id is its placeholder's."""
+    if is_late_result(m):
+        return f"late:{(m.meta or {})['late_result']}"
+    return (m.tool_call_id or "") if m.role == "tool" else ""
+
+
 @dataclass
 class ToolSpec:
     """JSON-schema tool description advertised to the model."""
