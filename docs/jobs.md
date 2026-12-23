@@ -56,7 +56,8 @@ This page covers the `/jobs` commands and what a job needs from the machine.
 - `--once` runs one turn and ends.
 - `k3code task list` shows the tasks. `k3code task stop` stops all of them, `k3code task stop <id>` stops one.
 - `k3code task` and `/task` alone open a menu: New, List, Stop, Pause, Resume. It builds a command line, shows it and
-  runs it after you agree. Esc closes the menu; after `k3code task` it also brings you back to the shell.
+  runs it after you agree. Esc closes the menu at any step (in a list with
+  typed text, the first Esc leaves the text field); after `k3code task` it also brings you back to the shell.
 - With any argument or flag the command runs at once and prints text. Flags without a task text are an error.
 - There is never a menu with `--no-ui`, with `K3CODE_NO_UI=1`, or when stdin or stdout is not a terminal: `/task --no-ui`
   lists the tasks, `k3code task` prints its usage and exits with 2. `k3code slash`, prompts, jobs and the commands an

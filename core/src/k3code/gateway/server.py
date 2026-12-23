@@ -1827,26 +1827,29 @@ class GatewayServer:
         session_id: str,
         *,
         pause_goal: bool = False,
-        blocks: bool = True,
+        only: Client | None = None,
     ) -> dict[str, Any]:
         """Send an approval/clarify/sudo/secret request to the session's clients and await the answer.
 
         With nobody attached the request stays open (a detached background session
         waits) and is re-sent when a client attaches to the session. No answer in time raises ``ApprovalTimeout``: the
         caller must treat it as a refusal. ``pause_goal``: the request is a plan, so a timeout pauses the goal at once.
-        ``blocks=False``: no work waits for the answer (a command menu), so a timeout stores no blocker.
+        ``only``: ask just this client (a command menu belongs to the one that opened it). No work waits for that
+        answer: it is not re-sent on attach and never becomes a blocker.
         """
         req_id = next_request_id(method)
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._server_request_futures[req_id] = fut
         params = {"session_id": session_id, **params}
         frame = encode_server_request(method, params, req_id=req_id)
-        self._open_requests[req_id] = (session_id, frame)
-        self.active_list_changed()
-        attached = [c for c in self.clients if c.session_id == session_id]
+        if only is None:
+            self._open_requests[req_id] = (session_id, frame)
+            self.active_list_changed()
+        asked = self.clients if only is None else [only]
+        attached = [c for c in asked if c.session_id == session_id]
         for client in attached:
             self._send(client, frame)
-        if not attached:  # nobody can answer right now: keep the request visible across a restart
+        if not attached and only is None:  # nobody can answer right now: keep the request visible across a restart
             self.notify_blocker(
                 session_id,
                 f"Waiting for an answer: {params.get('command') or method}",
@@ -1864,10 +1867,10 @@ class GatewayServer:
             self.active_list_changed()
             self._server_request_futures.pop(req_id, None)
             cancel = encode_server_request("request.cancel", {"id": req_id, "method": method, "reason": "timeout"})
-            for client in self.clients:
+            for client in asked:
                 if client.session_id == session_id:
                     self._send(client, cancel)
-            if blocks:
+            if only is None:
                 self._block_on_timeout(session_id, method, pause_goal=pause_goal)
             raise ApprovalTimeout(f"no answer to {method} within {int(self.approval_timeout_s)} s") from None
         except asyncio.CancelledError:
@@ -1876,13 +1879,14 @@ class GatewayServer:
             self._server_request_futures.pop(req_id, None)
             # The turn was interrupted while waiting: tell the client to stop showing it.
             live = self.live.get(session_id)
-            self.emit(
-                "notification.show",
-                {"text": "Request cancelled", "level": "info", "kind": "info", "key": req_id},
-                session=live,
-            )
+            if only is None:
+                self.emit(
+                    "notification.show",
+                    {"text": "Request cancelled", "level": "info", "kind": "info", "key": req_id},
+                    session=live,
+                )
             cancel = encode_server_request("request.cancel", {"id": req_id, "method": method, "reason": "interrupted"})
-            for client in self.clients:
+            for client in asked:
                 if client.session_id == session_id:
                     self._send(client, cancel)
             raise
@@ -5265,8 +5269,9 @@ async def _slash_exec(server: GatewayServer, params: dict[str, Any]) -> dict[str
     parts = command.split(None, 1)
     name, arg = parts[0], parts[1] if len(parts) > 1 else ""
     cmd = server.commands.get(name)
-    if params.get("menu") is True and cmd is not None and command_menu.opens(server, cmd, arg, session_id):
-        return command_menu.start(server, cmd, session_id)
+    client = _ctx_client.get() or server._stdio_client
+    if params.get("menu") is True and cmd is not None and command_menu.opens(server, cmd, arg, session_id, client):
+        return command_menu.start(server, cmd, session_id, client)
     token = _ctx_cwd.set(params.get("cwd") or None)
     try:
         return await server.dispatch_command(name, arg, session_id)

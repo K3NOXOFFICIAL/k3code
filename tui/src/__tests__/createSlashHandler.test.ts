@@ -923,7 +923,7 @@ describe("createSlashHandler", () => {
     await vi.waitFor(() => {
       expect(ctx.gateway.gw.request).toHaveBeenCalledWith("slash.exec", {
         command: "profile",
-      menu: true,
+        menu: true,
         session_id: null,
       });
     });

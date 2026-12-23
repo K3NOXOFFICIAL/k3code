@@ -22,11 +22,14 @@ from typing import Any
 
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, split_args
+from k3code.reliability.sandbox import child_env
 
 #: k3jobs job names (``new`` enforces the same grammar); fullmatch so a trailing newline is rejected too.
 NAME_RE = re.compile(r"[a-z][a-z0-9-]{1,30}")
 MAX_SHOWN = 3000  # characters of output echoed back to the chat
 LOG_TAIL_LINES = 8
+#: What ssh (the agent) and a local k3jobs (`systemctl --user`, its own root) need; child_env() drops the rest
+PASS_THROUGH = ("SSH_AUTH_SOCK", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "K3JOBS_ROOT")
 
 USAGE = (
     "/k3jobs [list] | /k3jobs status <job> | /k3jobs pause <job|all> | /k3jobs resume <job>\n"
@@ -52,18 +55,20 @@ def _remote_program(path: str) -> str:
     return shlex.quote(path)
 
 
-def build_call(cfg: Any, args: list[str]) -> tuple[list[str], dict[str, str] | None]:
-    """argv (+ env) for one k3jobs invocation; argv list only, never a local shell."""
+def build_call(cfg: Any, args: list[str]) -> tuple[list[str], dict[str, str]]:
+    """argv and env for one k3jobs invocation; argv list only, never a local shell."""
+    extra = {name: os.environ[name] for name in PASS_THROUGH if name in os.environ}
     if not cfg.ssh_host:
-        env = {**os.environ, "K3JOBS_ROOT": str(Path(cfg.root).expanduser())} if cfg.root else None
-        return [str(Path(cfg.bin).expanduser()), *args, "--json"], env
+        if cfg.root:
+            extra["K3JOBS_ROOT"] = str(Path(cfg.root).expanduser())
+        return [str(Path(cfg.bin).expanduser()), *args, "--json"], child_env(extra)
     if cfg.ssh_host.startswith("-"):
         raise ValueError(f"jobs.ssh_host {cfg.ssh_host!r} looks like an ssh option")
     parts = [_remote_program(cfg.bin), *(shlex.quote(a) for a in args), "--json"]
     if cfg.root:
         parts = ["env", "K3JOBS_ROOT=" + _remote_program(cfg.root), *parts]
     argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", cfg.ssh_host, " ".join(parts)]
-    return argv, None
+    return argv, child_env(extra)
 
 
 async def run_k3jobs(cfg: Any, args: list[str]) -> tuple[int, str, str]:

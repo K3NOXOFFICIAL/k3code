@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shlex
 from types import SimpleNamespace
 
@@ -14,7 +15,7 @@ from k3code import cli as cli_mod
 from k3code.commands import menu as menu_mod
 from k3code.commands import task as task_mod
 from k3code.commands.builtin import build_registry
-from k3code.gateway.server import _slash_exec
+from k3code.gateway.server import Client, _ctx_client, _slash_exec
 from k3code.reliability.sandbox import child_env
 from test_task_command import gateway
 
@@ -174,25 +175,43 @@ def test_every_option_of_a_menu_has_words_or_is_the_default():
 # ── the gateway side ──
 
 
+def attach(server, sid, send):
+    client = Client(send, authenticated=True)
+    client.session_id = sid
+    server.clients.append(client)
+    return client
+
+
+async def slash_from(client, server, params):
+    token = _ctx_client.set(client)
+    try:
+        return await _slash_exec(server, params)
+    finally:
+        _ctx_client.reset(token)
+
+
 async def open_menu(tmp_path, monkeypatch, answers, *, command="task", menu=True, daemon=True):
     """Send ``command`` like the TUI does, answer each question by header: (reply, questions, final request, jobs)."""
     server, manager, _ = await gateway(tmp_path, monkeypatch, daemon=daemon)
     sid = next(iter(server.live))
-    server.clients = [SimpleNamespace(session_id=sid)]
     asked, ended = [], []
 
+    def receive(line):
+        frame = json.loads(line)
+        assert frame["method"] == "command.run" and frame["params"].pop("session_id") == sid
+        ended.append(frame["params"])
+
+    opener = attach(server, sid, receive)
+
     async def client(method, params, session_id, **kw):
-        assert kw == {"blocks": False}  # nobody waits for a menu: no blocker, no paused goal
-        if method == "command.run":
-            ended.append(params)
-            return {}
+        assert kw == {"only": opener}  # nobody waits for a menu: no blocker, no paused goal
         asked.append(params["questions"])
         given = {q["qid"]: answers[q["header"]] for q in params["questions"] if q["header"] in answers}
         return {"answers": given} if given else {}
 
     monkeypatch.setattr(server, "_ask_client", client)
     params = {"command": command, "session_id": sid, **({"menu": True} if menu else {})}
-    result = await _slash_exec(server, params)
+    result = await slash_from(opener, server, params)
     await asyncio.gather(*server.menu_tasks.values())
     return result, asked, ended, manager
 
@@ -253,6 +272,66 @@ async def test_arguments_no_ui_and_other_clients_send_no_ui_request(tmp_path, mo
 async def test_no_ui_is_the_text_form(tmp_path, monkeypatch):
     result, *_ = await open_menu(tmp_path, monkeypatch, {}, command="task --no-ui")
     assert result["output"] == "No tasks."
+
+
+async def two_clients(tmp_path, monkeypatch, on_question):
+    """Client A opens /task on the real _ask_client; ``on_question(server, a, frame)`` reacts: (server, A's, B's)."""
+    server, _, _ = await gateway(tmp_path, monkeypatch)
+    sid = next(iter(server.live))
+    got_a, got_b = [], []
+
+    def receive(line):
+        frame = json.loads(line)
+        got_a.append(frame)
+        if frame["method"] == "clarify":
+            on_question(server, a, frame)
+
+    a = attach(server, sid, receive)
+    b = attach(server, sid, lambda line: got_b.append(json.loads(line)))
+    await slash_from(a, server, {"command": "task", "session_id": sid, "menu": True})
+    await asyncio.gather(*server.menu_tasks.values())
+    server.attach(b, server.live[sid])  # replays what is still open
+    requests = [[f for f in got if f["method"] != "event"] for got in (got_a, got_b)]
+    return server, *requests
+
+
+def pick(server, frame):
+    header = frame["params"]["questions"][0]["header"]
+    result = {"answers": {"q1": {"Action": "List", "Run": "Run"}[header]}}
+    server._resolve_server_request(frame["id"], {"result": result})
+
+
+async def test_only_the_client_that_opened_the_menu_is_asked_and_runs_the_command(tmp_path, monkeypatch):
+    server, a, b = await two_clients(tmp_path, monkeypatch, lambda server, _, frame: pick(server, frame))
+    assert [f["method"] for f in a] == ["clarify", "clarify", "command.run"]
+    assert a[-1]["params"]["command"] == "/task list" and b == []
+
+
+@pytest.mark.parametrize("how", ["picked", "cancelled", "timeout"])
+async def test_a_menu_whose_client_left_ends_in_nothing(tmp_path, monkeypatch, how):
+    def leave(server, a, frame):
+        if how == "timeout":
+            server.approval_timeout_s = 0.01
+        elif how == "cancelled":
+            server._resolve_server_request(frame["id"], {"result": {}})
+        else:
+            pick(server, frame)
+            if frame["params"]["questions"][0]["header"] != "Run":
+                return
+        server.clients.remove(a)
+
+    server, a, b = await two_clients(tmp_path, monkeypatch, leave)
+    assert "command.run" not in [f["method"] for f in a] and b == []
+    assert server.blockers.pending() == [] and server._open_requests == {}
+
+
+async def test_a_call_without_a_session_gets_no_menu(tmp_path, monkeypatch):
+    server, _, _ = await gateway(tmp_path, monkeypatch)
+    client = attach(server, None, lambda line: None)
+    cmd = server.commands.get("task")
+    assert not menu_mod.opens(server, cmd, "", None, client) and not menu_mod.opens(server, cmd, "", "", client)
+    client.session_id = "s"
+    assert menu_mod.opens(server, cmd, "", "s", client)
 
 
 # ── the shell side ──

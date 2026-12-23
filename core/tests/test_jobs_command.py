@@ -227,15 +227,24 @@ async def test_headless_pause_all_fails_when_the_host_is_unreachable(fake):
 def test_local_argv_expands_tilde_and_appends_json(monkeypatch):
     monkeypatch.setenv("HOME", "/home/someone")
     argv, env = jobs_mod.build_call(make_ctx().config.jobs, ["pause", "alpha"])
-    assert argv == ["/home/someone/k3jobs/bin/k3jobs", "pause", "alpha", "--json"] and env is None
+    assert argv == ["/home/someone/k3jobs/bin/k3jobs", "pause", "alpha", "--json"] and "K3JOBS_ROOT" not in env
     _, env = jobs_mod.build_call(make_ctx(root="/data/k3jobs").config.jobs, ["list"])
-    assert env is not None and env["K3JOBS_ROOT"] == "/data/k3jobs"
+    assert env["K3JOBS_ROOT"] == "/data/k3jobs"
+
+
+@pytest.mark.parametrize("ssh_host", ["", "k3server"])
+def test_a_k3jobs_child_gets_no_menu_and_no_provider_key(monkeypatch, ssh_host):
+    monkeypatch.setenv("OMNIROUTE_API_KEY", "fake")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/run/agent")
+    _, env = jobs_mod.build_call(make_ctx(ssh_host=ssh_host).config.jobs, ["list"])
+    assert env["K3CODE_NO_UI"] == "1" and "OMNIROUTE_API_KEY" not in env
+    assert env["SSH_AUTH_SOCK"] == "/run/agent"  # ssh still reaches its agent
 
 
 def test_ssh_argv_is_one_quoted_remote_command_with_home_expansion():
     cfg = make_ctx(ssh_host="k3server", root="/mnt/my root").config.jobs
     argv, env = jobs_mod.build_call(cfg, ["pause", "alpha"])
-    assert env is None
+    assert "K3JOBS_ROOT" not in env  # the remote command sets it
     assert argv[:6] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"] and argv[6] == "k3server"
     assert len(argv) == 8  # host + exactly one remote command string
     assert argv[7] == "env K3JOBS_ROOT='/mnt/my root' \"$HOME\"/k3jobs/bin/k3jobs pause alpha --json"
@@ -311,7 +320,7 @@ async def test_pause_all_skips_unexpected_names(fake):
 def test_root_tilde_expands_locally_and_on_the_remote(monkeypatch):
     monkeypatch.setenv("HOME", "/home/someone")
     _, env = jobs_mod.build_call(make_ctx(root="~/data/k3jobs").config.jobs, ["list"])
-    assert env is not None and env["K3JOBS_ROOT"] == "/home/someone/data/k3jobs"
+    assert env["K3JOBS_ROOT"] == "/home/someone/data/k3jobs"
     argv, _ = jobs_mod.build_call(make_ctx(ssh_host="h", root="~/data/k3jobs").config.jobs, ["list"])
     assert argv[7].startswith('env K3JOBS_ROOT="$HOME"/data/k3jobs ')
 

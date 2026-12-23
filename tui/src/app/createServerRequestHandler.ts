@@ -58,6 +58,32 @@ const approvalScopes = (v: unknown): ApprovalReq["scopes"] => {
  * the channel answers `-32601` and the tool fails fast instead of waiting
  * out its deadline.
  */
+export interface MenuCommandRunnerContext {
+  die: () => void;
+  /** True until the menu `k3code task` opened at start has ended. */
+  startupMenuOpen: { current: boolean };
+  run: (command: string) => void;
+  sys: (text: string) => void;
+}
+
+/** What a `command.run` does: run the line, or go back to the shell when Esc closed the menu the shell opened. */
+export const createMenuCommandRunner =
+  (ctx: MenuCommandRunnerContext) =>
+  (command: string, notice: string): void => {
+    const startedByMenu = ctx.startupMenuOpen.current;
+    ctx.startupMenuOpen.current = false;
+
+    if (notice) {
+      ctx.sys(notice);
+    }
+
+    if (command) {
+      ctx.run(command);
+    } else if (startedByMenu && !notice) {
+      ctx.die();
+    }
+  };
+
 export function createServerRequestHandler(
   ctx: ServerRequestHandlerContext,
 ): (request: ServerRequest) => boolean {

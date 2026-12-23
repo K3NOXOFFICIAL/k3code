@@ -79,6 +79,10 @@ const SUBMIT_ROWS = ["Submit answers", "Cancel"] as const;
 
 const choicesOf = (q: ClarifyBatchQuestion) => q.choices ?? [];
 
+/** A menu question that takes typed text and nothing else. */
+const isTextOnly = (q: ClarifyBatchQuestion | undefined): boolean =>
+  q?.menu === true && !choicesOf(q).length;
+
 /** Exactly one single-select question: answered on pick, no Submit tab. */
 export const hasSubmitTab = (questions: readonly ClarifyBatchQuestion[]) =>
   !(questions.length === 1 && !questions[0]!.multiSelect);
@@ -176,10 +180,7 @@ export const initialPickerState = (req: ClarifyReq): PickerState => {
     submitCursor: 0,
     tab: firstOpen >= 0 ? firstOpen : lastTab(questions),
     // A menu question that only takes text: the field is open at once.
-    typing:
-      questions.length === 1 &&
-      questions[0]!.menu === true &&
-      !choicesOf(questions[0]!).length,
+    typing: questions.length === 1 && isTextOnly(questions[0]),
   };
 };
 
@@ -295,8 +296,13 @@ export const pickerKey = (
   const tabDelta = key.tab ? (key.shift ? -1 : 1) : 0;
 
   if (s.typing) {
-    // The field keeps every other key; Esc only leaves it (the draft is dropped).
+    // The field keeps every other key; Esc only leaves it (the draft is dropped),
+    // or cancels a menu question that is nothing but the field.
     if (key.escape) {
+      if (isTextOnly(questions[s.tab])) {
+        return finish(s, null);
+      }
+
       return { state: { ...s, draft: "", typing: false } };
     }
 
@@ -781,7 +787,9 @@ export function QuestionPicker({
 
       {hint(
         view.typing
-          ? "Enter save · Esc back · Tab switch question · Ctrl+C cancel"
+          ? isTextOnly(q)
+            ? "Enter save · Esc cancel"
+            : "Enter save · Esc back · Tab switch question · Ctrl+C cancel"
           : [
               windowed
                 ? `${win.start + 1}-${win.end} of ${options.length}`

@@ -86,7 +86,10 @@ import {
   dropClarifyToolTrail,
 } from "./clarifyBatch.js";
 import { createGatewayEventHandler } from "./createGatewayEventHandler.js";
-import { createServerRequestHandler } from "./createServerRequestHandler.js";
+import {
+  createMenuCommandRunner,
+  createServerRequestHandler,
+} from "./createServerRequestHandler.js";
 import { createSlashHandler } from "./createSlashHandler.js";
 import { planGatewayRecovery } from "./gatewayRecovery.js";
 import { applyGoalSnapshot } from "./goalStatus.js";
@@ -1179,20 +1182,12 @@ export function useMainApp(gw: GatewayClient) {
             stdout.write("\x07");
           }
         },
-        runCommand: (command, notice) => {
-          const startedByMenu = startupMenuOpenRef.current;
-          startupMenuOpenRef.current = false;
-
-          if (notice) {
-            sys(notice);
-          }
-
-          if (command) {
-            slashRef.current(command);
-          } else if (startedByMenu && !notice) {
-            die(); // `k3code task`, then Esc: back to the shell
-          }
-        },
+        runCommand: createMenuCommandRunner({
+          die,
+          run: (command) => slashRef.current(command),
+          startupMenuOpen: startupMenuOpenRef,
+          sys,
+        }),
         setStatus: (status) => patchUiState({ status }),
       }),
     [bellOnPrompt, die, stdout, sys],

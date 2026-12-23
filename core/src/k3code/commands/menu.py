@@ -153,21 +153,20 @@ async def build(menu: Menu, name: str, ctx: Any, session_id: str, ask: Ask) -> s
 # ── the gateway side ─────────────────────────────────────────────────
 
 
-def opens(server: Any, cmd: CommandDef | None, arg: str, session_id: str | None) -> bool:
-    """Whether a call that asked for a menu gets one: a bare command with a menu, and a client there to answer."""
-    return (
-        cmd is not None
-        and cmd.menu is not None
-        and not arg.strip()
-        and any(c.session_id == session_id for c in server.clients)
-    )
+def _attached(server: Any, client: Any, session_id: str | None) -> bool:
+    return bool(session_id) and client.session_id == session_id and client in server.clients
 
 
-def start(server: Any, cmd: CommandDef, session_id: str) -> dict[str, Any]:
+def opens(server: Any, cmd: CommandDef | None, arg: str, session_id: str | None, client: Any) -> bool:
+    """Whether a call that asked for a menu gets one: a bare command with a menu, from a client in the session."""
+    return cmd is not None and cmd.menu is not None and not arg.strip() and _attached(server, client, session_id)
+
+
+def start(server: Any, cmd: CommandDef, session_id: str, client: Any) -> dict[str, Any]:
     """Run the menu in the background and return at once: a TUI request times out long before a user has chosen."""
     if (running := server.menu_tasks.get(session_id)) is not None:
         running.cancel()
-    task = asyncio.get_running_loop().create_task(_run(server, cmd, session_id))
+    task = asyncio.get_running_loop().create_task(_run(server, cmd, session_id, client))
     server.menu_tasks[session_id] = task
 
     def finished(done: asyncio.Task[None]) -> None:
@@ -178,12 +177,15 @@ def start(server: Any, cmd: CommandDef, session_id: str) -> dict[str, Any]:
     return {"type": "menu", "output": ""}
 
 
-async def _run(server: Any, cmd: CommandDef, session_id: str) -> None:
-    from k3code.gateway.server import ApprovalTimeout  # the gateway imports this module
+async def _run(server: Any, cmd: CommandDef, session_id: str, client: Any) -> None:
+    """Ask ``client``, the one that opened the menu, and hand the finished line to it alone: every TUI that gets a
+    ``command.run`` runs it."""
+    from k3code.gateway.protocol import encode_server_request  # the gateway imports this module
+    from k3code.gateway.server import ApprovalTimeout
 
     async def ask(questions: list[dict[str, Any]]) -> Mapping[str, str] | None:
         params = {"question": questions[0]["question"], "questions": questions}
-        result = await server._ask_client("clarify", params, session_id, blocks=False)
+        result = await server._ask_client("clarify", params, session_id, only=client)
         answers = result.get("answers") if isinstance(result, dict) and result.get("chat") is not True else None
         return answers if isinstance(answers, dict) and answers else None
 
@@ -197,11 +199,11 @@ async def _run(server: Any, cmd: CommandDef, session_id: str) -> None:
         notice = f"/{cmd.name}: the menu closed, nothing was chosen."
     except Exception as e:  # noqa: BLE001 - a background task: without this the user would see nothing at all
         notice = f"/{cmd.name}: the menu failed: {e}"
+    if not _attached(server, client, session_id):
+        return  # whoever opened the menu is gone: nobody else gets the command
     # the TUI runs the line like a typed one; an empty line says the menu ended without a command
-    try:
-        await server._ask_client("command.run", {"command": line or "", "notice": notice}, session_id, blocks=False)
-    except (ApprovalTimeout, RuntimeError):  # no client left, or one that cannot run it: nothing was started
-        return
+    params = {"session_id": session_id, "command": line or "", "notice": notice}
+    server._send(client, encode_server_request("command.run", params))
 
 
 # ── the shell side ───────────────────────────────────────────────────

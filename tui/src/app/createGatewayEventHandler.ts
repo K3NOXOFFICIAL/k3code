@@ -13,11 +13,7 @@ import type {
   Usage,
 } from "@k3code/shared/gateway-events";
 
-import {
-  startupMenuOf,
-  STARTUP_IMAGE,
-  STARTUP_QUERY,
-} from "../config/env.js";
+import { startupMenuOf, STARTUP_IMAGE, STARTUP_QUERY } from "../config/env.js";
 import { STREAM_BATCH_MS, streamBatchMs } from "../config/timing.js";
 import {
   buildSetupRequiredSections,

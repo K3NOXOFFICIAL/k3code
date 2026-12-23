@@ -1,8 +1,9 @@
-
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createServerRequestHandler } from "../app/createServerRequestHandler.js";
+import {
+  createMenuCommandRunner,
+  createServerRequestHandler,
+} from "../app/createServerRequestHandler.js";
 import { getOverlayState, resetOverlayState } from "../app/overlayStore.js";
 import {
   initialPickerState,
@@ -86,6 +87,70 @@ describe("command menu", () => {
     expect(
       pickerKey(down.state, req.questions!, "", { escape: true }).emit?.result,
     ).toBeNull();
+  });
+
+  it("cancels a text-only step with one Esc", () => {
+    const req = menuReq([], true);
+
+    expect(
+      pickerKey(initialPickerState(req), req.questions!, "", { escape: true })
+        .emit?.result,
+    ).toBeNull();
+  });
+
+  describe("command.run", () => {
+    const deliver = (fromShell: boolean) => {
+      const calls = { die: vi.fn(), run: vi.fn(), sys: vi.fn() };
+      const handle = createServerRequestHandler({
+        ringPromptBell: vi.fn(),
+        runCommand: createMenuCommandRunner({
+          ...calls,
+          startupMenuOpen: { current: fromShell },
+        }),
+        setStatus: vi.fn(),
+      });
+      const respond = vi.fn();
+      const send = (command: string, notice = "") =>
+        handle({
+          id: "r1",
+          method: "command.run",
+          params: { command, notice },
+          respond,
+        } as never);
+
+      return { ...calls, respond, send };
+    };
+
+    it("answers the gateway and runs the line once", () => {
+      const t = deliver(true);
+      t.send("/task list");
+      expect(t.respond).toHaveBeenCalledTimes(1);
+      expect(t.run.mock.calls).toEqual([["/task list"]]);
+      expect(t.die).not.toHaveBeenCalled();
+    });
+
+    it("goes back to the shell on Esc only for the menu the shell opened", () => {
+      const shell = deliver(true);
+      shell.send("");
+      expect(shell.die).toHaveBeenCalledTimes(1);
+
+      const typed = deliver(false);
+      typed.send("");
+      expect(typed.die).not.toHaveBeenCalled();
+
+      const later = deliver(true);
+      later.send("/task list");
+      later.send(""); // a second menu, opened inside the TUI
+      expect(later.die).not.toHaveBeenCalled();
+    });
+
+    it("shows a notice and stays open", () => {
+      const t = deliver(true);
+      t.send("", "No task is active.");
+      expect(t.sys).toHaveBeenCalledWith("No task is active.");
+      expect(t.run).not.toHaveBeenCalled();
+      expect(t.die).not.toHaveBeenCalled();
+    });
   });
 
   it("reads the startup menu from the view name", () => {
