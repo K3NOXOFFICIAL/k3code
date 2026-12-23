@@ -14,7 +14,7 @@ from auto_helpers import clock, make_db
 from k3code import daemon
 from k3code.automation.jobs import JobManager
 from k3code.automation.server_runner import ServerRunner
-from k3code.gateway.server import TASK_RESUME_PROMPT, LiveSession, TypedPrompt, transcript_rows
+from k3code.gateway.server import TASK_RESUME_PROMPT, LiveSession, TypedPrompt, UnattendedPrompt, transcript_rows
 from k3code.gateway.sessions import SessionStore
 from k3code.providers.types import RESUME_META
 from test_agent_view_stop import KEEP_GOING, row_of, running
@@ -461,4 +461,79 @@ async def test_a_waiting_kill_file_keeps_the_task_paused(tmp_path, monkeypatch):
     m.kill_path(job).touch()
     assert "KILL file" in await slash(server, live, "unpause")
     assert live.task_paused and m.get(job)["state"] == "paused"
+    await m.close()
+
+
+async def stop_task(server, m, live, job, how) -> None:
+    if how == "failed":
+        m.db.update_agent_job(job, state="failed")
+        return
+    await slash(server, live, f"{how} {job}")
+    assert m.get(job)["state"] == "stopped"
+
+
+@pytest.mark.parametrize("how", ["task stop", "jobs stop", "failed"])
+async def test_a_stopped_tasks_session_takes_no_unattended_work_until_it_is_started_again(tmp_path, monkeypatch, how):
+    server, m = job_server(tmp_path, monkeypatch, [{"type": "text", "text": "ok"}])
+    live, job = await new_task(server, m, tmp_path)
+    mgr = server.goal_manager(live)
+    mgr.set("tidy up")
+    await stop_task(server, m, live, job, how)
+
+    server.session = live  # the keeper's client is on the task's session
+    refused = await m1.rpc(server, "prompt.submit", {**KEEP_GOING, "session_id": live.session_id})
+    assert f"/jobs bg {job}" in refused["error"]["message"]
+    assert await server.watchdog_tick() == [] and live.turn_task is None
+    assert mgr.state.status == "paused" and mgr.state.paused_reason == "task stopped"
+
+    live.pending_prompts += [UnattendedPrompt("Continue."), "a /skill text", TypedPrompt("and this")]
+    await asyncio.wait_for(server._run_turn(live, TypedPrompt("status?")), 10)
+    assert texts(live, "user") == ["status?", "a /skill text", "and this"]
+    assert live.pending_prompts == ["Continue."]
+    live.pending_prompts.clear()
+
+    m.start(job)
+    assert not live.task_over
+    await until(lambda: m.get(job)["state"] == "done")
+    assert not live.task_over  # a finished task holds nothing back
+    await m.close()
+
+
+@pytest.mark.parametrize("ended", ["done", "needs_input"])
+async def test_a_task_stopped_during_a_turn_blocks_its_goal_after_it(tmp_path, monkeypatch, ended):
+    server, m = job_server(tmp_path, monkeypatch)
+    live, job = await new_task(server, m, tmp_path)
+    judge = server.goal_judge = scripted_judge(["continue", "done"])
+    mgr = server.goal_manager(live)
+    mgr.set("tidy up")
+    turns = []
+
+    async def one_turn(_session, prompt, **_kw):
+        turns.append(prompt)
+        await stop_task(server, m, live, job, "task stop")
+        return (ended if len(turns) == 1 else "done"), "ok"
+
+    monkeypatch.setattr(server, "_run_one_turn", one_turn)
+    monkeypatch.setattr(server, "_goal_after_wander", lambda _session: "change approach")
+    await asyncio.wait_for(server._run_turn(live, TypedPrompt("status?")), 10)
+    assert turns == ["status?"] and judge.calls == []
+    assert mgr.state.paused_reason == "task stopped"
+    await m.close()
+
+
+async def test_a_task_stopped_while_its_goal_is_judged_blocks_the_goal(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch, [{"type": "text", "text": "ok"}])
+    live, job = await new_task(server, m, tmp_path)
+    judged = scripted_judge(["continue", "done"])
+
+    async def judge(*args, **kw):
+        await stop_task(server, m, live, job, "jobs stop")
+        return await judged(*args, **kw)
+
+    server.goal_judge = judge
+    mgr = server.goal_manager(live)
+    mgr.set("tidy up")
+    await asyncio.wait_for(server._run_turn(live, TypedPrompt("status?")), 10)
+    assert texts(live, "user") == ["status?"] and len(judged.calls) == 1
+    assert mgr.state.paused_reason == "task stopped"
     await m.close()
