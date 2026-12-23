@@ -136,14 +136,18 @@ if ! tar -xf "$work/src.tar" -C "$stage" 2>/dev/null; then
   }' >"$_br_list" || die "could not list the source archive"
   while IFS="$(printf '\t')" read -r _br_m _br_mode _br_target; do
     [ -n "$_br_m" ] || continue
+    # tar lists a member with non-ASCII bytes escaped as octal; printf '%b' turns them back into the bytes so the file
+    # is created under its real name. _br_m stays escaped: that is the name tar -xO finds the member by.
+    _br_out=$(printf '%b' "$_br_m")
+    _br_target=$(printf '%b' "$_br_target")
     case "$_br_m" in
-      */) mkdir -p "$stage/$_br_m" ;;
+      */) mkdir -p "$stage/$_br_out" ;;
       *)
-        case "$_br_m" in */*) mkdir -p "$stage/${_br_m%/*}" ;; esac
+        case "$_br_out" in */*) mkdir -p "$stage/${_br_out%/*}" ;; esac
         case "$_br_mode" in
-          l*) rm -f "$stage/$_br_m"; ln -s "$_br_target" "$stage/$_br_m" || die "could not link $_br_m" ;;
-          *) tar -xOf "$work/src.tar" "$_br_m" >"$stage/$_br_m" || die "could not extract $_br_m"
-             case "$_br_mode" in *-x*) chmod 755 "$stage/$_br_m" ;; *) chmod 644 "$stage/$_br_m" ;; esac ;;
+          l*) rm -f "$stage/$_br_out"; ln -s "$_br_target" "$stage/$_br_out" || die "could not link $_br_m" ;;
+          *) tar -xOf "$work/src.tar" "$_br_m" >"$stage/$_br_out" || die "could not extract $_br_m"
+             case "$_br_mode" in *-x*) chmod 755 "$stage/$_br_out" ;; *) chmod 644 "$stage/$_br_out" ;; esac ;;
         esac
         ;;
     esac

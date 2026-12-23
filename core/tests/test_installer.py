@@ -819,7 +819,7 @@ def _tar_that_cannot_extract(root: Path) -> Path:
 def test_tar_extract_unpacks_with_modes_and_optional_strip(tmp_path: Path, gz: bool) -> None:
     # tar's own mkdir can fail (openat2 ENOSYS) on some kernels and sandboxes; tar_extract then copies member by
     # member. The fake tar forces that path everywhere: directories, file contents, the executable bit, a symlink,
-    # and STRIP.
+    # a unicode name, and STRIP.
     pkg = tmp_path / "pkg"
     (pkg / "top" / "sub").mkdir(parents=True)
     (pkg / "top" / "sub" / "exe.sh").write_text("#!/bin/sh\n")
@@ -827,6 +827,7 @@ def test_tar_extract_unpacks_with_modes_and_optional_strip(tmp_path: Path, gz: b
     (pkg / "top" / "sub" / "note.txt").write_text("note")
     (pkg / "top" / "sub" / "note.txt").chmod(0o644)
     (pkg / "top" / "sub" / "link").symlink_to("note.txt")  # a symlink the fallback must recreate, not copy
+    (pkg / "top" / "sub" / "ünïcode.txt").write_text("u")  # a non-ASCII name tar lists escaped as octal
     arc = tmp_path / ("a.tar.gz" if gz else "a.tar")
     cmd = ["tar", "-czf" if gz else "-cf", str(arc), "-C", str(pkg), "top"]
     subprocess.run(cmd, check=True)
@@ -844,11 +845,13 @@ def test_tar_extract_unpacks_with_modes_and_optional_strip(tmp_path: Path, gz: b
     exe = out / "top" / "sub" / "exe.sh"
     note = out / "top" / "sub" / "note.txt"
     link = out / "top" / "sub" / "link"
+    uni = out / "top" / "sub" / "ünïcode.txt"
     assert exe.is_file() and note.is_file()
     assert exe.read_text() == "#!/bin/sh\n" and note.read_text() == "note"
     assert exe.stat().st_mode & 0o777 == 0o755  # the executable bit survives the member-wise copy
     assert note.stat().st_mode & 0o777 == 0o644
     assert link.is_symlink() and os.readlink(link) == "note.txt"  # the symlink stays a symlink
+    assert uni.is_file() and uni.read_text() == "u"  # the name is unescaped, not the octal tar listed
 
 
 def test_tar_extract_strip_drops_the_leading_components(tmp_path: Path) -> None:

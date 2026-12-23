@@ -213,13 +213,18 @@ tar_extract() { # tar_extract TARBALL DIR [STRIP]: unpack a tar archive (gz or n
       _te_i=$(( _te_i + 1 ))
     done
     [ -n "$_te_out" ] || continue
+    # tar lists a member with non-ASCII bytes escaped as octal (\303\274); printf '%b' turns them back into the bytes
+    # so the file is created under its real name, not the escaped one. _te_m stays escaped: that is the name tar -xO
+    # finds the member by.
+    _te_out=$(printf '%b' "$_te_out")
     if [ "$_te_dir" = 1 ]; then
       mkdir -p "$dir/$_te_out"
       continue
     fi
     case "$_te_out" in */*) mkdir -p "$dir/${_te_out%/*}" ;; esac
     case "$_te_mode" in
-      l*) # a symlink: recreate the link, its target as the archive lists it
+      l*) # a symlink: recreate the link, its target as the archive lists it (unescaped too)
+        _te_target=$(printf '%b' "$_te_target")
         rm -f "$dir/$_te_out"
         if [ -n "$_te_target" ] && ! ln -s "$_te_target" "$dir/$_te_out"; then _te_rc=1; fi
         continue
