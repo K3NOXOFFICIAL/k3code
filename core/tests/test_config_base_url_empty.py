@@ -18,7 +18,7 @@ def home_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     cfg_dir = Path(os.environ["K3CODE_HOME"])
     cfg_dir.mkdir(parents=True, exist_ok=True)
     (cfg_dir / "config.yaml").write_text(
-        "providers:\n  - name: empty-base\n    kind: openai\n    base_url: \"\"\n    api_key_env: K3_TEST_KEY\n"
+        'providers:\n  - name: empty-base\n    kind: openai\n    base_url: ""\n    api_key_env: K3_TEST_KEY\n'
         "    models: {default: m}\n"
     )
     return tmp_path
