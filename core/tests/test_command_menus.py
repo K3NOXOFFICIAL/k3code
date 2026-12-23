@@ -48,7 +48,6 @@ PENDING: frozenset[str] = frozenset(
         "focus",
         "fork",
         "go",
-        "goal",
         "help",
         "hist",
         "import",
@@ -509,6 +508,81 @@ async def test_loop_status_and_list_run_at_once(tmp_path, monkeypatch, action, t
 @pytest.mark.parametrize("args", ["status", "list", "stop", "--no-ui"])
 async def test_loop_with_arguments_sends_no_ui_request(tmp_path, monkeypatch, args):
     result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=f"loop {args}")
+    assert result["type"] == "message" and result["output"] and asked == [] and ended == []
+
+
+async def session_menu(tmp_path, monkeypatch, command):
+    """Like ``automation``, for a command that works on the session: the server instead of the engine."""
+    server, *_ = await gateway(tmp_path, monkeypatch)
+    cmd, sid = build_registry().get(command), next(iter(server.live))
+
+    async def choose(**answers):
+        asked = []
+        line = await menu_mod.build(cmd.menu, command, server, sid, answering({"Run": "Run", **answers}, asked))
+        return line, asked
+
+    async def run(line):
+        return (await cmd.handle(server, sid, line.partition(" ")[2]))["output"]
+
+    return server, choose, run
+
+
+@pytest.mark.parametrize(
+    "objective", ["clear", "pause", "--turns=5", "--check", "--check=false", "fix it's bug", "--no-ui"]
+)
+@pytest.mark.parametrize("check", ["no check", "--turns=3", "uv run pytest -q"])
+async def test_the_new_goal_menu_builds_a_line_that_sets_the_goal(tmp_path, monkeypatch, objective, check):
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "goal")
+    line, asked = await choose(Action="Set", Check=check, Turns="7", Objective=objective)
+    assert [[q["header"] for q in page] for page in asked] == [
+        *(["Action"], ["Check"], ["Turns"], ["Objective"], ["Run"]),
+    ]
+    given = ["--check="] if check == "no check" else ["--check", check]
+    assert line == "/" + shlex.join(["goal", *given, "--turns", "7", objective])
+    assert await run(line) == f"Goal set: {objective}"
+    state = server.goal_manager(next(iter(server.live.values()))).state
+    assert (state.goal, state.max_turns) == (objective, 7)
+    assert [g.command for g in state.gates] == ([] if check == "no check" else [check])
+
+
+async def test_a_new_goal_offers_the_configured_turns_first(tmp_path, monkeypatch):
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "goal")
+    manager = server.goal_manager(next(iter(server.live.values())))
+    _, asked = await choose(Action="Set", Check="no check", Turns="no limit", Objective="done")
+    default = manager.default_max_turns
+    assert asked[2][0]["choices"][0] == (str(default) if default > 0 else "no limit")
+    assert asked[2][0]["choices"].count("no limit") == 1
+    line, _ = await choose(Action="Set", Check="no check", Turns="soon", Objective="clear")
+    assert "--turns needs a number" in await run(line) and manager.state is None
+
+
+@pytest.mark.parametrize("missing", ["Check", "Turns", "Objective"])
+async def test_a_new_goal_with_an_open_question_is_cancelled(tmp_path, monkeypatch, missing):
+    answers = {"Action": "Set", "Check": "no check", "Turns": "no limit", "Objective": "clear", "Run": "Run"}
+    del answers[missing]
+    _, _, ended, _ = await open_menu(tmp_path, monkeypatch, answers, command="goal")
+    assert ended == [{"command": "", "notice": ""}]
+
+
+async def test_goal_pause_resume_and_clear(tmp_path, monkeypatch):
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "goal")
+    live = next(iter(server.live.values()))
+    await run("/goal --turns=3 tidy up")
+    for action, status in (("Pause", "paused"), ("Resume", "active")):
+        line, asked = await choose(Action=action)
+        assert line == f"/goal {action.lower()}" and len(asked) == 2
+        await run(line)
+        assert server.goal_manager(live).state.status == status
+    line, _ = await choose(Action="Status")
+    assert line == "/goal status" and "tidy up" in await run(line)
+    line, asked = await choose(Action="Clear")
+    assert asked[-1][0]["choices"] == ["Cancel", "Run"] and line == "/goal clear"
+    assert await run(line) == "Goal cleared." and "tidy up" not in await run("/goal status")
+
+
+@pytest.mark.parametrize("args", ["status", "pause", "resume", "clear", "--turns x tidy up", "--no-ui"])
+async def test_goal_with_arguments_sends_no_ui_request(tmp_path, monkeypatch, args):
+    result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=f"goal {args}")
     assert result["type"] == "message" and result["output"] and asked == [] and ended == []
 
 
