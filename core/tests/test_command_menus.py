@@ -30,7 +30,6 @@ from test_task_command import gateway
 PENDING: frozenset[str] = frozenset(
     [
         "add-dir",
-        "artifacts",
         "bg",
         "branch",
         "clear",
@@ -1042,6 +1041,49 @@ async def test_autocompact_menu(tmp_path, monkeypatch):
     assert (await choose(Action="Set"))[0] is None
     line, _ = await choose(Action="Reset this session")
     assert line == "/autocompact reset --session" and "back to the config" in await run(line)
+
+
+async def test_artifacts_menu(tmp_path, monkeypatch):
+    for args in ("plan", "open x", "publish x", "--no-ui"):
+        (tmp_path / args).mkdir()
+        await only_bare_opens(tmp_path / args, monkeypatch, "artifacts", args)
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "artifacts")
+    for action in ("By kind", "Open", "Publish"):
+        with pytest.raises(menu_mod.NothingToChoose):
+            await choose(Action=action)
+    add = server.artifacts.register
+    old, gone, plan = tmp_path / "old.md", tmp_path / "gone.md", tmp_path / "plan.md"
+    for f in (old, plan):
+        f.write_text(f.name)
+    review = add("review", old, title="old one")
+    missing = add("plan", gone, title="gone")
+    for _ in range(50):  # the review is now past the 50 rows ``list`` returns
+        art = add("plan", plan, title="my plan")
+    line, asked = await choose(Action="By kind", Kind="review")
+    assert asked[1][0]["choices"] == ["plan", "review"]
+    assert line == "/artifacts review" and str(old) in await run(line)
+
+    line, _ = await choose(Action="Open", File=f"my plan ({art.id})")
+    assert line == f"/artifacts open {art.id}" and str(plan) in await run(line)
+    assert (await choose(Action="Open"))[0] is None
+
+    server.config.artifacts = {"publish_dir": str(tmp_path / "share"), "publish_url": "https://example.com/{name}"}
+    target = tmp_path / "share" / "plan.md"
+    pick = {"Action": "Publish", "File": f"my plan ({art.id})"}
+    line, asked = await choose(**pick)
+    assert f"gone ({missing.id})" not in asked[1][0]["choices"] and len(asked[1][0]["choices"]) == 50
+    [ask] = asked[-1]
+    assert ask["choices"] == ["Cancel", "Run"] and "replaces" not in ask["question"]
+    assert all(text in ask["question"] for text in (str(plan), str(target), "https://example.com/plan.md"))
+    assert line == f"/artifacts publish {art.id}" and "Published" in await run(line)
+    plan.write_text("newer")
+    line, asked = await choose(**pick)
+    assert line == f"/artifacts publish {art.id} --force" and "replaces that file" in asked[-1][0]["question"]
+    assert "Published" in await run(line) and target.read_text() == "newer"
+    server.config.artifacts = {"publish_url": "https://example.com/{nope}"}
+    assert "public link skipped" in (await choose(**pick))[1][-1][0]["question"]
+    plan.unlink()
+    assert (await choose(Action="Publish", File=f"old one ({review.id})"))[0] == f"/artifacts publish {review.id}"
 
 
 async def test_scope_menu(tmp_path, monkeypatch):
