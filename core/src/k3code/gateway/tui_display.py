@@ -110,6 +110,6 @@ def _persist(path: str, value: Any) -> None:
     """Write one display key into the user config. A failure keeps the live change and is logged."""
     cfg = user_config_path()
     try:
-        confio.edit_yaml(cfg, lambda d: confio.set_path(d, path, value) or d, validate_it=False, backup=False)
+        confio.set_in_place(cfg, path, value, backup=False)  # the user's comments stay
     except Exception as e:  # noqa: BLE001 - a display preference must never fail the RPC
         logger.warning("could not save %s to %s: %s", path, cfg, e)

@@ -21,17 +21,23 @@ _SEVERITIES = ("P0", "P1", "P2", "P3")
 
 
 async def _git(cwd: Path, *args: str) -> tuple[int, str]:
+    """git without a terminal; (returncode, text). On a zero exit the text is stdout alone, so a value the caller
+    parses (a diff, whether this is a repository) is never polluted by a warning git prints on stderr; on a non-zero
+    exit the text is stderr (or stdout when stderr is empty), so an error message keeps its detail."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *args,
         cwd=str(cwd),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stderr=asyncio.subprocess.PIPE,
         env=child_env(),  # no provider keys, no daemon socket: the TUI's stdio gateway still has them
     )
-    out, _ = await proc.communicate()
-    return proc.returncode or 0, out.decode(errors="replace")
+    out, err = await proc.communicate()
+    rc = proc.returncode or 0
+    stdout = out.decode(errors="replace")
+    stderr = err.decode(errors="replace")
+    return rc, (stderr or stdout) if rc != 0 else stdout
 
 
 async def collect_target(cwd: Path, target: str) -> tuple[str, str]:

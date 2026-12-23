@@ -102,7 +102,10 @@ def edit_config(op: str, args: list[str], home: Path | None = None) -> str:
     """Validate, back up, then write; returns the backup path ('' when there was no file)."""
     path = config_path(home)
     with confio.locked(path):  # read-modify-write: a second edit waits for the first, then reads its result
-        data: dict[str, Any] = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+        try:
+            data: dict[str, Any] = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+        except yaml.YAMLError as e:
+            raise ChainEditError(f"{path} is not valid YAML ({type(e).__name__})") from None
         providers = data.get("providers") or []
         # A full `add` (kind, base_url, key_env) may start the chain: the first provider of a fresh install, added
         # from the /provider popup. Any other edit needs a chain in this file to edit.

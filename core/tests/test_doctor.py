@@ -364,6 +364,23 @@ def test_env_file_check_flags_a_loose_mode_and_export_lines(monkeypatch, tmp_pat
     assert "fake" not in chk.detail + chk.fix  # values are never echoed
 
 
+def test_env_file_check_flags_a_line_without_an_equals(monkeypatch, tmp_path):
+    """systemd EnvironmentFile is KEY=value per line: a line that is not a comment, not blank and holds no '=' is
+    not a variable the daemon can read, so the check warns (a stray word or a half-pasted line)."""
+    from k3code import doctor
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    env = tmp_path / "k3code" / "env"
+    env.parent.mkdir()
+    env.write_text("K3CODE_API_KEY=fake\nstray word\n\n# a comment\n")
+    env.chmod(0o600)
+    chk = doctor.check_env_file()
+    assert chk.status == doctor.WARN and "hold no '='" in chk.detail and "line 2" in chk.detail
+    # comments ("#" and ";"), blanks and "\"-continued values are fine
+    env.write_text("# just a comment\n; comment\n\nK3CODE_API_KEY=fake\\\ncontinued\n")
+    assert doctor.check_env_file().status == doctor.OK
+
+
 def test_linger_check_warns_only_for_an_installed_unit_with_lingering_off(monkeypatch, tmp_path):
     import subprocess
 
@@ -471,6 +488,20 @@ def test_searxng_check_reads_the_research_setting(monkeypatch, tmp_path):
     assert "not configured" in doctor.check_searxng().detail
     (tmp_path / "home" / "config.yaml").write_text("research:\n  searxng_url: https://search.example.invalid\n")
     assert "search.example.invalid" in doctor.check_searxng().detail
+
+
+def test_searxng_check_warns_on_a_url_without_a_host(monkeypatch, tmp_path):
+    """A ``searxng_url`` with no host (``https://``, ``not a url``, ``://x``) is not a working search endpoint: the
+    check says so instead of reporting it configured."""
+    from k3code import doctor
+
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    for bad in ("https://", "not a url", "://x", "ftp://x", "http://host:port"):
+        (tmp_path / "home" / "config.yaml").write_text(f"research:\n  searxng_url: {bad}\n")
+        chk = doctor.check_searxng()
+        assert chk.status == doctor.WARN, f"{bad!r} should warn, got {chk.status}: {chk.detail}"
+        assert "not a valid http(s) URL with a host" in chk.detail
 
 
 def test_doctor_install_flag_exits_zero_with_no_providers(monkeypatch):

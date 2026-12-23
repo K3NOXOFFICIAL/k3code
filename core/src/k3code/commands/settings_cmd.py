@@ -9,6 +9,7 @@ from k3code.autonomy import autonomy_cfg
 from k3code.autonomy.ultra import ultra_cfg
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, session_cwd
+from k3code.gateway.tui_display import _persist
 from k3code.memory import project_memory_path, user_memory_path
 from k3code.paths import home, project_config_path, user_config_path
 from k3code.permissions.engine import PermissionMode
@@ -164,4 +165,5 @@ class FocusCommand(CommandDef):
         else:
             return reply("usage: /focus [on|off|status]")
         ctx.config.display.focus_mode = nxt
+        _persist("display.focus_mode", nxt)  # the preference survives a restart; a failed write keeps the live change
         return reply(f"focus view {'enabled' if nxt else 'disabled'}", focus=nxt)
