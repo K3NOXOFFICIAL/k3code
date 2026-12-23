@@ -6,6 +6,7 @@ import logging
 import shutil
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -81,6 +82,10 @@ class ArtifactStore:
             q += " WHERE " + " AND ".join(where)
         q += " ORDER BY ts DESC LIMIT ?"
         return [Artifact(*row) for row in self._db.execute(q, [*args, limit])]
+
+    def kinds(self) -> Sequence[str]:
+        """Every kind in the registry; ``list`` stops at its limit and may miss the older ones."""
+        return [kind for (kind,) in self._db.execute("SELECT DISTINCT kind FROM artifacts ORDER BY kind")]
 
     def get(self, ident: str) -> Artifact | None:
         row = self._db.execute(
