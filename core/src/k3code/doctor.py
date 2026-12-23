@@ -812,12 +812,20 @@ def _missing_libraries(binary: Path) -> list[str]:
 
 
 def _apt_package(name: str) -> str:
-    """Ubuntu 24.04 renamed some libraries to ``<name>t64`` (libasound2 among them); older releases keep ``name``."""
+    """Ubuntu 24.04 renamed some libraries to ``<name>t64`` (libasound2 among them); older releases keep ``name``.
+
+    The ``t64`` package is used only when apt-cache actually lists it: ``apt-cache show`` can exit 0 for "no packages
+    found" (an empty or stale list), so the exit code alone is not proof the package exists — the output must carry a
+    ``Package:`` header. Without apt-cache, or with no readable output, the plain ``name`` is the safe answer."""
     try:
-        r = subprocess.run(["apt-cache", "show", name + "t64"], capture_output=True, timeout=10, check=False)
+        r = subprocess.run(["apt-cache", "show", name + "t64"], capture_output=True, text=True, timeout=10, check=False)
+        found = r.returncode == 0 and any(
+            ln.startswith("Package:") and ln.split(":", 1)[1].strip() == name + "t64"
+            for ln in (r.stdout or "").splitlines()
+        )
     except (OSError, subprocess.SubprocessError):
         return name
-    return name + "t64" if r.returncode == 0 else name
+    return name + "t64" if found else name
 
 
 def _libraries_fix(missing: list[str]) -> str:
