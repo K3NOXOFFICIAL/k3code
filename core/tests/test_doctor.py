@@ -325,8 +325,8 @@ def test_env_file_check_flags_a_line_without_an_equals(monkeypatch, tmp_path):
     env.chmod(0o600)
     chk = doctor.check_env_file()
     assert chk.status == doctor.WARN and "hold no '='" in chk.detail and "line 2" in chk.detail
-    # a file of only comments and blanks is fine
-    env.write_text("# just a comment\n\n")
+    # comments ("#" and ";"), blanks and "\"-continued values are fine
+    env.write_text("# just a comment\n; comment\n\nK3CODE_API_KEY=fake\\\ncontinued\n")
     assert doctor.check_env_file().status == doctor.OK
 
 
