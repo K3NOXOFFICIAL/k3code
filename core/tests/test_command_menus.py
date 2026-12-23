@@ -13,8 +13,10 @@ from click.testing import CliRunner
 
 from auto_helpers import FakeRunner
 from k3code import cli as cli_mod
+from k3code.automation.automations import AutomationManager
 from k3code.automation.loops import LoopManager
 from k3code.automation.scheduler import JobScheduler
+from k3code.automation.suggestions import Suggestions
 from k3code.commands import jobs as jobs_mod
 from k3code.commands import menu as menu_mod
 from k3code.commands import task as task_mod
@@ -31,7 +33,6 @@ PENDING: frozenset[str] = frozenset(
         "advisor",
         "artifacts",
         "autocompact",
-        "automations",
         "bg",
         "branch",
         "clear",
@@ -192,11 +193,13 @@ async def slash_from(client, server, params):
 
 
 def add_engine(server, manager):
-    """Give the server's automation the cron jobs and the loops, on the database of its jobs."""
+    """Give the server's automation its other parts, on the database of its jobs."""
     eng = server.automation
     eng.db, eng.clock = manager.db, manager.clock
     eng.jobs = JobScheduler(eng.db, FakeRunner(), eng.clock)
     eng.loops = LoopManager(eng.db, FakeRunner(), eng.clock)
+    eng.automations = AutomationManager(eng.db, FakeRunner(), eng.clock)
+    eng.suggestions = Suggestions(eng.db)
     return eng
 
 
@@ -584,6 +587,122 @@ async def test_goal_pause_resume_and_clear(tmp_path, monkeypatch):
 async def test_goal_with_arguments_sends_no_ui_request(tmp_path, monkeypatch, args):
     result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=f"goal {args}")
     assert result["type"] == "message" and result["output"] and asked == [] and ended == []
+
+
+def add_automation(eng, name="ping"):
+    trigger, action = {"type": "session_event", "event": "completed"}, {"type": "notify", "text": "done"}
+    return eng.automations.add(name=name, trigger=trigger, action=action)["id"]
+
+
+@pytest.mark.parametrize(
+    ("action", "word", "state", "left"),
+    [
+        ("Pause", "pause", "active", "paused"),
+        ("Resume", "resume", "paused", "active"),
+        ("Test", "test", "paused", "paused"),
+        ("Remove", "rm", "active", None),
+    ],
+)
+async def test_each_automations_action_picks_one_and_its_line_runs(tmp_path, monkeypatch, action, word, state, left):
+    eng, choose, run = await automation(tmp_path, monkeypatch, "automations")
+    with pytest.raises(menu_mod.NothingToChoose):
+        await choose(Action=action)
+    aid, twin = add_automation(eng), add_automation(eng)  # one name twice: only the id tells them apart
+    if state == "paused":
+        await eng.automations.pause(aid)
+    line, asked = await choose(Action=action, Automation=f"ping ({aid})")
+    assert line == f"/automations {word} {aid}"
+    offered = [f"ping ({aid})", *([f"ping ({twin})"] if action != "Resume" else [])]
+    assert asked[1][0]["choices"] == offered  # Resume leaves out the active one
+    last, confirmed = asked[-1][0], action in ("Test", "Remove")
+    assert last["choices"][0] == ("Cancel" if confirmed else "Run")
+    assert not confirmed or f"{aid}  ping" in last["question"]
+    out = await run(line)
+    assert ("Test run" if action == "Test" else aid) in out
+    rows = {r["id"]: r for r in eng.db.rows("automations")}
+    assert twin in rows and (rows[aid]["state"] if left else rows.get(aid)) == left
+    assert action != "Test" or rows[aid]["fire_count"] == 1
+
+
+async def test_an_automation_can_be_typed_by_name(tmp_path, monkeypatch):
+    eng, choose, run = await automation(tmp_path, monkeypatch, "automations")
+    add_automation(eng, "night watch")
+    line, _ = await choose(Action="Remove", Automation="night watch")
+    assert line == "/automations rm 'night watch'"
+    with pytest.raises(menu_mod.NothingToChoose, match="No such automation: nope"):
+        await choose(Action="Remove", Automation="nope")
+    assert "Removed" in await run(line) and eng.db.rows("automations") == []
+
+
+async def test_automation_suggestions_are_accepted_and_dismissed_by_id(tmp_path, monkeypatch):
+    eng, choose, run = await automation(tmp_path, monkeypatch, "automations")
+    first, second, *rest = eng.suggestions.suggest()
+    label = f"{second['title']} ({second['id']})"
+    line, asked = await choose(Action="Accept a suggestion", Suggestion=label)
+    assert line == f"/automations suggest accept {second['id']}" and asked[-1][0]["choices"][0] == "Run"
+    assert "Created automation" in await run(line)
+    assert [r["name"] for r in eng.db.rows("automations")] == [second["spec"]["name"]]
+    line, asked = await choose(Action="Dismiss a suggestion", Suggestion=f"{first['title']} ({first['id']})")
+    assert line == f"/automations suggest dismiss {first['id']}"
+    assert asked[-1][0]["choices"][0] == "Cancel" and first["title"] in asked[-1][0]["question"]
+    assert "Dismissed" in await run(line)
+    assert [s["id"] for s in eng.suggestions.pending()] == [s["id"] for s in rest]
+    for s in rest:
+        eng.suggestions.dismiss(s["id"])
+    with pytest.raises(menu_mod.NothingToChoose, match="No suggestions"):
+        await choose(Action="Accept a suggestion")
+
+
+async def wizard(tmp_path, monkeypatch, minutes):
+    """The line of Add, run with ``minutes`` typed as the idle time: the output, the engine."""
+    server, manager, _ = await gateway(tmp_path, monkeypatch)
+    eng = add_engine(server, manager)
+    cmd, sid = build_registry().get("automations"), next(iter(server.live))
+    line = await menu_mod.build(cmd.menu, cmd.name, server, sid, answering({"Action": "Add", "Run": "Run"}))
+    assert line == "/automations add"
+    answers = iter(["idle", minutes, "notify", "still there?", "nudge"])
+
+    async def clarify(question, choices, session_id):
+        return {"answer": next(answers)}
+
+    monkeypatch.setattr(server, "clarify", clarify)
+    monkeypatch.setattr(eng.automations, "_arm", lambda row: None)  # no idle watcher in a test
+    return (await cmd.handle(server, sid, line.partition(" ")[2]))["output"], eng
+
+
+async def test_add_in_the_automations_menu_runs_the_wizard(tmp_path, monkeypatch):
+    out, eng = await wizard(tmp_path, monkeypatch, "12.5")
+    [row] = eng.db.rows("automations")
+    assert "Added automation" in out and (row["name"], row["trigger"]["minutes"]) == ("nudge", 12.5)
+
+
+@pytest.mark.parametrize("minutes", ["soon", "nan", "inf", "0", "-5"])
+async def test_the_automations_wizard_rejects_idle_minutes_that_are_no_time(tmp_path, monkeypatch, minutes):
+    out, eng = await wizard(tmp_path, monkeypatch, minutes)
+    assert "positive number" in out and repr(minutes) in out and eng.db.rows("automations") == []
+
+
+@pytest.mark.parametrize("bare", ["automations", "auto"])
+async def test_a_bare_automations_opens_its_menu(tmp_path, monkeypatch, bare):
+    answers = {"Action": "List", "Run": "Run"}
+    result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, answers, command=bare)
+    assert result["type"] == "menu" and len(asked) == 2
+    assert ended == [{"command": "/automations list", "notice": ""}]
+
+
+async def test_a_cancelled_automations_page_runs_nothing(tmp_path, monkeypatch):
+    answers = {"Action": "Dismiss a suggestion", "Run": "Run"}
+    _, asked, ended, _ = await open_menu(tmp_path, monkeypatch, answers, command="automations")
+    assert len(asked) == 2 and ended == [{"command": "", "notice": ""}]
+
+
+@pytest.mark.parametrize(
+    ("args", "text"),
+    [("list", "No automations"), ("--no-ui", "No automations"), ("rm x", "No such"), ("suggest", "Nightly")],
+)
+async def test_automations_with_arguments_sends_no_ui_request(tmp_path, monkeypatch, args, text):
+    result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=f"automations {args}")
+    assert text in result["output"] and asked == [] and ended == []
 
 
 async def test_no_ui_is_the_text_form(tmp_path, monkeypatch):

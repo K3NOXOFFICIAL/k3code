@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +12,7 @@ import yaml
 from k3code.automation.automations import ACTION_TYPES, TRIGGER_TYPES, AutomationError
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, split_args
+from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
 
 USAGE = (
     "/automations list | add [<yaml>] | rm|pause|resume|test <id> | suggest [accept|dismiss <n|id>]\n"
@@ -25,7 +28,104 @@ _GLOBS = ["**/*.py", "src/**", "**/*"]
 _PROMPTS = ["Run the tests and report failures", "Summarise what changed and flag risks"]
 
 
+def _minutes(typed: str) -> float:
+    try:
+        minutes = float(typed)
+    except ValueError:
+        minutes = math.nan
+    if not math.isfinite(minutes) or minutes <= 0:
+        raise AutomationError(f"the idle minutes must be a positive number, got {typed!r}")
+    return minutes
+
+
+def _automation(question: str, *states: str) -> tuple[tuple[Step, ...], ...]:
+    """The page that picks one of the automations in one of ``states`` (all without one)."""
+
+    async def choices(state: MenuState) -> Sequence[Choice]:
+        rows = (await state.ctx.ensure_automation()).automations.db.rows("automations")
+        found = [r for r in rows if not states or r["state"] in states]
+        if not found:
+            raise NothingToChoose(f"No automation is {' or '.join(states)}." if states else "No automations.")
+        return [
+            Choice(
+                f"{r['name']} ({r['id']})",
+                (r["id"],),
+                f"{r['state']}: {r['trigger']['type']} → {r['action']['type']}",
+            )
+            for r in found
+        ]
+
+    return ((Step("Automation", question, choices, text=()),),)
+
+
+def _confirm(question: str) -> Callable[[MenuState], Awaitable[str]]:
+    async def text(state: MenuState) -> str:
+        mgr = (await state.ctx.ensure_automation()).automations
+        if (row := mgr.find(state.args[-1])) is None:
+            raise NothingToChoose(f"No such automation: {state.args[-1]}")
+        return f"{question}\n{mgr.describe(row)}"
+
+    return text
+
+
+async def _suggested(state: MenuState) -> Sequence[Choice]:
+    pending = (await state.ctx.ensure_automation()).suggestions.suggest()
+    if not pending:
+        raise NothingToChoose("No suggestions right now.")
+    return [Choice(f"{s['title']} ({s['id']})", (s["id"],), s["description"]) for s in pending]
+
+
+def _suggestion(question: str) -> tuple[tuple[Step, ...], ...]:
+    return ((Step("Suggestion", question, _suggested),),)
+
+
+async def _confirm_dismiss(state: MenuState) -> str:
+    row = (await state.ctx.ensure_automation()).suggestions.get(state.args[-1])
+    title = f" “{row['title']}”" if row else ""
+    return f"Dismiss the suggestion{title} for good? It is not offered again."
+
+
+MENU = Menu(
+    "What do you want to do with automations?",
+    (
+        Action("Add", ("add",), "answer a few questions: when it runs and what it does"),
+        Action("List", ("list",), "show all automations"),
+        Action("Pause", ("pause",), "hold an automation", _automation("Pause which automation?", "active")),
+        Action("Resume", ("resume",), "continue a paused one", _automation("Resume which automation?", "paused")),
+        Action(
+            "Test",
+            ("test",),
+            "fire an automation now",
+            _automation("Fire which automation?"),
+            confirm=_confirm("Fire this automation now? It really runs its action, whatever its state and limits."),
+        ),
+        Action(
+            "Remove",
+            ("rm",),
+            "delete an automation",
+            _automation("Remove which automation?"),
+            confirm=_confirm("Remove this automation for good?"),
+        ),
+        Action(
+            "Accept a suggestion",
+            ("suggest", "accept"),
+            "create an automation k3code suggests",
+            _suggestion("Create which automation?"),
+        ),
+        Action(
+            "Dismiss a suggestion",
+            ("suggest", "dismiss"),
+            "never offer it again",
+            _suggestion("Dismiss which suggestion?"),
+            confirm=_confirm_dismiss,
+        ),
+    ),
+)
+
+
 class AutomationsCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(name="automations", help=USAGE, aliases=["automation", "auto"])
 
@@ -59,6 +159,8 @@ class AutomationsCommand(CommandDef):
                 spec = yaml.safe_load(body) if body.strip() else await self._wizard(ctx, session_id)
             except yaml.YAMLError as e:
                 return reply(f"Invalid YAML: {e}")
+            except AutomationError as e:
+                return reply(f"/automations add: {e}")
             if not isinstance(spec, dict):
                 return reply("Cancelled." if spec is None else f"Expected a YAML mapping.\n{USAGE}")
             try:
@@ -116,7 +218,7 @@ class AutomationsCommand(CommandDef):
         elif ttype == "session_event":
             trigger["event"] = await ask("On which session event?", ["completed", "failed", "needs_input"])
         elif ttype == "idle":
-            trigger["minutes"] = float(await ask("Idle for how many minutes?", ["10", "30", "60"]) or 30)
+            trigger["minutes"] = _minutes(await ask("Idle for how many minutes?", ["10", "30", "60"]) or "30")
         elif ttype == "git":
             trigger["event"] = await ask("Git event?", ["commit", "checkout"])
         atype = await ask("What should it do? (action)", list(ACTION_TYPES))

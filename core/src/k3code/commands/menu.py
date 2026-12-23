@@ -70,14 +70,14 @@ class Action:
     """One entry of the menu. The steps of a page are asked together; a later page sees the answers of the earlier ones.
 
     ``command`` names another slash command when that is the one which does the work. ``confirm`` is for what cannot be
-    undone: the last question asks this instead, with Cancel as its first choice."""
+    undone: the last question asks this instead, with Cancel as its first choice. A function can name the pick."""
 
     label: str
     args: tuple[str, ...] = ()
     help: str = ""
     pages: tuple[tuple[Step, ...], ...] = ()
     command: str = ""
-    confirm: str = ""
+    confirm: str | Callable[[MenuState], Awaitable[str]] = ""
 
 
 @dataclass(frozen=True)
@@ -148,8 +148,11 @@ async def build(menu: Menu, name: str, ctx: Any, session_id: str, ask: Ask) -> s
             return None
         words += more
     line = f"/{shlex.join([action.command or name, *words])}"
-    options = (Choice(CANCEL), Choice(RUN)) if action.confirm else (Choice(RUN), Choice(CANCEL))
-    agreed = await _pick(ask, "Run", f"{action.confirm or 'Run this command?'}\n{line}", options)
+    confirm = action.confirm
+    if callable(confirm):
+        confirm = await confirm(MenuState(ctx, session_id, words))
+    options = (Choice(CANCEL), Choice(RUN)) if confirm else (Choice(RUN), Choice(CANCEL))
+    agreed = await _pick(ask, "Run", f"{confirm or 'Run this command?'}\n{line}", options)
     return line if agreed == RUN else None
 
 
