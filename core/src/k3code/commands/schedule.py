@@ -11,8 +11,8 @@ from k3code.automation.nlcron import nl_to_schedule
 from k3code.automation.unattended_perms import YOLO_WARNING, mode_badge
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, split_args
-from k3code.commands.menu import Action, Choice, Menu, MenuState, Step
-from k3code.commands.menu_choices import Pick, interval_choices, job_choices, model_choices
+from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
+from k3code.commands.menu_choices import Pick, interval_choices, job_choices, job_label, model_choices
 from k3code.reliability import sandbox
 
 USAGE = (
@@ -35,6 +35,14 @@ def _jobs(*states: str) -> Pick:
 
 def _job(question: str, *states: str) -> tuple[tuple[Step, ...], ...]:
     return ((Step("Job", question, _jobs(*states), text=()),),)
+
+
+async def _confirm_remove(state: MenuState) -> str:
+    ref = state.args[-1]
+    row = (await state.ctx.ensure_automation()).jobs.find(ref)
+    if row is None:
+        raise NothingToChoose(f"No such job: {ref}")
+    return f"Remove the job {job_label(row)} for good?"
 
 
 _ADD = (
@@ -69,7 +77,7 @@ MENU = Menu(
         Action("Run", ("run",), "run a job now", _job("Run which job?", "active")),
         Action("Pause", ("pause",), "hold a job", _job("Pause which job?", "active")),
         Action("Resume", ("resume",), "continue a paused job", _job("Resume which job?", "paused")),
-        Action("Remove", ("rm",), "delete a job", _job("Remove which job?"), confirm="Remove this job for good?"),
+        Action("Remove", ("rm",), "delete a job", _job("Remove which job?"), confirm=_confirm_remove),
     ),
 )
 

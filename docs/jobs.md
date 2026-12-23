@@ -63,8 +63,11 @@ Esc closes the menu.
 - Actions on something that exists show a list to pick from; you can type an id or name instead, except for a
   suggestion or a proposal.
 - New and Add ask for the common settings. Yolo and the flags they do not ask for need the typed command.
+- A page submitted without an answer uses the defaults. Esc cancels. The exceptions: `/goal` Set and the
+  automations Add wizard cancel on an unanswered page.
 - Remove, Clear and Dismiss cannot be undone, and Test really fires the automation, so there the last question starts
-  on Cancel.
+  on Cancel; Remove names the job.
+- In a typed `/loop`, `--` before the prompt ends the interval and the flags: `/loop 5m -- stop` sends "stop".
 - With any argument or flag the command runs at once and prints text. `/jobs --no-ui` prints the list.
 - There is never a menu with `--no-ui`, with `K3CODE_NO_UI=1` or without a terminal; the shell commands then print
   their help and exit with 2.

@@ -1,4 +1,4 @@
-"""/loop [interval] <prompt> [--times N] [--until "<cond>"] [--max-ticks N] | status | stop [id] | list"""
+"""/loop [interval] [--times N] [--until "<cond>"] [--max-ticks N] [--] <prompt> | status | stop [id] | list"""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from k3code.commands.menu_choices import interval_choices
 USAGE = (
     '/loop [interval] <prompt> [--times N] [--until "<condition>"] [--max-ticks N]\n'
     "/loop status | stop [id] | list\n"
+    "-- before the prompt ends the interval and the flags: what follows is prompt text\n"
     "interval: 5m, 1h, daily 09:00 — omit it for a self-paced loop (the model picks the next delay)."
 )
 
@@ -46,29 +47,24 @@ async def _active(state: MenuState) -> Sequence[Choice]:
     return [*everything, *(Choice(r["id"], (r["id"],), loops.describe(r)) for r in rows)]
 
 
-async def _no_words_left(state: MenuState) -> Sequence[Choice]:
-    """The prompt has no choices. A typed interval that is none would become a part of it, so the menu ends here."""
-    args = list(state.args)
-    for flag in ("--times", "--until", "--max-ticks"):
-        pop_option(args, flag)
-    _, rest = split_interval(args)
-    if rest:
-        raise NothingToChoose(f"Not an interval: {' '.join(rest)}. Use 5m, 1h, daily 09:00 or a cron expression.")
-    return []
+def _check_interval(typed: str) -> None:
+    """A typed interval that is none would become a flag or a part of the prompt."""
+    try:
+        parse_schedule(typed)
+    except ScheduleError:
+        raise NothingToChoose(f"Not an interval: {typed}. Use 5m, 1h, daily 09:00 or a cron expression.") from None
 
 
 _NEW = (
-    # Alone on the first page, where no answer cancels: the line must start with a flag, or the prompt "stop" would
-    # run /loop stop.
     (
         Step(
             "Ticks",
             "Stop after how many ticks at the latest?",
             (
-                Choice(str(DEFAULT_MAX_TICKS), (f"--max-ticks={DEFAULT_MAX_TICKS}",), "the default"),
+                Choice(str(DEFAULT_MAX_TICKS), help="the default"),
                 *(Choice(n, (f"--max-ticks={n}",)) for n in ("10", "200")),
             ),
-            text=("--max-ticks",),
+            text=("--max-ticks=",),
         ),
     ),
     (
@@ -77,21 +73,23 @@ _NEW = (
             "How often? (or type 10m, daily 18:30 or a cron expression)",
             (Choice("self-paced", help="the model picks the next delay"), *interval_choices(lambda v: (v,))),
             text=(),
+            check=_check_interval,
         ),
         Step(
             "Times",
             "End after a number of ticks?",
             (Choice("no", help="it ends when the work is done"), *(Choice(n, (f"--times={n}",)) for n in ("3", "10"))),
-            text=("--times",),
+            text=("--times=",),
         ),
         Step(
             "Until",
             "End when a condition is met? (type it)",
             (Choice("no condition", help="it ends when the work is done"),),
-            text=("--until",),
+            text=("--until=",),
         ),
     ),
-    (Step("Prompt", "What should it do on every tick?", _no_words_left, text=()),),
+    # after the -- nothing typed counts as a flag, an interval or a subcommand (the prompt "stop")
+    (Step("Prompt", "What should it do on every tick?", text=("--",)),),
 )
 
 MENU = Menu(
@@ -130,6 +128,8 @@ class LoopCommand(CommandDef):
             return reply(f"Stopped loop(s): {', '.join(stopped)}" if stopped else "No matching active loop.")
         if session_id is None or ctx.sessions.get(session_id) is None:
             return reply("No active session.")
+        cut = args.index("--") if "--" in args else len(args)
+        args, after = args[:cut], args[cut:]  # ``after`` starts with the --
         times = pop_option(args, "--times")
         until = pop_option(args, "--until")
         max_ticks = pop_option(args, "--max-ticks")
@@ -139,7 +139,8 @@ class LoopCommand(CommandDef):
         except ValueError:
             return reply("--times and --max-ticks need whole numbers.")
         interval, rest = split_interval(args)
-        prompt = " ".join(rest).strip()
+        # a -- behind prompt words is itself a part of the prompt: /loop run pytest -- -x
+        prompt = " ".join([*rest, *after] if rest else after[1:]).strip()
         if not prompt:
             return reply(f"Usage: {USAGE}")
         live = ctx.sessions.get(session_id)
