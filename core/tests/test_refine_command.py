@@ -96,6 +96,23 @@ def test_refine_is_registered():
     assert isinstance(build_registry().get("refine"), RefineCommand)
 
 
+def test_the_refine_git_helper_keeps_stderr_out_of_a_zero_exit_answer(tmp_path, monkeypatch) -> None:
+    """The helper must not merge stderr into stdout: a warning git prints on stderr would land after a value the
+    command parses (a repository root, a commit SHA) and corrupt it. On a zero exit the answer is stdout alone; on a
+    non-zero exit it is stderr, so an error message keeps its detail."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake_git = bindir / "git"
+    fake_git.write_text("#!/bin/sh\nprintf 'OUT'\nprintf 'ERR' >&2\nexit 0\n")  # stdout OUT, stderr ERR, exit 0
+    fake_git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    rc, out = refine._git(tmp_path, "rev-parse", "--show-toplevel")
+    assert rc == 0 and out == "OUT"  # stdout alone, no ERR mixed in
+    fake_git.write_text("#!/bin/sh\nprintf 'OUT'\nprintf 'ERR' >&2\nexit 1\n")
+    rc2, out2 = refine._git(tmp_path, "rev-parse", "--show-toplevel")
+    assert rc2 == 1 and "ERR" in out2  # the non-zero exit keeps the stderr text
+
+
 @pytest.mark.parametrize("arg", ["", "status"])
 async def test_status_reports_the_path_and_version_of_gear(env, arg):
     text = await env.run(arg)

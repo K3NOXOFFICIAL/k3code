@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -606,6 +607,56 @@ async def test_detected_pytest_uses_the_project_venv_inside_the_sandbox(tmp_path
     cmd = detect_test_command(project)
     assert cmd == ".venv/bin/python -m pytest -q -x"
     assert await run_tests(cmd, project, 60) == (True, "")
+
+
+async def test_run_tests_kills_the_whole_group_on_a_timeout(tmp_path, monkeypatch):
+    """A timed-out test run must kill the whole process group, not just bwrap's shell: the test process inside bwrap
+    is a separate process, and a survivor holds the pipes open so wait() blocks past the timeout. The shell runs in
+    its own session (start_new_session), so killpg reaches only the test run."""
+    import asyncio
+
+    from k3code.autonomy import fanout
+    from k3code.reliability import sandbox
+
+    class _HangingProc:
+        pid = 4242
+
+        async def communicate(self):
+            await asyncio.sleep(60)
+            return b"", b""
+
+        def kill(self):  # the old code kills only the shell; this test asserts the group is killed instead
+            pass
+
+        async def wait(self):
+            return -1
+
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(fanout.os, "killpg", lambda pgid, sig: killed.append((pgid, sig)))
+
+    async def fake_spawn(*_a, **_kw):
+        return _HangingProc()
+
+    monkeypatch.setattr(sandbox, "spawn_unattended_shell", fake_spawn)
+    passed, tail = await fanout.run_tests("sleep 60", tmp_path, timeout=0.01)
+    assert passed is False and "timed out" in tail
+    assert killed == [(4242, fanout.signal.SIGKILL)]  # the group of the shell's pid, SIGKILL
+
+
+async def test_spawn_unattended_shell_runs_in_its_own_session(tmp_path, monkeypatch):
+    """The unattended shell must run in its own session (start_new_session) so a timeout's killpg reaches the shell
+    and the command it ran, and spares k3code's own group."""
+    from k3code.reliability import sandbox
+
+    seen: dict[str, Any] = {}
+
+    async def fake_exec(*_a, **kw):
+        seen.update(kw)
+        return None
+
+    monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", fake_exec)
+    await sandbox.spawn_unattended_shell("true", cwd=tmp_path)
+    assert seen.get("start_new_session") is True
 
 
 @pytest.mark.needs_sandbox
