@@ -11,7 +11,6 @@ from k3code.autonomy import preview as preview_mod
 from k3code.autonomy.proposals import LEARNED_KINDS, format_proposals
 from k3code.autonomy.scope import SCOPES
 from k3code.commands import CommandDef
-from k3code.commands._util import split_args
 from k3code.commands.menu import NO_UI_FLAG, Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.commands.ultra_cmd import JobSpec, start_spec
 from k3code.errors import ChainExhausted
