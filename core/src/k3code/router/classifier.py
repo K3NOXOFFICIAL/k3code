@@ -782,7 +782,9 @@ def _hint_for(reason: FailoverReason, c: _Ctx) -> str:
     """A fix-it note for the failure kinds the user must repair in their setup (empty = none)."""
     if reason is _R.ssl_cert:
         return SSL_CERT_HINT
-    if reason is _R.bad_request and any(p in c.msg for p in _UNKNOWN_MODEL_VENDOR_PATTERNS):
+    # The hint is about the model id being wrong: an unknown provider for the model, and an endpoint that has no
+    # model under that id (model_not_found), both mean "use an id it lists" — not only the unknown-provider wording.
+    if reason is _R.bad_request and (any(p in c.msg for p in _UNKNOWN_MODEL_VENDOR_PATTERNS) or _model_missing(c)):
         return UNKNOWN_MODEL_ID_HINT
     return ""
 

@@ -445,6 +445,19 @@ def test_unknown_provider_for_model_400_carries_the_model_id_hint():
     assert "/models" in result.hint and "vendor prefix" in result.hint
 
 
+def test_model_not_found_404_carries_the_model_id_hint():
+    """An endpoint that has no model under the id (model_not_found / "does not exist") is a bad_request whose
+    fix is "use an id it lists": the hint fires for a missing model, not only for an unknown-provider wording."""
+    from k3code.providers.base import ProviderError
+    from k3code.router.classifier import UNKNOWN_MODEL_ID_HINT
+
+    err = ProviderError("The model `gpt-9` does not exist — [404]: model_not_found", status_code=404)
+    result = classify_api_error(err, provider="p", model="gpt-9")
+    assert result.reason is FailoverReason.bad_request
+    assert result.model_missing
+    assert result.hint == UNKNOWN_MODEL_ID_HINT
+
+
 def test_other_400s_get_no_hint():
     from k3code.providers.base import ProviderError
 
