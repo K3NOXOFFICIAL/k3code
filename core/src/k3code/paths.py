@@ -161,10 +161,11 @@ def _adopt_legacy_state(root: str | Path, state: Path) -> None:
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-def project_state_dir(root: str | Path) -> Path:
+def project_state_dir(root: str | Path, base: Path | None = None) -> Path:
     """Per-project state k3code keeps outside the repository (learned notes, stack facts, MCP choices). The first
-    call for a project adopts the state older versions kept under the flattened-path name."""
-    state = home() / "projects" / project_key(root)
+    call for a project adopts the state older versions kept under the flattened-path name. ``base``: the k3code home,
+    for a background task that must stay in the one it started in (default: the environment's)."""
+    state = (base or home()) / "projects" / project_key(root)
     _adopt_legacy_state(root, state)
     return state
 
