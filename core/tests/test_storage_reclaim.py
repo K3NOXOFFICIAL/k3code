@@ -68,7 +68,7 @@ async def test_an_interrupted_turn_keeps_the_checkpoint_for_resume(tmp_path):
             break  # the process dies here: the tool result is checkpointed, the turn never finished
     await gen.aclose()
     saved = loop.reliability.load_transcript()
-    assert saved is not None and [m.role for m in saved] == ["system", "user", "assistant"]
+    assert saved is not None and [m.role for m in saved] == ["system", "user", "assistant", "tool"]
 
 
 def _journal(home: Path, name: str, size: int, age_s: float, now: float) -> Path:

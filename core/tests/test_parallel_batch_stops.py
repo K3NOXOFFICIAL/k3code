@@ -1,4 +1,4 @@
-"""A batch of calls that may write: it never runs past max_tool_errors."""
+"""A batch that may write never runs past max_tool_errors, and its results are saved before any is shown."""
 
 from __future__ import annotations
 
@@ -58,3 +58,18 @@ async def test_sub_agents_started_together_never_run_past_the_failed_call_limit(
         pass
     assert loop.escalation_reason == "tool_errors"
     assert ran == [0, 1]
+
+
+async def test_a_batch_is_saved_before_its_first_result_is_shown(tmp_path):
+    loop, ran = _task_loop(tmp_path, 3, {"content": "written"})
+    saved: list[list[str | None]] = []
+    loop.reliability.save_transcript = lambda messages: saved.append(
+        [m.tool_call_id for m in messages if m.role == "tool"]
+    )
+    events = loop.run("go")
+    async for event in events:
+        if event.message is not None and event.message.role == "tool":
+            break  # the process dies here: what a resume finds is the last save
+    await events.aclose()
+    assert ran == [0, 1, 2]
+    assert saved[-1] == ["c0", "c1", "c2"]

@@ -623,6 +623,10 @@ class AgentLoop:
                 # and is missing there would be made again
                 tool_msgs = [self._tool_message(tc, result) for tc, result in zip(batch, results, strict=True)]
                 messages.extend(tool_msgs)
+                # saved before the first yield: a process that dies while a result is shown must not make them again.
+                # One write per batch: rewriting the whole conversation after every result made N results cost N full
+                # serialisations of an ever-growing transcript
+                self.reliability.save_transcript(messages)
                 errors_stop = False
                 for tc, result, tool_msg in zip(batch, results, tool_msgs, strict=True):
                     # Yield the tool result as a stream event
@@ -655,10 +659,6 @@ class AgentLoop:
                     self.turn_messages = messages
                     self.reliability.save_transcript(messages)
                     return
-
-                # one write per batch: rewriting the whole conversation after every result made N results cost N full
-                # serialisations of an ever-growing transcript
-                self.reliability.save_transcript(messages)
 
             if self._guard_stop is not None:
                 # a run-level loop-guard stop (refusals, wandering, output cap): every call of the step has its result
@@ -717,7 +717,7 @@ class AgentLoop:
     # only the latter vouches for may write, so it batches with its own kind alone, never with a read.
     # The stop checks (max_tool_errors, the loop guard, an interrupt) act between batches, so the rest of a batch has
     # run when one of its calls trips a limit. That overshoot (up to MAX_PARALLEL_CALLS - 1 calls) is accepted for
-    # reads; a batch of calls that may write (sub-agents can too) is kept too short to pass max_tool_errors (_batch_cap).
+    # reads; a batch of calls that may write (or of `task`) is kept too short to pass max_tool_errors (_batch_cap).
     def _batch_kind(self, tc: ToolCall) -> str | None:
         """Which calls ``tc`` may run beside: those of the same kind; None: it runs alone."""
         if tc.name in ("bash", EXIT_PLAN_TOOL) or tc.name == INVALID_TOOL_CALL:
