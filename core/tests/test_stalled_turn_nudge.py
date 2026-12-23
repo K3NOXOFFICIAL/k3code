@@ -81,6 +81,13 @@ def test_finished_replies(text):
         ("I will stop here.", False),
         ("I'll wait for your answer.", False),
         ("I'll wait until you confirm.", False),
+        ("Okay, let me know if you want more.", False),
+        ("Now let me know if it works.", False),
+        ("Let me know if you want that, and I'll add it.", False),
+        ("I should mention that you can install it and run the tests.", False),
+        ("I should add that the cache is not cleared.", False),
+        ("I should clarify that the first test was already failing.", False),
+        ("I'll leave the config and the parser as they are.", False),
         # an announced action does not, however close its words are
         ("Let me look at the config.", True),
         ("I need to check the schema first.", True),
@@ -88,6 +95,14 @@ def test_finished_replies(text):
         ("I'll wait for the build to finish.", True),
         ("I\u2019ll run the tests now.", True),
         ("Next, I'll edit the parser.", True),
+        # nor does a closing phrase with an announced action after it
+        ("I need to know how the parser handles this, so let me read parser.py.", True),
+        ("I'll leave the config alone and update the parser now.", True),
+        ("I'll leave that for later and run the tests now.", True),
+        ("I should add that import and rerun the tests.", True),
+        ("I need to add that missing import now.", True),
+        ("I need to clarify the schema first by reading models.py.", True),
+        ("I should note that the cache is stale. I'll clear it now.", True),
     ],
 )
 def test_a_closing_phrase_is_no_stall_but_an_announced_action_is(last_line, stalled):

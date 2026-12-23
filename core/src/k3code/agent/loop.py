@@ -70,17 +70,54 @@ STALLED_CONTINUE = _reminder(
     "Your last message ended without a tool call and without a final answer. "
     "If you were about to act, call the tool now. If the task is done, give your final answer in plain text."
 )
-_ANNOUNCES = re.compile(
-    r"(?:now,? |next,? |first,? |ok,? |okay,? )?(?:let me|let's|i'll|i will|i need to|i should)\b", re.I
+#: A word a model often starts its last line with, before an announcement as before a closing phrase
+_LEAD = r"(?:now,? |next,? |first,? |ok,? |okay,? )?"
+_ANNOUNCES = re.compile(_LEAD + r"(?:let me|let's|i'll|i will|i need to|i should)\b", re.I)
+#: What makes the rest of a line an announced action: "let me ..." (not "let me know"), "so I'll ...", "and update ..."
+_LET_ME = r"\b(?:let me(?! know\b)|let's)\b"
+_THEN_I = r"(?:[.;:,]|\b(?:so|and|then|but|now|next)) +(?:i'll|i will|i need to|i should)\b"
+_AND_DO = (
+    r"\b(?:and|then) (?:then |now |also |just )?(?:add|apply|commit|continue|create|delete|edit|fix|implement|inspect"
+    r"|look (?:at|into)|open|proceed|read|rebuild|refactor|remove|rename|replace|re-?run|restart|retry|run|search"
+    r"|start|switch|update|verify|write)\b"
 )
-#: Openings that _ANNOUNCES also matches but that close a finished answer: an offer, a remark or a wait for the user
-_CLOSES = re.compile(
-    r"let me know\b"
-    r"|i need to know\b"
-    r"|(?:i should|i need to) (?:also |just )?(?:note|mention|point out|clarify|stress|add that)\b"
-    r"|(?:i'll|i will) (?:be (?:happy|glad|here)\b|leave\b|stop here\b|wait (?:for|until) you)",
-    re.I,
+#: "first" or "by reading ..." says how the thing will be done: a step, not a remark
+_HOW = r"\bfirst(?: by\b|[.!]*$)|\bby (?!the\b)\w+ing\b"
+#: "that" opening a clause ("add that the cache is stale"), not pointing at a thing ("add that import")
+_THAT_CLAUSE = (
+    r"that (?:the|this|it|there|i|we|you|your|my|our|they|its|these|those|a|an|no|not|all|both|some|any|nothing)\b"
 )
+#: Openings that _ANNOUNCES also matches but that close a finished answer (an offer, a wait for the user, a remark),
+#: each with what later in the line makes it an announced action after all. The first opening that matches decides.
+_CLOSES = tuple(
+    (re.compile(_LEAD + opening, re.I), re.compile(acts, re.I))
+    for opening, acts in (
+        # up to the user: "let me know ..., and I'll add it" is still an offer
+        (
+            r"(?:let me know\b|(?:i'll|i will) (?:be (?:happy|glad|here)\b|stop here\b|wait (?:for|until) you))",
+            _LET_ME,
+        ),
+        # a verb inside a that-clause is part of the remark ("mention that you can install it and run the tests")
+        (
+            r"(?:i need to know\b|(?:i should|i need to) (?:also |just )?"
+            rf"(?:(?:note|mention|point out|stress) that\b|(?:add|clarify) {_THAT_CLAUSE}))",
+            rf"{_LET_ME}|{_THEN_I}",
+        ),
+        (
+            r"(?:(?:i should|i need to) (?:also |just )?(?:note|mention|point out|clarify|stress)\b"
+            r"|(?:i'll|i will) leave\b)",
+            rf"{_LET_ME}|{_THEN_I}|{_AND_DO}|{_HOW}",
+        ),
+    )
+)
+
+
+def _closes(line: str) -> bool:
+    """``line`` closes a finished answer: it opens like an offer or a remark and announces no action after that."""
+    for opening, acts in _CLOSES:
+        if m := opening.match(line):
+            return not acts.search(line, m.end())
+    return False
 
 
 def looks_stalled(text: str | None) -> bool:
@@ -93,7 +130,7 @@ def looks_stalled(text: str | None) -> bool:
     if t.startswith("{") and '"name"' in t[:40]:
         return True
     last = t.splitlines()[-1].strip().replace("\u2019", "'")
-    return t.endswith(":") or bool(_ANNOUNCES.match(last) and not _CLOSES.match(last))
+    return t.endswith(":") or bool(_ANNOUNCES.match(last) and not _closes(last))
 
 
 GUARD_SKIPPED = "Not run: the loop guard stopped the turn before this call."
