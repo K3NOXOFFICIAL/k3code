@@ -837,7 +837,7 @@ def check_browser() -> Check:
 
     has_playwright = importlib.util.find_spec("playwright") is not None
     location = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or data_dir() / "browsers")
-    has_chromium = location.is_dir() and any(location.glob("chromium*"))
+    has_chromium = location.is_dir() and any(p.is_dir() for p in location.glob("chromium*"))
     if has_playwright and has_chromium:
         # a directory is not a browser: look for the executable (never launched here); Playwright 1.63's headless
         # shell is chrome-headless-shell, older builds named it headless_shell
