@@ -68,7 +68,6 @@ PENDING: frozenset[str] = frozenset(
         "rename",
         "resume",
         "review",
-        "scope",
         "self-improve",
         "session-export",
         "settings",
@@ -1047,6 +1046,16 @@ async def test_autocompact_menu(tmp_path, monkeypatch):
     assert (await choose(Action="Set"))[0] is None
     line, _ = await choose(Action="Reset this session")
     assert line == "/autocompact reset --session" and "back to the config" in await run(line)
+
+
+async def test_scope_menu(tmp_path, monkeypatch):
+    await only_bare_opens(tmp_path, monkeypatch, "scope", "huge")
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "scope")
+    live = next(iter(server.live.values()))
+    for level in ("trivial", "small", "medium", "large", "huge", "auto"):
+        line, _ = await choose(Action=level)
+        assert line == f"/scope {level}" and await run(line)
+        assert live.scope_override == (None if level == "auto" else level)
 
 
 async def test_output_style_menu(tmp_path, monkeypatch):

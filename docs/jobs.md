@@ -60,6 +60,7 @@ Esc closes the menu.
 | `/automations` (no shell command) | Add, List, Pause, Resume, Test, Remove, Accept a suggestion, Dismiss a suggestion |
 | `/proposals` (no shell command) | Show, Accept, Dismiss, All |
 | `/output-style` (no shell command) | This session, Also the default, Show |
+| `/scope` (no shell command) | trivial, small, medium, large, huge, auto, Show |
 | `/autocompact` (no shell command) | Set, Set for this session, Reset this session, Show |
 
 - Actions on something that exists show a list to pick from; you can type an id or name instead, except for a

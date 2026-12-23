@@ -10,7 +10,7 @@ from k3code.autonomy import preview as preview_mod
 from k3code.autonomy.proposals import LEARNED_KINDS, format_proposals
 from k3code.autonomy.scope import SCOPES
 from k3code.commands import CommandDef
-from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
+from k3code.commands.menu import NO_UI_FLAG, Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.commands.ultra_cmd import JobSpec, start_spec
 from k3code.errors import ChainExhausted
 from k3code.learning import curator
@@ -26,6 +26,15 @@ def _live(ctx: Any, session_id: str | None) -> Any:
 
 
 class ScopeCommand(CommandDef):
+    menu = Menu(
+        "How big is the next task?",
+        (
+            *(Action(s, (s,), f"treat the next task as {s}") for s in SCOPES),
+            Action("auto", ("auto",), "classify each task"),
+            Action("Show", (NO_UI_FLAG,), "the scope set for the next task"),
+        ),
+    )
+
     def __init__(self) -> None:
         super().__init__(name="scope", help=f"Override the scope of the next task: /scope <{'|'.join(SCOPES)}|auto>")
 
