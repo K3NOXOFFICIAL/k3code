@@ -383,6 +383,8 @@ class LiveSession:
         self.user_stopped = bool(stored.meta.get("held"))
         #: ``pause_task`` while a turn runs: the turn ends before its next model call.
         self.pausing = False
+        #: The turn in flight already ended as "paused": no step of it will go on.
+        self.pause_ended = False
         #: Approval prompts of the turn in flight the user answered "deny".
         self.turn_denials = 0
         #: Advisor consultations of the turn in flight (``autonomy.advisor_max_calls`` caps them).
@@ -2129,7 +2131,8 @@ class GatewayServer:
                 while (
                     drain
                     and (pending := self._pending_prompts(session))
-                    and result[0] not in ("interrupted", "halted", "paused")
+                    and result[0] not in ("interrupted", "halted")
+                    and not (result[0] == "paused" and session.task_paused)
                 ):
                     result = await self._run_turn_locked(session, pending.pop(0))
                 status = result[0]
@@ -2147,6 +2150,7 @@ class GatewayServer:
 
     async def _run_turn_locked(self, session: LiveSession, text: str) -> tuple[str, str]:
         _ctx_session.set(session)  # this task's events belong to the session, not to the requesting client
+        session.pause_ended = False
         effort_mod.REASONING_EFFORT.set(session.reasoning_effort)  # /effort, read by the providers
         typed = isinstance(text, TypedPrompt)
         pasted = text.paste_spans if isinstance(text, TypedPrompt) else ()
@@ -2874,6 +2878,7 @@ class GatewayServer:
                 status = "needs_input"
             elif session.pausing:
                 status = "paused"  # not done: no goal judge, no queued prompt until the user resumes it
+                session.pause_ended = True
             if loop.hooks and not hooked.blocked:
                 stopped = await loop.hooks.run("Stop", {"stop_hook_active": False})
                 if stopped.blocked:  # Claude Code would continue the turn; k3code ends it and logs the reason
@@ -4188,6 +4193,8 @@ class GatewayServer:
             raise ValueError("this k3task is stopped")
         session.stored.meta["task_paused"] = True
         session.pausing = session.turn_in_flight
+        # an unpause that has not run yet is taken back
+        session.pending_prompts[:] = [p for p in session.pending_prompts if p is not TASK_RESUME_PROMPT]
         self.store.save(session.stored)
         self.active_list_changed()
         return session.pausing
@@ -4198,8 +4205,9 @@ class GatewayServer:
         if not session.task_paused:
             raise ValueError("this session is not a paused k3task")
         # a turn that has not reached its next step yet just goes on
-        if not session.pausing and (why := _queue_automated_turn(self, session, TASK_RESUME_PROMPT)) is not None:
-            raise ValueError(why)
+        if not session.pausing or session.pause_ended:
+            if (why := _queue_automated_turn(self, session, TASK_RESUME_PROMPT)) is not None:
+                raise ValueError(why)
         session.pausing = False
         session.stored.meta.pop("task_paused", None)
         self.store.save(session.stored)

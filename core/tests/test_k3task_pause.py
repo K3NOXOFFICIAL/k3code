@@ -77,6 +77,47 @@ async def test_pause_ends_the_turn_after_the_step_and_unpause_continues_it(tmp_p
     assert (await row_of(server, live.session_id))["task_paused"] is False
 
 
+def during_first_persist(server, monkeypatch, act) -> None:
+    """Run ``act`` once, after the first turn settled its status and before it gives up the session."""
+    persist, done = server._persist_turn, []
+
+    async def wrapped(session, loop):
+        if not done:
+            done.append(True)
+            act(session)
+        await persist(session, loop)
+
+    monkeypatch.setattr(server, "_persist_turn", wrapped)
+
+
+@pytest.mark.parametrize("paused_again", [False, True])
+async def test_unpause_after_the_paused_turn_ended_still_resumes_it(tmp_path, monkeypatch, paused_again):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    live = await k3task(server, tmp_path)
+    build = server._build_loop
+
+    def pausing_loop(*args, **kw):
+        if not live.stored.meta.get("seen"):
+            live.stored.meta["seen"] = True
+            server.pause_task(live)
+        return build(*args, **kw)
+
+    def unpause(session):
+        assert session.pause_ended
+        server.unpause_task(session)
+        if paused_again:
+            server.pause_task(session)
+
+    monkeypatch.setattr(server, "_build_loop", pausing_loop)
+    during_first_persist(server, monkeypatch, unpause)
+    await m1.rpc(server, "prompt.submit", {**KEEP_GOING, "session_id": live.session_id})
+    await asyncio.wait_for(live.turn_task, 20)
+
+    resumed = [] if paused_again else [TASK_RESUME_PROMPT]
+    assert texts(live, "user") == [KEEP_GOING["text"], *resumed]
+    assert live.pending_prompts == []
+
+
 async def test_a_paused_k3task_stays_paused_over_a_daemon_restart(tmp_path, monkeypatch):
     server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
     live = await k3task(server, tmp_path)
