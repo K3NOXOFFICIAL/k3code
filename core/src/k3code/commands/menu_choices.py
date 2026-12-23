@@ -53,8 +53,13 @@ def interval_choices(words: Callable[[str], tuple[str, ...]]) -> tuple[Choice, .
     return tuple(Choice(label, words(value)) for label, value in _INTERVALS)
 
 
+def job_label(row: dict[str, Any]) -> str:
+    """The id keeps two jobs with one name apart."""
+    return f"{row['name']} ({row['id']})"
+
+
 def job_choices(rows: Sequence[dict[str, Any]], states: Sequence[str] = ()) -> list[Choice]:
-    """The jobs in one of ``states`` (all without one). The id keeps two jobs with one name apart."""
+    """The jobs in one of ``states`` (all without one)."""
     found = [r for r in rows if not states or r["state"] in states]
     if not found:
         raise NothingToChoose(f"No job is {' or '.join(states)}." if states else "No jobs.")
@@ -62,4 +67,4 @@ def job_choices(rows: Sequence[dict[str, Any]], states: Sequence[str] = ()) -> l
     def help(row: dict[str, Any]) -> str:
         return f"{row['state']}: {' '.join((row.get('task') or row['prompt']).split())[:100]}"
 
-    return [Choice(f"{r['name']} ({r['id']})", (r["id"],), help(r)) for r in found]
+    return [Choice(job_label(r), (r["id"],), help(r)) for r in found]

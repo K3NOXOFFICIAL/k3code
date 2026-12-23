@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from k3code.automation.jobs import DEFAULT_MAX_TURNS
-from k3code.commands.menu import Action, Choice, Menu, MenuState, Step
+from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.commands.menu_choices import (
     DEFAULT_CHOICE,
     MODE,
     Pick,
     interval_choices,
     job_choices,
+    job_label,
     model_choices,
 )
 
@@ -32,6 +33,17 @@ async def _all_or_one(state: MenuState) -> Sequence[Choice]:
 
 def _job(question: str, choices: Pick) -> tuple[Step, ...]:
     return (Step("Job", question, choices, text=()),)
+
+
+async def _confirm_remove(state: MenuState) -> str:
+    ref = state.args[-1]
+    try:
+        row = (await state.ctx.ensure_automation()).agent_jobs.get(ref)
+    except KeyError:
+        raise NothingToChoose(f"No job matches {ref!r}. List them with /jobs.") from None
+    except ValueError as e:  # several match
+        raise NothingToChoose(str(e)) from None
+    return f"Remove the job {job_label(row)} for good? A running one is ended; its log file stays."
 
 
 def _count(header: str, question: str) -> tuple[Step, ...]:
@@ -100,7 +112,7 @@ MENU = Menu(
             ("rm",),
             "delete a job",
             (_job("Remove which job?", _jobs()),),
-            confirm="Remove this job for good? A running one is ended; its log file stays.",
+            confirm=_confirm_remove,
         ),
         Action("Attach", ("attach",), "open a job's session", (_job("Open which job?", _jobs(session=True)),)),
     ),

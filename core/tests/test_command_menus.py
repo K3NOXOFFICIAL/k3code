@@ -201,6 +201,9 @@ def add_engine(server, manager):
     return eng
 
 
+CANCELLED = object()  # an answer for open_menu: Esc on the page of that question
+
+
 async def open_menu(tmp_path, monkeypatch, answers, *, command="task", menu=True, daemon=True):
     """Send ``command`` like the TUI does, answer each question by header: (reply, questions, final request, jobs)."""
     server, manager, _ = await gateway(tmp_path, monkeypatch, daemon=daemon)
@@ -219,7 +222,9 @@ async def open_menu(tmp_path, monkeypatch, answers, *, command="task", menu=True
         assert kw == {"only": opener}  # nobody waits for a menu: no blocker, no paused goal
         asked.append(params["questions"])
         given = {q["qid"]: answers[q["header"]] for q in params["questions"] if q["header"] in answers}
-        return {"answers": given} if given else {}
+        if CANCELLED in given.values():
+            return {"answer": ""}  # what the TUI sends for Esc
+        return {"answers": given}  # {} for a page submitted with nothing answered
 
     monkeypatch.setattr(server, "_ask_client", client)
     params = {"command": command, "session_id": sid, **({"menu": True} if menu else {})}
@@ -441,15 +446,18 @@ async def test_schedule_with_arguments_sends_no_ui_request(tmp_path, monkeypatch
     assert text in result["output"] and asked == [] and ended == []
 
 
-@pytest.mark.parametrize("prompt", ["stop", "list", "status", "fix it's bug"])
+@pytest.mark.parametrize(
+    "prompt",
+    ["stop", "list", "status", "fix it's bug", "--until=tests pass", "--times=3 fix docs", "5m", "--", "a -- b"],
+)
 async def test_the_new_loop_menu_builds_a_line_that_starts_the_loop(tmp_path, monkeypatch, prompt):
     eng, choose, run = await automation(tmp_path, monkeypatch, "loop")
-    line, asked = await choose(Action="New", Ticks="50", Prompt=prompt)  # the page in between is left open
+    line, asked = await choose(Action="New", Ticks="10", Prompt=prompt)  # the page in between is left open
     assert [[q["header"] for q in page] for page in asked] == [
         *(["Action"], ["Ticks"], ["Interval", "Times", "Until"], ["Prompt"], ["Run"]),
     ]
-    assert line == "/" + shlex.join(["loop", "--max-ticks=50", prompt])
-    assert "started (self-paced, max 50 ticks)" in await run(line)
+    assert line == "/" + shlex.join(["loop", "--max-ticks=10", "--", prompt])
+    assert "started (self-paced, max 10 ticks)" in await run(line)
     [loop] = eng.loops.list()
     assert (loop["prompt"], loop["times"], loop["until_cond"]) == (prompt, None, None)
     await eng.loops.close()
@@ -471,16 +479,81 @@ async def test_a_new_loop_with_chosen_and_typed_limits(tmp_path, monkeypatch, in
     await eng.loops.close()
 
 
-async def test_a_loop_interval_that_is_none_ends_the_menu(tmp_path, monkeypatch):
-    answers = {"Action": "New", "Ticks": "50", "Interval": "now and then", "Prompt": "look", "Run": "Run"}
+async def test_typed_loop_answers_that_look_like_flags_stay_values(tmp_path, monkeypatch):
+    eng, choose, run = await automation(tmp_path, monkeypatch, "loop")
+    line, _ = await choose(Action="New", Until="--times", Prompt="stop")
+    assert "started" in await run(line)
+    [loop] = eng.loops.list()
+    assert (loop["prompt"], loop["times"], loop["until_cond"]) == ("stop", None, "--times")
+    for limit in ({"Ticks": "--until"}, {"Times": "--until"}):
+        line, _ = await choose(Action="New", Prompt="stop", **limit)
+        assert "need whole numbers" in await run(line)
+    assert len(eng.loops.list()) == 1 and eng.loops.active_count() == 1
+    await eng.loops.close()
+
+
+async def test_a_typed_loop_line_ends_its_flags_at_the_dashes(tmp_path, monkeypatch):
+    eng, _, run = await automation(tmp_path, monkeypatch, "loop")
+    lines = ["/loop 5m --times 2 -- --until=x 1h", "/loop run pytest -- -x --times 3", "/loop fix it --times 4"]
+    for line in lines:
+        assert "started" in await run(line)
+    assert "Usage" in await run("/loop --")
+    loops = {r["prompt"]: r["times"] for r in eng.loops.list()}
+    assert loops == {"--until=x 1h": 2, "run pytest -- -x --times 3": None, "fix it": 4}
+    await eng.loops.close()
+
+
+@pytest.mark.parametrize("interval", ["now and then", "--times=9999", "--"])
+async def test_a_loop_interval_that_is_none_ends_the_menu(tmp_path, monkeypatch, interval):
+    answers = {"Action": "New", "Ticks": "50", "Interval": interval, "Prompt": "look", "Run": "Run"}
     _, asked, ended, _ = await open_menu(tmp_path, monkeypatch, answers, command="loop")
-    assert "Not an interval: now and then" in ended[0]["notice"] and ended[0]["command"] == ""
+    assert f"Not an interval: {interval}." in ended[0]["notice"] and ended[0]["command"] == ""
     assert "Prompt" not in [q["header"] for page in asked for q in page]
 
 
-async def test_a_new_loop_without_a_tick_limit_is_cancelled(tmp_path, monkeypatch):
-    _, _, ended, _ = await open_menu(tmp_path, monkeypatch, {"Action": "New", "Prompt": "stop"}, command="loop")
-    assert ended == [{"command": "", "notice": ""}]
+@pytest.mark.parametrize(
+    ("command", "answers", "line"),
+    [
+        ("loop", {"Action": "New", "Prompt": "stop"}, "/loop -- stop"),
+        ("jobs", {"Action": "New", "Prompt": "look"}, "/jobs create -- look"),
+        (
+            "schedule",
+            {"Action": "Add", "Schedule": "every hour", "Prompt": "look"},
+            "/schedule add -- 1h look",
+        ),
+    ],
+)
+async def test_pages_submitted_empty_use_the_defaults(tmp_path, monkeypatch, command, answers, line):
+    _, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {**answers, "Run": "Run"}, command=command)
+    assert ended == [{"command": line, "notice": ""}]
+    for header in {q["header"] for page in asked for q in page}:  # Esc on any page still runs nothing
+        given = {**answers, "Run": "Run", header: CANCELLED}
+        (tmp_path / header).mkdir()
+        _, _, ended, _ = await open_menu(tmp_path / header, monkeypatch, given, command=command)
+        assert ended == [{"command": "", "notice": ""}], header
+
+
+@pytest.mark.parametrize("command", ["jobs", "schedule"])
+@pytest.mark.parametrize("ref", ["fix", None])
+async def test_remove_names_the_job_and_needs_an_explicit_run(tmp_path, monkeypatch, command, ref):
+    server, manager, _ = await gateway(tmp_path, monkeypatch)
+    eng, sid = add_engine(server, manager), next(iter(server.live))
+    if command == "jobs":
+        job = manager.create(session_id="s", prompt="p", name="fix")
+    else:
+        job = eng.jobs.add(prompt="p", schedule="1h", name="fix")
+    menu, asked = build_registry().get(command).menu, []
+    typed = ref or job["id"]
+    line = await menu_mod.build(menu, command, server, sid, answering({"Action": "Remove", "Job": typed}, asked))
+    assert line is None and asked[-1][0]["header"] == "Run"  # submitted without a pick
+    assert f"Remove the job fix ({job['id']}) for good?" in asked[-1][0]["question"]
+    assert f"/{command} rm {typed}" in asked[-1][0]["question"]
+    asked.clear()
+    line = await menu_mod.build(menu, command, server, sid, answering({"Action": "Remove", "Run": "Run"}, asked))
+    assert line is None and [q["header"] for page in asked for q in page] == ["Action", "Job"]  # no job, no default
+    with pytest.raises(menu_mod.NothingToChoose, match="nope"):
+        await menu_mod.build(menu, command, server, sid, answering({"Action": "Remove", "Job": "nope"}))
+    await manager.close()
 
 
 async def test_stop_offers_the_active_loops_and_all_only_for_the_own_session(tmp_path, monkeypatch):
