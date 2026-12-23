@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 import k3code.goals as goals
-from k3code.agent.loop import CUT_OFF_CONTINUE, STALLED_CONTINUE
+from k3code.agent.loop import CHECKPOINT_CONTINUE, CUT_OFF_CONTINUE, STALLED_CONTINUE
 from k3code.gateway.server import _serialize_messages, transcript_rows
 from k3code.permissions.classifier import user_messages
 from k3code.providers.types import CONTINUATION_META, Message, StreamEvent, Usage, is_continuation
@@ -46,7 +46,7 @@ async def gate_failed_prompt(monkeypatch, output: str) -> str:
 
 
 def test_the_nudges_are_wrapped_and_not_shown_as_the_users():
-    for text in (STALLED_CONTINUE, CUT_OFF_CONTINUE):
+    for text in (STALLED_CONTINUE, CUT_OFF_CONTINUE, CHECKPOINT_CONTINUE):
         assert text.startswith(OPEN) and text.endswith(CLOSE)
         assert shown("go", text) == ["go"]
 

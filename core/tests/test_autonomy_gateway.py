@@ -635,6 +635,40 @@ async def test_a_refusal_stop_waits_for_the_user_instead_of_climbing(tmp_path, m
     assert "refused by the permission policy" in str(server.session.stored.messages[-1]["content"])
 
 
+async def test_wander_checkpoint_then_stop_then_a_reply_continues(tmp_path, monkeypatch):
+    """The first wander stop is a step without tools and the turn goes on; the second ends it as needs_input on its
+    own tier with a readable message; a reply goes on with the conversation kept."""
+    for i in range(8):
+        (tmp_path / f"n{i}.txt").write_text(f"{i}\n")
+
+    def reads(start: int, **step: Any) -> list[dict]:
+        return [
+            {"type": "tool_call", "id": f"r{i}", "name": "read", "arguments": {"path": f"n{i}.txt"}, **step}
+            for i in range(start, start + 4)
+        ]
+
+    steps = [
+        *reads(0, when="first"),
+        {"type": "text", "match": "Checkpoint: answer", "when": "turn_after_tool", "text": "Learned X. Next: read n4."},
+        *reads(4, match="Checkpoint noted", when="turn_first"),
+    ]
+    limits = {"loop_limits": {"wander_note": 0, "wander_stop": 4}}
+    server = make(tmp_path, monkeypatch, steps, mode="default", reliability=limits)
+    await start(server, tmp_path)
+    await run_turn(server, "look around")
+    stop = str(server.session.stored.messages[-1]["content"])
+    assert "after 1 checkpoint" in stop and "4 read" in stop and "Reply to continue" in stop
+    assert events(server, "message.complete")[-1]["status"] == "needs_input" and server.session.needs_input is True
+    assert models_called(server) == ["m-main"] * 3 and events(server, "routing.escalated") == []
+
+    script = [{"type": "text", "match": "Learned X.", "text": "all done"}]
+    for provider in server.providers:
+        provider.steps = script
+    await run_turn(server, "go on")
+    assert server.session.stored.messages[-1]["content"] == "all done"
+    assert events(server, "message.complete")[-1]["status"] == "done" and server.session.needs_input is False
+
+
 async def test_a_refusal_before_a_tier_climb_still_counts_on_the_stronger_tier(tmp_path, monkeypatch):
     """Main is refused once, then stalls on tool errors and climbs to strong; strong's re-run is the same task, so its
     own refused read is the run's second refusal and stops the turn instead of starting the count afresh."""

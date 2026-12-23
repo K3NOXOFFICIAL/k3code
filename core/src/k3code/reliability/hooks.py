@@ -16,7 +16,7 @@ import contextlib
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -63,14 +63,15 @@ class ReliabilitySettings:
     # so chaos tooling can point the generic internet probe at a local proxy
     # instead of the real internet. Empty means NetWatchConfig defaults.
     netwatch: dict[str, Any] = field(default_factory=dict)
-    # LoopGuard run-level thresholds (deny_stop, wander_note, wander_stop, cut_note, cut_stop); 0 turns one off.
+    # LoopGuard run-level thresholds (deny_stop, wander_note, wander_stop, wander_recoveries, cut_note, cut_stop); 0
+    # turns one off.
     # Empty means the LoopGuard defaults.
     loop_limits: dict[str, Any] = field(default_factory=dict)
 
 
 #: LoopGuard fields ``reliability.loop_limits`` may set: only the run-level ones, where 0 means off (on the older
 #: repeat counts, 0 would fire on every call)
-LOOP_LIMIT_KEYS = frozenset({"deny_stop", "wander_note", "wander_stop", "cut_note", "cut_stop"})
+LOOP_LIMIT_KEYS = frozenset({"deny_stop", "wander_note", "wander_stop", "wander_recoveries", "cut_note", "cut_stop"})
 
 
 def loop_guard_from(limits: dict[str, Any] | None) -> LoopGuard:
@@ -268,13 +269,24 @@ class Reliability:
         return outcome
 
     def observe_tool_result(
-        self, call: ToolCall, failure: str | None, describe: str = "", *, changed: str | None = None
+        self,
+        call: ToolCall,
+        failure: str | None,
+        describe: str = "",
+        *,
+        changed: str | None = None,
+        edited: Sequence[str] = (),
+        output: str = "",
+        counted: bool = True,
     ) -> GuardOutcome | None:
         """Loop-guard check for a finished tool call (``failure``: its error signature, None on success; ``changed``:
-        the file a write/edit changed)."""
+        the file a write/edit changed; ``edited``: those bash changed; ``output``: a successful result's text;
+        ``counted``: False for a call of the step that already got a checkpoint request)."""
         if self.loop_guard is None:
             return None
-        outcome = self.loop_guard.observe_tool_result(call.name, call.arguments, failure, describe, changed=changed)
+        outcome = self.loop_guard.observe_tool_result(
+            call.name, call.arguments, failure, describe, changed=changed, edited=edited, output=output, counted=counted
+        )
         self._emit_guard(outcome)
         return outcome
 
@@ -308,10 +320,12 @@ class Reliability:
         return outcome
 
     def _emit_guard(self, outcome: GuardOutcome) -> None:
-        if outcome.verdict is Verdict.NOTE:
+        if outcome.verdict in (Verdict.NOTE, Verdict.RECOVER):
             self.events.emit(ev.LOOP_NOTE_INJECTED, detail=outcome.key)
         elif outcome.verdict is Verdict.STOP:
-            self.events.emit(ev.LOOP_DETECTED, detail=outcome.key)
+            # the client shows this as the error: a bare "wander:" told the user neither why nor how to go on
+            detail = outcome.note if outcome.key == "wander:" else outcome.key
+            self.events.emit(ev.LOOP_DETECTED, detail=detail)
             self.events.emit(ev.NEEDS_INPUT, detail="loop guard stopped the turn")
 
     def journal_intent(self, call: ToolCall, *, side_effect: bool) -> None:

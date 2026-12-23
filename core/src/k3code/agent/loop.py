@@ -40,6 +40,7 @@ from k3code.reliability.loopguard import (
     RepeatBlocker,
     Verdict,
 )
+from k3code.reliability.progress import bash_changes
 from k3code.router import Router, RouterEvent
 from k3code.routing.tiers import TaskKind
 from k3code.toolerrors import Failure, describe_call, failure_of
@@ -71,6 +72,11 @@ STALLED_CONTINUE = _reminder(
     "Your last message ended without a tool call and without a final answer. "
     "If you were about to act, call the tool now. If the task is done, give your final answer in plain text."
 )
+CHECKPOINT_CONTINUE = _reminder(
+    "Checkpoint noted. If the task is done, repeat the final answer. If you need a decision from the user, ask for it "
+    "now. Otherwise take the next concrete action you named."
+)
+CHECKPOINT_SKIPPED = "Not run: this step is a checkpoint without tools. Say what you learned and what you do next."
 #: A word a model often starts its last line with, before an announcement as before a closing phrase
 _LEAD = r"(?:now,? |next,? |first,? |ok,? |okay,? )?"
 _ANNOUNCES = re.compile(_LEAD + r"(?:let me|let's|i'll|i will|i need to|i should)\b", re.I)
@@ -135,6 +141,7 @@ def looks_stalled(text: str | None) -> bool:
 
 
 GUARD_SKIPPED = "Not run: the loop guard stopped the turn before this call."
+NOT_RUN = (GUARD_SKIPPED, CHECKPOINT_SKIPPED)
 #: ``Message.meta`` of the loop guard's run-level notes (refusal, output cap): they never hold back a repeat reminder
 RUN_NOTE_META: dict[str, Any] = {"loop_guard": "run"}
 CUT_OFF_CALL = (
@@ -304,6 +311,8 @@ class AgentLoop:
         #: children take no session slot, so they run one after another
         self.parallel_tasks = True
         self._guard_stop: GuardOutcome | None = None
+        self._bash_before: dict[str, tuple[int, str, str, dict[Path, str]]] = {}  # see run()
+        self._checkpoint = ""  # see run()
         self.system_prompt = system_prompt
         #: Model calls one run() may make; 0 (the default) = no cap: a task runs until the model answers without a
         #: tool call. A cap that is reached ends the run with a message saying so (it used to end silently).
@@ -441,6 +450,12 @@ class AgentLoop:
         self._denied: dict[str, str] = {}
         #: a loop-guard STOP met while the step's tool results were still coming in: applied once they are all in
         self._guard_stop: GuardOutcome | None = None
+        self._checkpoint = (
+            ""  # the guard's request for a no-tools checkpoint step, sent when this step's results are in
+        )
+        self._in_checkpoint = False  # the model call answers that request: no tool runs in it
+        #: per bash call that ran: its start (wall clock), command and cwd, and the marks of the files it names
+        self._bash_before = {}
         self._repeats, self._repeat_blocked = RepeatBlocker(self.max_tool_repetitions), set()
         self._tell_home_started()
         self._elided, self._pinned, self._reads, self._step, self._learned = set(), set(), {}, 0, set()
@@ -599,6 +614,13 @@ class AgentLoop:
                         for stop_event in self._stop_for_input(messages, cut_guard):
                             yield stop_event
                         return
+                    if self._in_checkpoint:
+                        self._in_checkpoint = False
+                        if not final_message.content:
+                            final_message.content = "(no reply)"  # some servers reject an empty assistant message
+                        content = f"{CHECKPOINT_CONTINUE}\n{_reminder(cut_note)}" if cut_note else CHECKPOINT_CONTINUE
+                        messages.append(Message(role="user", content=content, meta=dict(CONTINUATION_META)))
+                        continue
                     if cut and self._continuations < 3:
                         # the answer hit the output limit: it is not finished, so ask for the rest
                         self._continuations += 1
@@ -664,7 +686,9 @@ class AgentLoop:
                 names = ",".join(tc.name for tc in batch)
                 spans.mark("tool_start", session=self.session_id, turn=turn, tools=names, calls=len(batch))
                 started = time.monotonic()
-                if self._guard_stop is not None:  # the guard stopped the turn: the rest get a result, not a run
+                if self._in_checkpoint:
+                    results = [{"error": CHECKPOINT_SKIPPED} for _ in batch]
+                elif self._guard_stop is not None:  # the guard stopped the turn: the rest get a result, not a run
                     results = [{"error": GUARD_SKIPPED} for _ in batch]
                 elif len(batch) == 1:
                     results = [await self._execute_tool(batch[0])]
@@ -691,7 +715,7 @@ class AgentLoop:
                     # Yield the tool result as a stream event
                     yield StreamEvent(type="done", message=tool_msg)
                     failure = self._observe_result(tc, result, notes, reply)
-                    if result.get("error") == GUARD_SKIPPED or tc.id in self._repeat_blocked:
+                    if result.get("error") in NOT_RUN or tc.id in self._repeat_blocked:
                         continue  # never ran: not a failed call (it must not turn the guard's stop into tool_errors)
                     if tc.id in self._malformed:
                         self._malformed.discard(tc.id)
@@ -742,6 +766,10 @@ class AgentLoop:
                 yield StreamEvent(type="done", message=stop_msg)
                 return
             messages.extend(notes)
+            self._in_checkpoint = bool(self._checkpoint)
+            if self._checkpoint:  # the first wandering stop: one step without tools, then the run goes on
+                messages.append(Message(role="system", content=self._checkpoint, meta=dict(RUN_NOTE_META)))
+                self._checkpoint = ""
             self.turn_messages = messages
 
         # Only a configured cap gets here. Ending as if the task were finished hid it: the gateway reported the turn
@@ -1111,6 +1139,9 @@ class AgentLoop:
         checkpoint_note = None
         try:
             if tool_call.name == "bash":
+                since, command, workdir = time.time_ns(), str(args.get("command", "")), str(args.get("cwd") or ".")
+                marks = await asyncio.to_thread(_marks_before, command, self.cwd or Path.cwd(), workdir)
+                self._bash_before[tool_call.id] = (since, command, workdir, marks)
                 # A background job outlives this call: the handler returns as soon as the job has started, so the
                 # git_writable scrub below would run before the job writes anything and miss what it plants in .git
                 # later. Its sandbox therefore binds the git metadata read-only whatever sandbox.git_writable says
@@ -1515,7 +1546,7 @@ class AgentLoop:
         there is one, already says to change approach; a lesson does not count against it)."""
         tag = "[learned] "
         failure = failure_of(tc.name, tc.arguments, result)
-        if result.get("error") == GUARD_SKIPPED or tc.id in self._repeat_blocked:
+        if result.get("error") in NOT_RUN or tc.id in self._repeat_blocked:
             return failure  # never ran: nothing to learn from and nothing for the guard to judge
         if self.on_tool_outcome is not None:
             try:
@@ -1527,6 +1558,8 @@ class AgentLoop:
                 self._learned.add((tc.name, failure.signature))
                 notes.append(Message(role="system", content=tag + learned))
         denied = self._denied.pop(tc.id, None)
+        if self._guard_stop is not None:
+            return failure  # the other results of a parallel batch: the turn is over, one stop is enough
         if denied is not None and (refusal := self.reliability.observe_denial(denied)) is not None:
             if refusal.verdict is Verdict.STOP:
                 self._guard_stop = refusal
@@ -1537,11 +1570,25 @@ class AgentLoop:
         # content: an edit/test cycle on one file is progress each time, flipping it back to an old content is not
         succeeded = failure is None and "error" not in result
         changed = _change_mark(_resolve_path(str(path), self.cwd)) if succeeded and path else None
+        edited: list[str] = []
+        if ran := self._bash_before.pop(tc.id, None):  # whatever the exit code: an edit and a failing test is an edit
+            since, command, workdir, before = ran
+            files = bash_changes(command, self.cwd or Path.cwd(), since, workdir)
+            marks = {path: _change_mark(path) for path in files}
+            edited = [mark for path, mark in marks.items() if mark != before.get(path)]
         outcome = self.reliability.observe_tool_result(
-            tc, failure.signature if failure else None, describe_call(tc.name, tc.arguments), changed=changed
+            tc,
+            failure.signature if failure else None,
+            describe_call(tc.name, tc.arguments),
+            changed=changed,
+            edited=edited,
+            output=str(result.get("content") or "") if succeeded else "",
+            counted=not self._checkpoint,
         )
+        if outcome is not None and outcome.verdict is Verdict.RECOVER:
+            self._checkpoint = outcome.note
         if outcome is not None and outcome.verdict is Verdict.STOP:
-            self._guard_stop = self._guard_stop or outcome
+            self._guard_stop = outcome
         # a lesson or a run-level note (refusal, output cap) is not a reminder to change approach: it holds none back
         guarded = any(not (n.content or "").startswith(tag) and n.meta != RUN_NOTE_META for n in notes)
         if outcome is not None and outcome.verdict is Verdict.NOTE and outcome.note and not guarded:
@@ -1634,3 +1681,19 @@ def _change_mark(path: Path) -> str:
     except OSError:
         pass
     return f"{resolved}:{digest}"
+
+
+def _marks_before(command: str, cwd: Path, workdir: str) -> dict[Path, str]:
+    """Marks of the files ``command`` names, taken before it runs. At most ``_MARK_BYTES`` are read in all; a file left
+    out counts as changed when its time is new."""
+    marks: dict[Path, str] = {}
+    left = _MARK_BYTES
+    for path in bash_changes(command, cwd, 0, workdir):
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size <= left:
+            left -= size
+            marks[path] = _change_mark(path)
+    return marks
