@@ -153,11 +153,11 @@ describe("AgentViewView", () => {
   });
 
   it.each([
-    ["completed", null, "paused", "p resume"],
-    ["working", 1_999_999_990, "pausing", "p resume"],
+    ["completed", "paused", null],
+    ["working", "pausing", 1_999_999_990],
   ] as const)(
-    "a k3task the user paused with status %s reads %s %s",
-    (status, turn_started_at, text, hint) => {
+    "a k3task the user paused with status %s reads %s",
+    (status, text, turn_started_at) => {
       const rows = buildViewRows({
         currentSid: null,
         nowMs: 2_000_000_000_000,
@@ -180,7 +180,7 @@ describe("AgentViewView", () => {
 
       expect(out).toMatch(new RegExp(`endless task\\s+${text}(\\s|$)`, "m"));
       // The longest hint of a k3task row still fits a default 80-column terminal, whole.
-      expect(out).toContain(`x stop · ${hint} · tab compose · esc back`);
+      expect(out).toContain("x stop · p resume · tab compose · esc back");
     },
   );
 

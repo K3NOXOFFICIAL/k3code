@@ -1496,7 +1496,8 @@ class GatewayServer:
                     continue
                 scope_ids.add(s.session_id)
             state = s.state
-            if state in ("completed", "failed") and s.session_id != current and not s.task_paused:  # the asking client's own never expires
+            # the asking client's own never expires, nor does a k3task that waits to be resumed
+            if state in ("completed", "failed") and s.session_id != current and not s.task_paused:
                 if now - s.stored.updated_at > _COMPLETED_LIVE_TTL_S or finished >= _COMPLETED_LIVE_MAX:
                     continue
                 finished += 1
@@ -2093,7 +2094,9 @@ class GatewayServer:
                 # A prompt typed mid-turn used to be answered "queued" and then dropped. Run those now, in order.
                 # halted: keep the queued prompts for after /daemon resume
                 while (
-                    drain and (pending := self._pending_prompts(session)) and result[0] not in ("interrupted", "halted", "paused")
+                    drain
+                    and (pending := self._pending_prompts(session))
+                    and result[0] not in ("interrupted", "halted", "paused")
                 ):
                     result = await self._run_turn_locked(session, pending.pop(0))
                 status = result[0]
@@ -2884,7 +2887,7 @@ class GatewayServer:
         session.last_error = error or ""
         session.last_api_calls = sum(1 for m in loop.turn_messages if m.role == "assistant")
         # Foreground turns too: the agent view and the strip show a turn that ended in an error as failed, not idle.
-        session.run_result = {"done": "completed", "interrupted": "completed", "paused": "completed"}.get(status, "failed")
+        session.run_result = "completed" if status in ("done", "interrupted", "paused") else "failed"
         if status == "needs_input":
             session.run_result = None
         self.active_list_changed()  # run_result is final here; the finally's push came before it and would say idle
