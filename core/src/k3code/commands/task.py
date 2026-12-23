@@ -268,8 +268,9 @@ class TaskCommand(CommandDef):
     async def _stop_one(self, ctx: Any, jobs: Any, row: dict[str, Any]) -> dict[str, Any]:
         """Stop a task job and end its session's running turn: a task's session is the task itself, so stopping the
         job must stop it now, as the agent view's stop does. jobs.stop alone cancels the tick and leaves the turn."""
-        live = ctx.sessions.get(row["session_id"]) if row.get("session_id") else None
-        if live is not None:
+        row = jobs.get(row["id"])  # it may have ended while the task before it was being stopped
+        live = ctx.sessions.get(row["session_id"]) if row["session_id"] else None
+        if live is not None and row["state"] in ("active", "paused"):  # a finished task has no turn to end
             await ctx.hold_session(live)
         return jobs.stop(row["id"])
 

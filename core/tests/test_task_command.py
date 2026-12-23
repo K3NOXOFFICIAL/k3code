@@ -231,6 +231,37 @@ async def test_stop_a_task_ends_its_sessions_running_turn(tmp_path, monkeypatch)
     await m.close()
 
 
+async def test_stop_a_done_task_leaves_its_session_alone(tmp_path, monkeypatch):
+    """A done task has nothing to stop: holding its session would mark a finished task as stopped by the user."""
+    server, m, run = await gateway(tmp_path, monkeypatch)
+    out = await run("create keep the tests green")
+    m.db.update_agent_job(out["job"], state="done")
+    await run(f"stop {out['job']}")
+    assert m.get(out["job"])["state"] == "done"
+    assert "held" not in server.live[out["session_id"]].stored.meta
+    await m.close()
+
+
+async def test_stop_all_leaves_a_task_that_ends_meanwhile_alone(tmp_path, monkeypatch):
+    """Stopping one task takes a while; a task that is done by the time its turn comes is not held."""
+    server, m, run = await gateway(tmp_path, monkeypatch)
+    made = {out["session_id"]: out["job"] for out in [await run("create one"), await run("create two")]}
+    hold, held = server.hold_session, []
+
+    async def hold_while_the_other_ends(session):
+        held.append(session.session_id)
+        for session_id, job in made.items():
+            if session_id not in held:
+                m.db.update_agent_job(job, state="done")
+        return await hold(session)
+
+    monkeypatch.setattr(server, "hold_session", hold_while_the_other_ends)
+    await run("stop")
+    assert len(held) == 1
+    assert sorted(m.get(job)["state"] for job in made.values()) == ["done", "stopped"]
+    await m.close()
+
+
 async def test_a_task_session_starts_no_agents_and_a_jobs_session_may(tmp_path, monkeypatch):
     server, m, run = await gateway(tmp_path, monkeypatch)
     task = server.live[(await run("create do it"))["session_id"]]
