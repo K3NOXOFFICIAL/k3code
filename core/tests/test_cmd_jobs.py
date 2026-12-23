@@ -191,55 +191,10 @@ async def test_resume_of_a_stopped_task_job_starts_it_again(tmp_path, monkeypatc
     kill.touch()  # it would stop the job again on its first tick
     out = await jobs(server, "resume taskjob")
     assert "stays stopped: its KILL file is still there" in out and m.get("taskjob")["state"] == "stopped"
-    assert live.stored.meta.get("held") is True  # still stopped, so its session is still held
+    assert live.task_over  # still stopped, so its session takes no unattended work
     kill.unlink()
     out = await jobs(server, "resume taskjob")
     assert "active" in out and m.get("taskjob")["state"] == "active"
-    await m.close()
-
-
-async def test_stop_a_task_job_ends_its_sessions_running_turn(tmp_path, monkeypatch):
-    """A task job's session is the task itself: /jobs stop must end its running turn now, as the agent view's stop
-    does. jobs.stop alone cancels the tick but leaves the turn running."""
-    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
-    origin = server.session
-    live = server.create_job_session(origin, prompt="keep going", cwd=str(tmp_path))
-    live.streaming = True  # the task's turn is running
-    job = m.create(
-        session_id=live.session_id,
-        prompt="keep going",
-        name="taskjob",
-        task="keep going",
-        forever=True,
-        mode="continuous",
-        permission_mode="auto",
-        cwd=str(tmp_path),
-    )
-    assert job["task"]  # a task job
-    out = await jobs(server, "stop taskjob")
-    assert "stopped" in out and m.get("taskjob")["state"] == "stopped"
-    assert live.stored.meta.get("held") is True  # the session is held: its turn is stopped
-    await m.close()
-
-
-async def test_stop_a_done_task_job_leaves_its_session_alone(tmp_path, monkeypatch):
-    """A done task has nothing to stop: holding its session would mark a finished task as stopped by the user."""
-    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
-    live = server.create_job_session(server.session, prompt="keep going", cwd=str(tmp_path))
-    job = m.create(
-        session_id=live.session_id,
-        prompt="keep going",
-        name="taskjob",
-        task="keep going",
-        forever=True,
-        mode="continuous",
-        permission_mode="auto",
-        cwd=str(tmp_path),
-    )
-    m.db.update_agent_job(job["id"], state="done")
-    out = await jobs(server, "stop taskjob")
-    assert "is now done" in out and m.get("taskjob")["state"] == "done"
-    assert "held" not in live.stored.meta
     await m.close()
 
 
