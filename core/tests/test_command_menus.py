@@ -54,7 +54,6 @@ PENDING: frozenset[str] = frozenset(
         "k3jobs",
         "learn",
         "learned",
-        "maxagents",
         "mcp",
         "memory",
         "model",
@@ -277,7 +276,7 @@ async def test_stop_offers_the_running_tasks_and_pause_uses_jobs(tmp_path, monke
 
 @pytest.mark.parametrize(
     ("command", "menu"),
-    [("task list", True), ("task --no-ui", True), ("task", False), ("task create --once", True), ("maxagents", True)],
+    [("task list", True), ("task --no-ui", True), ("task", False), ("task create --once", True), ("help", True)],
 )
 async def test_arguments_no_ui_and_other_clients_send_no_ui_request(tmp_path, monkeypatch, command, menu):
     result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=command, menu=menu)
@@ -1056,6 +1055,26 @@ async def test_scope_menu(tmp_path, monkeypatch):
         line, _ = await choose(Action=level)
         assert line == f"/scope {level}" and await run(line)
         assert live.scope_override == (None if level == "auto" else level)
+
+
+async def test_maxagents_menu(tmp_path, monkeypatch):
+    await only_bare_opens(tmp_path, monkeypatch, "maxagents", "status")
+    _, choose, run = await session_menu(tmp_path, monkeypatch, "maxagents")
+    for n in ("auto", "4", "64"):
+        assert (await choose(Action="Per run", Agents=n))[0] == f"/maxagents {n}"
+        line, _ = await choose(Action="Per run, this session", Agents=n)
+        assert line == f"/maxagents --session {n}" and "For this session only:" in await run(line)
+    assert (await choose(Action="At once", Parallel="8"))[0] == "/maxagents parallel 8"
+    line, _ = await choose(Action="At once, this session", Parallel="3")
+    assert line == "/maxagents --session parallel 3" and "3 (this session) running at once" in await run(line)
+    for bad in ("reset", "status", "--session", "parallel", "0", "65"):
+        with pytest.raises(menu_mod.NothingToChoose):
+            await choose(Action="Per run", Agents=bad)
+        with pytest.raises(menu_mod.NothingToChoose):
+            await choose(Action="At once", Parallel=bad)
+    assert (await choose(Action="Per run"))[0] is None
+    assert "back to the config" in await run((await choose(Action="Reset this session"))[0])
+    assert "Sub-agents:" in await run((await choose(Action="Status"))[0])
 
 
 async def test_output_style_menu(tmp_path, monkeypatch):
