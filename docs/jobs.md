@@ -65,6 +65,7 @@ Esc closes the menu.
 | `/review` (no shell command) | All changes, Staged, Unstaged, Since a base, Path |
 | `/learned` (the shell has `k3code learned list` and `forget`) | List, Forget, Edit, Purge this project, Purge everything |
 | `/artifacts` (no shell command) | List, By kind, Open, Publish |
+| `/memory` (the shell has `k3code memory list` and `edit`) | List, Add, Edit, Search mem0 |
 | `/scope` (no shell command) | trivial, small, medium, large, huge, auto, Show |
 | `/autocompact` (no shell command) | Set, Set for this session, Reset this session, Show |
 
@@ -78,6 +79,8 @@ Esc closes the menu.
 - `/learned` Forget, Edit and both purges start on Cancel too, and show the text or the files they change.
 - `/artifacts` Open prints the path and starts no editor. Publish offers only files that still exist and starts on
   Cancel; it shows the source, the target and the public link, and says when it replaces a file.
+- `/memory` Edit prints the path and starts no editor. Search mem0 sends the query to the server in `mem0.url`; without
+  one the menu ends and says so. In `/memory add [--user] -- <text>` and `/memory mem0 -- <query>` all after `--` is text.
 - In a typed `/loop`, `--` before the prompt ends the interval and the flags: `/loop 5m -- stop` sends "stop".
 - With any argument or flag the command runs at once and prints text. `/jobs --no-ui` prints the list.
 - There is never a menu with `--no-ui`, with `K3CODE_NO_UI=1` or without a terminal; the shell commands then print

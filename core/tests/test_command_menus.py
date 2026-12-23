@@ -18,6 +18,7 @@ from k3code.automation.loops import LoopManager
 from k3code.automation.scheduler import JobScheduler
 from k3code.automation.suggestions import Suggestions
 from k3code.commands import jobs as jobs_mod
+from k3code.commands import memory_cmd as memory_mod
 from k3code.commands import menu as menu_mod
 from k3code.commands import task as task_mod
 from k3code.commands.builtin import build_registry
@@ -52,7 +53,6 @@ PENDING: frozenset[str] = frozenset(
         "k3jobs",
         "learn",
         "mcp",
-        "memory",
         "model",
         "optimizer",
         "pause",
@@ -1084,6 +1084,61 @@ async def test_artifacts_menu(tmp_path, monkeypatch):
     assert "public link skipped" in (await choose(**pick))[1][-1][0]["question"]
     plan.unlink()
     assert (await choose(Action="Publish", File=f"old one ({review.id})"))[0] == f"/artifacts publish {review.id}"
+
+
+async def test_memory_menu(tmp_path, monkeypatch):
+    for args in ("add tea", "edit", "mem0 tea", "--no-ui"):
+        (tmp_path / args).mkdir()
+        await only_bare_opens(tmp_path / args, monkeypatch, "memory", args)
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "memory")
+    project = memory_mod.project_memory_path(memory_mod.session_cwd(server, next(iter(server.live))))
+    for text in ("--user", "-- it's --user", "likes tea"):
+        for where, flag, path in (("Project", "", project), ("User", "--user ", memory_mod.user_memory_path())):
+            line, asked = await choose(Action="Add", File=where, Text=text)
+            assert asked[1][0]["descriptions"][where == "User"] == str(path)
+            assert line == f"/memory add {flag}-- {shlex.quote(text) if text != '--user' else text}"
+            assert await run(line) == f"Added to {path}"
+            assert path.read_text(encoding="utf-8").endswith(f"- {text}\n")
+            line, asked = await choose(Action="Edit", File=where)
+            assert line == f"/memory edit {flag}".strip() and str(path) in await run(line)
+            assert "no editor" in asked[0][0]["descriptions"][2]
+    assert (await choose(Action="Add", File="User"))[0] is None
+
+    server.config.mem0.url, asked = "", []
+    with pytest.raises(menu_mod.NothingToChoose, match="isn't configured"):
+        await menu_mod.build(memory_mod.MENU, "memory", server, "", answering({"Action": "Search mem0"}, asked))
+    assert len(asked) == 1  # it ended before a query was asked for
+    queries = []
+
+    async def search(cfg, query):
+        queries.append(query)
+        return ["found"]
+
+    monkeypatch.setattr(memory_mod, "mem0_search", search)
+    server.config.mem0.url = "http://mem0.test"
+    line, asked = await choose(**{"Action": "Search mem0", "Query": "what is --user"})
+    assert "sent to the server in mem0.url" in asked[1][0]["question"]
+    assert line == "/memory mem0 -- 'what is --user'" and await run(line) == "- found"
+    await run("/memory mem0 -- --user")
+    assert queries == ["what is --user", "--user"]
+
+
+@pytest.mark.parametrize(
+    ("line", "user", "text"),
+    [
+        ("add -- use --user here", False, "use --user here"),
+        ("add --user -- --user", True, "--user"),
+        ("add likes tea --user", True, "likes tea"),
+        ("add run pytest -- --user", False, "run pytest -- --user"),
+        ("add -- a -- b", False, "a -- b"),
+    ],
+)
+async def test_memory_reads_flags_only_before_the_dashes(tmp_path, monkeypatch, line, user, text):
+    server, _, run = await session_menu(tmp_path, monkeypatch, "memory")
+    project = memory_mod.project_memory_path(memory_mod.session_cwd(server, next(iter(server.live))))
+    target = memory_mod.user_memory_path() if user else project
+    assert await run(f"/memory {line}") == f"Added to {target}"
+    assert target.read_text(encoding="utf-8").endswith(f"- {text}\n")
 
 
 async def test_scope_menu(tmp_path, monkeypatch):
