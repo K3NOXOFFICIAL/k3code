@@ -151,8 +151,8 @@ class ServerRunner:
                 await asyncio.sleep(BUSY_POLL_S)
                 waited += BUSY_POLL_S
             refused = srv.goal_manager(live).plan_refused  # a paused goal is not gated: the tick would run its task
-            # a loop or schedule bound to a stopped task's session runs nothing either; a session stopped with x or /stop
-            # counts too: no job row may say so (an external keeper's session, or a done job that stop leaves alone)
+            # a loop or schedule bound to a stopped task's session runs nothing either; a session stopped with x or
+            # /stop counts too: no job row may say so (an external keeper's session, or a done job that stop skips)
             over = live.task_over
             held = bool(live.stored.meta.get("held"))
             if over or held or live.task_paused or refused:  # held, not failed: a job looks again later
