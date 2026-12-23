@@ -461,11 +461,17 @@ class JobsCommand(CommandDef):
         """Look at the job (last tick, held, KILL file), retry it only when that allows it, and say what was found."""
         found = jobs.inspect(job_id)
         waiting = found["state"] == "paused" and not found["kill_pending"]
-        live = _task_session(ctx, jobs.get(job_id)) if waiting else None
+        row = jobs.get(job_id)
+        live = _task_session(ctx, row) if (waiting or found["state"] == "stopped") else None
         try:
-            if live is not None:
+            if live is not None and waiting:
                 ctx.unpause_task(live)
                 done = jobs.get(job_id)
+            elif live is not None and found["state"] == "stopped":
+                # A stopped task job must be started again, as the agent view's restart does: jobs.resume only
+                # restarts a paused job and leaves a stopped one stopped.
+                done = jobs.start(job_id)
+                ctx.release_task(live)
             else:
                 done = jobs.resume(job_id)
         except ValueError as e:
