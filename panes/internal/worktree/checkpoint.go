@@ -639,7 +639,7 @@ func dirHoldsOnly(root, dir string, removed map[string]bool) bool {
 
 // runStdin is runCtx with stdin.
 func runStdin(ctx context.Context, dir string, env []string, stdin string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", GitArgs(args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
 	cmd.Env = append(cmd.Env, env...)

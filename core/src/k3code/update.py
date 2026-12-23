@@ -1212,7 +1212,7 @@ def _git(args: list[str], timeout: float, what: str) -> str:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
         r = subprocess.run(
-            ["git", *args],
+            ["git", *NO_AUTO_MAINTENANCE, *args],
             capture_output=True,
             text=True,
             check=False,
