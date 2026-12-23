@@ -364,6 +364,23 @@ def test_env_file_check_flags_a_loose_mode_and_export_lines(monkeypatch, tmp_pat
     assert "fake" not in chk.detail + chk.fix  # values are never echoed
 
 
+def test_env_file_check_flags_a_line_without_an_equals(monkeypatch, tmp_path):
+    """systemd EnvironmentFile is KEY=value per line: a line that is not a comment, not blank and holds no '=' is
+    not a variable the daemon can read, so the check warns (a stray word or a half-pasted line)."""
+    from k3code import doctor
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    env = tmp_path / "k3code" / "env"
+    env.parent.mkdir()
+    env.write_text("K3CODE_API_KEY=fake\nstray word\n\n# a comment\n")
+    env.chmod(0o600)
+    chk = doctor.check_env_file()
+    assert chk.status == doctor.WARN and "hold no '='" in chk.detail and "line 2" in chk.detail
+    # comments ("#" and ";"), blanks and "\"-continued values are fine
+    env.write_text("# just a comment\n; comment\n\nK3CODE_API_KEY=fake\\\ncontinued\n")
+    assert doctor.check_env_file().status == doctor.OK
+
+
 def test_linger_check_warns_only_for_an_installed_unit_with_lingering_off(monkeypatch, tmp_path):
     import subprocess
 
