@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
+import textwrap
 from types import SimpleNamespace
 
 import click
@@ -1406,6 +1407,47 @@ async def test_learned_menu(tmp_path, monkeypatch):
     assert line == "/learned purge --all --yes" and "very terse" in asked[-1][0]["question"]
     assert "2 learned preference(s)" in await run(line)
     assert [i.text for i in learned_cmd.collect(cwd)] == ["accepted"]
+
+
+def _picker_lines(text: str) -> list[str]:
+    """The question's lines as the picker wraps them on 80 columns (it keeps 12 on 24 rows)."""
+    return [w for line in text.split("\n") for w in textwrap.wrap(line, 72)]
+
+
+async def test_learned_confirmations_fit_the_picker(tmp_path, monkeypatch):
+    from k3code.commands import learned_cmd
+    from k3code.learning import distiller, gotchas
+    from k3code.memory import learned_notes_path
+    from k3code.paths import home
+
+    server, choose, _ = await session_menu(tmp_path, monkeypatch, "learned")
+    cwd = learned_cmd.session_cwd(server, next(iter(server.live)))
+    gotchas.append_gotcha(gotchas.auto_gotchas_path(learned_cmd.project_id(cwd), home()), "auto")
+    notes = learned_notes_path(cwd)
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("- " + "long note " * 100 + "\n")
+    (home() / "overlays").mkdir(parents=True, exist_ok=True)
+    (home() / "overlays" / "x1-terse.md").write_text("answer tersely")
+    texts = [f"preference {n} " + "word " * 100 for n in range(10)]
+    distiller.write_preferences_json(home(), [distiller.Preference(t, 0.9, 3, str(n)) for n, t in enumerate(texts)])
+    items = {i.kind: i for i in learned_cmd.collect(cwd)}
+
+    _, asked = await choose(Action="Purge everything")
+    lines = _picker_lines(asked[-1][0]["question"])
+    assert len(lines) <= 12 and lines[0] == "Purge everything? Files: 3. Learned preferences: 10."
+    assert "+1 more" in lines and "+8 more" in lines and lines[-1] == "/learned purge --all --yes"
+
+    note = items["note"]
+    _, asked = await choose(Action="Forget", Item=f"{learned_cmd._cut(note.text, 100)} ({note.id})")
+    lines = _picker_lines(asked[-1][0]["question"])
+    assert len(lines) <= 12 and str(notes) in "".join(lines)
+
+    pref = items["preference"]
+    pick = f"{learned_cmd._cut(pref.text, 100)} ({pref.id})"
+    _, asked = await choose(Action="Forget", Item=pick)
+    assert "may be learned again" in asked[-1][0]["question"] and "for good" not in asked[-1][0]["question"]
+    _, asked = await choose(Action="Edit", Item=pick, Text="new words " * 100)
+    assert any(line.startswith("new: ") for line in _picker_lines(asked[-1][0]["question"])[:12])
 
 
 async def test_forgetting_an_overlay_says_what_happens_to_it(tmp_path, monkeypatch):

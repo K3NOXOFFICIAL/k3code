@@ -18,8 +18,8 @@ from k3code.learning.decisions import DecisionLog, project_id
 from k3code.memory import learned_notes_path, user_memory_path
 from k3code.paths import home
 
-USAGE = "/learned | /learned forget <id> | /learned edit <id> <new text> | /learned purge [--all] --yes"
-#: Exactly what each purge removes and keeps; the help, the confirmation prompt and the README say the same.
+USAGE = "/learned | /learned forget <id> | /learned edit <id> [--] <new text> | /learned purge [--all] --yes"
+#: Exactly what each purge removes and keeps; the help and the README say the same, the menu's question in short.
 PURGE = (
     "/learned purge removes this project's auto gotchas (gotchas.auto.md), learned notes (learned.md) and decision "
     "log rows (learning/decisions.db) with the per-turn outcome rows of their sessions, and every overlay not in "
@@ -32,7 +32,10 @@ PURGE_ALL = (
 )
 PURGE_KEEPS = "Both keep what you confirmed: accepted gotchas (gotchas.md, machine gotchas) and your own USER.md lines"
 TEXT_MAX = 100
-CONFIRM_MAX = 1000  # what a confirmation shows of one stored text (an overlay is a whole file)
+# The picker keeps about 12 question lines on 80x24 and cuts the rest, so confirmations stay short.
+CONFIRM_MAX = 360  # what a confirmation shows of one stored text (an overlay is a whole file)
+EDIT_MAX = 300  # the same for each of the old and the new text
+LIST_MAX = 2  # files and preferences a purge confirmation names before "+N more"
 _LINE_KINDS = ("gotcha", "auto gotcha", "note", "machine gotcha")
 
 
@@ -234,23 +237,35 @@ async def _confirm_forget(state: MenuState) -> str:
     if item.kind == "overlay":
         active = _overlay_id(item.path) in _active_overlay_ids(_experiments(state.ctx))
         how = " Its experiment is rolled back." if active else " The file is deleted."
-    return f"Forget {what} for good?{how}\n{_cut(item.text, CONFIRM_MAX)}\n[{item.path}]"
+    ask = f"Forget {what}? It may be learned again." if item.kind == "preference" else f"Forget {what} for good?"
+    return f"{ask}{how}\n{_cut(item.text, CONFIRM_MAX)}\n[{item.path}]"
 
 
 async def _confirm_edit(state: MenuState) -> str:
     item, _ = _chosen(state)
-    return f"Replace this preference?\nold: {item.text}\nnew: {state.args[-1]}"
+    return f"Replace this preference?\nold: {_cut(item.text, EDIT_MAX)}\nnew: {_cut(state.args[-1], EDIT_MAX)}"
+
+
+def _capped(entries: Sequence[str]) -> list[str]:
+    more = len(entries) - LIST_MAX
+    return [f"- {e}" for e in entries[:LIST_MAX]] + ([f"+{more} more"] if more > 0 else [])
 
 
 def _confirm_purge(*, everything: bool) -> Callable[[MenuState], Awaitable[str]]:
     async def text(state: MenuState) -> str:
         files = _purge_files(state.ctx, session_cwd(state.ctx, state.session_id))
-        lines = [f"{PURGE}. {PURGE_ALL}." if everything else f"{PURGE}.", f"{PURGE_KEEPS}."]
-        lines += ["Files deleted now:", *(f"- {f}" for f in files)] if files else ["No such file exists now."]
-        if everything:
-            prefs = distiller.load_preferences(home(), top=1_000_000, include_expired=True)
-            lines += [f"Learned preferences deleted now: {len(prefs)}", *(f"- {_cut(p.text, TEXT_MAX)}" for p in prefs)]
-        return "\n".join([*lines, "Purge this for good?"])
+        prefs = distiller.load_preferences(home(), top=1_000_000, include_expired=True) if everything else []
+        counts = f"Files: {len(files)}." + (f" Learned preferences: {len(prefs)}." if everything else "")
+        lines = [
+            f"Purge {'everything' if everything else 'this project'}? {counts}",
+            "Also every project's decision log. Preferences can be learned again."
+            if everything
+            else "Also this project's decision log.",
+            "Kept: accepted gotchas and your own USER.md lines.",
+        ]
+        lines += _capped([str(f) for f in files]) if files else ["No such file exists now."]
+        lines += _capped([_cut(p.text, 60) for p in prefs])
+        return "\n".join(lines)
 
     return text
 
@@ -309,7 +324,7 @@ class LearnedCommand(CommandDef):
         if sub == "forget" and len(args) == 2:
             return reply(forget_text(cwd, args[1], _experiments(ctx)))
         text = " ".join(args[2:] if literal is None else literal).strip()
-        if sub == "edit" and text:
+        if sub == "edit" and len(args) >= 2 and text:
             item = next((i for i in collect(cwd) if i.id == args[1]), None)
             if item is None:
                 return reply(f"No learned item {args[1]}. See /learned.")

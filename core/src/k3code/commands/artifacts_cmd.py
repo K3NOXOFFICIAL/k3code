@@ -152,6 +152,8 @@ def _publish(ctx: Any, store: Any, args: list[str]) -> dict[str, Any]:
         return reply(PUBLISH_USAGE)
     if not art.exists:
         return reply(f"Cannot publish {art.id}: the file is gone ({art.path}).")
+    if (real := Path(art.path).resolve()) != Path(art.path):  # a link put there since: copy2 would follow it
+        return reply(f"Cannot publish {art.id}: {art.path} now points to {real}.")
     cfg = _cfg(ctx)
     try:
         dest = publish_file(Path(art.path), _publish_dir(cfg), force=force)
