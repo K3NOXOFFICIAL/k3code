@@ -5,6 +5,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 ## Unreleased
 
 ### Changed
+- **A bare command can open a menu; `/task` and `k3code task` are the first.** Its choices build a command line, which is shown before it runs. Any argument or flag runs at once and prints text. `--no-ui`, `K3CODE_NO_UI=1` (set for every tool k3code runs) and a missing terminal prevent the menu; `k3code task` then prints its usage and exits with 2 (it was 1). Flags without a task text are now an error instead of a prompt.
 - **An unanswered request no longer stops a goal.** An approval, plan or question nobody answers within 30 minutes counts as denied; the model is told not to retry or work around it and to go on with other work. The goal pauses after 5 unanswered requests in a row without an answer or a newly changed file, and at once when the plan for its task is not approved.
 - **A wandering stop no longer stops a /goal.** The checkpoint comes first (`reliability.loop_limits.wander_recoveries`, one by default). At a wandering stop after it (`wander_stop`), the next turn starts with a note to change approach and produce a result; the goal pauses at the third stop in a row without progress. Going on does not renew the checkpoint; `/goal resume` renews the checkpoint and the count of stops.
 

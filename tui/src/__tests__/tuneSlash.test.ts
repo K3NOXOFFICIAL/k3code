@@ -406,6 +406,8 @@ describe("/tune, /model and /effort", () => {
       expect(getOverlayState().tunePicker).toBe(false);
       expect(ctx.gateway.gw.request).toHaveBeenCalledWith("slash.exec", {
         command: line.slice(1),
+        // bare: the gateway may answer with the command's menu
+        ...(line.includes(" ") ? {} : { menu: true }),
         session_id: "sid-abc",
       });
     });

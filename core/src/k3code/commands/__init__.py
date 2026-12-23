@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Protocol
 
+from k3code.commands.menu import NO_UI_FLAG, Menu
+
 
 class CommandContext(Protocol):
     """What a command handler may use (subset of GatewayServer, duck-typed for tests)."""
@@ -23,6 +25,8 @@ class CommandDef:
     #: False for a headless command that reads only ``ctx.config`` and ``ctx.commands``: ``k3code -p`` then runs it
     #: without a GatewayServer, which opens (and so creates) the home databases.
     needs_server: ClassVar[bool] = True
+    #: What the bare command opens in the TUI (commands/menu.py). Its choices build a command line for ``handle``.
+    menu: ClassVar[Menu | None] = None
 
     async def handle(self, ctx: CommandContext, session_id: str | None, arg: str) -> dict[str, Any]:
         raise NotImplementedError
@@ -55,8 +59,11 @@ class CommandRegistry:
             available = ", ".join(f"/{n}" for n in self.names())
             msg = f"Unknown command: /{name}. Available: {available}"
             return {"type": "message", "message": msg, "output": msg}
+        arg = arg.strip()
+        if arg.split(None, 1)[:1] == [NO_UI_FLAG]:  # this is the text form already
+            arg = arg[len(NO_UI_FLAG) :].lstrip()
         try:
-            result = await cmd.handle(ctx, session_id, arg.strip())
+            result = await cmd.handle(ctx, session_id, arg)
         except Exception as e:  # noqa: BLE001 - surface as chat text, never crash the gateway
             msg = f"/{cmd.name} failed: {e}"
             # `error` lets `k3code -p` exit non-zero; chat clients render `output` and ignore it

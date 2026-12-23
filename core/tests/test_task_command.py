@@ -255,7 +255,7 @@ def test_cli_forms(monkeypatch, tmp_path):
 def test_cli_fails_when_the_task_was_refused_or_no_text_was_given(monkeypatch):
     assert invoke(monkeypatch, "x", out="/task create: no")[0].exit_code == 1
     result, sent = invoke(monkeypatch)  # stdin is not a terminal
-    assert result.exit_code == 1 and "give the task" in result.output and sent == []
+    assert result.exit_code == 2 and "give the task" in result.output and sent == []
 
 
 def test_guided_prompt_asks_only_what_the_flags_leave_open(monkeypatch, tmp_path):
@@ -277,11 +277,12 @@ def test_guided_prompt_asks_only_what_the_flags_leave_open(monkeypatch, tmp_path
             asked.append(key)
             return "do it"
 
-    command = shlex.split(task_mod.cli_command(["--model", "m"], "/w", interactive=True, prompter=Fake()))
+    values, switches, text = task_mod.guided(Fake(), {"--model": ["m"]}, set())
     assert asked == ["provider", "effort", "mode", "continuous", "task"]
-    assert command == [
-        *("task", "create", "--cwd=/w", "--model=m", "--effort=high", "--mode=auto", "--once", "--", "do it"),
-    ]
+    assert (switches, text) == ({"--once"}, "do it")
+    assert values == {"--model": ["m"], "--effort": ["high"], "--mode": ["auto"]}
+    command = shlex.split(task_mod.cli_command([], "/w", interactive=True, prompter=Fake()))
+    assert command == ["task", "create", "--cwd=/w", "--effort=high", "--mode=auto", "--once", "--", "do it"]
 
 
 @pytest.mark.parametrize(

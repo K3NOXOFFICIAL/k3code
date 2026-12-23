@@ -3,10 +3,15 @@ import type { ServerRequest } from "@k3code/shared/json-rpc-channel";
 import type { ApprovalReq, ClarifyBatchQuestion } from "../types.js";
 
 import { patchOverlayState } from "./overlayStore.js";
-import { rememberServerRequest } from "./serverRequestStore.js";
+import {
+  rememberServerRequest,
+  respondToServerRequest,
+} from "./serverRequestStore.js";
 
 export interface ServerRequestHandlerContext {
   ringPromptBell: () => void;
+  /** A command menu ended: run `command` like a typed one ("" = nothing was chosen), after showing `notice`. */
+  runCommand?: (command: string, notice: string) => void;
   setStatus: (status: string) => void;
 }
 
@@ -73,6 +78,18 @@ export function createServerRequestHandler(
     const p = request.params;
 
     switch (request.method) {
+      case "command.run": {
+        if (!ctx.runCommand) {
+          return false;
+        }
+
+        rememberServerRequest(request);
+        respondToServerRequest(request.id, {});
+        ctx.runCommand(str(p.command), str(p.notice));
+
+        return true;
+      }
+
       case "clarify": {
         const batch: ClarifyBatchQuestion[] = (
           Array.isArray(p.questions) ? (p.questions as unknown[]) : []
@@ -98,6 +115,10 @@ export function createServerRequestHandler(
                 descriptions: choices.map((_, i) => str(rawDescriptions[i])),
               }),
               ...(header && { header }),
+              ...(q.menu === true && {
+                freeText: q.free_text === true,
+                menu: true,
+              }),
               multiSelect: q.multi_select === true,
               qid: str(q.qid),
               question: str(q.question).trim(),

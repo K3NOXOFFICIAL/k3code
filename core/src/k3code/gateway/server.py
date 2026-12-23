@@ -59,6 +59,7 @@ from k3code.autonomy.ultra import Ultra, ultra_cfg
 from k3code.blockers import BlockerStore
 from k3code.cache_watch import CacheWatch
 from k3code.commands import CommandRegistry
+from k3code.commands import menu as command_menu
 from k3code.commands import tune as tune_cmd
 from k3code.commands.builtin import build_registry as build_commands
 from k3code.commands.ultra_cmd import JobSpec, typed_mode_word
@@ -859,6 +860,7 @@ class GatewayServer:
         self._server_request_futures: dict[str, asyncio.Future[dict[str, Any]]] = {}
         #: Server→client requests still unanswered: id → (session_id, frame). Re-sent on attach.
         self._open_requests: dict[str, tuple[str, str]] = {}
+        self.menu_tasks: dict[str, asyncio.Task[None]] = {}  # the open command menu of a session (commands/menu.py)
         self._active_list_pending = False
         self._stdio_client = Client(lambda line: self._write(line), authenticated=True)  # our parent's own pipe
         #: k3 panes (tuios) link: set only when this gateway runs inside a pane ($TUIOS_SOCKET + $TUIOS_PANE_ID)
@@ -1819,13 +1821,20 @@ class GatewayServer:
     # ── server→client requests ────────────────────────────────────────
 
     async def _ask_client(
-        self, method: str, params: dict[str, Any], session_id: str, *, pause_goal: bool = False
+        self,
+        method: str,
+        params: dict[str, Any],
+        session_id: str,
+        *,
+        pause_goal: bool = False,
+        blocks: bool = True,
     ) -> dict[str, Any]:
         """Send an approval/clarify/sudo/secret request to the session's clients and await the answer.
 
         With nobody attached the request stays open (a detached background session
         waits) and is re-sent when a client attaches to the session. No answer in time raises ``ApprovalTimeout``: the
         caller must treat it as a refusal. ``pause_goal``: the request is a plan, so a timeout pauses the goal at once.
+        ``blocks=False``: no work waits for the answer (a command menu), so a timeout stores no blocker.
         """
         req_id = next_request_id(method)
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
@@ -1858,7 +1867,8 @@ class GatewayServer:
             for client in self.clients:
                 if client.session_id == session_id:
                     self._send(client, cancel)
-            self._block_on_timeout(session_id, method, pause_goal=pause_goal)
+            if blocks:
+                self._block_on_timeout(session_id, method, pause_goal=pause_goal)
             raise ApprovalTimeout(f"no answer to {method} within {int(self.approval_timeout_s)} s") from None
         except asyncio.CancelledError:
             self._open_requests.pop(req_id, None)
@@ -5252,6 +5262,9 @@ async def _slash_exec(server: GatewayServer, params: dict[str, Any]) -> dict[str
     session_id = params.get("session_id")
     parts = command.split(None, 1)
     name, arg = parts[0], parts[1] if len(parts) > 1 else ""
+    cmd = server.commands.get(name)
+    if params.get("menu") is True and cmd is not None and command_menu.opens(server, cmd, arg, session_id):
+        return command_menu.start(server, cmd, session_id)
     token = _ctx_cwd.set(params.get("cwd") or None)
     try:
         return await server.dispatch_command(name, arg, session_id)

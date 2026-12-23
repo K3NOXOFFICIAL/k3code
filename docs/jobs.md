@@ -55,7 +55,12 @@ This page covers the `/jobs` commands and what a job needs from the machine.
 - Failed, blocked and identical turns are delayed (5 s up to 15 min). They never pause or fail the task.
 - `--once` runs one turn and ends.
 - `k3code task list` shows the tasks. `k3code task stop` stops all of them, `k3code task stop <id>` stops one.
-- `k3code task` without a text asks for provider, model, effort, mode, continuous and the task.
+- `k3code task` and `/task` alone open a menu: New, List, Stop, Pause, Resume. It builds a command line, shows it and
+  runs it after you agree. Esc closes the menu; after `k3code task` it also brings you back to the shell.
+- With any argument or flag the command runs at once and prints text. Flags without a task text are an error.
+- There is never a menu with `--no-ui`, with `K3CODE_NO_UI=1`, or when stdin or stdout is not a terminal: `/task --no-ui`
+  lists the tasks, `k3code task` prints its usage and exits with 2. `k3code slash`, prompts, jobs and the commands an
+  agent runs with its tools never open one either.
 - Flags come before the text: `--provider`, `--model`, `--effort`, `--mode auto|accept-edits`, `--name`, `--cwd`,
   `--budget-usd`, `--max-tokens`, `--budget-per`, `--allow`, `--deny`, `--yolo`. Put `--` before a text that starts
   with a flag or with `list` or `stop`.

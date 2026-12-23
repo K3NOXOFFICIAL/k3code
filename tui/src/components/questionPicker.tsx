@@ -95,8 +95,8 @@ export const pickerRows = (
     label,
   })),
   ...(q.multiSelect ? [{ kind: "next" } as PickerRow] : []),
-  { kind: "type" },
-  { kind: "chat" },
+  ...(q.menu && !q.freeText ? [] : [{ kind: "type" } as PickerRow]),
+  ...(q.menu ? [] : [{ kind: "chat" } as PickerRow]),
 ];
 
 /** The multi-select entries on the wire: checked options in row order, then the typed entry. */
@@ -175,7 +175,11 @@ export const initialPickerState = (req: ClarifyReq): PickerState => {
     qs,
     submitCursor: 0,
     tab: firstOpen >= 0 ? firstOpen : lastTab(questions),
-    typing: false,
+    // A menu question that only takes text: the field is open at once.
+    typing:
+      questions.length === 1 &&
+      questions[0]!.menu === true &&
+      !choicesOf(questions[0]!).length,
   };
 };
 

@@ -21,6 +21,7 @@ import {
   NATIVE_MODE,
   STARTUP_RESUME_ID,
   STARTUP_VIEW,
+  startupMenuOf,
 } from "../config/env.js";
 import { WHEEL_SCROLL_STEP } from "../config/limits.js";
 import { RESIZE_COALESCE_MS } from "../config/timing.js";
@@ -430,6 +431,7 @@ export function useMainApp(gw: GatewayClient) {
 
   const slashFlightRef = useRef(0);
   const slashRef = useRef<(cmd: string) => boolean>(() => false);
+  const startupMenuOpenRef = useRef(startupMenuOf(STARTUP_VIEW) !== "");
   const colsRef = useRef(cols);
   const scrollRef = useRef<null | ScrollBoxHandle>(null);
   const onEventRef = useRef<(ev: AnyGatewayEvent) => void>(() => {});
@@ -1177,9 +1179,23 @@ export function useMainApp(gw: GatewayClient) {
             stdout.write("\x07");
           }
         },
+        runCommand: (command, notice) => {
+          const startedByMenu = startupMenuOpenRef.current;
+          startupMenuOpenRef.current = false;
+
+          if (notice) {
+            sys(notice);
+          }
+
+          if (command) {
+            slashRef.current(command);
+          } else if (startedByMenu && !notice) {
+            die(); // `k3code task`, then Esc: back to the shell
+          }
+        },
         setStatus: (status) => patchUiState({ status }),
       }),
-    [bellOnPrompt, stdout],
+    [bellOnPrompt, die, stdout, sys],
   );
 
   onServerRequestRef.current = onServerRequest;
