@@ -5,15 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal
 
-import yaml
-
-from k3code import trust
 from k3code.commands._util import pop_flag, reply, session_cwd
 from k3code.paths import project_config_path, user_config_path
 from k3code.permissions.engine import PermissionMode, builtin_defaults
 from k3code.permissions.hardline import HARDLINE_NAMES
-from k3code.permissions.rules import Rule, expand
-from k3code.permissions.state import PermissionState, persist_rules
+from k3code.permissions.rules import Rule, expand, from_config
+from k3code.permissions.state import PermissionState, edit_permissions, keep_rules, persist_rules
 
 USAGE = (
     "Usage: /permissions | mode <default|accept-edits|plan|auto|yolo> | "
@@ -47,29 +44,57 @@ def format_overview(perms: PermissionState) -> str:
 
 
 def _remove_from_config(path: Path, rule: Rule) -> bool:
-    if not path.is_file():
-        return False
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as e:
-        raise ValueError(f"{path} is not valid YAML ({type(e).__name__})") from None
-    section = (data.get("permissions") or {}).get(rule.tool)
-    if isinstance(section, str):
-        if rule.pattern != "*" or section != rule.action:
-            return False
-        del data["permissions"][rule.tool]
-    elif isinstance(section, dict):
+    return path.is_file() and edit_permissions(path, lambda perms: _remove_entry(perms, rule))
+
+
+def _remove_entry(perms: dict[str, Any], rule: Rule) -> bool:
+    """Drop the entry of a ``permissions:`` mapping that stands for ``rule``; False when there is none."""
+    section = perms.get(rule.tool)
+    hit = None
+    if isinstance(section, dict):
         hit = next((k for k, v in section.items() if expand(str(k)) == rule.pattern and v == rule.action), None)
-        if hit is None:
-            return False
+    if isinstance(section, str) and rule.pattern == "*" and section == rule.action:
+        del perms[rule.tool]
+        _keep_siblings(perms, rule, from_config({rule.tool: section}, []))
+    elif hit is not None:
         del section[hit]
         if not section:
-            del data["permissions"][rule.tool]
+            del perms[rule.tool]
+        _keep_siblings(perms, rule, from_config({rule.tool: {hit: rule.action}}, []))
     else:
-        return False
-    with trust.keeping_trust(path):
-        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        return _remove_from_list(perms, rule)
     return True
+
+
+def _remove_from_list(perms: dict[str, Any], rule: Rule) -> bool:
+    """Drop the entry of a Claude Code list (``permissions.deny: ["Read(src/**)"]``) that the config loader reads as
+    ``rule``; False when there is none. An entry can stand for several rules (``Read(secrets)`` also covers what is
+    inside), so of two that match, the one that stands for fewer goes; its other rules stay (_keep_siblings)."""
+    entries = perms.get(rule.action)
+    if not isinstance(entries, list):
+        return False
+    readings = [from_config({rule.action: [entry]}, []) for entry in entries]
+    matches = [i for i, rules in enumerate(readings) if rule in rules]
+    if not matches:
+        return False
+    gone = min(matches, key=lambda i: len(readings[i]))
+    del entries[gone]
+    if not entries:
+        del perms[rule.action]
+    _keep_siblings(perms, rule, readings[gone])
+    return True
+
+
+def _keep_siblings(perms: dict[str, Any], rule: Rule, reading: list[Rule]) -> None:
+    """Write what a removed entry stood for besides ``rule`` back as explicit ``permissions.<tool>: {pattern: action}``:
+    removing one rule must not silently drop another (a deny above all). ValueError, naming every rule of the entry,
+    when a sibling cannot be written without bringing ``rule`` back (``mcp__a__b: deny`` is always read as
+    ``mcp__a__b__*`` too)."""
+    siblings = [r for r in reading if r != rule]
+    if any(rule in from_config({r.tool: {r.pattern: r.action}}, []) for r in siblings):
+        names = ", ".join(f"{r.action} {r.tool} {r.pattern}" for r in reading)
+        raise ValueError(f"{rule.tool} {rule.pattern} cannot be removed alone: its config entry stands for {names}.")
+    keep_rules(perms, siblings)
 
 
 Scope = Literal["session", "project", "user"]
@@ -86,7 +111,8 @@ def _config_path(perms: PermissionState, scope: str) -> Path:
 def remove_rule(perms: PermissionState, rule_id: str) -> bool:
     """Remove the rule listed as ``rule_id``; False when there is no such rule (or its config entry is gone).
 
-    Raises ValueError for a built-in rule: those cannot be removed, only overridden.
+    Raises ValueError for a built-in rule (those cannot be removed, only overridden) and for a rule whose config entry
+    also stands for others that cannot be kept without it.
     """
     found = _find(perms, rule_id)
     return found is not None and _remove(perms, *found)
@@ -139,7 +165,11 @@ def set_rule(
         src, old_rule = old
         # persist_rules overwrote a config entry with the same tool and pattern: that entry is the new rule now
         overwritten = scope != "session" and src == scope and (old_rule.tool, old_rule.pattern) == (tool, rule.pattern)
-        if not overwritten and not _remove(perms, src, old_rule):
+        try:
+            removed = overwritten or _remove(perms, src, old_rule)
+        except ValueError as e:
+            raise ValueError(f"Added the new rule, but {e}") from None
+        if not removed:
             raise ValueError(f"Added the new rule, but rule {replace_id} could not be removed.")
     return {
         "action": action,

@@ -19,7 +19,7 @@ from k3code.paths import ensure_private_dir, ensure_state_dir, private_file, use
 
 from .containment import JobContainment
 from .engine import Decision, PermissionMode, decide, parallel_mcp
-from .rules import Rule, expand, from_config
+from .rules import ACTION_RANK, Rule, expand, from_config
 
 if TYPE_CHECKING:
     from k3code.mcpclient import McpToolInfo
@@ -238,20 +238,38 @@ def _refuse_link_out_of_project(path: Path) -> None:
         raise confio.ConfigError(f"{path} is a link that leaves the project; no rule was written")
 
 
-def persist_rules(path: Path, rules: list[Rule]) -> None:
-    """Merge ``allow`` rules into ``permissions:`` of a config.yaml (created if missing). ConfigError, and nothing
-    written, for a project config that is a link out of the project.
-
-    A rule already written as a Claude Code list (``permissions.allow: ["Bash(git push:*)"]``) is left as it is:
-    adding the same rule again would duplicate it (the list entry plus a new ``permissions.<tool>`` mapping)."""
+def edit_permissions(path: Path, change: Callable[[dict[str, Any]], bool]) -> bool:
+    """Let ``change`` edit the ``permissions:`` mapping of a config.yaml (created if missing) and write the file once,
+    atomically and under its lock; its answer, and nothing is written when that is False. ConfigError, and nothing
+    written, for a project config that is a link out of the project and for a file that is not valid YAML."""
     _refuse_link_out_of_project(path)  # first: the directory and the lock file below would follow the link too
     ensure_state_dir(path.parent)  # 0700 for the user config's $K3CODE_HOME, the umask's mode in a project
     with confio.locked(path):  # read-modify-write: two approvals at once must not drop one another's rule
         _refuse_link_out_of_project(path)  # again: the link may have been put there while this waited for the lock
         data: dict[str, Any] = {}
         if path.is_file():
-            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        perms = data.setdefault("permissions", {})
+            try:
+                data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            except yaml.YAMLError as e:
+                raise confio.ConfigError(f"{path} is not valid YAML ({type(e).__name__})") from None
+        if not change(data.setdefault("permissions", {})):
+            return False
+        with trust.keeping_trust(path):
+            confio.atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
+    return True
+
+
+def persist_rules(path: Path, rules: list[Rule]) -> None:
+    """Merge ``rules`` into ``permissions:`` of a config.yaml (see :func:`edit_permissions`). An entry that a rule
+    overwrites can stand for more than its own pattern (``mcp__fs: deny`` is ``mcp__fs__*`` too): those other rules
+    are kept, in the same write.
+
+    A rule already written as a Claude Code list (``permissions.allow: ["Bash(git push:*)"]``) is left as it is:
+    adding the same rule again would duplicate it (the list entry plus a new ``permissions.<tool>`` mapping)."""
+
+    def merge(perms: dict[str, Any]) -> bool:
+        lost: list[Rule] = []
+        replaced: set[tuple[str, str]] = set()  # the user's new action stands for these
         for r in rules:
             if _in_list(perms, r):
                 continue  # already there, as a Claude Code list entry
@@ -259,9 +277,29 @@ def persist_rules(path: Path, rules: list[Rule]) -> None:
             if not isinstance(entry, dict):
                 entry = {} if entry is None else {"*": entry}
                 perms[r.tool] = entry
+            if r.pattern in entry:
+                lost += from_config({r.tool: {r.pattern: entry[r.pattern]}}, [])
             entry[r.pattern] = r.action
-        with trust.keeping_trust(path):
-            confio.atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
+            replaced.add((r.tool, r.pattern))  # not a rule skipped above: nothing was written for it
+        keep_rules(perms, [r for r in lost if (r.tool, r.pattern) not in replaced])
+        return True
+
+    edit_permissions(path, merge)
+
+
+def keep_rules(perms: dict[str, Any], rules: list[Rule]) -> None:
+    """Write ``rules``, which an entry removed from ``perms`` stood for, back as explicit
+    ``permissions.<tool>: {pattern: action}``. One that ``perms`` still holds at least as strictly is left out."""
+    for r in rules:
+        held = [ACTION_RANK[x.action] for x in from_config(perms, []) if (x.tool, x.pattern) == (r.tool, r.pattern)]
+        if max(held, default=0) >= ACTION_RANK[r.action]:
+            continue
+        section = perms.get(r.tool)
+        if not isinstance(section, dict):
+            section = {} if section is None else {"*": section}
+            perms[r.tool] = section
+        key = next((k for k in section if isinstance(k, str) and expand(k) == r.pattern), r.pattern)
+        section[key] = r.action
 
 
 def _in_list(perms: dict[str, Any], rule: Rule) -> bool:

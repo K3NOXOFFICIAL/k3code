@@ -292,3 +292,60 @@ async def test_a_link_entry_to_a_file_in_the_worktrees_folder_also_stops_the_rea
 
     assert await wt.reap(repo) is None
     assert (victim / "marker.txt").exists()
+
+
+def noisy_git(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a git first on PATH that prints a warning on stderr, then runs the real one: output on both streams."""
+    real = shutil.which("git")
+    assert real is not None
+    fake = root / "noisybin" / "git"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\necho 'warning: noise on stderr' >&2\nexec '{real}' \"$@\"\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+
+
+async def test_the_git_helper_returns_stdout_alone_so_a_parsed_value_is_never_polluted(tmp_path, monkeypatch) -> None:
+    """The git helper must not merge stderr into stdout: a warning git prints on stderr would land next to a value the
+    caller parses (the common directory, a root path, a commit SHA) and corrupt it. On a zero exit the helper returns
+    stdout alone, so the value it parses is exactly what git wrote to stdout."""
+    repo = git_repo(tmp_path / "repo")
+    sha = sh(repo, "rev-parse", "HEAD")
+    noisy_git(tmp_path, monkeypatch)
+    assert await wt.git(repo, "rev-parse", "--git-common-dir") == (0, ".git\n")
+    assert await wt.git(repo, "rev-parse", "HEAD") == (0, sha)
+    # The end-to-end value: the worktrees check reads the common directory and still sees the symlink.
+    victim = victim_tree(tmp_path)
+    (repo / ".git" / "worktrees").symlink_to(victim, target_is_directory=True)
+    assert await wt.worktrees_dir_problem(repo) is not None
+
+
+async def test_a_merge_conflict_keeps_its_text_when_git_also_warns_on_stderr(tmp_path, monkeypatch) -> None:
+    """git prints CONFLICT and the file name on stdout: a failed merge returns both streams, not stderr alone."""
+    repo = git_repo(tmp_path / "repo")
+    tree = await wt.create(repo, "clash")
+    (tree.path / "a.py").write_text("x = 2\n")
+    sh(tree.path, "commit", "-qam", "child")
+    (repo / "a.py").write_text("x = 3\n")
+    sh(repo, "commit", "-qam", "parent")
+    noisy_git(tmp_path, monkeypatch)
+    merged, text = await wt.merge(tree)
+    assert not merged
+    assert "CONFLICT" in text and "a.py" in text
+    assert "noise on stderr" in text
+
+
+async def test_head_sha_is_empty_when_the_repository_has_no_commit(tmp_path) -> None:
+    """A caller's truthiness check ("not head_sha") must skip a repository with no commit yet: head_sha returns ""
+    there, not the git error text standing in for a SHA."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    assert await wt.head_sha(repo) == ""  # no commit: empty, so "not head_sha" skips it
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-q", "--allow-empty", "-m", "x"],
+        cwd=repo,
+        check=True,
+    )
+    sha = await wt.head_sha(repo)
+    assert len(sha) == 40 and sha.isalnum()  # a real SHA once there is a commit
