@@ -99,6 +99,46 @@ def test_remove_rule_from_a_claude_code_list(tmp_path):
     assert "allow" not in yaml.safe_load(path2.read_text())["permissions"]
 
 
+def test_remove_rule_from_a_list_beside_a_section_of_the_same_tool(tmp_path, monkeypatch):
+    """A `bash:` section without the rule must not end the search: the rule is in the `allow` list."""
+    import yaml
+
+    perms = _perms(tmp_path, monkeypatch)
+    path = project_config_path(tmp_path)
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump({"permissions": {"allow": ["Bash(git push:*)"], "bash": {"ls *": "allow"}}}))
+    trust.record(tmp_path, trusted=True)
+    perms.reload()
+    assert perms.project_rules[0] == Rule(tool="bash", pattern="git push *", action="allow")
+    assert remove_rule(perms, "p1") is True
+    assert yaml.safe_load(path.read_text())["permissions"] == {"bash": {"ls *": "allow"}}
+
+    path.write_text(yaml.safe_dump({"permissions": {"allow": ["Bash(git push:*)"], "bash": "ask"}}))
+    trust.record(tmp_path, trusted=True)
+    perms.reload()
+    assert remove_rule(perms, "p1") is True
+    assert yaml.safe_load(path.read_text())["permissions"] == {"bash": "ask"}
+
+
+def test_remove_a_path_rule_from_a_list(tmp_path):
+    """The loader reads a relative path deny as `*/src/**`, so the entry is found by what the loader makes of it."""
+    import yaml
+
+    from k3code.commands.permissions_cmd import _remove_from_config
+    from k3code.permissions.rules import from_config
+
+    path = tmp_path / "config.yaml"
+    entries = ["Read(src/**)", "Read(secrets)", "Read(secrets/*)"]
+    path.write_text(yaml.safe_dump({"permissions": {"deny": entries}}))
+    [rule] = from_config({"deny": ["Read(src/**)"]})
+    assert rule.pattern == "*/src/**"
+    assert _remove_from_config(path, rule) is True
+    assert yaml.safe_load(path.read_text())["permissions"]["deny"] == entries[1:]
+    # `Read(secrets)` reads as this rule too, but dropping it would also open `secrets` itself
+    assert _remove_from_config(path, Rule(tool="read", pattern="*/secrets/*", action="deny")) is True
+    assert yaml.safe_load(path.read_text())["permissions"]["deny"] == ["Read(secrets)"]
+
+
 def test_set_rule_replace_keeps_the_old_rule_when_the_add_fails(tmp_path, monkeypatch):
     perms = _perms(tmp_path, monkeypatch)
     set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project")

@@ -12,7 +12,7 @@ from k3code.commands._util import pop_flag, reply, session_cwd
 from k3code.paths import project_config_path, user_config_path
 from k3code.permissions.engine import PermissionMode, builtin_defaults
 from k3code.permissions.hardline import HARDLINE_NAMES
-from k3code.permissions.rules import RULE_LISTS, Rule, expand, parse_specifier
+from k3code.permissions.rules import Rule, expand, from_config
 from k3code.permissions.state import PermissionState, persist_rules
 
 USAGE = (
@@ -52,45 +52,37 @@ def _remove_from_config(path: Path, rule: Rule) -> bool:
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     perms = data.get("permissions") or {}
     section = perms.get(rule.tool)
-    if isinstance(section, str):
-        if rule.pattern != "*" or section != rule.action:
-            return False
-        del perms[rule.tool]
-    elif isinstance(section, dict):
+    hit = None
+    if isinstance(section, dict):
         hit = next((k for k, v in section.items() if expand(str(k)) == rule.pattern and v == rule.action), None)
-        if hit is None:
-            return False
+    if isinstance(section, str) and rule.pattern == "*" and section == rule.action:
+        del perms[rule.tool]
+    elif hit is not None:
         del section[hit]
         if not section:
             del perms[rule.tool]
-    elif rule.action in RULE_LISTS and isinstance(perms.get(rule.action), list):
-        # a Claude Code list (permissions.allow/ask/deny: ["Bash(git push:*)"]): the rule is one of those specifiers
-        removed = _remove_from_list(perms, rule.action, rule)
-        if not removed:
-            return False
-    else:
+    elif not _remove_from_list(perms, rule):
         return False
     with trust.keeping_trust(path):
         path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return True
 
 
-def _remove_from_list(perms: dict[str, Any], action: str, rule: Rule) -> bool:
-    """Drop the specifier of ``rule`` from the ``permissions.<action>`` list; False when none matches."""
-    entries = perms[action]
-    for i, entry in enumerate(entries):
-        if not isinstance(entry, str):
-            continue
-        parsed = parse_specifier(entry)
-        if parsed is None:
-            continue
-        tool, pattern = parsed
-        if tool == rule.tool and expand(pattern) == rule.pattern:
-            del entries[i]
-            if not entries:
-                del perms[action]
-            return True
-    return False
+def _remove_from_list(perms: dict[str, Any], rule: Rule) -> bool:
+    """Drop the entry of a Claude Code list (``permissions.deny: ["Read(src/**)"]``) that the config loader reads as
+    ``rule``; False when there is none. An entry can stand for several rules (``Read(secrets)`` also covers what is
+    inside), so of two that match, the one that stands for fewer goes."""
+    entries = perms.get(rule.action)
+    if not isinstance(entries, list):
+        return False
+    readings = [from_config({rule.action: [entry]}, []) for entry in entries]
+    matches = [i for i, rules in enumerate(readings) if rule in rules]
+    if not matches:
+        return False
+    del entries[min(matches, key=lambda i: len(readings[i]))]
+    if not entries:
+        del perms[rule.action]
+    return True
 
 
 Scope = Literal["session", "project", "user"]
