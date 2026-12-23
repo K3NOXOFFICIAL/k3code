@@ -122,7 +122,9 @@ def child_env(extra: tuple[str, ...]) -> dict[str, str]:
 
 
 def _git(cwd: Path | str, *args: str) -> tuple[int, str]:
-    """git as an arg list in ``cwd``: (exit code, stdout + stderr). Never raises."""
+    """git as an arg list in ``cwd``: (exit code, text). Never raises. On a zero exit the text is stdout alone, so a
+    value the caller parses (a repository root, a commit SHA) is never polluted by a warning git prints on stderr; on
+    a non-zero exit the text is stderr (or stdout when stderr is empty), so an error message keeps its detail."""
     try:
         done = subprocess.run(
             sandbox.harness_git_argv(*args),  # hooks and fsmonitor off: the repo is not trusted
@@ -137,7 +139,10 @@ def _git(cwd: Path | str, *args: str) -> tuple[int, str]:
         )
     except (OSError, subprocess.SubprocessError) as e:
         return 1, f"git failed: {type(e).__name__}"
-    return done.returncode, (done.stdout + done.stderr).strip()
+    rc = done.returncode
+    stdout = (done.stdout or "").strip()
+    stderr = (done.stderr or "").strip()
+    return rc, (stderr or stdout) if rc != 0 else stdout
 
 
 def _slug(branch: str) -> str:
