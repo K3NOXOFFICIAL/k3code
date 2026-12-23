@@ -123,7 +123,7 @@ from k3code.permissions.classifier import classifier_settings
 from k3code.permissions.classifier import classify as classify_permission
 from k3code.permissions.containment import JobContainment
 from k3code.permissions.state import PermissionState, mcp_trusted_servers, persist_rules, project_config_path
-from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
+from k3code.prompting import build_system_prompt, session_base_prompt
 from k3code.providers import effort as effort_mod
 from k3code.providers import make_providers, provider_signature
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
@@ -259,9 +259,6 @@ class LiveSession:
         self.session_id = session_id
         self.stored = stored
         self.server = server
-        self.system_prompt = base_prompt(
-            prompt_profile(server.config)
-        )  # base prompt; per-turn extras via build_system_prompt
         self.loop: AgentLoop | None = None
         self.turn_task: asyncio.Task[None] | None = None
         self._tools_cache: dict[str, list[str]] | None = None  # banner info, see live_info
@@ -395,22 +392,33 @@ class LiveSession:
         #: /go after /ultraplan: {task, plan, path}; consumed by the next turn's scope gate.
         self.preapproved_plan: dict[str, Any] | None = None
         #: What the session's first prompt read of the inputs that change under it (``prompting.prompt_sections``):
-        #: the custom style text, the skills index, the MCP section and the learned tail (memory files, learned notes,
-        #: facts, gotchas, overlay). Skill files, MCP connections and the background review and distill change those
-        #: mid-session, and the prompt must stay the cached prefix until the conversation is rewritten anyway or the
-        #: user changes an input on purpose.
+        #: the base prompt, the custom style text, the skills index, the MCP section, the learned tail (memory files,
+        #: learned notes, facts, gotchas, overlay) and the agent types the ``task`` tool names. Skill and agent files,
+        #: MCP connections and the background review and distill change those mid-session, and the prompt must stay the
+        #: cached prefix until the conversation is rewritten anyway or the user changes an input on purpose.
         self.prompt_frozen: dict[str, Any] = {}
+
+    @property
+    def system_prompt(self) -> str:
+        """The base prompt for the provider block this session's turns try first; per-turn extras are added by
+        build_system_prompt."""
+        config = self.server.config
+        return session_base_prompt(config, active_provider(config, self.stored.provider), self.prompt_frozen)
 
     def refresh_prompt_inputs(self, *slots: str) -> None:
         """Read the prompt's snapshot afresh at the next loop: all of it when the conversation was rewritten
         (compaction, /clear), the session moved to another project or the user changed its memory on purpose
         (/memory add); only ``slots`` (``style``, ``skills``, ``mcp``, ``learned``) after a command that changed
-        those (/output-style, /reload-skills, /mcp reload, /reload)."""
+        those (/output-style, /reload-skills, /mcp reload, /reload). The agent types go with ``skills``: both are
+        files the user adds."""
         if not slots:
             self.prompt_frozen.clear()
             self.cache_watch.reset()  # a rewritten conversation is a new cache prefix: its first call is a miss
         for slot in slots:
             self.prompt_frozen.pop(slot, None)
+        if not slots or "skills" in slots:
+            self.prompt_frozen.pop("agents", None)
+            self.server.subagents.reload_types()
 
     @property
     def unattended(self) -> bool:
@@ -2509,7 +2517,7 @@ class GatewayServer:
         register_mcp_tools(loop.tools, self.mcp)
         for install in session.extra_tools:
             install(loop.tools)
-        register_task_tools(loop.tools, self, session, depth=1)
+        register_task_tools(loop.tools, self, session, depth=1, frozen=session.prompt_frozen)
         register_agent_tools(loop.tools, self, session)
         register_web_tools(loop.tools, self.config, fetcher=self.web_fetcher, mcp=self.mcp, browser=self.browser)
         session.overhead_tokens = overhead_tokens(loop.system_prompt, loop.tool_specs())

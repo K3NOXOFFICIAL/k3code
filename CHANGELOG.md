@@ -5,6 +5,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 ## Unreleased
 
 ### Fixed
+- **Slim tool specs keep what a small model needs.** `task` lists the loaded agent types as an `enum` of `agent_type`, and the first sentence of `write` and `edit` says that the file must be read first; `tool_profile: slim` used to cut both. The slim base prompt now has the guidance on refused reads and credential paths.
 - **`x` in the agent view stops a background agent for good.** A session that `k3task` or a job keeps going started its next turn right after the stop. Now the turn and its background commands end, the job is stopped, automated background prompts are refused, and the row reads "stopped". The session and its files stay.
 - **A `k3task` session cannot start sub-agents.** `prompt.background` takes `no_subagents`: the new session gets no `task` or `agent_run` tool, no fan-out, no ultra modes, and `/bg` and `/jobs create` are refused in it. The flag is saved with the session.
 - **HTTP MCP servers that forget their session are reconnected.** After a 404 "Session terminated", "Session not found" or "Unknown MCP session", k3code connects again and retries the call once.
@@ -12,6 +13,8 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - **Recipe commands honor `--config-dir`**, and `recipe run` takes `--max-turns` and `--max-tool-repetitions`. A recipe's `max_turns` still only lowers the limit.
 
 ### Added
+- **`tool_profile: slim` also selects the slim base prompt** while that provider is the one the turns try first (a provider that skips the main tier does not count); `context.prompt_profile` still decides when it is set. The `anthropic` kind now honours `tool_profile` and `repair_text_calls` too.
+- **Stall limits per provider.** `stall_first_seconds` and `stall_idle_seconds` on an `openai` or `anthropic` entry replace the built-in 60 s and 120 s (300 s for reasoning models); a local server that reads a long prompt for minutes no longer fails over.
 - **k3code drives other ACP agents.** `acp.agents.<name>` in the user config (`command`, `args`, `env`, `secrets` as `env:NAME`/`bw:ITEM` refs, `cwd`, `timeout_s`) adds the `agent_run` tool, which asks before every call, and `k3code acp-run <agent> "<prompt>"`. The agent runs sandboxed without provider keys; its permission requests follow k3code's rules (an ask is rejected in `acp-run`). A project config cannot set `acp`.
 - **`/maxagents` shows and sets the sub-agent limits.** `/maxagents <1-64|auto>` sets `ultracode.max_agents` (the total one run may start; `auto` sizes it from the plan, up to 24), `/maxagents parallel <1-8>` sets `autonomy.agents.max_parallel` (children running at once), and `--session` keeps either for this session only (in the session's metadata, inherited by nothing). Without it the value is saved in the user config after validation. A fan-out's width and budget follow the session's setting, and /ultracode starts with it.
 

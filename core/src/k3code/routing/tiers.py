@@ -134,6 +134,13 @@ def active_provider(config: Any, chosen: str = "") -> str:
     return names[0] if names else ""
 
 
+def first_main_block(config: Any, provider: str = "") -> Any:
+    """The config block whose model a main-tier turn tries first: ``provider``, then config order, passing over the
+    blocks that skip the main tier (unless all do, as in :func:`tier_model_specs`). None when there are no blocks."""
+    entries = sorted(getattr(config, "providers", None) or [], key=lambda p: p.name != provider)
+    return next((p for p in entries if not _skips_tier(p, Tier.MAIN)), entries[0] if entries else None)
+
+
 def router_options(config: Any) -> dict[str, Any]:
     """``router:`` settings (max_inline_wait, quota_cooldown) and the ``models.<id>.context_window`` entries as
     Router keyword arguments."""

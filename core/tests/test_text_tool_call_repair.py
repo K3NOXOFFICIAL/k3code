@@ -6,6 +6,7 @@ import json
 import httpx
 import pytest
 
+from k3code.providers.anthropic import AnthropicProvider
 from k3code.providers.openai_compat import OpenAICompatProvider
 from k3code.providers.textcalls import parse_text_tool_calls
 from k3code.providers.types import Message, ToolSpec
@@ -119,3 +120,31 @@ async def test_provider_off_by_default():
 async def test_provider_leaves_a_real_answer_alone():
     msg = await _final(_provider("Done. Nothing to change.", True))
     assert msg.tool_calls == [] and msg.content == "Done. Nothing to change."
+
+
+def _anthropic(text: str, repair: bool) -> AnthropicProvider:
+    events = [
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}},
+        {"type": "message_stop"},
+    ]
+    body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return AnthropicProvider(name="a", base_url="https://a.test", api_key="k", client=client, repair_text_calls=repair)
+
+
+async def test_anthropic_turns_text_call_into_tool_call():
+    first, second = await _final(_anthropic(TEXT, True)), await _final(_anthropic(TEXT, True))
+    assert [(c.name, c.arguments) for c in first.tool_calls] == [("bash", {"command": "ls"})]
+    assert first.content == "Let me check." and first.stop_reason == "tool_use"
+    assert first.tool_calls[0].id != second.tool_calls[0].id  # the API refuses a conversation with a repeated id
+
+
+async def test_anthropic_leaves_text_alone_when_off_or_not_a_call():
+    off, answer = await _final(_anthropic(TEXT, False)), await _final(_anthropic("Done.", True))
+    assert off.tool_calls == [] and off.content == TEXT and off.stop_reason == "end_turn"
+    assert answer.tool_calls == [] and answer.content == "Done." and answer.stop_reason == "end_turn"

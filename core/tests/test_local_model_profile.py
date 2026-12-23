@@ -1,6 +1,6 @@
-"""Local-model profile: ``tool_profile: slim`` on an openai provider entry sends every tool with a one-sentence
-description and no per-parameter prose (names, types, required unchanged), ``context.prompt_profile: slim`` selects the
-short base prompt, and the defaults leave both untouched."""
+"""Local-model profile: ``tool_profile: slim`` on a provider entry sends every tool with a one-sentence description and
+no per-parameter prose (names, types, required unchanged) and selects the short base prompt while that provider goes
+first; ``context.prompt_profile`` overrides that, and the defaults leave both untouched."""
 
 from __future__ import annotations
 
@@ -9,12 +9,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from k3code.config import ProviderEntry
-from k3code.prompting import base_prompt, prompt_profile
+from k3code.config import ProviderEntry, Settings
+from k3code.prompting import assemble_mode, base_prompt, prompt_profile
+from k3code.providers import make_providers
+from k3code.providers.anthropic import AnthropicProvider
 from k3code.providers.openai_compat import OpenAICompatProvider
 from k3code.providers.slim import MAX_DESCRIPTION, slim_tool_specs
 from k3code.providers.types import Message, ToolSpec
+from k3code.routing.tiers import TaskKind
 from k3code.tools import build_registry
+from m1cmd_helpers import cmd, make_server, new_session
 
 
 def spec() -> ToolSpec:
@@ -103,3 +107,85 @@ def test_prompt_profile_reads_the_context_knob():
     assert prompt_profile(SimpleNamespace(context={})) == "full"
     assert prompt_profile(SimpleNamespace(context={"prompt_profile": "huge"})) == "full"
     assert prompt_profile(SimpleNamespace()) == "full"
+
+
+def test_slim_write_and_edit_still_say_to_read_the_file_first():
+    slim = {t.name: t.description for t in slim_tool_specs(build_registry().specs())}
+    assert "must be read first" in slim["write"] and "must be read first" in slim["edit"]
+
+
+def test_the_anthropic_kind_sends_slim_tools_too():
+    kw = {"name": "a", "kind": "anthropic", "base_url": "http://127.0.0.1:1", "api_key_env": ""}
+    wire = {}
+    for profile in ("full", "slim"):
+        (p,) = make_providers([ProviderEntry(**kw, tool_profile=profile)])
+        assert isinstance(p, AnthropicProvider)
+        (wire[profile],) = p._payload(
+            [Message(role="user", content="hi")], [spec()], "m", max_tokens=100, temperature=None
+        )["tools"]
+    assert wire["full"]["description"].endswith("here.")
+    assert wire["slim"]["description"] == "Replace text in a file."
+    assert "description" not in wire["slim"]["input_schema"]["properties"]["path"]
+
+
+def entry(name: str, tool_profile: str = "full", **kw) -> ProviderEntry:
+    return ProviderEntry(name=name, kind="openai", base_url="http://x", api_key_env="", tool_profile=tool_profile, **kw)
+
+
+def test_a_slim_provider_selects_the_slim_prompt_and_an_explicit_profile_wins():
+    providers = [entry("local", "slim"), entry("cloud")]
+    config = Settings(providers=providers)
+    assert prompt_profile(config) == prompt_profile(config, "local") == "slim"
+    assert prompt_profile(config, "cloud") == "full"
+    assert prompt_profile(Settings(providers=providers[::-1])) == "full"  # slim, but not the block tried first
+    assert prompt_profile(Settings(providers=providers, context={"prompt_profile": "full"})) == "full"
+    assert prompt_profile(Settings(providers=providers, context={"prompt_profile": "slim"}), "cloud") == "slim"
+
+
+def test_a_block_that_skips_the_main_tier_does_not_choose_the_prompt(tmp_path):
+    helper = entry("local", "slim", tiers={"main": []})
+    config = Settings(providers=[helper, entry("cloud")])
+    assert prompt_profile(config) == prompt_profile(config, "local") == "full"  # headless and ACP; a session's pick
+    for mode in ("interactive", "headless"):
+        assert assemble_mode(mode, cwd=tmp_path, config=config)[1][0][1] == base_prompt().rstrip()
+    # the next block that does take main-tier turns decides, and when every block skips the tier none is passed over
+    assert prompt_profile(Settings(providers=[entry("c", tiers={"main": []}), entry("l2", "slim")]), "c") == "slim"
+    assert prompt_profile(Settings(providers=[helper])) == "slim"
+
+
+def test_the_prompt_dump_shows_the_profile_a_run_gets(tmp_path):
+    config = Settings(providers=[entry("cloud"), entry("local", "slim")], default_provider="local")
+    base = {mode: assemble_mode(mode, cwd=tmp_path, config=config)[1][0][1] for mode in ("interactive", "headless")}
+    assert base["interactive"] == base_prompt("slim").rstrip()
+    assert base["headless"] == base_prompt().rstrip()  # -p walks the blocks in config order
+
+
+async def test_a_sessions_base_prompt_follows_its_provider_and_is_otherwise_stable(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path, monkeypatch)
+    server.config.providers = [entry("cloud"), entry("local", "slim")]
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    try:
+        live = server.live[await new_session(server, repo)]
+
+        def prompt() -> str:
+            return server._build_loop(live, None, server.router, TaskKind.INTERACTIVE_TURN, None).system_prompt
+
+        full = prompt()
+        assert full.startswith(base_prompt().rstrip())
+        await cmd(server, "/provider local", live.session_id)
+        slim = prompt()
+        assert slim.startswith(base_prompt("slim").rstrip())
+        # an update that rewrites the prompt files under a running daemon does not change a session's prefix
+        monkeypatch.setattr("k3code.prompting.base_prompt", lambda profile="full": f"rewritten {profile}")
+        assert prompt() == slim
+        await cmd(server, "/provider cloud", live.session_id)
+        assert prompt().startswith("rewritten full")
+    finally:
+        await server.close()
+
+
+def test_the_slim_base_prompt_keeps_the_refusal_and_credential_guidance():
+    slim = base_prompt("slim")
+    for needle in ("/add-dir", "reversible option", "Credential paths are refused: don't retry them"):
+        assert needle in slim, needle

@@ -482,9 +482,11 @@ mcp:
 
 `reasoning_effort` (openai kind) sends that value as `reasoning_effort` on every request to the entry, for a local server that reads one (a model on Maya/Inkling takes `none`, `low`, `medium`, `high`, `max` or a number such as `0.9`; `none` skips the thinking block and answers in about half the time). `/effort` still wins for the turns it sets. Omit it to send nothing.
 
-`tool_profile: slim` (openai kind) sends every tool with a one-sentence description and no per-parameter prose (tool and parameter names, types and required fields stay), and `context: {prompt_profile: slim}` in the config selects a short base prompt. Together they are meant for a local model such as Maya/Inkling: on a 90-task agent run they cut the prompt tokens by 60% and, with `reasoning_effort: none`, the wall time by 41% with the same pass rate.
+`tool_profile: slim` (openai and anthropic kinds) sends every tool with a one-sentence description and no per-parameter prose (tool and parameter names, types and required fields stay), and selects a short base prompt while that provider is the one a session's turns try first. When a chain that starts with such a provider fails over to a cloud model, the cloud model also gets the slim prompt. `context: {prompt_profile: slim}` or `full` in the config sets the base prompt for every provider instead. Together they are meant for a local model such as Maya/Inkling: on a 90-task agent run they cut the prompt tokens by 60% and, with `reasoning_effort: none`, the wall time by 41% with the same pass rate.
 
-Two more options for a local model that ends a turn too early (both off by default). `repair_text_calls: true` (openai kind, on the provider entry) turns a tool call the model wrote as text, either `{"name":"bash","args":{...}}` or `<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>`, into a real tool call; only a tool the request advertised counts. `nudge_stalled_turns: N` (top level of the config) answers a turn that ends empty, as a text call or announcing an action ("Let me check ...") with a "continue" message, at most N times per prompt. On Maya/Inkling in real k3code backlog tasks, about half of the runs ended in one of these ways.
+Two more options for a local model that ends a turn too early (both off by default). `repair_text_calls: true` (openai and anthropic kinds, on the provider entry) turns a tool call the model wrote as text, either `{"name":"bash","args":{...}}` or `<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>`, into a real tool call; only a tool the request advertised counts. `nudge_stalled_turns: N` (top level of the config) answers a turn that ends empty, as a text call or announcing an action ("Let me check ...") with a "continue" message, at most N times per prompt. On Maya/Inkling in real k3code backlog tasks, about half of the runs ended in one of these ways.
+
+`stall_first_seconds` and `stall_idle_seconds` (openai and anthropic kinds, on the provider entry) set how long a reply may show no output before it counts as stalled, is retried once and then fails over: from the request to the first output (default 60), and between two outputs (default 120). A reasoning model gets 300 for the first one on an openai entry and for the second one on an anthropic entry. Keepalives do not count as output. Raise `stall_first_seconds` for a local server that needs minutes to read a long prompt.
 
 Which effort to use: on 48 real maintenance edits (lint findings in one file, each change checked by ruff and the module's tests) a local Inkling model with `reasoning_effort: none` passed 31 of 32 in a median of about 20 s (the 32nd, re-run after a fault in the checking sandbox was fixed, also passed), and with default thinking 11 of 16 in about 4 to 5 times the wall time; the misses were empty final messages and 600 s time-outs after long thinking. On a hard localisation task over 24 files, thinking helped (27 of 30 against 23 of 30). So: `none` for edits, `/effort high` for a hard search. These are small samples on one model.
 
@@ -497,10 +499,10 @@ providers:
     base_url: http://127.0.0.1:18000/v1
     api_key_env: LOCAL_KEY
     reasoning_effort: none        # /effort high for a hard search
-    tool_profile: slim
+    tool_profile: slim            # also selects the short base prompt
     repair_text_calls: true
+    stall_first_seconds: 300      # a long prompt on a cold cache
     models: {default: inkling, strong: inkling, cheap: inkling}
-context: {prompt_profile: slim}
 nudge_stalled_turns: 3
 hooks:
   PreToolUse:                     # send the model to read/grep/glob/edit instead of shell file access
