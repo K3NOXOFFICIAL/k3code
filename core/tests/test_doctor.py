@@ -233,7 +233,11 @@ def _browser_with_tools(monkeypatch, tmp_path, ldd_out=None, apt=True, apt_knows
         tools["ldd"] = "".join(f"echo '{ln}'\n" for ln in ldd_out)
     if apt:
         tools["apt-get"] = "exit 0\n"
-        tools["apt-cache"] = 'case "$2" in ' + "|".join(apt_knows or ("-",)) + ") exit 0 ;; *) exit 100 ;; esac\n"
+        # real `apt-cache show <pkg>` prints a "Package: <name>" header and exits 0 for a package it lists, 100
+        # otherwise; the mock must do the same so the output check (not just the exit code) is exercised
+        tools["apt-cache"] = (
+            'case "$2" in ' + "|".join(apt_knows or ("-",)) + ') echo "Package: $2"; exit 0 ;; *) exit 100 ;; esac\n'
+        )
     for name, body in tools.items():
         (bindir / name).write_text("#!/bin/sh\n" + body)
         (bindir / name).chmod(0o755)
@@ -268,6 +272,35 @@ def test_browser_check_picks_the_alsa_package_this_release_has(monkeypatch, tmp_
     """Ubuntu 24.04 renamed libasound2 to libasound2t64; older releases still ship libasound2."""
     doctor = _browser_with_tools(monkeypatch, tmp_path, ("\tlibasound.so.2 => not found",))
     assert doctor.check_browser().fix == "sudo apt-get install -y libasound2"
+
+
+def test_apt_package_needs_a_listed_package_not_just_a_zero_exit(monkeypatch):
+    """apt-cache show can exit 0 for "no packages found" (an empty or stale list); the t64 package is used only
+    when the output actually carries its Package: header, so a zero exit with no such header keeps the plain name."""
+    import subprocess
+
+    from k3code import doctor
+
+    # exit 0 but no Package: header (the "no packages found" case)
+    monkeypatch.setattr(
+        doctor.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="No packages found\n", stderr=""),
+    )
+    assert doctor._apt_package("libasound2") == "libasound2"
+    # a real listing carries the header
+    listed = "Package: libasound2t64\nArchitecture: amd64\n"
+    monkeypatch.setattr(
+        doctor.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=listed, stderr="")
+    )
+    assert doctor._apt_package("libasound2") == "libasound2t64"
+    # a non-zero exit keeps the plain name
+    monkeypatch.setattr(
+        doctor.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 100, stdout="", stderr=""),
+    )
+    assert doctor._apt_package("libasound2") == "libasound2"
 
 
 def test_browser_check_sends_other_missing_libraries_to_playwright_install_deps(monkeypatch, tmp_path):
