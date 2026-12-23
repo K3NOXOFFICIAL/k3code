@@ -60,7 +60,6 @@ PENDING: frozenset[str] = frozenset(
         "memory",
         "model",
         "optimizer",
-        "output-style",
         "pause",
         "permissions",
         "preview",
@@ -1021,3 +1020,28 @@ async def test_accepting_a_proposal_shows_its_action_and_a_long_text_is_cut(tmp_
     assert asked[-1][0]["choices"][0] == "Cancel" and "run the full plan now" in asked[-1][0]["question"]
     [text] = asked[1][0]["descriptions"]
     assert text == "pending: " + " ".join(["word"] * 60)[:100]
+
+
+async def only_bare_opens(tmp_path, monkeypatch, name, args):
+    """A bare ``name`` opens its menu, and Esc runs nothing; ``name args`` prints text and asks nothing."""
+    for command in (name, f"{name} {args}"):
+        home = tmp_path / str(len(command))
+        home.mkdir()
+        result, asked, ended, _ = await open_menu(home, monkeypatch, {}, command=command)
+        if command == name:
+            assert (result["type"], len(asked), ended) == ("menu", 1, [{"command": "", "notice": ""}])
+        else:
+            assert result["type"] == "message" and result["output"] and asked == [] and ended == []
+
+
+async def test_output_style_menu(tmp_path, monkeypatch):
+    await only_bare_opens(tmp_path, monkeypatch, "output-style", "concise")
+    _, choose, run = await session_menu(tmp_path, monkeypatch, "output-style")
+    line, asked = await choose(Action="This session", Style="concise")
+    assert line == "/output-style concise" and "set to concise for this session (" in await run(line)
+    assert {"default", "concise", "explanatory", "learning"} <= set(asked[1][0]["choices"])
+    line, asked = await choose(Action="Also the default", Style="learning")
+    assert line == "/output-style --default learning"
+    assert dict(zip(asked[1][0]["choices"], asked[1][0]["descriptions"], strict=True))["concise"] == "current"
+    assert (await choose(Action="Also the default"))[0] is None  # left open: nothing runs
+    assert "Available:" in await run((await choose(Action="Show"))[0].removesuffix(" --no-ui"))

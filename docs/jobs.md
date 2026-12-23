@@ -59,6 +59,7 @@ Esc closes the menu.
 | `/goal` (no shell command) | Set, Status, Pause, Resume, Clear |
 | `/automations` (no shell command) | Add, List, Pause, Resume, Test, Remove, Accept a suggestion, Dismiss a suggestion |
 | `/proposals` (no shell command) | Show, Accept, Dismiss, All |
+| `/output-style` (no shell command) | This session, Also the default, Show |
 
 - Actions on something that exists show a list to pick from; you can type an id or name instead, except for a
   suggestion or a proposal.

@@ -11,6 +11,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - **`/goal` alone opens a menu too.** It offers Set (check command, turn limit, objective), Status, Pause, Resume and Clear; Clear asks with Cancel as the first choice. `/goal status` and `/goal --no-ui` print the status as before.
 - **`/automations` alone opens a menu too.** It offers Add (the questions of `/automations add`), List, Pause, Resume, Test, Remove, and accepting or dismissing a suggestion. Test, Remove and Dismiss ask with Cancel as the first choice. `/automations list` and `/automations --no-ui` print the list as before.
 - **`/proposals` alone opens a menu too.** It offers Show (all, pending first), Accept and Dismiss (pending ones) and All. Dismiss asks with Cancel as the first choice. `/proposals --no-ui` prints the pending ones as before.
+- **`/output-style` alone opens a menu too.** It lists the styles, for this session or also as the default. `/output-style --no-ui` prints the list as before.
 - **The questions of `/automations add` reject idle minutes that are not a positive number** with a message. Before, such text ended in an error.
 - **An unanswered question of `/automations add` cancels it** ("Cancelled.", nothing stored); the idle minutes no longer fall back to 30.
 - **`/goal` Set asks first when it would replace a live goal.** The question names that goal and starts on Cancel; with no goal, Run stays first.
