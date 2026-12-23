@@ -875,3 +875,22 @@ async def test_a_root_above_an_earlier_root_does_not_uncover_its_code_files(tmp_
     (sub / ".envrc").write_text("x\n")
     targets = [*_code_files(sub / ".git"), *_code_files(top / ".git"), sub / ".envrc"]
     await _plant_in(targets, [sub, top], tmp_path / "home", git_writable)
+
+
+@needs_bwrap
+@pytest.mark.parametrize("git_writable", [False, True])
+@pytest.mark.parametrize("sub_first", [False, True])
+async def test_a_directory_between_nested_roots_cannot_be_renamed_and_recreated(tmp_path, git_writable, sub_first):
+    top, sub = _repo(tmp_path / "top"), _repo(tmp_path / "top" / "x" / "sub")
+    config = (sub / ".git" / "config").read_bytes()
+    roots = [sub, top] if sub_first else [top, sub]
+    argv = sandbox.build_argv(roots[0], roots[1:], home=tmp_path / "home", git_writable=git_writable)
+    command = (
+        f"cd '{top}'; echo ok > x/written; mv x y; mkdir -p x/sub/.git/hooks; "
+        "echo pwned > x/sub/.git/hooks/pre-commit; echo pwned > x/sub/.git/config"
+    )
+    res = await tool_bash({"command": command}, cwd=roots[0], sandbox=argv)
+    assert not (top / "y").exists(), res
+    assert not (sub / ".git" / "hooks" / "pre-commit").exists(), res
+    assert (sub / ".git" / "config").read_bytes() == config, res
+    assert (top / "x" / "written").read_text() == "ok\n", res  # still writable, only not renamable

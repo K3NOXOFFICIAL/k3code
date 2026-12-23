@@ -1078,6 +1078,7 @@ def build_argv(
     if git_writable is None:
         git_writable = configured_git_writable()
     seen: set[str] = set()
+    bound: list[Path] = []
     binds: list[str] = []
     for root in roots:
         p = str(root)
@@ -1086,6 +1087,7 @@ def build_argv(
             if exposes_home(p, home):
                 logger.warning("sandbox: not binding %s (it would expose $HOME)", p)
                 continue
+            bound.append(root)
             binds += ["--bind", p, p]
             # the git metadata is read-only (only its hooks, config and info with sandbox.git_writable true): a
             # sandboxed command cannot plant a hook or change core.* config
@@ -1095,6 +1097,10 @@ def build_argv(
                 binds += ["--bind", str(parent), str(parent)]
             for meta in protected:
                 binds += ["--ro-bind", str(meta), str(meta)]
+    # the directories between a root and one nested below it: renaming one would take the nested root's read-only
+    # entries along (see _pinned_parents)
+    for parent in _pinned_parents(bound, bound):
+        binds += ["--bind", str(parent), str(parent)]
     argv += _writable_binds_first(binds)
     # Listed $HOME entries come back read-only after the project binds, so a project bind cannot make one writable
     extra = configured_home_readonly() if home_readonly is None else list(home_readonly)
