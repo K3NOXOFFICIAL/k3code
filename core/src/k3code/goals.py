@@ -18,8 +18,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import re
 import shlex
+import signal
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
@@ -201,7 +203,10 @@ async def run_gate(gate: GoalGate, *, cwd: str | None = None) -> tuple[bool, int
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), max(1, int(gate.timeout_seconds)))
         except TimeoutError:
-            proc.kill()
+            # kill the whole group: the gate's shell and the check it ran are separate processes; killing only the
+            # shell leaves the check running and it holds the pipes open, so wait() blocks past the timeout
+            with contextlib.suppress(ProcessLookupError):  # it may have exited while a child held the pipes open
+                os.killpg(proc.pid, signal.SIGKILL)
             await proc.wait()
             return False, -1, f"[check timed out after {gate.timeout_seconds}s]"
         text = out.decode("utf-8", errors="replace")
@@ -228,6 +233,8 @@ class GoalState:
     #: The scope gate refused this goal's plan: its next turn is gated again, also after /goal resume or a daemon
     #: restart. Cleared once the gate lets a turn proceed.
     regate: bool = False
+    #: Its end ended the `k3code task --until-done` job it ran in: resumed alone it would run outside the job's caps.
+    ended_task: bool = False
     consecutive_parse_failures: int = 0
     consecutive_transport_failures: int = 0
     gates: list[GoalGate] = field(default_factory=list)
@@ -1010,6 +1017,8 @@ class GoalManager:
         if s.implicit:  # nothing to resume later: the user never set this goal (see GoalState.implicit)
             self.clear()
             return None
+        if s.paused_reason == "plan not approved":  # the new reason must not hide that the plan was refused
+            s.regate = True
         s.status, s.paused_reason = "paused", reason
         s.waiting_on_providers = False  # a pause is a real stop: the watchdog only re-kicks active goals
         return self._save(s)
@@ -1039,6 +1048,12 @@ class GoalManager:
         s = self.state
         if s is not None and s.regate != regate:
             s.regate = regate
+            self._save(s)
+
+    def note_task_ended(self) -> None:
+        s = self.state
+        if s is not None and not s.ended_task:
+            s.ended_task = True
             self._save(s)
 
     def note_wait(self, reason: str) -> GoalState | None:

@@ -334,11 +334,11 @@ class K3jobsCommand(CommandDef):
 
 PAUSE_HELP = (
     "/pause <job|all>: pause a 24/7 job (resume with /unpause <job>); "
-    "/pause alone in a k3task session pauses the k3task (continue with /unpause)"
+    "/pause alone in a task session pauses the task (continue with /unpause)"
 )
 
 UNPAUSE_HELP = (
-    "/unpause: continue the k3task paused in this session (see /pause); /unpause <job|all>: resume a paused 24/7 job"
+    "/unpause: continue the task paused in this session (see /pause); /unpause <job|all>: resume a paused 24/7 job"
 )
 
 
@@ -354,7 +354,7 @@ def pause_reply(ctx: Any, live: Any) -> dict[str, Any]:
         finishing = ctx.pause_task(live)
     except ValueError as e:
         return outcome(Failure(f"/pause: {e}"))
-    when = "k3task pauses after its current step." if finishing else "k3task paused."
+    when = "The task pauses after its current step." if finishing else "Task paused."
     return reply(f"{when} /unpause continues it, /stop ends it.")
 
 
@@ -496,4 +496,4 @@ class UnpauseCommand(CommandDef):
             ctx.unpause_task(live)
         except ValueError as e:
             return outcome(Failure(f"/unpause: {e}"))
-        return reply("k3task resumed.")
+        return reply("Task resumed.")
