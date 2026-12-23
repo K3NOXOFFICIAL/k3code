@@ -19,7 +19,7 @@ from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
 
 from .containment import JobContainment
 from .engine import Decision, PermissionMode, decide, parallel_mcp
-from .rules import Rule, expand, from_config, parse_specifier
+from .rules import Rule, expand, from_config
 
 if TYPE_CHECKING:
     from k3code.mcpclient import McpToolInfo
@@ -239,17 +239,15 @@ def persist_rules(path: Path, rules: list[Rule]) -> None:
 
 
 def _in_list(perms: dict[str, Any], rule: Rule) -> bool:
-    """Whether ``rule`` is already one of the ``permissions.<action>`` list's Claude Code specifiers."""
+    """Whether the ``permissions.<action>`` list already sets ``rule``: the config loader reads one of its entries as
+    this rule (it ignores ``allow: ["Edit(src/**)"]``), and ``permissions.<tool>`` has no other action for the same
+    pattern (a deny there would win over the list's allow)."""
     entries = perms.get(rule.action)
-    if not isinstance(entries, list):
+    if not isinstance(entries, list) or rule not in from_config({rule.action: entries}, []):
         return False
-    return any(
-        isinstance(e, str)
-        and (parsed := parse_specifier(e)) is not None
-        and parsed[0] == rule.tool
-        and expand(parsed[1]) == rule.pattern
-        for e in entries
-    )
+    section = perms.get(rule.tool)
+    mapping = section if isinstance(section, dict) else {} if section is None else {"*": section}
+    return all(action == rule.action for pattern, action in mapping.items() if expand(str(pattern)) == rule.pattern)
 
 
 #: decisions.jsonl is append-only; past this size a 24/7 agent's log grows forever, so the oldest half
