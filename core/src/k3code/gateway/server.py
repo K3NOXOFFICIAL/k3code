@@ -2208,7 +2208,7 @@ class GatewayServer:
                 self._block_goal_for(session, status)  # an active goal never ends silently
                 self._session_finished(session, status)
                 return status, final_text
-            if session.task_paused:  # the user's own prompt in a paused k3task: its goal waits for the unpause, unjudged
+            if session.task_paused:  # the user's own prompt in a paused k3task: its goal waits, unjudged
                 self._session_finished(session, status)
                 return status, final_text
             implicit = bool((state := mgr.state) and state.implicit)
