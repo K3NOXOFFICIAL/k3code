@@ -181,22 +181,23 @@ can_fetch() { have curl || have wget; }
 
 tar_extract() { # tar_extract TARBALL DIR [STRIP]: unpack a tar archive (gz or not) into DIR, dropping the first
   # STRIP path components of each member when STRIP is given; when tar cannot create directories (its openat2 mkdir
-  # returns ENOSYS on some kernels and sandboxes), extract member by member: mkdir makes the directories, ln -s
-  # recreates a symlink, and tar -xO writes each file's content with the mode the archive lists for it. POSIX sh.
-  tb="$1"; dir="$2"; strip="${3:-0}"
-  if [ "$strip" = 0 ]; then
-    if tar -xf "$tb" -C "$dir" 2>/dev/null; then return 0; fi
+  # returns ENOSYS on some kernels and sandboxes), extract member by member: mkdir makes the directories, tar -xO
+  # writes each file's content with the mode the archive lists for it, and ln -s recreates a symlink. POSIX sh.
+  # install/install.sh and scripts/release/build_release.sh hold the same copy; a test compares them.
+  _te_tb="$1"; _te_dst="$2"; _te_strip="${3:-0}"
+  if [ "$_te_strip" = 0 ]; then
+    if tar -xf "$_te_tb" -C "$_te_dst" 2>/dev/null; then return 0; fi
   else
-    if tar -xf "$tb" -C "$dir" --strip-components="$strip" 2>/dev/null; then return 0; fi
+    if tar -xf "$_te_tb" -C "$_te_dst" --strip-components="$_te_strip" 2>/dev/null; then return 0; fi
   fi
+  # A TMPDIR that does not exist would fail mktemp: fall back to /tmp.
+  _te_tmp=$(mktemp -d "${TMPDIR:-/tmp}/k3code-tarlist.XXXXXX" 2>/dev/null) ||
+    _te_tmp=$(mktemp -d "/tmp/k3code-tarlist.XXXXXX" 2>/dev/null) || return 1
   # One verbose pass lists every member with its mode and any symlink target (tab-separated: name, mode, target),
   # so the loop below runs only tar -xO per file. The name is the fields after the time column; a symlink's line
-  # ends in "name -> target", whose target becomes the third field.
-  # A TMPDIR that does not exist would fail mktemp: fall back to /tmp, which the fallback only reaches when the
-  # whole extraction already failed.
-  _te_list=$(mktemp "${TMPDIR:-/tmp}/k3code-tarlist.XXXXXX" 2>/dev/null) ||
-    _te_list=$(mktemp "/tmp/k3code-tarlist.XXXXXX" 2>/dev/null) || return 1
-  tar -tvf "$tb" 2>/dev/null | awk '{
+  # ends in "name -> target", whose target becomes the third field. The listing goes through a file, not a pipe: a
+  # pipe hides tar's exit status, and a damaged archive would pass as an unpacked one.
+  if ! tar -tvf "$_te_tb" >"$_te_tmp/raw" 2>/dev/null || ! awk '{
     mode = $1
     name = ""
     for (i = 6; i <= NF; i++) name = name (name == "" ? "" : " ") $i
@@ -204,39 +205,46 @@ tar_extract() { # tar_extract TARBALL DIR [STRIP]: unpack a tar archive (gz or n
     p = index(name, " -> ")
     if (p > 0) { target = substr(name, p + 4); name = substr(name, 1, p - 1) }
     print name "\t" mode "\t" target
-  }' >"$_te_list" || { rm -f "$_te_list"; return 1; }
+  }' "$_te_tmp/raw" >"$_te_tmp/list" || ! [ -s "$_te_tmp/list" ]; then
+    rm -rf "$_te_tmp"
+    return 1
+  fi
   _te_rc=0
-  while IFS="$(printf '\t')" read -r _te_m _te_mode _te_target; do
-    [ -n "$_te_m" ] || continue
-    # Drop the first STRIP components of the member path (a directory keeps its trailing slash).
-    _te_out="$_te_m"; _te_i=0; _te_dir=0
-    case "$_te_m" in */) _te_dir=1 ;; esac
-    while [ "$_te_i" -lt "$strip" ]; do
-      case "$_te_out" in */*) _te_out="${_te_out#*/}" ;; *) _te_out="" ;; esac
-      _te_i=$(( _te_i + 1 ))
-    done
-    [ -n "$_te_out" ] || continue
-    # tar lists a member with non-ASCII bytes escaped as octal (\303\274); printf '%b' turns them back into the bytes
-    # so the file is created under its real name, not the escaped one. _te_m stays escaped: that is the name tar -xO
-    # finds the member by.
-    _te_out=$(printf '%b' "$_te_out")
-    if [ "$_te_dir" = 1 ]; then
-      mkdir -p "$dir/$_te_out"
-      continue
-    fi
-    case "$_te_out" in */*) mkdir -p "$dir/${_te_out%/*}" ;; esac
-    case "$_te_mode" in
-      l*) # a symlink: recreate the link, its target as the archive lists it (unescaped too)
-        _te_target=$(printf '%b' "$_te_target")
-        rm -f "$dir/$_te_out"
-        if [ -n "$_te_target" ] && ! ln -s "$_te_target" "$dir/$_te_out"; then _te_rc=1; fi
+  # Directories and files first, symlinks last: no member is written through a link the archive brings.
+  for _te_pass in files links; do
+    while IFS="$(printf '\t')" read -r _te_m _te_mode _te_target; do
+      [ -n "$_te_m" ] || continue
+      # tar lists a member with non-ASCII bytes escaped as octal (\303\274); printf '%b' turns them back into the bytes
+      # so the file is created under its real name, not the escaped one. _te_m stays escaped: that is the name tar -xO
+      # finds the member by.
+      _te_out=$(printf '%b' "$_te_m")
+      case "/$_te_out/" in */../*) rm -rf "$_te_tmp"; return 1 ;; esac # it would leave DIR
+      # Drop the first STRIP components of the member path (a directory keeps its trailing slash).
+      _te_i=0
+      while [ "$_te_i" -lt "$_te_strip" ]; do
+        case "$_te_out" in */*) _te_out="${_te_out#*/}" ;; *) _te_out="" ;; esac
+        _te_i=$(( _te_i + 1 ))
+      done
+      [ -n "$_te_out" ] || continue
+      if [ "$_te_pass" = links ]; then
+        case "$_te_mode" in l*) ;; *) continue ;; esac
+        # The path is taken by another member: ln would fail, or put the link inside the directory that is there.
+        if [ -e "$_te_dst/$_te_out" ] || [ -L "$_te_dst/$_te_out" ]; then _te_rc=1; continue; fi
+        ln -s "$(printf '%b' "$_te_target")" "$_te_dst/$_te_out" || _te_rc=1
         continue
-        ;;
-    esac
-    if ! tar -xOf "$tb" "$_te_m" >"$dir/$_te_out"; then _te_rc=1; continue; fi
-    case "$_te_mode" in *-x*) chmod 755 "$dir/$_te_out" ;; *) chmod 644 "$dir/$_te_out" ;; esac
-  done <"$_te_list"
-  rm -f "$_te_list"
+      fi
+      case "$_te_out" in
+        */) mkdir -p "$_te_dst/$_te_out" || _te_rc=1; continue ;;
+        */*) mkdir -p "$_te_dst/${_te_out%/*}" || _te_rc=1 ;;
+      esac
+      # The failed tar above can have left a symlink here: writing the file would follow it.
+      rm -f "$_te_dst/$_te_out" || _te_rc=1
+      case "$_te_mode" in l*) continue ;; esac
+      if ! tar -xOf "$_te_tb" -- "$_te_m" >"$_te_dst/$_te_out"; then _te_rc=1; continue; fi
+      case "$_te_mode" in ???x*) chmod 755 "$_te_dst/$_te_out" ;; *) chmod 644 "$_te_dst/$_te_out" ;; esac
+    done <"$_te_tmp/list"
+  done
+  rm -rf "$_te_tmp"
   return "$_te_rc"
 }
 

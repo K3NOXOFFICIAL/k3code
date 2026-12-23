@@ -51,6 +51,75 @@ USAGE
 }
 
 # scan_dir DIR: print the file names that match, return 1 if any match.
+tar_extract() { # tar_extract TARBALL DIR [STRIP]: unpack a tar archive (gz or not) into DIR, dropping the first
+  # STRIP path components of each member when STRIP is given; when tar cannot create directories (its openat2 mkdir
+  # returns ENOSYS on some kernels and sandboxes), extract member by member: mkdir makes the directories, tar -xO
+  # writes each file's content with the mode the archive lists for it, and ln -s recreates a symlink. POSIX sh.
+  # install/install.sh and scripts/release/build_release.sh hold the same copy; a test compares them.
+  _te_tb="$1"; _te_dst="$2"; _te_strip="${3:-0}"
+  if [ "$_te_strip" = 0 ]; then
+    if tar -xf "$_te_tb" -C "$_te_dst" 2>/dev/null; then return 0; fi
+  else
+    if tar -xf "$_te_tb" -C "$_te_dst" --strip-components="$_te_strip" 2>/dev/null; then return 0; fi
+  fi
+  # A TMPDIR that does not exist would fail mktemp: fall back to /tmp.
+  _te_tmp=$(mktemp -d "${TMPDIR:-/tmp}/k3code-tarlist.XXXXXX" 2>/dev/null) ||
+    _te_tmp=$(mktemp -d "/tmp/k3code-tarlist.XXXXXX" 2>/dev/null) || return 1
+  # One verbose pass lists every member with its mode and any symlink target (tab-separated: name, mode, target),
+  # so the loop below runs only tar -xO per file. The name is the fields after the time column; a symlink's line
+  # ends in "name -> target", whose target becomes the third field. The listing goes through a file, not a pipe: a
+  # pipe hides tar's exit status, and a damaged archive would pass as an unpacked one.
+  if ! tar -tvf "$_te_tb" >"$_te_tmp/raw" 2>/dev/null || ! awk '{
+    mode = $1
+    name = ""
+    for (i = 6; i <= NF; i++) name = name (name == "" ? "" : " ") $i
+    target = ""
+    p = index(name, " -> ")
+    if (p > 0) { target = substr(name, p + 4); name = substr(name, 1, p - 1) }
+    print name "\t" mode "\t" target
+  }' "$_te_tmp/raw" >"$_te_tmp/list" || ! [ -s "$_te_tmp/list" ]; then
+    rm -rf "$_te_tmp"
+    return 1
+  fi
+  _te_rc=0
+  # Directories and files first, symlinks last: no member is written through a link the archive brings.
+  for _te_pass in files links; do
+    while IFS="$(printf '\t')" read -r _te_m _te_mode _te_target; do
+      [ -n "$_te_m" ] || continue
+      # tar lists a member with non-ASCII bytes escaped as octal (\303\274); printf '%b' turns them back into the bytes
+      # so the file is created under its real name, not the escaped one. _te_m stays escaped: that is the name tar -xO
+      # finds the member by.
+      _te_out=$(printf '%b' "$_te_m")
+      case "/$_te_out/" in */../*) rm -rf "$_te_tmp"; return 1 ;; esac # it would leave DIR
+      # Drop the first STRIP components of the member path (a directory keeps its trailing slash).
+      _te_i=0
+      while [ "$_te_i" -lt "$_te_strip" ]; do
+        case "$_te_out" in */*) _te_out="${_te_out#*/}" ;; *) _te_out="" ;; esac
+        _te_i=$(( _te_i + 1 ))
+      done
+      [ -n "$_te_out" ] || continue
+      if [ "$_te_pass" = links ]; then
+        case "$_te_mode" in l*) ;; *) continue ;; esac
+        # The path is taken by another member: ln would fail, or put the link inside the directory that is there.
+        if [ -e "$_te_dst/$_te_out" ] || [ -L "$_te_dst/$_te_out" ]; then _te_rc=1; continue; fi
+        ln -s "$(printf '%b' "$_te_target")" "$_te_dst/$_te_out" || _te_rc=1
+        continue
+      fi
+      case "$_te_out" in
+        */) mkdir -p "$_te_dst/$_te_out" || _te_rc=1; continue ;;
+        */*) mkdir -p "$_te_dst/${_te_out%/*}" || _te_rc=1 ;;
+      esac
+      # The failed tar above can have left a symlink here: writing the file would follow it.
+      rm -f "$_te_dst/$_te_out" || _te_rc=1
+      case "$_te_mode" in l*) continue ;; esac
+      if ! tar -xOf "$_te_tb" -- "$_te_m" >"$_te_dst/$_te_out"; then _te_rc=1; continue; fi
+      case "$_te_mode" in ???x*) chmod 755 "$_te_dst/$_te_out" ;; *) chmod 644 "$_te_dst/$_te_out" ;; esac
+    done <"$_te_tmp/list"
+  done
+  rm -rf "$_te_tmp"
+  return "$_te_rc"
+}
+
 scan_dir() {
   hits="$work/hits"
   if [ -z "$PERSONAL_RE$NAME_RE" ]; then
@@ -118,41 +187,9 @@ git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" >/dev/null || die "not
 
 stage="$work/src"
 mkdir "$stage"
-# git archive through a file, not a pipe: tar's own mkdir can fail (openat2 ENOSYS) on some kernels and sandboxes,
-# so fall back to a member-wise copy (mkdir for directories, tar -xO for each file's content).
+# git archive through a file, not a pipe: tar_extract reads the archive again when tar cannot create directories.
 git -C "$repo" archive --format=tar "$ref" >"$work/src.tar"
-if ! tar -xf "$work/src.tar" -C "$stage" 2>/dev/null; then
-  # One verbose pass lists every member with its mode and any symlink target (tab-separated), so the loop runs only
-  # tar -xO per file. The name is the fields after the time column; a symlink's line ends in "name -> target".
-  _br_list="$work/tarlist"
-  tar -tvf "$work/src.tar" 2>/dev/null | awk '{
-    mode = $1
-    name = ""
-    for (i = 6; i <= NF; i++) name = name (name == "" ? "" : " ") $i
-    target = ""
-    p = index(name, " -> ")
-    if (p > 0) { target = substr(name, p + 4); name = substr(name, 1, p - 1) }
-    print name "\t" mode "\t" target
-  }' >"$_br_list" || die "could not list the source archive"
-  while IFS="$(printf '\t')" read -r _br_m _br_mode _br_target; do
-    [ -n "$_br_m" ] || continue
-    # tar lists a member with non-ASCII bytes escaped as octal; printf '%b' turns them back into the bytes so the file
-    # is created under its real name. _br_m stays escaped: that is the name tar -xO finds the member by.
-    _br_out=$(printf '%b' "$_br_m")
-    _br_target=$(printf '%b' "$_br_target")
-    case "$_br_m" in
-      */) mkdir -p "$stage/$_br_out" ;;
-      *)
-        case "$_br_out" in */*) mkdir -p "$stage/${_br_out%/*}" ;; esac
-        case "$_br_mode" in
-          l*) rm -f "$stage/$_br_out"; ln -s "$_br_target" "$stage/$_br_out" || die "could not link $_br_m" ;;
-          *) tar -xOf "$work/src.tar" "$_br_m" >"$stage/$_br_out" || die "could not extract $_br_m"
-             case "$_br_mode" in *-x*) chmod 755 "$stage/$_br_out" ;; *) chmod 644 "$stage/$_br_out" ;; esac ;;
-        esac
-        ;;
-    esac
-  done <"$_br_list"
-fi
+tar_extract "$work/src.tar" "$stage" || die "could not unpack the source archive"
 rm -f "$work/src.tar"
 [ -f "$stage/VERSION" ] || die "no VERSION file at $ref"
 version=$(tr -d ' \t\r\n' < "$stage/VERSION")
