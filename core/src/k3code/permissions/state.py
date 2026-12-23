@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
-from k3code import trust
+from k3code import confio, trust
 from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
 
 from .containment import JobContainment
@@ -221,20 +221,21 @@ def persist_rules(path: Path, rules: list[Rule]) -> None:
     A rule already written as a Claude Code list (``permissions.allow: ["Bash(git push:*)"]``) is left as it is:
     adding the same rule again would duplicate it (the list entry plus a new ``permissions.<tool>`` mapping)."""
     ensure_state_dir(path.parent)  # 0700 for the user config's $K3CODE_HOME, the umask's mode in a project
-    data: dict[str, Any] = {}
-    if path.is_file():
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    perms = data.setdefault("permissions", {})
-    for r in rules:
-        if _in_list(perms, r):
-            continue  # already there, as a Claude Code list entry
-        entry = perms.get(r.tool)
-        if not isinstance(entry, dict):
-            entry = {} if entry is None else {"*": entry}
-            perms[r.tool] = entry
-        entry[r.pattern] = r.action
-    with trust.keeping_trust(path):
-        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with confio.locked(path):  # read-modify-write: two approvals at once must not drop one another's rule
+        data: dict[str, Any] = {}
+        if path.is_file():
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        perms = data.setdefault("permissions", {})
+        for r in rules:
+            if _in_list(perms, r):
+                continue  # already there, as a Claude Code list entry
+            entry = perms.get(r.tool)
+            if not isinstance(entry, dict):
+                entry = {} if entry is None else {"*": entry}
+                perms[r.tool] = entry
+            entry[r.pattern] = r.action
+        with trust.keeping_trust(path):
+            confio.atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
 
 
 def _in_list(perms: dict[str, Any], rule: Rule) -> bool:

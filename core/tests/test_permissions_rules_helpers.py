@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from k3code import trust
@@ -131,3 +133,84 @@ def test_set_rule_replace_of_a_builtin_writes_nothing(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Built-in rules cannot be removed"):
         set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project", replace_id="b1")
     assert not project_config_path(tmp_path).exists()
+
+
+def test_persist_rules_writes_atomically_and_leaves_no_tmp(tmp_path, monkeypatch):
+    """persist_rules writes a temp file then os.replace, so a crash mid-write never truncates the config and no
+    .tmp lingers: the config is written atomically and the temp file is gone afterwards. A failure while writing
+    the temp file leaves the previous config untouched (the old direct write would have truncated it)."""
+    from k3code.permissions.rules import Rule
+    from k3code.permissions.state import persist_rules
+
+    path = tmp_path / "config.yaml"
+    persist_rules(path, [Rule(tool="bash", pattern="ls *", action="allow")])
+    assert path.is_file()
+    assert _leftovers(path) == []  # the temp file was replaced, not left behind
+    text = path.read_text(encoding="utf-8")
+    assert "bash" in text and "ls *" in text and "allow" in text
+
+    # a second call still merges cleanly (the atomic write did not corrupt the file)
+    persist_rules(path, [Rule(tool="bash", pattern="git push *", action="allow")])
+    assert _leftovers(path) == []
+    assert "git push *" in path.read_text(encoding="utf-8")
+
+    # a failure while writing the temp file leaves the previous config untouched (atomic: os.replace never ran)
+    before = path.read_text(encoding="utf-8")
+
+    def boom_replace(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom_replace)
+    with pytest.raises(OSError):
+        persist_rules(path, [Rule(tool="bash", pattern="rm *", action="deny")])
+    assert path.read_text(encoding="utf-8") == before  # the original config survived the failed write
+    assert _leftovers(path) == []  # the failed write removed its temp file
+
+
+def _leftovers(path) -> list[str]:
+    """What is beside ``path`` but its lock file."""
+    return sorted(p.name for p in path.parent.iterdir() if p.name not in (path.name, f".{path.name}.lock"))
+
+
+def test_persist_rules_keeps_the_mode_of_the_config(tmp_path):
+    from k3code.permissions.state import persist_rules
+
+    path = tmp_path / "config.yaml"
+    path.write_text("permission_mode: ask\n")
+    path.chmod(0o600)
+    persist_rules(path, [Rule(tool="bash", pattern="ls *", action="allow")])
+    assert "ls *" in path.read_text()
+    assert path.stat().st_mode & 0o777 == 0o600  # the config can hold keys
+
+
+def test_persist_rules_writes_through_a_symlink(tmp_path):
+    from k3code.permissions.state import persist_rules
+
+    real = tmp_path / "dotfiles" / "config.yaml"
+    real.parent.mkdir()
+    real.write_text("permission_mode: ask\n")
+    path = tmp_path / "config.yaml"
+    path.symlink_to(real)
+    persist_rules(path, [Rule(tool="bash", pattern="ls *", action="allow")])
+    assert path.is_symlink()
+    assert "ls *" in real.read_text()
+
+
+def test_persist_rules_waits_for_another_edit_and_keeps_it(tmp_path):
+    import threading
+
+    import yaml
+
+    from k3code import confio
+    from k3code.permissions.state import persist_rules
+
+    path = tmp_path / "config.yaml"
+    rule = Rule(tool="bash", pattern="ls *", action="allow")
+    thread = threading.Thread(target=persist_rules, args=(path, [rule]))
+    with confio.locked(path):
+        thread.start()
+        thread.join(0.3)
+        assert thread.is_alive()  # it waits for the lock
+        path.write_text(yaml.safe_dump({"permissions": {"bash": {"rm *": "deny"}}}))
+    thread.join(10)
+    assert yaml.safe_load(path.read_text())["permissions"]["bash"] == {"rm *": "deny", "ls *": "allow"}
