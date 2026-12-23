@@ -94,6 +94,20 @@ Esc closes the menu.
   `LOOP_COMPLETE` does not end it. It resumes after a daemon restart.
 - Failed, blocked and identical turns are delayed (5 s up to 15 min). They never pause or fail the task.
 - `--once` runs one turn and ends.
+- `--until-done` sets the task as the session's `/goal` and ends when the goal's judge says it is done. Failed turns are
+  retried. The task pauses when the goal waits for you: you paused or cleared it, its plan was refused, or it needs input.
+  `/unpause`, `/goal resume` or `/jobs bg <id>` continues both; a cleared goal is set to the task again.
+- A budget cap or a KILL file ends an `--until-done` task after the turn in progress. `/goal resume` during a retry delay
+  starts the next tick at once. `/jobs rm` pauses the goal of a task that is not done. After a done task, `/jobs bg <id>`
+  runs it again with its budget; `/goal resume` only says so, and a new `/goal <text>` runs as in any session.
+- A goal has no turn limit by default. With `goal.max_turns` above 0 in the config, an `--until-done` task pauses at that
+  many turns; continuing it starts the count again.
+- A task session gets no sub-agents: no `task` or `agent_run` tool, no fan-out, no ultra modes, no `/bg` or
+  `/jobs create`.
+- `/pause`, `/unpause` and `/stop` work on a task in its session, and `p` and `x` on its row in the agent view. A pause
+  ends the turn after the step in progress; a stop ends the task for good, until `/jobs bg <id>`.
+- A stop pauses the session's active `/goal` as "task stopped"; `/goal resume` continues it, for an `--until-done` task
+  `/jobs bg <id>` alone. Loops and schedules bound to the session of a stopped or failed task are held.
 - `k3code task list` shows the tasks. `k3code task stop` stops all of them, `k3code task stop <id>` stops one.
 - `k3code task` and `/task` alone open a menu: New, List, Stop, Pause, Resume. It builds a command line, shows it and
   runs it after you agree. Esc closes the menu at any step (in a list with
@@ -259,7 +273,8 @@ Refusals:
 
 - **Refused, can be accepted.** A precheck or gate that reaches outside the clone (an absolute path, `~`, `$HOME` or
   `..`) needs host execution. Accept it per run with `--accept host-exec`, or for one job with `--accept NAME:host-exec`.
-  Such a job runs that command on the host under `env -i`; the job detail lists the accepted downgrade.
+  The job detail lists the accepted downgrade. Such a job is stored and never runs: k3code runs no job command on the
+  host.
 - **Refused, cannot be accepted.**
   - Network use: a URL, a network tool, a package install, or a remote file service such as Nextcloud or WebDAV in the
     goal, tasks, description, precheck or gate. Per-job network is off until scoped wrapper tools exist. The agent's own
@@ -281,8 +296,36 @@ is reported by the dry run as `SKIPPED on --apply`; `--apply` never overwrites a
 `yolo_ok` off; any yolo or permission field in the spec is ignored. The detail (`/jobs status <job>`) shows the stored
 guards and the fidelity summary.
 
-**Guarded jobs do not run in this build.** `/jobs resume`, `/jobs bg <job>` and the daemon refuse to start a job that
-carries guards, with the reply "guard enforcement is not available in this build yet". Nothing enforces the guards yet.
+**Imported engine jobs do not run in this build.** `/jobs resume`, `/jobs bg <job>` and the daemon refuse to start a job
+that carries a guard k3code does not enforce, with the reply "guard enforcement is not available in this build yet" and
+the names of these guards. An engine job always carries some (its gate, `workdir` and `allowed_paths`).
+An unknown guard is refused too. The job loop enforces these guards, for a job that carries no others:
+
+- `max_cycles_per_day`: after that many cycles in one local day the job stays active and waits until midnight. Cycles
+  count when they start and are stored, so a daemon restart does not reset the count. A held tick does not count.
+- `idle_backoff`: `true`, or a mapping with `max_factor` (2 to 64, default 8) and `dwell` (1 to 20, default 2). An idle
+  cycle is a completed tick that called no tool except `read`, `grep` and `glob`. The wait doubles after every `dwell`
+  idle cycles in a row, up to `max_factor` intervals. A completed cycle that used another tool ends the streak; failed,
+  held and interrupted ticks neither count nor end it. `/jobs bg <job>` ends the wait. A continuous job has no interval,
+  so it never waits. `false` is off. Any other setting refuses the job, with the reason.
+- `cycle_timeout_s`: a whole number of seconds from 30 to 86400 (24 hours); any other value refuses the job. A cycle whose
+  turn runs longer ends there, also while it waits for an approval. Its run is recorded as failed with "cycle timed out
+  after N s", and the job waits as after any other error, so a job that only times out fails after the usual number of
+  errors in a row. It is not a stop: the session, its goal and its queued prompts go on, and `/stop` during the cycle
+  works as always. Waiting for another turn in the session does not count. Without the guard there is no timeout.
+- `precheck`: a shell command that runs before each cycle's turn. Exit status 0: there is work, the turn starts. 10:
+  nothing to do; the run is recorded as `standby`, no model is called, and neither the daily cap nor the turn cap counts
+  it. The next look follows the interval (with its idle backoff), or comes after 60 seconds in a continuous job. Any
+  other status, or more than 300 seconds (`cycle_timeout_s` if that is shorter), is a failed run with the reason in the
+  job's log and `/jobs status`, and the job waits as after any other error.
+  - It runs only when a turn could run: not while the daemon is halted or the session is stopped, paused or its plan
+    refused. The KILL file and a halt are looked at directly before it, and all these checks again after it. `/stop`,
+    `/daemon pause` and deleting the session end a running precheck, and no turn starts in that cycle.
+  - It runs as a guarded job's bash does (see above): hardline rules, bwrap, a scrubbed environment, no network, the
+    clone `<jobs.work_root>/<job>/work` as the only writable directory. A session with its own containment uses that.
+    Nothing is asked. The run fails with the reason when there is no usable sandbox, when the clone is missing or a
+    link, when its `.git` is not a real directory, or when the session's containment is another job's. k3code does not create the clone yet. The turn itself still runs in the job's own directory.
+- `host_exec`: only `false`. `true` refuses the job.
 
 Settings and prerequisites:
 

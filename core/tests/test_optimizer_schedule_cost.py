@@ -262,6 +262,20 @@ async def test_a_restart_does_not_repeat_the_week() -> None:
     await server.close()
 
 
+async def test_maintenance_writes_only_in_the_hubs_own_home(tmp_path, monkeypatch) -> None:
+    """The task can run on after its test put the environment back: it wrote the real ~/.k3code/skills then."""
+    own, other = tmp_path / "own", tmp_path / "other"
+    for home in (own, other):
+        (home / "skills").mkdir(parents=True)
+    monkeypatch.setenv("K3CODE_HOME", str(own))
+    server, hub, _ = _hub(FakeClock())
+    monkeypatch.setenv("K3CODE_HOME", str(other))
+    assert "curated" in await hub.maintenance(force=True)
+    assert (own / "skills" / ".curator.json").is_file()
+    assert [p.name for p in other.rglob("*")] == ["skills"]
+    await server.close()
+
+
 async def test_a_turns_maintenance_and_the_tick_share_one_run_of_the_week() -> None:
     clock = FakeClock()
     server, hub, ran = _hub(clock)

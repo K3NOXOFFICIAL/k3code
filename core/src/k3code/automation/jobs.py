@@ -20,8 +20,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from k3code.automation import job_limits
 from k3code.automation.clock import Clock
 from k3code.automation.cronexpr import Schedule, parse_schedule
+from k3code.automation.precheck import STANDBY, Precheck
 from k3code.automation.runner import LOOP_COMPLETE, Runner, RunResult, WaitOnline, signals_complete
 from k3code.automation.store import AutomationDB, new_id
 from k3code.automation.unattended_perms import resolve_unattended
@@ -35,6 +37,7 @@ MAX_ERROR_STREAK = 8  # consecutive failed ticks before the job is marked failed
 BACKOFF_S = (5.0, 15.0, 60.0, 300.0, 900.0)  # error ladder; the last step repeats
 HOLD_RETRY_S = 30.0  # halted / safe mode: look again later, no failure counted
 INTERRUPTED_DELAY_S = 30.0  # a stopped turn is not an error, but never re-sent at once
+STANDBY_RETRY_S = 60.0  # a continuous job whose precheck found nothing to do has no interval to wait
 GUARD_TICKS = 3  # identical consecutive ticks that pause the job
 LOG_REPLY_CHARS = 500
 LAST_RESULT_CHARS = 300
@@ -42,7 +45,7 @@ DEFAULT_PERMISSION_MODE = "auto"  # a job created without a mode runs like /jobs
 BUDGET_PERIODS = ("job", "day")
 IMPORTED_REASON = "imported"  # stop_reason of a job made by `k3code jobs import --apply`
 SESSION_POLICIES = ("continue", "fresh")
-# A job with guards (an imported engine spec) is stored and shown, never run: nothing here enforces them yet.
+# A job with a guard the loop does not enforce (see job_limits.ENFORCED) is stored and shown, never run.
 GUARDS_UNAVAILABLE = "guard enforcement is not available in this build yet"
 
 _FOOTER_CONTINUOUS = (
@@ -57,7 +60,10 @@ _FOOTER_INTERVAL = (
 KEEP_GOING = """[task tick {n}] Continue. There is no end.
 - Done? Test it harder, debug it, simplify it, then look for the next thing that makes it better.
 - Looks impossible? Try another approach.
-- A step needs a destructive, irreversible or outward action? Do not do it. Write it down once and work on the rest.
+- The hard stops of your first message stay in force: nothing destructive, irreversible or outward, no spending, no
+  keys or access changes, no merge or publish, no service restarts, nothing that belongs to other people.
+- A step needs one of them, or stays blocked? Append it once to `ASK.md` and work on the rest.
+- Back up before you edit, and append what you finished to `DONE.md`.
 - Never wait and never ask: nobody is there to answer.
 
 The task:
@@ -68,6 +74,11 @@ DEFAULT_TICK_LIST = 20  # ticks the reader returns when no limit is given
 def is_continuous_task(row: dict[str, Any]) -> bool:
     """A `k3code task` without --once: only the user, a KILL file or a budget ends it."""
     return bool(row["task"] and row["forever"])
+
+
+def is_until_done(row: dict[str, Any]) -> bool:
+    """A `k3code task --until-done`: it ends when its session's goal is judged done, not after a number of ticks."""
+    return bool(row["task"] and row["caps"].get("until_done"))
 
 
 def _tick_prompt(row: dict[str, Any], n: int) -> str:
@@ -86,10 +97,10 @@ class RequestKeyConflict(ValueError):
 
 
 def guards_refusal(row: dict[str, Any]) -> str | None:
-    """Why a job may not start or tick: set when it carries guards (they are stored, not enforced, in this build).
+    """Why a job may not start or tick: set when it carries a guard the loop does not enforce, known or not.
     The one place every start path asks, so none of them runs a guarded job unguarded."""
-    if row.get("guards"):
-        return f"job {row['name']} carries guards: {GUARDS_UNAVAILABLE} (it stays {row['state']})"
+    if refused := job_limits.refused_guards(row.get("guards") or {}):
+        return f"job {row['name']} carries guards: {GUARDS_UNAVAILABLE} (it stays {row['state']}): {', '.join(refused)}"
     return None
 
 
@@ -160,6 +171,8 @@ class JobManager:
         self.on_change = on_change or (lambda: None)
         self.on_tick = on_tick or (lambda job_id, ok: None)  # gamify: a finished tick (never raises)
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        # the job tasks in a tick now (not asleep until the next); a stopped one that still unwinds is not its job's
+        self._ticking: set[asyncio.Task[Any] | None] = set()
 
     # ── files ────────────────────────────────────────────────────────
 
@@ -238,6 +251,7 @@ class JobManager:
         guards: dict[str, Any] | None = None,
         session_policy: str = "continue",
         task: str = "",
+        until_done: bool = False,
     ) -> dict[str, Any]:
         """Validate and store a job, and start it. Interval XOR continuous: ``interval`` set means interval mode.
         Without ``forever`` the job gets a turn cap (default 50); with it, none (``max_turns`` is then an error).
@@ -251,10 +265,10 @@ class JobManager:
         ``last_result`` and its log, so nothing the importer could not map is lost.
 
         ``guards`` (an engine spec's guards, see ``jobs_import``) is stored with the row in the same write and only
-        for an imported job: such a job is never started (``guards_refusal``).
+        for an imported job; one the loop does not enforce keeps it from starting (``guards_refusal``).
 
         ``task`` (the text of a `k3code task`) makes it a task job; with ``forever`` it never ends by itself
-        (``is_continuous_task``)."""
+        (``is_continuous_task``), with ``until_done`` the goal of its session ends it (``is_until_done``)."""
         imported = imported_notes is not None
         if (not session_id and not imported) or not prompt.strip():
             raise ValueError("a job needs a session and a prompt")
@@ -281,6 +295,9 @@ class JobManager:
         )
         if (existing := self._request_replay(request_key, params)) is not None:
             return existing
+        caps: dict[str, Any] = {} if forever else {"max_turns": max_turns or DEFAULT_MAX_TURNS}
+        if until_done:
+            caps = {"max_turns": 1, "until_done": True}
         now = self.clock.now()
         job_id = new_id()
         row = self.db.create_agent_job(
@@ -291,7 +308,7 @@ class JobManager:
             interval=interval or None,
             mode="interval" if sched else "continuous",
             forever=int(forever),
-            caps={} if forever else {"max_turns": max_turns or DEFAULT_MAX_TURNS},
+            caps=caps,
             budget=budget,
             spent={"usd": 0.0, "tokens": 0},
             cwd=cwd,
@@ -418,10 +435,23 @@ class JobManager:
             return row
         return self.start(ref)
 
-    def pause(self, ref: str, reason: str = "paused by user") -> dict[str, Any]:
+    def tick_now(self, ref: str) -> None:
+        """An active job that waits for its next tick (a backoff, a hold) ticks now; a running tick just goes on."""
+        row = self.db.resolve_agent_job_ref(ref)
+        if row["state"] != "active" or self._in_tick(row["id"]):
+            return
+        self.db.update_agent_job(row["id"], next_run_at=self.clock.now())
+        if (task := self._tasks.pop(row["id"], None)) is not None:
+            task.cancel()  # it sleeps until the old time
+        self._spawn(row["id"])
+        self.on_change()
+
+    def pause(self, ref: str, reason: str = "paused by user", *, finish_tick: bool = False) -> dict[str, Any]:
+        """``finish_tick``: a tick that is running ends by itself (its session pauses after the step in progress)
+        instead of being cancelled. A resume before it ended lets it go on and starts no second one."""
         row = self.db.resolve_agent_job_ref(ref)
         if row["state"] == "active":
-            self._finish(row["id"], "paused", reason, notify=False)
+            self._finish(row["id"], "paused", reason, notify=False, finish_tick=finish_tick)
         return self.db.get_agent_job(row["id"]) or row
 
     def stop(self, ref: str, reason: str = "stopped by user") -> dict[str, Any]:
@@ -448,11 +478,15 @@ class JobManager:
 
     # ── the job task ─────────────────────────────────────────────────
 
-    def _finish(self, job_id: str, state: str, reason: str, *, notify: bool = True) -> None:
+    def _in_tick(self, job_id: str) -> bool:
+        return (task := self._tasks.get(job_id)) is not None and task in self._ticking
+
+    def _finish(self, job_id: str, state: str, reason: str, *, notify: bool = True, finish_tick: bool = False) -> None:
         self.db.update_agent_job(job_id, state=state, stop_reason=reason, next_run_at=None)
-        task = self._tasks.pop(job_id, None)
-        if task is not None and task is not asyncio.current_task():
-            task.cancel()
+        if not (finish_tick and self._in_tick(job_id)):
+            task = self._tasks.pop(job_id, None)
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
         self._log(job_id, f"{state}: {reason}")
         if notify:
             self.runner.notify(f"Job {job_id} {state}: {reason}", "info", key=f"job-{job_id}")
@@ -479,6 +513,8 @@ class JobManager:
                         return
                 if self._killed(job_id) or self._over_budget(row, self.clock.now()):
                     return
+                if self._day_is_full(row, self.clock.now()):
+                    continue
                 await self._tick(row)
         except asyncio.CancelledError:
             raise
@@ -502,6 +538,26 @@ class JobManager:
             self._finish(row["id"], "paused", f"budget: {why}")
         return why is not None
 
+    def _day_is_full(self, row: dict[str, Any], now: float) -> bool:
+        """Put a job that used up its cycles of the local day off until midnight; it stays active. Its runs are
+        counted from the store, where a tick is recorded when it starts, so a restart does not reset the count."""
+        cap = row["guards"].get("max_cycles_per_day")
+        if cap is None:
+            return False
+        midnight, next_midnight = job_limits.day_bounds(now)
+        where = "owner=? AND started_at>=? AND status NOT IN ('held', 'standby')"  # these ran no turn
+        if len(self.db.rows("job_runs", where, (row["id"], midnight), limit=cap)) < cap:
+            return False
+        self._log(row["id"], f"daily cap: {cap} cycles today, next one after midnight")
+        self.db.update_agent_job(row["id"], next_run_at=next_midnight)
+        self.on_change()
+        return True
+
+    def budget_reached(self, row: dict[str, Any], extra: dict[str, Any]) -> str | None:
+        """Why the running tick must end: with what it spent so far (``extra``) the job is at its budget cap."""
+        now = self.clock.now()
+        return _budget_tripped({**row, "spent": _add_spent(row["spent"], extra, now)}, now)
+
     async def _tick(self, row: dict[str, Any]) -> None:
         job_id = row["id"]
         n = row["ticks"] + 1
@@ -509,6 +565,9 @@ class JobManager:
         run_id = self.db.insert(
             "job_runs", owner=job_id, owner_kind="agent_job", started_at=started, scheduled_for=row["next_run_at"]
         )
+        command = row["guards"].get("precheck")
+        precheck = Precheck(command, row["name"], self.kill_path(job_id).exists) if command else None
+        self._ticking.add(asyncio.current_task())
         try:
             result: RunResult = await self.runner.run_prompt(
                 _tick_prompt(row, n),
@@ -520,12 +579,16 @@ class JobManager:
                 allow_rules=row["allow"],
                 deny_rules=row["deny"],
                 yolo_ok=bool(row["yolo_ok"]),
+                cycle_timeout_s=row["guards"].get("cycle_timeout_s"),
+                precheck=precheck,
             )
         except asyncio.CancelledError:
             self.db.update("job_runs", run_id, status="interrupted", finished_at=self.clock.now())
             raise
         except Exception as e:  # noqa: BLE001
             result = RunResult(status="failed", error=str(e))
+        finally:
+            self._ticking.discard(asyncio.current_task())
         held = bool(result.extra.get("held"))
         now = self.clock.now()
         self.db.update(
@@ -537,10 +600,16 @@ class JobManager:
             api_calls=result.api_calls,
             summary=scrub_text(result.text[-LAST_RESULT_CHARS:]),
             session_id=result.session_id,
+            note=job_limits.NOOP if job_limits.is_noop(result.status, result.extra) else "",
         )
         current = self.db.get_agent_job(job_id)
         if current is None:
             return  # removed while the tick ran
+        if result.extra.get("killed") and self._killed(job_id):
+            return
+        if result.status == STANDBY:
+            self._standby(current, now, due=row["next_run_at"])
+            return
         if held:
             self._hold(current, result, now)
             return
@@ -551,6 +620,8 @@ class JobManager:
             return
         self.db.update_agent_job(job_id, **fields)
         self.on_change()
+        if result.status == "interrupted" and current["next_run_at"] != row["next_run_at"]:
+            return  # paused and resumed while the tick ran: the resume set when the next one is due
         self._decide(self.db.get_agent_job(job_id) or current, result, n, now)
 
     def _hold(self, row: dict[str, Any], result: RunResult, now: float) -> None:
@@ -559,14 +630,26 @@ class JobManager:
         if row["state"] == "active":
             self.db.update_agent_job(row["id"], next_run_at=now + HOLD_RETRY_S)
 
+    def _standby(self, row: dict[str, Any], now: float, *, due: float | None) -> None:
+        """The precheck found nothing to do: no tick of the job's turn cap, and the error streak ends."""
+        text = "standby: the precheck found nothing to do"
+        self._log(row["id"], text)
+        fields: dict[str, Any] = {"last_tick_at": now, "last_result": text, "error_streak": 0}
+        if row["state"] == "active" and row["next_run_at"] == due:  # else paused, or resumed with its own time
+            interval = row["mode"] == "interval"
+            fields["next_run_at"] = self._idle_next_run(row, now) if interval else now + STANDBY_RETRY_S
+        self.db.update_agent_job(row["id"], **fields)
+        self.on_change()
+
     def _record(self, row: dict[str, Any], result: RunResult, n: int, now: float) -> dict[str, Any]:
         """Everything one finished tick changes in the row (persisted after every tick)."""
         failed = result.status == "failed" or (is_continuous_task(row) and result.status in ("blocked", "needs_input"))
+        streak = 0 if result.extra.get("progress") else row["error_streak"]  # a good turn before the failure ends it
         fields: dict[str, Any] = {
             "ticks": n,
             "last_tick_at": now,
             "last_result": scrub_text(result.text[-LAST_RESULT_CHARS:] or result.error[-LAST_RESULT_CHARS:]),
-            "error_streak": row["error_streak"] + 1 if failed else 0,
+            "error_streak": streak + 1 if failed else 0,
             "spent": _add_spent(row["spent"], result.extra, now),
         }
         if result.status == "completed":
@@ -589,7 +672,13 @@ class JobManager:
 
     def _decide(self, row: dict[str, Any], result: RunResult, n: int, now: float) -> None:
         job_id = row["id"]
-        endless = is_continuous_task(row)
+        endless, until_done = is_continuous_task(row), is_until_done(row)
+        if until_done and result.extra.get("goal_done"):
+            self._finish(job_id, "done", "the goal is done")
+            return
+        if until_done and (why := result.extra.get("goal_waits")):
+            self._finish(job_id, "paused", f"goal paused: {why}")
+            return
         if result.status == "failed" or (endless and result.status in ("blocked", "needs_input")):
             self._backoff(row, result, now)
             return
@@ -601,9 +690,9 @@ class JobManager:
                 return
             self.db.update_agent_job(job_id, next_run_at=now + INTERRUPTED_DELAY_S)
             return
-        if signals_complete(result.text) and not endless:
+        if signals_complete(result.text) and not endless and not until_done:
             self._finish(job_id, "done", f"model signalled {LOOP_COMPLETE}")
-        elif (cap := row["caps"].get("max_turns")) and n >= cap:
+        elif not until_done and (cap := row["caps"].get("max_turns")) and n >= cap:
             self._finish(job_id, "done", f"max turns ({cap}) reached")
         elif self._over_budget(row, now):
             return
@@ -614,11 +703,11 @@ class JobManager:
         elif row["guard_count"] >= GUARD_TICKS:
             self._finish(job_id, "paused", f"loop_guard: {GUARD_TICKS} identical ticks in a row")
         else:
-            self.db.update_agent_job(job_id, next_run_at=self._next_run(row, now))
+            self.db.update_agent_job(job_id, next_run_at=self._idle_next_run(row, now))
 
     def _backoff(self, row: dict[str, Any], result: RunResult, now: float) -> None:
         streak = row["error_streak"]
-        endless = is_continuous_task(row)
+        endless = is_continuous_task(row) or is_until_done(row)
         if streak >= MAX_ERROR_STREAK and not endless:
             self._finish(row["id"], "failed", f"{streak} consecutive failures: {scrub_text(result.error)[:200]}")
             return
@@ -629,6 +718,22 @@ class JobManager:
             row["id"], f"backoff {delay:.0f}s after failure {streak}" + ("" if endless else f"/{MAX_ERROR_STREAK}")
         )
         self.db.update_agent_job(row["id"], next_run_at=now + delay)
+
+    def _idle_next_run(self, row: dict[str, Any], now: float) -> float:
+        """``_next_run``, or that many intervals later while the newest cycles did no work. Stored as next_run_at, so
+        it survives a restart and a resume or ``tick_now`` ends the wait. A continuous job has no interval."""
+        due = self._next_run(row, now)
+        idle, _ = job_limits.idle_backoff(row["guards"])
+        if idle is None or row["mode"] != "interval":
+            return due
+        done = "owner=? AND status='completed'"  # failed, held and interrupted ticks neither count nor reset
+        runs = self.db.rows("job_runs", done, (row["id"],), order="id DESC", limit=job_limits.MAX_IDLE_ROWS)
+        factor = job_limits.idle_factor(idle, runs)
+        for _ in range(factor - 1):
+            due = self._next_run(row, due)
+        if factor > 1:
+            self._log(row["id"], f"idle backoff: {factor} intervals until the next cycle")
+        return due
 
     def _next_run(self, row: dict[str, Any], now: float) -> float:
         # From *now*: a missed or deferred tick never triggers catch-up ticks. Continuous: straight away.

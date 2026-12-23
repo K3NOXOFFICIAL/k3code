@@ -94,9 +94,9 @@ def clean_fact(text: str) -> str:
     return fact if len(fact) <= MAX_FACT_CHARS else fact[: MAX_FACT_CHARS - 1] + "…"
 
 
-def learned_notes_path(cwd: str | Path) -> Path:
+def learned_notes_path(cwd: str | Path, home: Path | None = None) -> Path:
     """``$K3CODE_HOME/projects/<key>/learned.md``: learned facts live outside the repository, never in its files."""
-    return project_state_dir(identity_root(cwd)) / LEARNED_FILE
+    return project_state_dir(identity_root(cwd), home) / LEARNED_FILE
 
 
 @dataclass(frozen=True)
@@ -105,11 +105,11 @@ class Note:
     seen: date | None = None  # the day a review last found it still true; None for a line written by hand
 
 
-def read_notes(cwd: str | Path, *, today: date | None = None) -> list[Note]:
+def read_notes(cwd: str | Path, *, today: date | None = None, home: Path | None = None) -> list[Note]:
     """The notes in learned.md, each re-cleaned (clean_fact): the file is the user's to edit, so the cap applied
     when the review wrote it is applied again here. A note whose ``seen`` stamp is more than LEARNED_TTL_DAYS old is
     left out; a line without a stamp (written by hand) never expires until a review stamps it."""
-    path = learned_notes_path(cwd)
+    path = learned_notes_path(cwd, home)
     if not path.is_file():
         return []
     today = today or date.today()
@@ -132,10 +132,10 @@ def read_learned(cwd: str | Path) -> list[str]:
     return [n.text for n in read_notes(cwd)]
 
 
-def write_learned(cwd: str | Path, notes: Sequence[Note | str]) -> Path:
+def write_learned(cwd: str | Path, notes: Sequence[Note | str], *, home: Path | None = None) -> Path:
     """Write the notes, each with its ``seen`` stamp (a plain string is seen today). A note without a stamp is written
     without one: it is the user's, and never expires."""
-    path = learned_notes_path(cwd)
+    path = learned_notes_path(cwd, home)
     ensure_private_dir(path.parent)
     today = date.today()
     lines = []

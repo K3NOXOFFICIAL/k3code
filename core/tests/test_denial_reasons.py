@@ -60,13 +60,13 @@ async def test_distill_makes_the_proposal_and_accepting_it_writes_user_md(tmp_pa
     sess = await call(server, "session.create", {"cwd": str(tmp_path)})
     for cmd in ("npm install a", "npm ci"):
         _deny(server.learning.log, cmd, "use pnpm, not npm")
-    user_md = tmp_path / "USER.md"
+    user_md = server.learning.home / "memory" / "USER.md"  # the hub's own home, not the environment's
+    user_md.parent.mkdir(parents=True, exist_ok=True)
     user_md.write_text("# me\n\n## Learned preferences (auto)\n- old\n", encoding="utf-8")
     await distiller.distill(
         server.learning.log, home=server.learning.home, user_md=user_md, proposals=server.learning.store
     )
     (p,) = [p for p in server.learning.store.all() if p.kind == "preference"]
-    monkeypatch.setattr("k3code.memory.user_memory_path", lambda: user_md)
     res = await call(
         server, "command.dispatch", {"name": "proposals", "arg": f"accept {p.id}", "session_id": sess["session_id"]}
     )
