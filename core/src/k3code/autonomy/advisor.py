@@ -172,10 +172,14 @@ def _message_lines(
         return [f"tool {late_result_tool(m)}: late result: {_clip(str(content), per_message, mark)}"]
     lines: list[str] = []
     if content:
-        lines.append(f"{role}: {_clip(str(content), per_message, mark)}")
+        # A tool result is named by the tool it answers (tool_name), not by the generic "tool:" role prefix: the
+        # wrap below would otherwise read "tool X: tool: …" (the inner role prefix is noise to the summarizer).
+        prefix = f"tool {tool_name}" if role == "tool" and tool_name else role
+        lines.append(f"{prefix}: {_clip(str(content), per_message, mark)}")
     lines += [f"assistant called: {name}({_clip(json.dumps(args), per_arg, mark)})" for name, args in call_items]
-    if role == "tool" and content:
-        lines[-1] = f"tool {tool_name}: {lines[-1]}"
+    if role == "tool" and content and call_items:
+        # a tool message that also carries a call: name the tool on the call line, keep the result line as is
+        lines[-1] = f"tool {tool_name}: {lines[-1]}" if tool_name else lines[-1]
     return lines
 
 

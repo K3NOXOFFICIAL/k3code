@@ -230,10 +230,16 @@ async def default_internet_probe(config: NetWatchConfig) -> InternetProbeResult:
         return InternetProbeResult(ok=False)
 
 
-def _default_provider_probe(base_url: str, timeout: float) -> Awaitable[ProbeHTTPStatus]:
+def _default_provider_probe(base_url: str, timeout: float, path: str = "/v1/models") -> Awaitable[ProbeHTTPStatus]:
     base = base_url.rstrip("/")
-    # Provider base URLs usually already end in /v1 (OpenAI-compatible).
-    return http_probe(base + ("/models" if base.endswith("/v1") else "/v1/models"), timeout)
+    suffix = path if path.startswith("/") else "/" + path
+    # A base URL usually already carries the API version (…/v1): appending the full "/v1/models" would double it.
+    # Append only the part of the path the base does not already end with (longest base-suffix that is a path prefix).
+    overlap = 0
+    for i in range(1, len(suffix)):
+        if base.endswith(suffix[:i]):
+            overlap = i
+    return http_probe(base + suffix[overlap:], timeout)
 
 
 async def default_nm_probe() -> str | None:
@@ -276,9 +282,20 @@ class NetWatch:
     ) -> None:
         self.config = config or NetWatchConfig()
         self._sleep = sleep or asyncio.sleep
+        # The provider probe honours config.provider_probe_path: a relay that lists models under a different path
+        # (or a provider whose probe endpoint is not /v1/models) is reachable, so probing a fixed path would mark
+        # a working provider down. A closure binds the configured path; an injected probe keeps its own behaviour.
+        if provider_probe is not None:
+            default_provider: Callable[[str, float], Awaitable[ProbeHTTPStatus]] = provider_probe
+        else:
+            path = self.config.provider_probe_path
+
+            def default_provider(base_url: str, timeout: float) -> Awaitable[ProbeHTTPStatus]:
+                return _default_provider_probe(base_url, timeout, path)
+
         self._probes = _Probes(
             internet=internet_probe or default_internet_probe,
-            provider=provider_probe or _default_provider_probe,
+            provider=default_provider,
             nm_state=nm_probe or default_nm_probe,
         )
         self._state = NetState.ONLINE
