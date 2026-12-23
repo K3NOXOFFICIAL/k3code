@@ -798,3 +798,25 @@ def test_check_vendor_warns_when_the_script_times_out(monkeypatch, tmp_path):
     monkeypatch.setattr(doctor.subprocess, "run", run)
     c = doctor.check_vendor()
     assert c.status == doctor.WARN and "timed out" in c.detail
+
+
+def test_isolation_check_reports_the_tui_url_and_other_hermes_vars_together(monkeypatch):
+    """The check names every Hermes env that leaks in: HERMES_TUI_GATEWAY_URL (overrides the daemon socket) AND the
+    other HERMES_ vars, not only one of them — an early return used to drop the others when the TUI URL was set."""
+    from k3code import doctor
+
+    monkeypatch.setenv("HERMES_TUI_GATEWAY_URL", "unix:///tmp/x.sock")
+    monkeypatch.setenv("HERMES_API_KEY", "x")
+    monkeypatch.setenv("HERMES_MODEL", "y")
+    chk = doctor.check_isolation()
+    assert chk.status == doctor.WARN
+    assert "HERMES_TUI_GATEWAY_URL" in chk.detail and "overrides the daemon socket" in chk.detail
+    assert "HERMES_API_KEY" in chk.detail and "HERMES_MODEL" in chk.detail  # the others are named too
+    # only the TUI URL set: one problem, no leaked list
+    monkeypatch.delenv("HERMES_API_KEY")
+    monkeypatch.delenv("HERMES_MODEL")
+    chk = doctor.check_isolation()
+    assert chk.status == doctor.WARN and "HERMES_TUI_GATEWAY_URL" in chk.detail
+    # nothing set: OK
+    monkeypatch.delenv("HERMES_TUI_GATEWAY_URL")
+    assert doctor.check_isolation().status == doctor.OK
