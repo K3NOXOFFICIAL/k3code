@@ -19,6 +19,7 @@ class _FakeProc:
     def __init__(self, rc: int, out: str, err: str, hang: bool = False) -> None:
         self.returncode = rc
         self._out, self._err, self._hang = out.encode(), err.encode(), hang
+        self.pid = 4242  # the group-kill on a timeout uses os.killpg(proc.pid, ...)
         self.killed = False
 
     async def communicate(self) -> tuple[bytes, bytes]:
@@ -107,6 +108,21 @@ async def test_timeout_kills_the_child(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(k3suite_cmd, "TIMEOUT_SECONDS", 0.01)
     out = await ClipCommand().handle(None, None, "")
     assert len(calls) == 1 and "timed out" in out["message"]
+
+
+async def test_timeout_kills_the_whole_group_and_the_child_runs_in_its_own_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timeout must kill k3suite's whole process group, not just the child: a surviving child keeps the pipes open
+    and wait() would block past the timeout. The child runs in its own session so killpg reaches only its group."""
+    calls = _fake_k3suite(monkeypatch, hang=True)
+    monkeypatch.setattr(k3suite_cmd, "TIMEOUT_SECONDS", 0.01)
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(k3suite_cmd.os, "killpg", lambda pgid, sig: killed.append((pgid, sig)))
+    out = await ClipCommand().handle(None, None, "")
+    assert "timed out" in out["message"]
+    assert killed == [(4242, k3suite_cmd.signal.SIGKILL)]  # the group of the child's pid, SIGKILL
+    assert calls[0].get("start_new_session") is True  # the child has its own group, so killpg spares k3code
 
 
 async def test_missing_binary_is_a_message(monkeypatch: pytest.MonkeyPatch) -> None:
