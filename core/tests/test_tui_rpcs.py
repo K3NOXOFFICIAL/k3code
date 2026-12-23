@@ -222,6 +222,12 @@ async def test_config_set_display_field_persists(tmp_path, monkeypatch):
     like the short-key paths (focus, theme) do: the old generic path only set the field in memory."""
     import yaml
 
+async def test_focus_mode_is_persisted_to_the_user_config(tmp_path, monkeypatch):
+    """/focus must survive a restart: the preference is written to the user config (display.focus_mode), not only
+    held in memory. Both the config.set RPC and the /focus command persist it."""
+    import yaml
+
+    from k3code.commands.settings_cmd import FocusCommand
     from k3code.paths import user_config_path
 
     server = await _server(tmp_path, monkeypatch)
@@ -232,6 +238,13 @@ async def test_config_set_display_field_persists(tmp_path, monkeypatch):
     await call(server, "config.set", {"key": "display.theme", "value": "dark"})
     assert server.config.display.theme == "dark"
     assert yaml.safe_load(cfg.read_text())["display"]["theme"] == "dark"
+    await call(server, "config.set", {"key": "focus", "value": "on"})
+    assert server.config.display.focus_mode is True
+    assert yaml.safe_load(cfg.read_text())["display"]["focus_mode"] is True  # the config.set path persists
+    # the /focus command persists too
+    await FocusCommand().handle(server, None, "off")
+    assert server.config.display.focus_mode is False
+    assert yaml.safe_load(cfg.read_text())["display"]["focus_mode"] is False
 
 
 async def test_undo_refuses_while_a_turn_runs(tmp_path, monkeypatch):

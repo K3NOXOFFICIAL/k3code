@@ -7,10 +7,33 @@ from typing import Any
 from k3code import outputstyle
 from k3code.commands import CommandDef
 from k3code.commands._util import pop_flag, reply, session_cwd, split_args
+from k3code.commands.menu import NO_UI_FLAG, Action, Choice, Menu, MenuState, Step
 from k3code.prompting import effective_style
 
 
+async def _styles(state: MenuState) -> list[Choice]:
+    live = state.ctx.sessions.get(state.session_id)
+    current = effective_style(state.ctx.config, live.stored.meta if live else None)
+    names = outputstyle.available(session_cwd(state.ctx, state.session_id))
+    # a style file named like a flag would be read as one
+    return [Choice(n, (n,), "current" if n == current else "") for n in names if not n.startswith("--")]
+
+
+_STYLE = ((Step("Style", "Which output style?", _styles),),)
+
+MENU = Menu(
+    "Which output style should be set?",
+    (
+        Action("This session", (), "set the style of this session", _STYLE),
+        Action("Also the default", ("--default",), "set it here and for new sessions", _STYLE),
+        Action("Show", (NO_UI_FLAG,), "the current style and all available ones"),
+    ),
+)
+
+
 class OutputStyleCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(
             name="output-style",
