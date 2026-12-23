@@ -58,7 +58,8 @@ This page covers the `/jobs` commands and what a job needs from the machine.
   retried. The task pauses when the goal waits for you: you paused or cleared it, its plan was refused, or it needs input.
   `/unpause`, `/goal resume` or `/jobs bg <id>` continues both; a cleared goal is set to the task again.
 - A budget cap or a KILL file ends an `--until-done` task after the turn in progress. `/goal resume` during a retry delay
-  starts the next tick at once. `/jobs rm` pauses the goal of a task that is not done.
+  starts the next tick at once. `/jobs rm` pauses the goal of a task that is not done. After a done task, `/jobs bg <id>`
+  runs it again with its budget; `/goal resume` only says so, and a new `/goal <text>` runs as in any session.
 - A goal has no turn limit by default. With `goal.max_turns` above 0 in the config, an `--until-done` task pauses at that
   many turns; continuing it starts the count again.
 - A task session gets no sub-agents: no `task` or `agent_run` tool, no fan-out, no ultra modes, no `/bg` or

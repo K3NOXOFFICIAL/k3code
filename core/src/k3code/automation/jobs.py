@@ -168,7 +168,8 @@ class JobManager:
         self.on_change = on_change or (lambda: None)
         self.on_tick = on_tick or (lambda job_id, ok: None)  # gamify: a finished tick (never raises)
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._ticking: set[str] = set()  # jobs whose tick is running now (not the ones that sleep until the next)
+        # the job tasks in a tick now (not asleep until the next); a stopped one that still unwinds is not its job's
+        self._ticking: set[asyncio.Task[Any] | None] = set()
 
     # ── files ────────────────────────────────────────────────────────
 
@@ -434,7 +435,7 @@ class JobManager:
     def tick_now(self, ref: str) -> None:
         """An active job that waits for its next tick (a backoff, a hold) ticks now; a running tick just goes on."""
         row = self.db.resolve_agent_job_ref(ref)
-        if row["state"] != "active" or row["id"] in self._ticking:
+        if row["state"] != "active" or self._in_tick(row["id"]):
             return
         self.db.update_agent_job(row["id"], next_run_at=self.clock.now())
         if (task := self._tasks.pop(row["id"], None)) is not None:
@@ -474,9 +475,12 @@ class JobManager:
 
     # ── the job task ─────────────────────────────────────────────────
 
+    def _in_tick(self, job_id: str) -> bool:
+        return (task := self._tasks.get(job_id)) is not None and task in self._ticking
+
     def _finish(self, job_id: str, state: str, reason: str, *, notify: bool = True, finish_tick: bool = False) -> None:
         self.db.update_agent_job(job_id, state=state, stop_reason=reason, next_run_at=None)
-        if not (finish_tick and job_id in self._ticking):
+        if not (finish_tick and self._in_tick(job_id)):
             task = self._tasks.pop(job_id, None)
             if task is not None and task is not asyncio.current_task():
                 task.cancel()
@@ -541,7 +545,7 @@ class JobManager:
         run_id = self.db.insert(
             "job_runs", owner=job_id, owner_kind="agent_job", started_at=started, scheduled_for=row["next_run_at"]
         )
-        self._ticking.add(job_id)
+        self._ticking.add(asyncio.current_task())
         try:
             result: RunResult = await self.runner.run_prompt(
                 _tick_prompt(row, n),
@@ -560,7 +564,7 @@ class JobManager:
         except Exception as e:  # noqa: BLE001
             result = RunResult(status="failed", error=str(e))
         finally:
-            self._ticking.discard(job_id)
+            self._ticking.discard(asyncio.current_task())
         held = bool(result.extra.get("held"))
         now = self.clock.now()
         self.db.update(

@@ -1074,3 +1074,104 @@ async def test_the_next_tick_retries_a_halted_or_unreachable_goal(tmp_path, monk
     await until_ended(m, job)
     assert m.get(job)["state"] == "done" and len(reasons) == 2
     await m.close()
+
+
+@pytest.mark.parametrize("own", ["", "something else"])  # the task as the goal, or a goal the user set meanwhile
+async def test_goal_resume_after_a_done_task_points_to_jobs_bg_which_keeps_the_budget(tmp_path, monkeypatch, own):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["done", "continue"])
+    turns, used = scripted_turns(server, monkeypatch, []), token_use(server, monkeypatch)
+    live, job = await new_task(server, m, tmp_path, f"{UNTIL_DONE} --max-tokens 1")
+    if own:
+        server.goal_manager(live).set(own)
+    await until(lambda: m.get(job)["state"] == "done")
+    res = await m1.rpc(server, "slash.exec", {"session_id": live.session_id, "command": "goal resume"})
+    assert f"/jobs bg {job}" in res["result"]["output"] and res["result"].get("type") != "send"
+    assert server.goal_manager(live).state.status == "done" and not live.resume_prompt
+    used.append(one_token(live))
+    await slash(server, live, f"jobs bg {job}")
+    await until(lambda: m.get(job)["state"] != "active")
+    assert m.get(job)["stop_reason"].startswith("budget: ") and len(turns) == 2
+    await m.close()
+
+
+async def test_a_new_goal_after_a_done_task_is_free_also_its_resume(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["done"])
+    scripted_turns(server, monkeypatch, [])
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    await until(lambda: m.get(job)["state"] == "done")
+    for command in ("goal something of my own", "goal resume"):
+        res = await m1.rpc(server, "slash.exec", {"session_id": live.session_id, "command": command})
+        assert res["result"]["type"] == "send"
+        await asyncio.wait_for(server._run_turn(live, TypedPrompt(res["result"]["message"])), 10)
+        assert server.goal_manager(live).state.status == "done"
+    assert m.get(job)["ticks"] == 1
+    await m.close()
+
+
+def waiting_turns(server, monkeypatch) -> tuple[list[str], asyncio.Event]:
+    """No model: every turn waits for the event, then ends as done."""
+    seen, go_on = [], asyncio.Event()
+
+    async def turn(_session, prompt, **_kw):
+        seen.append(prompt)
+        await go_on.wait()
+        return "done", "ok"
+
+    monkeypatch.setattr(server, "_run_one_turn", turn)
+    return seen, go_on
+
+
+async def test_a_goal_resume_during_a_tick_lets_the_tick_go_on(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["done"])
+    turns, go_on = waiting_turns(server, monkeypatch)
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    await until(lambda: turns)
+    await slash(server, live, "goal resume")
+    await asyncio.sleep(0.05)
+    go_on.set()
+    await until(lambda: m.get(job)["state"] != "active")
+    assert (m.get(job)["state"], runs(m, job), len(turns)) == ("done", ["completed"], 1)
+    await m.close()
+
+
+async def test_removing_a_task_during_a_tick_ends_the_turn_and_pauses_its_goal(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    turns, go_on = waiting_turns(server, monkeypatch)
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    await until(lambda: turns)
+    await slash(server, live, f"jobs rm {job}")
+    await until(lambda: not live.turn_in_flight)
+    go_on.set()
+    assert m.list() == [] and server.goal_manager(live).state.paused_reason == "task removed"
+    assert await server.watchdog_tick() == [] and await server.resume_goals() == 0
+    assert len(turns) == 1 and not live.turn_in_flight
+    await m.close()
+
+
+async def test_a_stopped_tick_that_still_unwinds_does_not_hide_the_new_one(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    started, unwind = [], asyncio.Event()
+
+    async def run_prompt(*_a, **_kw):
+        started.append(True)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if len(started) == 1:
+                await unwind.wait()
+
+    monkeypatch.setattr(m.runner, "run_prompt", run_prompt)
+    _live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    await until(lambda: len(started) == 1)
+    m.stop(job)
+    m.start(job)
+    await until(lambda: len(started) == 2)
+    unwind.set()
+    await until(lambda: "interrupted" in runs(m, job))
+    m.tick_now(job)
+    await asyncio.sleep(0.05)
+    assert len(started) == 2 and runs(m, job).count("interrupted") == 1  # the new tick was not cancelled
+    await m.close()

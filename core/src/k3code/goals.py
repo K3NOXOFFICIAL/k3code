@@ -228,6 +228,8 @@ class GoalState:
     #: The scope gate refused this goal's plan: its next turn is gated again, also after /goal resume or a daemon
     #: restart. Cleared once the gate lets a turn proceed.
     regate: bool = False
+    #: Its end ended the `k3code task --until-done` job it ran in: resumed alone it would run outside the job's caps.
+    ended_task: bool = False
     consecutive_parse_failures: int = 0
     consecutive_transport_failures: int = 0
     gates: list[GoalGate] = field(default_factory=list)
@@ -1041,6 +1043,12 @@ class GoalManager:
         s = self.state
         if s is not None and s.regate != regate:
             s.regate = regate
+            self._save(s)
+
+    def note_task_ended(self) -> None:
+        s = self.state
+        if s is not None and not s.ended_task:
+            s.ended_task = True
             self._save(s)
 
     def note_wait(self, reason: str) -> GoalState | None:

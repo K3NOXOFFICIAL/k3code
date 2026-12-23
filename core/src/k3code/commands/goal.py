@@ -38,10 +38,13 @@ class GoalCommand(CommandDef):
                 except ValueError as e:
                     return reply(f"/goal resume: {e}")
                 return reply("Goal resumed: its task continues.")
+            job, state = ctx.goal_task(live), mgr.state
+            if job is not None and job["state"] == "done" and state and state.status == "done" and state.ended_task:
+                return reply(f"/goal resume: this task is done. /jobs bg {job['id']} runs it again.")
             if (resumed := mgr.resume()) is None:
                 return reply("No goal to resume.")
             ctx.emit_goal(live)
-            if (job := ctx.goal_task(live)) is not None and job["state"] == "active":
+            if job is not None and job["state"] == "active":
                 ctx.automation.agent_jobs.tick_now(job["id"])  # a prompt would run the goal outside the job's budget
                 return reply("Goal resumed: its task continues.")
             # the client sends this text back as a prompt: the server knows it again and marks it as the harness's

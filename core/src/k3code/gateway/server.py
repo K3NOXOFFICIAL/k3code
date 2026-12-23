@@ -4513,12 +4513,15 @@ class GatewayServer:
     def goal_outcome(self, session: LiveSession) -> dict[str, Any]:
         """What an until-done task's goal means for its job (``RunResult.extra``): ``goal_done``, ``goal_waits`` with
         the reason only the user can settle, or nothing while the next tick goes on with it."""
-        if self.goal_task(session) is None:
+        if (job := self.goal_task(session)) is None:
             return {}
-        state = self.goal_manager(session).state
+        mgr = self.goal_manager(session)
+        state = mgr.state
         if state is None or state.status == "cleared":
             return {"goal_waits": "the goal was cleared"}
         if state.status == "done":
+            if job["state"] == "active":  # else the job is over already and this goal is the user's own
+                mgr.note_task_ended()
             return {"goal_done": True}
         if state.status == "paused" and state.paused_reason not in RETRY_PAUSES:
             return {"goal_waits": state.paused_reason or "paused"}
