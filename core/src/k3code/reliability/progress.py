@@ -29,9 +29,9 @@ def _names(command: str) -> Iterator[str]:
             yield word
 
 
-def bash_changes(command: str, cwd: Path, since_ns: int) -> list[Path]:
+def bash_changes(command: str, cwd: Path, since_ns: int, workdir: str = ".") -> list[Path]:
     """Regular files with content under ``cwd`` that ``command`` names and that changed at or after ``since_ns``
-    (0: every one it names, for the marks taken before it runs).
+    (0: every one it names, for the marks taken before it runs). ``workdir``: the call's own ``cwd`` argument.
 
     An empty file is left out: ``touch`` alone is no progress. The time says only that a file may have changed (another
     process may write it, ``touch`` renews it): the caller compares the content. A few stat calls, no subprocess, and
@@ -42,10 +42,9 @@ def bash_changes(command: str, cwd: Path, since_ns: int) -> list[Path]:
     command = command[:_MAX_COMMAND]
     root = cwd.resolve()
     try:
-        bases = [
-            root,
-            *((root / Path(m[1].strip("'\"")).expanduser()) for m in itertools.islice(_CD.finditer(command), 3)),
-        ]
+        start = root / Path(workdir).expanduser()
+        cds = (start / Path(m[1].strip("'\"")).expanduser() for m in itertools.islice(_CD.finditer(command), 3))
+        bases = list(dict.fromkeys([root, start, *cds]))
     except RuntimeError:  # ``~nobody``
         bases = [root]
     found: dict[Path, None] = {}

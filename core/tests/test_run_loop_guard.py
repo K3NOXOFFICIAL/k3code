@@ -418,8 +418,8 @@ async def test_a_log_another_process_writes_is_not_progress_for_ever(tmp_path, m
     log.write_text("start\n")
     marks_before = agent_loop._marks_before
 
-    def server_writes(command: str, cwd: Path) -> dict[Path, str]:
-        marks = marks_before(command, cwd)
+    def server_writes(command: str, cwd: Path, workdir: str) -> dict[Path, str]:
+        marks = marks_before(command, cwd, workdir)
         with log.open("a") as f:
             f.write("request\n")
         return marks
@@ -511,3 +511,13 @@ def test_the_wandering_note_names_concrete_next_steps():
     g = LoopGuard(wander_note=1)
     note = g.observe_tool_result("probe", {"n": 1}, None).note
     assert all(part in note for part in ("what you found", "next concrete change", "ask the user"))
+
+
+async def test_a_bash_edit_in_the_calls_own_cwd_is_progress_only_below_the_session_root(tmp_path):
+    root = tmp_path / "root"
+    (root / "sub").mkdir(parents=True)
+    for cwd, stops in (("sub", False), (str(root / "sub"), False), (str(tmp_path), True)):
+        steps = [([_call(i, "bash", command=f"echo {cwd}{i} > app.py", cwd=cwd)], None, None) for i in range(12)]
+        loop, _ = _loop(root, steps, limits={"wander_note": 0, "wander_stop": 3, "wander_recoveries": 0})
+        await _run(loop)
+        assert (loop.escalation_reason == "loop_guard:wander") is stops, cwd

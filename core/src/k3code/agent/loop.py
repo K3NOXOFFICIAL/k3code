@@ -248,7 +248,7 @@ class AgentLoop:
         #: children take no session slot, so they run one after another
         self.parallel_tasks = True
         self._guard_stop: GuardOutcome | None = None
-        self._bash_before: dict[str, tuple[int, str, dict[Path, str]]] = {}  # see run()
+        self._bash_before: dict[str, tuple[int, str, str, dict[Path, str]]] = {}  # see run()
         self.system_prompt = system_prompt
         #: Model calls one run() may make; 0 (the default) = no cap: a task runs until the model answers without a
         #: tool call. A cap that is reached ends the run with a message saying so (it used to end silently).
@@ -389,7 +389,7 @@ class AgentLoop:
             ""  # the guard's request for a no-tools checkpoint step, sent when this step's results are in
         )
         self._in_checkpoint = False  # the model call answers that request: no tool runs in it
-        #: per bash call that ran: when it started (wall clock), its command, and the marks of the files it names
+        #: per bash call that ran: when it started (wall clock), its command and cwd, and the marks of the files it names
         self._bash_before = {}
         self._repeats, self._repeat_blocked = RepeatBlocker(self.max_tool_repetitions), set()
         self._tell_home_started()
@@ -1073,9 +1073,9 @@ class AgentLoop:
         checkpoint_note = None
         try:
             if tool_call.name == "bash":
-                since, command = time.time_ns(), str(args.get("command", ""))
-                marks = await asyncio.to_thread(_marks_before, command, self.cwd or Path.cwd())
-                self._bash_before[tool_call.id] = (since, command, marks)
+                since, command, workdir = time.time_ns(), str(args.get("command", "")), str(args.get("cwd") or ".")
+                marks = await asyncio.to_thread(_marks_before, command, self.cwd or Path.cwd(), workdir)
+                self._bash_before[tool_call.id] = (since, command, workdir, marks)
                 # A background job outlives this call: the handler returns as soon as the job has started, so the
                 # git_writable scrub below would run before the job writes anything and miss what it plants in .git
                 # later. Its sandbox therefore binds the git metadata read-only whatever sandbox.git_writable says
@@ -1504,8 +1504,9 @@ class AgentLoop:
         changed = _change_mark(_resolve_path(str(path), self.cwd)) if succeeded and path else None
         edited: list[str] = []
         if ran := self._bash_before.pop(tc.id, None):  # whatever the exit code: an edit and a failing test is an edit
-            since, command, before = ran
-            marks = {path: _change_mark(path) for path in bash_changes(command, self.cwd or Path.cwd(), since)}
+            since, command, workdir, before = ran
+            files = bash_changes(command, self.cwd or Path.cwd(), since, workdir)
+            marks = {path: _change_mark(path) for path in files}
             edited = [mark for path, mark in marks.items() if mark != before.get(path)]
         outcome = self.reliability.observe_tool_result(
             tc,
@@ -1613,12 +1614,12 @@ def _change_mark(path: Path) -> str:
     return f"{resolved}:{digest}"
 
 
-def _marks_before(command: str, cwd: Path) -> dict[Path, str]:
+def _marks_before(command: str, cwd: Path, workdir: str) -> dict[Path, str]:
     """Marks of the files ``command`` names, taken before it runs. At most ``_MARK_BYTES`` are read in all; a file left
     out counts as changed when its time is new."""
     marks: dict[Path, str] = {}
     left = _MARK_BYTES
-    for path in bash_changes(command, cwd, 0):
+    for path in bash_changes(command, cwd, 0, workdir):
         try:
             size = path.stat().st_size
         except OSError:
