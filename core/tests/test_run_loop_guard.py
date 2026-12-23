@@ -521,3 +521,17 @@ async def test_a_bash_edit_in_the_calls_own_cwd_is_progress_only_below_the_sessi
         loop, _ = _loop(root, steps, limits={"wander_note": 0, "wander_stop": 3, "wander_recoveries": 0})
         await _run(loop)
         assert (loop.escalation_reason == "loop_guard:wander") is stops, cwd
+
+
+async def test_a_final_answer_or_question_in_the_checkpoint_may_end_the_turn(tmp_path):
+    for reply in ("All tests pass; the bug was in a.py.", "Should I drop the old table?"):
+        loop, provider = _loop(
+            tmp_path,
+            [*_probes(0, 4), ([], reply, None), ([], reply, None)],
+            limits={"wander_note": 0, "wander_stop": 4},
+        )
+        await _run(loop)
+        follow = provider.seen[5][-1].content or ""
+        assert "repeat the final answer" in follow and "ask for it" in follow and "Continue the task" not in follow
+        assert provider.n == 6 and loop.turn_messages[-1].content == reply  # the repeat is no doom loop
+        assert loop.escalation_reason is None and not loop.reliability.needs_input

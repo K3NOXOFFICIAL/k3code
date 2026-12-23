@@ -58,7 +58,10 @@ STALLED_CONTINUE = (
     "Your last message ended without a tool call and without a final answer. "
     "If you were about to act, call the tool now. If the task is done, give your final answer in plain text."
 )
-CHECKPOINT_CONTINUE = "Checkpoint noted. Continue the task: take the next concrete action you named."
+CHECKPOINT_CONTINUE = (
+    "Checkpoint noted. If the task is done, repeat the final answer. If you need a decision from the user, ask for it "
+    "now. Otherwise take the next concrete action you named."
+)
 CHECKPOINT_SKIPPED = "Not run: this step is a checkpoint without tools. Say what you learned and what you do next."
 _ANNOUNCES = re.compile(
     r"(?:now,? |next,? |first,? |ok,? |okay,? )?(?:let me|let's|i'll|i will|i need to|i should)\b", re.I
