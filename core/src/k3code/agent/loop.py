@@ -389,7 +389,7 @@ class AgentLoop:
             ""  # the guard's request for a no-tools checkpoint step, sent when this step's results are in
         )
         self._in_checkpoint = False  # the model call answers that request: no tool runs in it
-        #: per bash call that ran: when it started (wall clock), its command and cwd, and the marks of the files it names
+        #: per bash call that ran: its start (wall clock), command and cwd, and the marks of the files it names
         self._bash_before = {}
         self._repeats, self._repeat_blocked = RepeatBlocker(self.max_tool_repetitions), set()
         self._tell_home_started()
