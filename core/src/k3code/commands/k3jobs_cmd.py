@@ -312,20 +312,63 @@ class K3jobsCommand(CommandDef):
         return reply(f"Usage: {USAGE}")
 
 
+PAUSE_HELP = (
+    "/pause <job|all>: pause a 24/7 job (resume with /k3jobs resume <job>); "
+    "/pause alone in a k3task session pauses the k3task (continue with /unpause)"
+)
+
+
+def k3task_session(ctx: Any, session_id: str | None) -> Any:
+    """The live k3task session the command was typed in, else None (also without a server: ``k3code -p``)."""
+    sessions = getattr(ctx, "sessions", None)
+    live = sessions.get(session_id) if sessions is not None and session_id else None
+    return live if live is not None and live.no_subagents else None
+
+
+def pause_reply(ctx: Any, live: Any) -> dict[str, Any]:
+    try:
+        finishing = ctx.pause_task(live)
+    except ValueError as e:
+        return outcome(Failure(f"/pause: {e}"))
+    when = "k3task pauses after its current step." if finishing else "k3task paused."
+    return reply(f"{when} /unpause continues it, /stop ends it.")
+
+
 class PauseCommand(CommandDef):
-    """``/pause`` is its own command, not an alias: dispatch does not tell a handler which name was typed."""
+    """``/pause`` is its own command, not an alias: dispatch does not tell a handler which name was typed.
+
+    With a job name it pauses that 24/7 job. Without one, in a k3task session, it pauses the k3task."""
 
     headless = True
     needs_server = False
 
     def __init__(self) -> None:
-        super().__init__(name="pause", help="/pause <job|all>: pause a 24/7 job (resume with /k3jobs resume <job>)")
+        super().__init__(name="pause", help=PAUSE_HELP)
 
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
         cfg = ctx.config.jobs
         args = split_args(arg)
         if not args:
+            if (live := k3task_session(ctx, session_id)) is not None:
+                return pause_reply(ctx, live)
             return reply(f"Usage: /pause <job|all>\n{await running_summary(cfg)}")
         if len(args) != 1:
             return reply("Usage: /pause <job|all>")
         return outcome(await (do_pause_all(cfg) if args[0] == "all" else do_pause(cfg, args[0])))
+
+
+class UnpauseCommand(CommandDef):
+    """Not ``/resume``: that opens a stored session."""
+
+    def __init__(self) -> None:
+        super().__init__(name="unpause", help="/unpause: continue the k3task paused in this session (see /pause)")
+
+    async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
+        live = ctx.sessions.get(session_id) if session_id else None
+        if live is None:
+            return reply("No active session.")
+        try:
+            ctx.unpause_task(live)
+        except ValueError as e:
+            return outcome(Failure(f"/unpause: {e}"))
+        return reply("k3task resumed.")

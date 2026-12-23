@@ -1,0 +1,127 @@
+"""Pause, resume and stop of a k3task: a ``no_subagents`` background session that a keeper outside the daemon feeds."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+import m1cmd_helpers as m1
+from k3code.gateway.server import TASK_RESUME_PROMPT, LiveSession, transcript_rows
+from k3code.providers.types import RESUME_META
+from test_agent_view_stop import KEEP_GOING, row_of, running
+from test_autonomy_gateway import make
+
+
+async def k3task(server, tmp_path) -> LiveSession:
+    live = server.live[await m1.new_session(server, tmp_path)]
+    live.background = True
+    live.stored.meta |= {"no_subagents": True, "background": True}
+    server.store.save(live.stored)
+    return live
+
+
+async def slash(server, live: LiveSession, command: str) -> str:
+    res = (await m1.rpc(server, "slash.exec", {"session_id": live.session_id, "command": command}))["result"]
+    return str(res.get("output") or res.get("message"))
+
+
+def texts(live: LiveSession, role: str) -> list[str]:
+    return [str(m["content"]) for m in live.stored.messages if m["role"] == role]
+
+
+async def test_pause_ends_the_turn_after_the_step_and_unpause_continues_it(tmp_path, monkeypatch):
+    steps = [
+        {"type": "tool_call", "when": "first", "name": "bash", "arguments": {"command": "echo step-one"}},
+        {"type": "text", "when": "after_tool", "text": "all finished"},
+    ]
+    server = make(tmp_path, monkeypatch, steps)
+    live = await k3task(server, tmp_path)
+    build = server._build_loop
+
+    def pausing_loop(*args, **kw):  # the user pauses while the model's first reply is on its way
+        loop = build(*args, **kw)
+        checkpoint = loop.on_checkpoint
+
+        def on_checkpoint():
+            if not live.stored.meta.get("seen"):
+                live.stored.meta["seen"] = True
+                assert server.pause_task(live) is True
+            if checkpoint:
+                checkpoint()
+
+        loop.on_checkpoint = on_checkpoint
+        return loop
+
+    monkeypatch.setattr(server, "_build_loop", pausing_loop)
+    await m1.rpc(server, "prompt.submit", {**KEEP_GOING, "session_id": live.session_id})
+    await asyncio.wait_for(live.turn_task, 20)
+
+    assert len(texts(live, "tool")) == 1  # the step in progress finished, its call is answered
+    assert "all finished" not in texts(live, "assistant")  # and no other step began
+    row = await row_of(server, live.session_id)
+    assert row["k3task"] is True and row["task_paused"] is True and row["state"] == "completed"
+    refused = await m1.rpc(server, "prompt.submit", {**KEEP_GOING, "session_id": live.session_id})
+    assert "paused" in refused["error"]["message"]
+    assert "the user stopped this session" not in refused["error"]["message"]  # the keeper would exit on that
+
+    assert await slash(server, live, "unpause") == "k3task resumed."
+    await asyncio.wait_for(live.turn_task, 20)
+    assert texts(live, "user") == [KEEP_GOING["text"], TASK_RESUME_PROMPT]
+    resume = [m for m in live.stored.messages if m["role"] == "user"][-1]
+    assert resume.get("meta") == RESUME_META and TASK_RESUME_PROMPT.startswith("<system-reminder>\n")
+    shown = [r["text"] for r in transcript_rows(live.stored.messages) if r["role"] == "user"]
+    assert shown == [KEEP_GOING["text"]]  # the harness's words, not the user's
+    assert texts(live, "assistant")[-1] == "all finished"
+    assert (await row_of(server, live.session_id))["task_paused"] is False
+
+
+async def test_a_paused_k3task_stays_paused_over_a_daemon_restart(tmp_path, monkeypatch):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    live = await k3task(server, tmp_path)
+    server.goal_manager(live).set("tidy up")
+    await m1.rpc(server, "session.pause", {"session_id": live.session_id})
+    server.store.save(live.stored)
+
+    server.live.clear()  # what a new daemon starts with
+    server.load_paused_tasks()
+    assert await server.resume_goals() == 0
+    again = server.live[live.session_id]
+    assert again is not live and again.task_paused and again.turn_task is None
+    assert (await row_of(server, live.session_id))["task_paused"] is True
+    assert "error" in await m1.rpc(server, "prompt.submit", {**KEEP_GOING, "session_id": live.session_id})
+
+
+async def test_stop_in_a_k3task_ends_the_whole_k3task(tmp_path, monkeypatch):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    live = await k3task(server, tmp_path)
+    task = await running(server, {**KEEP_GOING, "session_id": live.session_id})
+    assert "k3task stopped" in await slash(server, live, "stop")
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    refused = await m1.rpc(server, "prompt.submit", {**KEEP_GOING, "session_id": live.session_id})
+    assert "the user stopped this session" in refused["error"]["message"]  # what the keeper exits on
+    assert "stopped" in await slash(server, live, "pause")
+
+
+async def test_stopping_a_paused_k3task_is_final_for_its_goal_too(tmp_path, monkeypatch):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    live = await k3task(server, tmp_path)
+    server.goal_manager(live).set("tidy up")
+    await slash(server, live, "pause")
+    await slash(server, live, "stop")
+    assert not live.task_paused
+    assert await server.watchdog_tick() == []
+
+
+async def test_a_normal_session_keeps_stop_and_pause_as_they_were(tmp_path, monkeypatch):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    live = server.live[await m1.new_session(server, tmp_path)]
+    task = await running(server, {**KEEP_GOING, "session_id": live.session_id})
+    assert await slash(server, live, "stop") == "Turn interrupted."
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    assert "held" not in live.stored.meta
+    assert (await slash(server, live, "pause")).startswith("Usage: /pause <job|all>")
+    refused = await m1.rpc(server, "session.pause", {"session_id": live.session_id})
+    assert "only a k3task session can be paused" in refused["error"]["message"]

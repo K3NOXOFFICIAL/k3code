@@ -251,10 +251,10 @@ class TypedPrompt(str):
 
 
 class HarnessPrompt(str):
-    """A prompt the server wrote and a client sent back to run it (``/goal resume``): stored with ``RESUME_META``, so
-    nothing takes it for the user's words. Made only from the server's own copy of the text
-    (``LiveSession.resume_prompt``), never on a client's flag or a prefix of the text. Like :class:`TypedPrompt`, the
-    type travels with the text through ``pending_prompts``."""
+    """A prompt the server wrote: one a client sent back to run it (``/goal resume``), or the one that continues a
+    paused k3task (``TASK_RESUME_PROMPT``). Stored with ``RESUME_META``, so nothing takes it for the user's words. Made
+    only from the server's own copy of the text (for a goal ``LiveSession.resume_prompt``), never on a client's flag or
+    a prefix of the text. Like :class:`TypedPrompt`, the type travels with the text through ``pending_prompts``."""
 
 
 @dataclass
@@ -373,6 +373,8 @@ class LiveSession:
         #: cancellation without it (daemon stop, deleted session) is not the user's verdict on the work (issue #140).
         #: A session held by the agent view's ``x`` (``hold_session``) still reads stopped after a daemon restart.
         self.user_stopped = bool(stored.meta.get("held"))
+        #: ``pause_task`` while a turn runs: the turn ends before its next model call.
+        self.pausing = False
         #: Approval prompts of the turn in flight the user answered "deny".
         self.turn_denials = 0
         #: Advisor consultations of the turn in flight (``autonomy.advisor_max_calls`` caps them).
@@ -447,6 +449,12 @@ class LiveSession:
         """This session does all its work itself: no sub-agent, ACP agent, fan-out, ultra mode or further background
         session (``prompt.background`` with ``no_subagents``, as k3task sends). In the meta, so a resume keeps it."""
         return bool(self.stored.meta.get("no_subagents"))
+
+    @property
+    def task_paused(self) -> bool:
+        """The user paused this k3task (``pause_task``). In the meta, so it outlives a daemon restart. Not ``paused``,
+        which is a turn waiting on the network."""
+        return bool(self.stored.meta.get("task_paused"))
 
     @property
     def turn_in_flight(self) -> bool:
@@ -1513,7 +1521,8 @@ class GatewayServer:
                     continue
                 scope_ids.add(s.session_id)
             state = s.state
-            if state in ("completed", "failed") and s.session_id != current:  # the asking client's own never expires
+            # the asking client's own never expires, nor does a k3task that waits to be resumed
+            if state in ("completed", "failed") and s.session_id != current and not s.task_paused:
                 if now - s.stored.updated_at > _COMPLETED_LIVE_TTL_S or finished >= _COMPLETED_LIVE_MAX:
                     continue
                 finished += 1
@@ -1537,6 +1546,9 @@ class GatewayServer:
                     "state": s.state,
                     "stopped": s.user_stopped and not s.streaming,  # the user ended its last turn
                     "paused": s.paused,
+                    "k3task": s.no_subagents,  # it can be paused and resumed (session.pause)
+                    # not while a prompt the user typed into the paused session runs
+                    "task_paused": s.task_paused and (s.pausing or not s.streaming),
                     "offline_protection": not s.offline_protection_error,
                     "background": s.background,
                     "origin": s.stored.meta.get("origin", ""),
@@ -2107,13 +2119,15 @@ class GatewayServer:
                 # A prompt typed mid-turn used to be answered "queued" and then dropped. Run those now, in order.
                 # halted: keep the queued prompts for after /daemon resume
                 while (
-                    drain and (pending := self._pending_prompts(session)) and result[0] not in ("interrupted", "halted")
+                    drain
+                    and (pending := self._pending_prompts(session))
+                    and result[0] not in ("interrupted", "halted", "paused")
                 ):
                     result = await self._run_turn_locked(session, pending.pop(0))
                 status = result[0]
                 return result
             finally:
-                session.goal_continuation = False
+                session.goal_continuation = session.pausing = False
                 spans.mark("turn_done", session=session.session_id, status=status)
 
     @staticmethod
@@ -2218,7 +2232,7 @@ class GatewayServer:
                 session.emit(
                     "notification.show", {"text": decision.message, "level": "info", "kind": "info", "key": "goal"}
                 )
-            if not decision.should_continue or not decision.prompt:
+            if not decision.should_continue or not decision.prompt or session.pausing:
                 self._session_finished(session, status)
                 return status, final_text
             prompt = decision.prompt
@@ -2478,6 +2492,7 @@ class GatewayServer:
         loop.on_checkpoint = lambda: self._checkpoint_turn(session)  # prompt + tool call hit the disk before the tool
         loop.on_turn_start = lambda: self._checkpoint_turn_start(session)  # and the prompt before the model
         loop.take_steer = lambda: _take_all(session.steer_queue)
+        loop.pause_requested = lambda: session.pausing
         loop.file_stamps = session.file_stamps
         loop.calibration = session.calibration
         # write/edit checkpoints for /undo, keyed by where this turn's messages start (where an /undo cuts)
@@ -2843,6 +2858,8 @@ class GatewayServer:
                 # over). Ending it 'done' let an active goal judge it and continue into the same loop, and reported a
                 # /loop tick as completed.
                 status = "needs_input"
+            elif session.pausing:
+                status = "paused"  # not done: no goal judge, no queued prompt until the user resumes it
             if loop.hooks and not hooked.blocked:
                 stopped = await loop.hooks.run("Stop", {"stop_hook_active": False})
                 if stopped.blocked:  # Claude Code would continue the turn; k3code ends it and logs the reason
@@ -2876,10 +2893,11 @@ class GatewayServer:
             # Persist whatever the loop accumulated, also on error and on /stop or shutdown (CancelledError):
             # this used to sit after the try block, which a cancellation skipped, so the whole turn vanished.
             await self._persist_turn(session, loop)
+            logged = "interrupted" if status == "paused" else status  # what the learning and scope logs know
             self.learning.record_turn_replay(
                 session,
                 list(loop.turn_messages),
-                status,
+                logged,
                 tier.value,
                 kind.value,
                 session.turn_id,
@@ -2893,18 +2911,18 @@ class GatewayServer:
             scope_outcome = (
                 "outage"
                 if isinstance(session.last_exc, (AllProvidersUnreachable, ChainExhausted)) and status == "error"
-                else status
+                else logged
             )
             if not prompt_blocked:  # a prompt a hook refused is not a task: nothing to log or learn from
                 self.autonomy.finish(session, gate, scope_outcome, final_text, text)
                 self._record_turn_outcome(session, scope_outcome, tier.value, kind.value, msg_start)
             if self.learning.enabled and not prompt_blocked:
-                self.learning.spawn(self.learning.turn_finished(session, status))
+                self.learning.spawn(self.learning.turn_finished(session, logged))
 
         session.last_error = error or ""
         session.last_api_calls = sum(1 for m in loop.turn_messages if m.role == "assistant")
         # Foreground turns too: the agent view and the strip show a turn that ended in an error as failed, not idle.
-        session.run_result = {"done": "completed", "interrupted": "completed"}.get(status, "failed")
+        session.run_result = "completed" if status in ("done", "interrupted", "paused") else "failed"
         if status == "needs_input":
             session.run_result = None
         self.active_list_changed()  # run_result is final here; the finally's push came before it and would say idle
@@ -3620,6 +3638,8 @@ class GatewayServer:
         """
         if self.halted or self.background_paused:
             return False
+        if live.task_paused:
+            return False  # its goal goes on when the user resumes it
         mgr = self.goal_manager(live)
         goal = mgr.state
         if goal is None or goal.status != "active":
@@ -4128,16 +4148,52 @@ class GatewayServer:
         daemon restart; the job that owns the session is stopped. The session, its files and its worktree stay, and a
         prompt the user types still runs. Returns whether a turn was running."""
         session.stored.meta["held"] = True
+        session.stored.meta.pop("task_paused", None)  # stopped, not paused
+        session.pausing = False
         self.store.save(session.stored)
         if self.automation is not None:
             jobs = self.automation.agent_jobs
             for job in jobs.db.rows("agent_jobs", "session_id=?", (session.session_id,)):
                 jobs.stop(job["id"])
         interrupted = await self.interrupt_turn(session.session_id)
+        if not interrupted:  # an ending turn pauses its goal itself; an idle one's would be started again
+            self._block_goal_for(session, "interrupted")
         session.user_stopped = True  # also between two turns, when there was nothing to interrupt
         await tool_jobs.reap(session.session_id)  # the commands it left running in the background
         self.active_list_changed()
         return interrupted
+
+    def pause_task(self, session: LiveSession) -> bool:
+        """Pause a k3task: its turn ends after the step in progress (the model's reply and its tool calls), and its
+        keeper's prompts and its goal wait. Stored at once, so a daemon that restarts mid-step finds it paused. A prompt
+        the user types still runs. Returns whether a turn is still finishing its step."""
+        if not session.no_subagents:
+            raise ValueError("only a k3task session can be paused")
+        if session.stored.meta.get("held"):
+            raise ValueError("this k3task is stopped")
+        session.stored.meta["task_paused"] = True
+        session.pausing = session.turn_in_flight
+        self.store.save(session.stored)
+        self.active_list_changed()
+        return session.pausing
+
+    def unpause_task(self, session: LiveSession) -> None:
+        """Continue a paused k3task in its transcript. The daemon starts the turn itself: a ``k3task --once`` has no
+        keeper to send one."""
+        if not session.task_paused:
+            raise ValueError("this session is not a paused k3task")
+        # a turn that has not reached its next step yet just goes on
+        if not session.pausing and (why := _queue_automated_turn(self, session, TASK_RESUME_PROMPT)) is not None:
+            raise ValueError(why)
+        session.pausing = False
+        session.stored.meta.pop("task_paused", None)
+        self.store.save(session.stored)
+        self.active_list_changed()
+
+    def load_paused_tasks(self) -> None:
+        """Boot: paused k3tasks are live again, so the agent view lists them. Nothing is started."""
+        for stored in self.store.paused_tasks():
+            self.live_for(stored)
 
     def _session_for(self, session_id: str | None) -> LiveSession | None:
         if session_id:
@@ -4148,6 +4204,12 @@ class GatewayServer:
 
     def log(self, message: str) -> None:
         logger.info(message)
+
+
+#: What ``unpause_task`` sends: the transcript holds the task and every finished step.
+TASK_RESUME_PROMPT = HarnessPrompt(
+    "<system-reminder>\nThe user paused this task and resumed it now. Continue where you left off.\n</system-reminder>"
+)
 
 
 def _take_all(queue: list[str]) -> list[str]:
@@ -4695,6 +4757,19 @@ async def _session_interrupt(server: GatewayServer, params: dict[str, Any]) -> d
     return {"interrupted": interrupted}
 
 
+async def _session_pause(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
+    """``session.pause {session_id, paused?}``: pause a k3task session, or with ``paused: false`` continue it."""
+    session = server.live.get(str(_require(params, "session_id")))
+    if session is None:
+        raise _InvalidParams(f"unknown session: {params['session_id']}")
+    pause = params.get("paused", True) is not False
+    try:
+        finishing = server.pause_task(session) if pause else server.unpause_task(session)
+    except ValueError as e:
+        raise _InvalidParams(str(e)) from e
+    return {"paused": pause, "finishing_step": bool(finishing)}
+
+
 async def _session_steer(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
     text = _require(params, "text")
     pasted = _paste_spans(params, text)
@@ -4774,6 +4849,8 @@ async def _prompt_submit(server: GatewayServer, params: dict[str, Any]) -> dict[
         raise _InvalidParams("daemon is halted (/daemon pause); resume with /daemon resume")
     if session.stored.meta.get("held") and params.get("automated") is True and params.get("background"):
         raise _InvalidParams("the user stopped this session: it takes no more unattended prompts")
+    if session.task_paused and params.get("automated") is True and params.get("background"):
+        raise _InvalidParams("this k3task is paused: it takes no unattended prompts until /unpause")
     server.last_user_activity = time.time()
     spans.mark("key_enter", session=session.session_id, chars=len(str(text)))
     # `automated`: text the TUI generated (a /skill expansion, the /go send, an accepted proposal), not typed by the
@@ -6307,6 +6384,7 @@ HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "import",
             "add-dir",
             "stop",
+            "unpause",
             "bg",
             "exit",
         ),
@@ -6419,6 +6497,7 @@ _HANDLERS: dict[str, Any] = {
     "session.archive_suggestions": _session_archive_suggestions,
     "session.title": _session_title,
     "session.interrupt": _session_interrupt,
+    "session.pause": _session_pause,
     "session.steer": _session_steer,
     "session.control.read": _session_control_read,
     "session.control": _session_control,

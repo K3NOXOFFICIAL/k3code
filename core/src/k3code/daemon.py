@@ -256,6 +256,7 @@ async def run_daemon(
         if serve.done():
             serve.result()  # the server failed to come up: raise its error instead of announcing READY=1
         await server.ensure_automation()  # resume loops, start the cron scheduler and triggers
+        server.load_paused_tasks()  # listed as paused in the agent view; nothing starts them
         await server.resume_goals()  # goals that were active (or paused by a graceful stop) continue
         sdnotify.ready()
         announced_ready = True

@@ -1322,3 +1322,31 @@ describe("reduceViewKey: the archive proposal banner", () => {
     }
   });
 });
+
+describe("p (pause or resume a k3task)", () => {
+  const task = vrow("task", { k3task: true, kind: "session" });
+
+  it.each([
+    ["a running k3task", task],
+    ["a paused one", { ...task, taskPaused: true }],
+    [
+      "a paused one whose last prompt was interrupted",
+      { ...task, stopped: true, taskPaused: true },
+    ],
+  ])("acts on %s", (_, row) => {
+    expect(press(at(0), { ch: "p" }, [row]).effect).toEqual({
+      row,
+      type: "pause",
+    });
+  });
+
+  it.each([
+    ["a normal session", vrow("s", { kind: "session" })],
+    ["a stopped k3task", { ...task, stopped: true }],
+  ])("is plain typing on %s", (_, row) => {
+    const r = press(at(0), { ch: "p" }, [row]);
+
+    expect(r.effect).toBeNull();
+    expect(r.nav).toMatchObject({ draft: "p", focus: "input" });
+  });
+});

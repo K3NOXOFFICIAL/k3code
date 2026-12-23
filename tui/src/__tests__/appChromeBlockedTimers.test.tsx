@@ -1980,7 +1980,11 @@ describe("AppLayout agent view: ⏎ routes by row kind", () => {
     const resumeById = vi.fn();
     const stripActivate = vi.fn();
 
-    setStripHandlers({ activate: stripActivate, stop: () => {} });
+    setStripHandlers({
+      activate: stripActivate,
+      pause: () => {},
+      stop: () => {},
+    });
     patchTurnState({ subagents: [helper] });
 
     const layout = mountLayout(
