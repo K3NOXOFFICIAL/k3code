@@ -455,3 +455,48 @@ async def test_loops_end_when_a_probe_swallows_the_cancel(loop, swallow):
         assert not pending, "a monitor task kept running after it was cancelled"
     finally:
         await nw.stop()
+
+
+async def test_default_provider_probe_honours_the_configured_path():
+    """The default provider probe must probe config.provider_probe_path, not a hardcoded /v1/models: a relay that
+    lists models under a different path is reachable, so probing a fixed path would mark a working provider down."""
+    seen: list[str] = []
+
+    async def fake_http_probe(url: str, timeout: float):
+        seen.append(url)
+        return 200, "", url
+
+    # patch the module-level http_probe so the default provider probe records the URL it probes
+    import k3code.reliability.netwatch as nwmod
+
+    orig = nwmod.http_probe
+    nwmod.http_probe = fake_http_probe
+    try:
+        nw = NetWatch(config=_config(provider_probe_path="/custom/models"), provider_probe=None)
+        nw.add_provider("relay", "https://api.example.com/v1")
+        await nw._probe_providers()
+    finally:
+        nwmod.http_probe = orig
+    assert seen and seen[0].endswith("/custom/models")  # the configured path is used, not /v1/models
+
+
+async def test_default_provider_probe_does_not_double_the_api_version():
+    """A base URL that already ends in the API version (…/v1) must not get the version doubled: appending the
+    full configured "/v1/models" to "…/v1" would give "…/v1/v1/models". Only the part the base lacks is appended."""
+    seen: list[str] = []
+
+    async def fake_http_probe(url: str, timeout: float):
+        seen.append(url)
+        return 200, "", url
+
+    import k3code.reliability.netwatch as nwmod
+
+    orig = nwmod.http_probe
+    nwmod.http_probe = fake_http_probe
+    try:
+        nw = NetWatch(config=_config(provider_probe_path="/v1/models"), provider_probe=None)
+        nw.add_provider("relay", "https://api.example.com/v1")  # base already carries /v1
+        await nw._probe_providers()
+    finally:
+        nwmod.http_probe = orig
+    assert seen and seen[0] == "https://api.example.com/v1/models"  # /models appended, not /v1/models doubled
