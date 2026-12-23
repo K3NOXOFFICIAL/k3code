@@ -139,6 +139,64 @@ def test_remove_a_path_rule_from_a_list(tmp_path):
     assert yaml.safe_load(path.read_text())["permissions"]["deny"] == ["Read(secrets)"]
 
 
+@pytest.mark.parametrize(
+    ("section", "removed", "kept"),
+    [
+        # `Read(secrets)` is the name and what is inside it
+        ({"deny": ["Read(secrets)"]}, ("read", "*/secrets/*"), {("read", "*/secrets", "deny")}),
+        ({"deny": ["Read(secrets)"]}, ("read", "*/secrets"), {("read", "*/secrets/*", "deny")}),
+        # a section of the same tool keeps its rules, and the sibling deny beats an allow of the same pattern
+        (
+            {"deny": ["Read(secrets)"], "read": "allow"},
+            ("read", "*/secrets/*"),
+            {("read", "*", "allow"), ("read", "*/secrets", "deny")},
+        ),
+        (
+            {"deny": ["Read(secrets)"], "read": {"*/secrets": "allow"}},
+            ("read", "*/secrets/*"),
+            {("read", "*/secrets", "deny")},
+        ),
+        # an ask sibling must not replace a deny that is already there
+        (
+            {"ask": ["Read(secrets)"], "read": {"*/secrets": "deny"}},
+            ("read", "*/secrets/*"),
+            {("read", "*/secrets", "deny")},
+        ),
+        # `mcp__a__b` is that tool and the whole server `a__b`, in a list and as a key
+        ({"deny": ["mcp__a__b"]}, ("mcp__a__b", "*"), {("mcp__a__b__*", "*", "deny")}),
+        ({"mcp__fs": "deny"}, ("mcp__fs", "*"), {("mcp__fs__*", "*", "deny")}),
+        ({"mcp__fs": {"*": "deny"}}, ("mcp__fs", "*"), {("mcp__fs__*", "*", "deny")}),
+    ],
+)
+def test_remove_rule_keeps_the_other_rules_of_its_entry(tmp_path, section, removed, kept):
+    """One entry can stand for several rules: removing one must not silently drop the others (a deny above all)."""
+    import yaml
+
+    from k3code.commands.permissions_cmd import _remove_from_config
+    from k3code.permissions.state import load_permissions_config
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"permissions": section}))
+    action = "ask" if "ask" in section else "deny"
+    assert _remove_from_config(path, Rule(tool=removed[0], pattern=removed[1], action=action)) is True
+    rules, _hard = load_permissions_config(path)
+    assert {(r.tool, r.pattern, r.action) for r in rules} == kept
+
+
+def test_remove_rule_refuses_when_the_rest_of_its_entry_cannot_be_kept(tmp_path):
+    """`mcp__a__b: deny` always reads as `mcp__a__b__*` too, so the server's deny cannot go and the tool's stay."""
+    import yaml
+
+    from k3code.commands.permissions_cmd import _remove_from_config
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"permissions": {"deny": ["mcp__a__b"]}}))
+    before = path.read_text()
+    with pytest.raises(ValueError, match=r"deny mcp__a__b \*, deny mcp__a__b__\* \*"):
+        _remove_from_config(path, Rule(tool="mcp__a__b__*", pattern="*", action="deny"))
+    assert path.read_text() == before
+
+
 def test_set_rule_replace_keeps_the_old_rule_when_the_add_fails(tmp_path, monkeypatch):
     perms = _perms(tmp_path, monkeypatch)
     set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project")
