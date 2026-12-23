@@ -65,6 +65,20 @@ def test_load_config_missing_env_var_yields_empty_key(tmp_path: Path):
     assert config.providers[0].api_key == ""
 
 
+def test_empty_base_url_is_rejected_for_api_kinds(tmp_path: Path):
+    """An endpoint present but empty (base_url: "") is not an endpoint: the provider would fail at its first call.
+    require_endpoint_for_api_kinds now rejects an empty base_url for openai/anthropic; api_key_env "" stays valid
+    (the endpoint takes no key, e.g. Ollama)."""
+    cfg_dir = Path(os.environ["K3CODE_HOME"])
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "config.yaml").write_text(
+        'providers:\n  - name: x\n    kind: openai\n    base_url: ""\n'
+        "    api_key_env: K3_TEST_KEY\n    models: {default: m}\n"
+    )
+    with pytest.raises(Exception, match="base_url must not be empty"):
+        load_config(project_dir=tmp_path)
+
+
 def _fake_key() -> str:
     return "sk-fake-" + secrets.token_hex(20)  # built at run time: never a real key
 
