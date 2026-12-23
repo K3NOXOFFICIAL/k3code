@@ -21,8 +21,8 @@ _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "true"}
 async def git(cwd: str | Path, *args: str, timeout: float = 60) -> tuple[int, str]:
     """Run git non-interactively; returns (returncode, text). On success the text is stdout alone, so a value a caller
     parses (a path, a SHA, a directory) is never polluted by a warning git prints on stderr; on a non-zero exit the
-    text is stderr (or stdout when stderr is empty), so an error message keeps its detail. Never raises on a non-zero
-    exit."""
+    text is stdout then stderr, so an error message keeps its detail (``git merge`` names a CONFLICT on stdout). Never
+    raises on a non-zero exit."""
     from k3code.permissions.job_exec import clone_refusal
 
     if why := clone_refusal(cwd, f"git {args[0] if args else ''}".strip()):
@@ -49,7 +49,7 @@ async def git(cwd: str | Path, *args: str, timeout: float = 60) -> tuple[int, st
     rc = proc.returncode or 0
     stdout = out.decode("utf-8", "replace")
     stderr = err.decode("utf-8", "replace")
-    return rc, (stderr or stdout) if rc != 0 else stdout
+    return rc, stdout if rc == 0 else stdout + stderr
 
 
 #: One lock per repository checkout: every merge touches the one shared working tree and index, so two merges (two
