@@ -69,9 +69,8 @@ def test_dump_matches_what_the_loops_are_given(project: Path) -> None:
     assert _dump() == built == _dump("--mode", "headless")
     from k3code.autonomy.plan_first import PLAN_ADDENDUM
 
-    plan = prompting.build_system_prompt(
-        prompting.base_prompt(), cwd=project, config=config, skills=False, advisor=False
-    )
+    base = prompting.plan_base(prompting.base_prompt())
+    plan = prompting.build_system_prompt(base, cwd=project, config=config, skills=False, advisor=False)
     assert _dump("--mode", "plan") == plan + PLAN_ADDENDUM
 
 

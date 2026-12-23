@@ -317,6 +317,40 @@ def tool_use_for(section: str, tools: Collection[str]) -> str:
     return "\n".join(kept).strip() if sum(1 for ln in kept if ln.strip()) > 1 else ""
 
 
+_LIST_ITEM = re.compile(r"(?:- |(\d+)\. )(?:\*\*)?")
+#: Base-prompt items (by how they start) a planning turn goes without: it must stop at the plan and changes nothing
+_PLAN_DROPS = ("Finish the task.", "Execute:")
+#: ... and a sub-agent: nobody watches its plan, its task is one step of the parent's
+_SUBAGENT_DROPS = ("For more than two steps",)
+#: The sentence that asks for the ``Tips:`` footer: a sub-agent's report goes to its parent, which has no use for it
+_TIPS_SENTENCE = re.compile(r" [^.\n]*`Tips:`[^.\n]*\.")
+
+
+def drop_items(text: str, starts: tuple[str, ...]) -> str:
+    """``text`` without the list items that start with one of ``starts``; the numbered steps left count from 1."""
+    out: list[str] = []
+    step = 0
+    for line in text.split("\n"):
+        item = _LIST_ITEM.match(line)
+        if item and line[item.end() :].startswith(starts):
+            continue
+        if item and item.group(1):
+            step += 1
+            line = f"{step}{line[item.end(1) :]}"
+        out.append(line)
+    return "\n".join(out)
+
+
+def plan_base(base: str) -> str:
+    """The base prompt of a planning turn: without the lines that tell the model to change files, name a tool plan mode
+    refuses, or tell it to go on past the plan. Plan mode itself is enforced by the permission engine, not here."""
+    from k3code.tools import build_registry
+
+    head, tool_use = split_tool_use(base)
+    read_only = {s.name for s in build_registry().specs() if not s.side_effect}
+    return drop_items(head, _PLAN_DROPS) + tool_use_for(tool_use, read_only)
+
+
 def subagent_sections(
     base: str,
     *,
@@ -339,7 +373,7 @@ def subagent_sections(
     advisor, so neither's note is in its prompt either."""
     head, tool_use = split_tool_use(base)
     sections = prompt_sections(
-        head,
+        _TIPS_SENTENCE.sub("", drop_items(head, _SUBAGENT_DROPS)),
         cwd=cwd,
         config=config,
         session_meta=session_meta,
@@ -387,7 +421,7 @@ def assemble_mode(mode: str, *, cwd: str | Path, config: Any) -> tuple[str, list
     elif mode == "plan":
         from k3code.autonomy.plan_first import PLAN_ADDENDUM
 
-        sections = prompt_sections(base, cwd=cwd, config=config, skills=False, advisor=False)
+        sections = prompt_sections(plan_base(base), cwd=cwd, config=config, skills=False, advisor=False)
         text = "\n\n".join(t for _, t in sections) + "\n" + PLAN_ADDENDUM  # as plan_first appends it
         return text, [*sections, ("plan-addendum", PLAN_ADDENDUM)]
     elif mode.startswith("subagent:"):

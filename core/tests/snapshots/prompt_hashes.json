@@ -12,23 +12,23 @@
     "hash": "548d526ba29baf3b"
   },
   "plan": {
-    "chars": 5077,
-    "hash": "fdaaef5c072f617f"
+    "chars": 4009,
+    "hash": "13173d100e843459"
   },
   "subagent:explorer": {
-    "chars": 4250,
-    "hash": "6f9ab47bdceccd8f"
+    "chars": 3997,
+    "hash": "ee86c5f665b06f62"
   },
   "subagent:planner": {
-    "chars": 4260,
-    "hash": "14b1c1508437ede9"
+    "chars": 4007,
+    "hash": "1c9dd8e6e848386e"
   },
   "subagent:reviewer": {
-    "chars": 4782,
-    "hash": "b5a661a7eb7a5b16"
+    "chars": 4529,
+    "hash": "db17c5b7f4114a3a"
   },
   "subagent:worker": {
-    "chars": 5348,
-    "hash": "d6eaf5ca06c21e76"
+    "chars": 5095,
+    "hash": "02b4f3b65bc4f2f5"
   }
 }

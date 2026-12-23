@@ -77,12 +77,13 @@ def mcp_part(prompt: str) -> str:
 
 
 async def started(tmp_path: Path, monkeypatch):
-    """A session over three user skills (cap 2, `c` used recently), two MCP servers and the custom style `mine`."""
+    """A session over three user skills (cap 2, `a` and `c` used recently), two MCP servers and the style `mine`."""
     server, _ = make_server(tmp_path, monkeypatch, context={"skill_prompt_limit": 2})
     server.mcp = FakeMcp([tool("beta", "run"), tool("alpha", "read")])
     for name in ("a", "b", "c"):
         write_skill(name, f"skill {name}")
-    record_use("c", clock=lambda: T0)
+    for name in ("a", "c"):
+        record_use(name, clock=lambda: T0)
     monkeypatch.setattr(time, "time", lambda: T0 + DAY)  # rank_skills reads the clock through the time module
     style_file("Output style: mine, first version.")
     repo = tmp_path / "repo"
@@ -97,7 +98,7 @@ async def test_volatile_sections_stay_frozen_until_the_users_own_commands_refres
     server, live = await started(tmp_path, monkeypatch)
     try:
         first = prompt_of(server, live)
-        assert "- a: skill a" in first and "- c: skill c" in first and "- b: skill b" not in first  # c: recent use
+        assert "- a: skill a" in first and "- c: skill c" in first and "- b: skill b" not in first  # b: no use
         assert "…and 1 more" in first
         assert "Output style: mine, first version." in first
         assert "mcp__alpha__read" in first
@@ -115,7 +116,8 @@ async def test_volatile_sections_stay_frozen_until_the_users_own_commands_refres
         # (c) the custom style file edited
         style_file("Output style: mine, second version.")
         assert prompt_of(server, live) == first
-        # (d) the clock moves past the 30-day cutoff of `c`'s last use
+        # (d) the clock moves past the 30-day cutoff of `c`'s last use; `a` was used again since
+        record_use("a", clock=lambda: T0 + 20 * DAY)
         monkeypatch.setattr(time, "time", lambda: T0 + 40 * DAY)
         for _ in range(3):  # every later turn and tier attempt
             assert prompt_of(server, live) == first
@@ -129,8 +131,8 @@ async def test_volatile_sections_stay_frozen_until_the_users_own_commands_refres
         # /reload-skills scans and ranks the skills again, against the clock of now
         assert "result" in await rpc(server, "skills.reload", {"session_id": live.session_id})
         skilled = prompt_of(server, live)
-        assert "- a: skill a, rewritten" in skilled and "- b: skill b" in skilled and "- c: skill c" not in skilled
-        assert "…and 2 more" in skilled and "gamma" not in skilled
+        assert "- a: skill a, rewritten" in skilled and "- c: skill c" not in skilled
+        assert "…and 3 more" in skilled and "gamma" not in skilled
 
         # /mcp reload lists the servers it restarted, sorted by server then tool
         server.mcp.after_reload = [tool("zeta", "b"), tool("alpha", "z"), tool("alpha", "a")]
@@ -217,12 +219,13 @@ def test_the_mcp_section_is_sorted_by_server_then_tool_whatever_the_connection_o
 
 def test_the_capped_skill_list_depends_on_its_inputs_only(tmp_path, monkeypatch):
     found = [skills_mod.Skill(n, f"skill {n}", tmp_path / n / "SKILL.md") for n in "abcdef"]
-    record_use("e", clock=lambda: T0)
+    for name in "fedb":  # more than the cap
+        record_use(name, clock=lambda: T0)
     order = iter(range(100))
     monkeypatch.setattr(skills_mod, "discover", lambda cwd, roots=None: _shuffled(found, next(order)))
     monkeypatch.setattr(time, "time", lambda: T0 + DAY)
     capped = skills_mod.skills_prompt(tmp_path, limit=3, now=T0 + DAY)
-    assert "- e: skill e" in capped and "…and 3 more" in capped
+    assert "- b: skill b\n- d: skill d\n- e: skill e\n" in capped and "…and 3 more" in capped
     monkeypatch.setattr(time, "time", lambda: T0 + 40 * DAY)  # the wall clock is not an input: `now` is
     assert skills_mod.skills_prompt(tmp_path, limit=3, now=T0 + DAY) == capped
     full = {skills_mod.skills_prompt(tmp_path, limit=30) for _ in range(4)}  # under the cap: listed by name
@@ -266,6 +269,7 @@ async def test_mcp_reload_refreshes_every_live_session(tmp_path, monkeypatch):
 
 async def test_an_accepted_skill_card_refreshes_the_skills_of_every_session(tmp_path, monkeypatch):
     server, live, other = await two_sessions(tmp_path, monkeypatch)
+    record_use("b", clock=lambda: T0)
     try:
         assert "- a: skill a" in prompt_of(server, other)
         card = Proposal(
@@ -274,7 +278,7 @@ async def test_an_accepted_skill_card_refreshes_the_skills_of_every_session(tmp_
         assert "archived" in await server.learning.apply(card, live)
         for s in (live, other):
             prompt = prompt_of(server, s)
-            assert "- a: skill a" not in prompt and "- b: skill b" in prompt  # the next skill fills the cap
+            assert "- a: skill a" not in prompt and "- c: skill c" in prompt  # the next skill fills the cap
     finally:
         await server.close()
 

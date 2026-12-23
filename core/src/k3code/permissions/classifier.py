@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from k3code.providers.effort import NO_THINKING
-from k3code.providers.types import Message, ToolCall
+from k3code.providers.types import Message, ToolCall, is_continuation
 from k3code.routing.tiers import TaskKind, Tier
 
 logger = logging.getLogger(__name__)
@@ -144,8 +144,8 @@ def _clip_middle(text: str, limit: int) -> str:
 
 def user_messages(history: Sequence[Message]) -> list[str]:
     """What the user wrote, oldest first, within :data:`USER_CHARS`. Only ``user`` messages the user typed: tool
-    results, assistant text, a compaction summary (written from tool output) and a goal continuation (it carries the
-    judge's words) are left out."""
+    results, assistant text, a compaction summary (written from tool output) and what the harness wrote (a goal
+    continuation, which carries the judge's words, or a nudge) are left out."""
     from k3code.session_ai import SUMMARY_PREFIX
 
     kept: list[str] = []
@@ -153,7 +153,7 @@ def user_messages(history: Sequence[Message]) -> list[str]:
     for m in reversed(history):
         if m.role != "user" or not isinstance(m.content, str) or not m.content.strip():
             continue
-        if m.content.startswith(SUMMARY_PREFIX) or (m.meta or {}).get("continuation"):
+        if m.content.startswith(SUMMARY_PREFIX) or is_continuation(m.meta):
             continue
         text = _clip(m.content.strip(), min(USER_MESSAGE_CHARS, budget))
         kept.append(text)
@@ -175,20 +175,20 @@ def call_text(call: ToolCall) -> str:
     return _clip_middle(_call_body(call), CALL_CHARS)
 
 
-def _strip_tags(text: str) -> str:
-    """``text`` without our delimiter tags, until none is left: ``</pend</pending_call>ing_call>`` closes the block once
-    the inner tag is gone, so one pass is not enough."""
+def strip_tags(text: str, tags: re.Pattern[str] = _TAG_RE) -> str:
+    """``text`` without ``tags`` (our delimiters), until none is left: ``</pend</pending_call>ing_call>`` closes the
+    block once the inner tag is gone, so one pass is not enough."""
     previous = None
     while previous != text:
-        previous, text = text, _TAG_RE.sub("", text)
+        previous, text = text, tags.sub("", text)
     return text
 
 
 def classifier_messages(call: ToolCall, history: Sequence[Message], cwd: Path | str) -> list[Message]:
-    said = "\n\n".join(f"- {_strip_tags(t)}" for t in user_messages(history)) or "(none)"
+    said = "\n\n".join(f"- {strip_tags(t)}" for t in user_messages(history)) or "(none)"
     body = (
         f"{CLASSIFY_LEAD}\n\n<user_messages>\n{said}\n</user_messages>\n\n"
-        f"<pending_call>\ntool: {call.name}\ncwd: {cwd}\narguments:\n{_strip_tags(call_text(call))}\n"
+        f"<pending_call>\ntool: {call.name}\ncwd: {cwd}\narguments:\n{strip_tags(call_text(call))}\n"
         "</pending_call>\n"
     )
     return [Message(role="system", content=CLASSIFIER_SYSTEM), Message(role="user", content=body)]
@@ -211,6 +211,25 @@ def parse_verdict(text: str) -> tuple[str, str] | None:
     if verdict not in ("allow", "block") or not isinstance(reason, str):
         return None
     return verdict, reason.strip()[:500]
+
+
+def _reply_shape(text: str) -> str:
+    """What kind of text an unreadable reply is, for the log: fixed words and counts only, never any of its content (a
+    reply may quote the call's arguments)."""
+    raw = _THINK_RE.sub("", text, count=1).strip()
+    if not raw:
+        return "empty" if not text.strip() else "only a think block"
+    if raw.startswith("<think>"):
+        return "unclosed think block"
+    fence = _FENCE_RE.match(raw)
+    body = fence.group(1).strip() if fence else raw
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        kind = "broken JSON object" if body.startswith("{") else "prose with a brace" if "{" in body else "prose"
+    else:
+        kind = f"JSON object with {len(data)} keys" if isinstance(data, dict) else f"JSON {type(data).__name__}"
+    return f"{kind} in a code fence" if fence else kind
 
 
 def cache_key(
@@ -269,7 +288,8 @@ async def classify(
             ),
             timeout_s,
         )
-        parsed = parse_verdict(getattr(res, "text", "") or "")
+        reply = getattr(res, "text", "") or ""
+        parsed = parse_verdict(reply)
     except TimeoutError:
         return _no_verdict("timed out", interactive)
     except Exception as e:  # noqa: BLE001 - a failed check must never crash the tool call or allow it
@@ -278,6 +298,7 @@ async def classify(
     finally:
         NO_THINKING.reset(no_thinking)
     if parsed is None:
+        logger.info("permission classifier: unreadable reply (%d chars, %s)", len(reply), _reply_shape(reply))
         return _no_verdict("unreadable reply", interactive)
     if cache is not None:
         while len(cache) >= CACHE_MAX:

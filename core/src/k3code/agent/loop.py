@@ -21,7 +21,15 @@ from k3code.paths import home as k3code_home
 from k3code.permissions import EXIT_PLAN_TOOL, Decision, PermissionMode
 from k3code.permissions.engine import home_read_only
 from k3code.permissions.state import PermissionState, log_audit
-from k3code.providers.types import INVALID_TOOL_CALL, SYSTEM_CACHE_KEY, Message, StreamEvent, ToolCall
+from k3code.providers.types import (
+    CONTINUATION_META,
+    INVALID_TOOL_CALL,
+    SYSTEM_CACHE_KEY,
+    Message,
+    StreamEvent,
+    ToolCall,
+    is_continuation,
+)
 from k3code.redact import scrub_text
 from k3code.reliability import Reliability, ReliabilitySettings, sandbox
 from k3code.reliability.journal import interrupted_result
@@ -49,17 +57,68 @@ from k3code.tools.safe_open import Guard, file_guard, search_roots, write_beneat
 from k3code.tools.validate import Normalized, invalid_arguments, normalize_arguments
 from k3code.userhooks import HookOutcome, HookRunner
 
-CUT_OFF_CONTINUE = (
+
+def _reminder(text: str) -> str:
+    """Harness text sent as a user message, in the tags the system prompt says mark it as k3code's, not the user's."""
+    return f"<system-reminder>\n{text}\n</system-reminder>"
+
+
+CUT_OFF_CONTINUE = _reminder(
     "Your previous answer was cut off at the output token limit. Continue exactly where it stopped; "
     "do not repeat what you already wrote."
 )
-STALLED_CONTINUE = (
+STALLED_CONTINUE = _reminder(
     "Your last message ended without a tool call and without a final answer. "
     "If you were about to act, call the tool now. If the task is done, give your final answer in plain text."
 )
-_ANNOUNCES = re.compile(
-    r"(?:now,? |next,? |first,? |ok,? |okay,? )?(?:let me|let's|i'll|i will|i need to|i should)\b", re.I
+#: A word a model often starts its last line with, before an announcement as before a closing phrase
+_LEAD = r"(?:now,? |next,? |first,? |ok,? |okay,? )?"
+_ANNOUNCES = re.compile(_LEAD + r"(?:let me|let's|i'll|i will|i need to|i should)\b", re.I)
+#: What makes the rest of a line an announced action: "let me ..." (not "let me know"), "so I'll ...", "and update ..."
+_LET_ME = r"\b(?:let me(?! know\b)|let's)\b"
+_THEN_I = r"(?:[.;:,]|\b(?:so|and|then|but|now|next)) +(?:i'll|i will|i need to|i should)\b"
+_AND_DO = (
+    r"\b(?:and|then) (?:then |now |also |just )?(?:add|apply|commit|continue|create|delete|edit|fix|implement|inspect"
+    r"|look (?:at|into)|open|proceed|read|rebuild|refactor|remove|rename|replace|re-?run|restart|retry|run|search"
+    r"|start|switch|update|verify|write)\b"
 )
+#: "first" or "by reading ..." says how the thing will be done: a step, not a remark
+_HOW = r"\bfirst(?: by\b|[.!]*$)|\bby (?!the\b)\w+ing\b"
+#: "that" opening a clause ("add that the cache is stale"), not pointing at a thing ("add that import")
+_THAT_CLAUSE = (
+    r"that (?:the|this|it|there|i|we|you|your|my|our|they|its|these|those|a|an|no|not|all|both|some|any|nothing)\b"
+)
+#: Openings that _ANNOUNCES also matches but that close a finished answer (an offer, a wait for the user, a remark),
+#: each with what later in the line makes it an announced action after all. The first opening that matches decides.
+_CLOSES = tuple(
+    (re.compile(_LEAD + opening, re.I), re.compile(acts, re.I))
+    for opening, acts in (
+        # up to the user: "let me know ..., and I'll add it" is still an offer
+        (
+            r"(?:let me know\b|(?:i'll|i will) (?:be (?:happy|glad|here)\b|stop here\b|wait (?:for|until) you))",
+            _LET_ME,
+        ),
+        # a verb inside a that-clause is part of the remark ("mention that you can install it and run the tests")
+        (
+            r"(?:i need to know\b|(?:i should|i need to) (?:also |just )?"
+            rf"(?:(?:note|mention|point out|stress) that\b|(?:add|clarify) {_THAT_CLAUSE}))",
+            rf"{_LET_ME}|{_THEN_I}",
+        ),
+        (
+            r"(?:(?:i should|i need to) (?:also |just )?(?:note|mention|point out|clarify|stress)\b"
+            r"|(?:i'll|i will) leave\b)",
+            rf"{_LET_ME}|{_THEN_I}|{_AND_DO}|{_HOW}",
+        ),
+    )
+)
+
+
+def _closes(line: str) -> bool:
+    """``line`` closes a finished answer: it opens like an offer or a remark and announces no action after that."""
+    for opening, acts in _CLOSES:
+        if m := opening.match(line):
+            return not acts.search(line, m.end())
+    return False
 
 
 def looks_stalled(text: str | None) -> bool:
@@ -71,7 +130,8 @@ def looks_stalled(text: str | None) -> bool:
         return True
     if t.startswith("{") and '"name"' in t[:40]:
         return True
-    return t.endswith(":") or bool(_ANNOUNCES.match(t.splitlines()[-1].strip()))
+    last = t.splitlines()[-1].strip().replace("\u2019", "'")
+    return t.endswith(":") or bool(_ANNOUNCES.match(last) and not _closes(last))
 
 
 GUARD_SKIPPED = "Not run: the loop guard stopped the turn before this call."
@@ -374,8 +434,9 @@ class AgentLoop:
         # (another loop on a different tier may have attached its own since construction).
         self.reliability.attach_router(self.router)
         # a goal's continuation turn keeps the guard's run-level counts; a prompt the user sent starts them afresh
-        # (and so does a tier climb's re-run of the same task, ``continues_run``)
-        self.reliability.begin_turn(fresh=not ((prompt_meta or {}).get("continuation") or self.continues_run))
+        # (and so does a tier climb's re-run of the same task, ``continues_run``); so does a /goal resume (RESUME_META)
+        continuation = is_continuation(prompt_meta) and not (prompt_meta or {}).get("resumed")
+        self.reliability.begin_turn(fresh=not (continuation or self.continues_run))
         #: tool-call id -> refusal reason of the calls the permission policy refused in the current step
         self._denied: dict[str, str] = {}
         #: a loop-guard STOP met while the step's tool results were still coming in: applied once they are all in
@@ -542,8 +603,8 @@ class AgentLoop:
                         # the answer hit the output limit: it is not finished, so ask for the rest
                         self._continuations += 1
                         logger.info("Answer cut off at max_tokens: asking the model to continue")
-                        content = f"{CUT_OFF_CONTINUE}\n\n{cut_note}" if cut_note else CUT_OFF_CONTINUE
-                        messages.append(Message(role="user", content=content))
+                        content = f"{CUT_OFF_CONTINUE}\n{_reminder(cut_note)}" if cut_note else CUT_OFF_CONTINUE
+                        messages.append(Message(role="user", content=content, meta=dict(CONTINUATION_META)))
                         continue
                     reply = "".join(text_parts) or (
                         final_message.content if isinstance(final_message.content, str) else ""
@@ -554,7 +615,7 @@ class AgentLoop:
                         logger.info("Turn ended without a tool call or a final answer: asking the model to continue")
                         if not reply.strip():
                             final_message.content = "(no reply)"  # some servers reject an empty assistant message
-                        messages.append(Message(role="user", content=STALLED_CONTINUE))
+                        messages.append(Message(role="user", content=STALLED_CONTINUE, meta=dict(CONTINUATION_META)))
                         continue
                     if self._drain_steer(messages):
                         continue  # the user steered while the model answered: answer that too, in this turn

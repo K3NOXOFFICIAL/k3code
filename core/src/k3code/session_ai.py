@@ -12,7 +12,7 @@ from typing import Any
 
 from k3code import compaction
 from k3code.autonomy.advisor import SUMMARY_SYSTEM, transcript_text
-from k3code.providers.types import Message
+from k3code.providers.types import Message, is_continuation
 from k3code.routing.tiers import TaskKind
 
 logger = logging.getLogger(__name__)
@@ -79,10 +79,12 @@ def head_and_tail(text: str, limit: int, head: int) -> str:
 
 
 def task_anchor(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The first user message that is a real task, not an earlier summary."""
+    """The first user message that is a real task, not an earlier summary or the harness's own words."""
     for m in messages:
         content = str(m.get("content") or "")
-        if m.get("role") == "user" and content and not compaction.is_handoff(content):
+        if m.get("role") != "user" or not content or is_continuation(m.get("meta")):
+            continue
+        if not compaction.is_handoff(content):
             return m
     return None
 
@@ -126,7 +128,7 @@ async def compact_messages(
         return messages, 0
     # what a model summarises: not the blocks written by an earlier compaction (they are carried over as they are)
     text = head_and_tail(
-        transcript_text([m for m in old if not _is_block(m)], per_message=3000),
+        transcript_text([m for m in old if not _is_block(m) and not is_continuation(m.get("meta"))], per_message=3000),
         max_input_chars,
         min(COMPACT_HEAD_CHARS, max_input_chars // 4),
     )
@@ -151,7 +153,7 @@ async def compact_messages(
         summary_text += f"\n\n[the full earlier messages are saved in {ref}; read it when a detail is missing]"
     blocks = [{"role": "user", "content": summary_text}]
     earlier = [e for m in old if _is_user_words(m) for e in compaction.parse_user_words(str(m["content"]))]
-    said = [str(m["content"]) for m in fresh if m.get("role") == "user"]
+    said = [str(m["content"]) for m in fresh if m.get("role") == "user" and not is_continuation(m.get("meta"))]
     if earlier or said:
         entries, dropped = compaction.merge_user_words(earlier, said)
         blocks.append({"role": "user", "content": compaction.build_user_words(entries, dropped, ref)})

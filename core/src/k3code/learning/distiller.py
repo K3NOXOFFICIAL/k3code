@@ -66,7 +66,9 @@ PREFERENCE_WINDOW_DAYS = 90
 #: one with no timestamp (``updated == 0``, a legacy file) does not expire.
 PREFERENCE_TTL_DAYS = 180
 
-_DERIVED_KINDS = ("model_switch", "plan", "approval", "interrupt", "scope", "proposal")
+#: Interrupts are not among them: a /stop says that a turn was stopped, not why, and "often interrupts bash" ended up
+#: in the prompt as "keep bash steps small".
+_DERIVED_KINDS = ("model_switch", "plan", "approval", "scope", "proposal")
 
 
 def _sessions(rows: list[dict[str, Any]]) -> int:
@@ -126,7 +128,9 @@ def _derive_in_project(
     ).items():
         n = _sessions(switches)
         if n >= min_evidence and model:
-            add(f"avoid:{model}:{kind}", f"avoids model {model}" + (f" for {kind} tasks" if kind else ""), n)
+            # leaving the placeholder "default", or picking a model for one's own chat turns, is not an aversion
+            if model != "default" and kind != TaskKind.INTERACTIVE_TURN.value:
+                add(f"avoid:{model}:{kind}", f"avoids model {model}" + (f" for {kind} tasks" if kind else ""), n)
             to_tier = _by(
                 [r for r in switches if kind and r["detail"].get("to_tier")], lambda r: r["detail"]["to_tier"]
             )
@@ -150,14 +154,6 @@ def _derive_in_project(
     tests = [r for r in rows["approval"] if r["choice"] != "deny" and TEST_RE.search(r["subject"])]
     if _sessions(tests) >= min_evidence + 2:
         add("approve:tests", "always wants tests run (approves test commands without friction)", _sessions(tests))
-    # interrupts
-    for what, interrupts in _by([r for r in rows["interrupt"] if r["subject"]], lambda r: r["subject"]).items():
-        if _sessions(interrupts) >= min_evidence:
-            add(
-                f"interrupt:{what}",
-                f"often interrupts `{what}` steps; prefer smaller steps there",
-                _sessions(interrupts),
-            )
     # scope overrides
     for level, overrides in _by(rows["scope"], lambda r: r["choice"]).items():
         if _sessions(overrides) >= min_evidence:
