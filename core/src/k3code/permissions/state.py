@@ -19,7 +19,7 @@ from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
 
 from .containment import JobContainment
 from .engine import Decision, PermissionMode, decide, parallel_mcp
-from .rules import Rule, from_config
+from .rules import Rule, expand, from_config, parse_specifier
 
 if TYPE_CHECKING:
     from k3code.mcpclient import McpToolInfo
@@ -216,13 +216,18 @@ def project_config_path(cwd: str | Path) -> Path:
 
 
 def persist_rules(path: Path, rules: list[Rule]) -> None:
-    """Merge ``allow`` rules into ``permissions:`` of a config.yaml (created if missing)."""
+    """Merge ``allow`` rules into ``permissions:`` of a config.yaml (created if missing).
+
+    A rule already written as a Claude Code list (``permissions.allow: ["Bash(git push:*)"]``) is left as it is:
+    adding the same rule again would duplicate it (the list entry plus a new ``permissions.<tool>`` mapping)."""
     ensure_state_dir(path.parent)  # 0700 for the user config's $K3CODE_HOME, the umask's mode in a project
     data: dict[str, Any] = {}
     if path.is_file():
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     perms = data.setdefault("permissions", {})
     for r in rules:
+        if _in_list(perms, r):
+            continue  # already there, as a Claude Code list entry
         entry = perms.get(r.tool)
         if not isinstance(entry, dict):
             entry = {} if entry is None else {"*": entry}
@@ -230,6 +235,20 @@ def persist_rules(path: Path, rules: list[Rule]) -> None:
         entry[r.pattern] = r.action
     with trust.keeping_trust(path):
         path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def _in_list(perms: dict[str, Any], rule: Rule) -> bool:
+    """Whether ``rule`` is already one of the ``permissions.<action>`` list's Claude Code specifiers."""
+    entries = perms.get(rule.action)
+    if not isinstance(entries, list):
+        return False
+    return any(
+        isinstance(e, str)
+        and (parsed := parse_specifier(e)) is not None
+        and parsed[0] == rule.tool
+        and expand(parsed[1]) == rule.pattern
+        for e in entries
+    )
 
 
 #: decisions.jsonl is append-only; past this size a 24/7 agent's log grows forever, so the oldest half

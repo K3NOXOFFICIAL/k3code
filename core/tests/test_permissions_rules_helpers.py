@@ -49,6 +49,22 @@ def test_set_rule_project_and_user_scopes_persist(tmp_path, monkeypatch):
     assert Rule(tool="bash", pattern="git push *", action="ask") in perms.user_rules
 
 
+def test_persist_rules_does_not_duplicate_a_claude_code_list_rule(tmp_path):
+    """persist_rules must not duplicate a rule already written as a Claude Code list (permissions.allow:
+    ["Bash(git push:*)"]): adding the same rule again would leave the list entry plus a new permissions.<tool>
+    mapping. A different rule is still added."""
+    import yaml
+
+    from k3code.permissions.state import persist_rules
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"permissions": {"allow": ["Bash(git push:*)"]}}))
+    persist_rules(path, [Rule(tool="bash", pattern="git push *", action="allow")])  # the same rule: no duplicate
+    assert yaml.safe_load(path.read_text())["permissions"] == {"allow": ["Bash(git push:*)"]}
+    persist_rules(path, [Rule(tool="bash", pattern="npm test", action="allow")])  # a different rule: added
+    assert yaml.safe_load(path.read_text())["permissions"]["bash"] == {"npm test": "allow"}
+
+
 def test_set_rule_replace_id_swaps_the_rule(tmp_path, monkeypatch):
     perms = _perms(tmp_path, monkeypatch)
     set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project")
