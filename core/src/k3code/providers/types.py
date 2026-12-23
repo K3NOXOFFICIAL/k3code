@@ -80,6 +80,12 @@ def is_late_result(m: Message | dict[str, Any]) -> bool:
     return role == "user" and isinstance(meta, dict) and "late_result" in meta
 
 
+def late_result_tool(m: Message | dict[str, Any]) -> str:
+    """The tool a late result (is_late_result) is of."""
+    meta = m.get("meta") if isinstance(m, dict) else m.meta
+    return str((meta or {}).get("tool") or "unknown tool")
+
+
 @dataclass
 class ToolSpec:
     """JSON-schema tool description advertised to the model."""

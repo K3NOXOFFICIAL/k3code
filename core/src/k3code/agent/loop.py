@@ -894,7 +894,8 @@ class AgentLoop:
         for late in done:
             result = late.result()
             text = late_message(late.id, late.call.name, str(self._stored_result(late.call, result)), limit)
-            messages.append(Message(role="user", content=text, meta={"late_result": late.id}))
+            meta = {"late_result": late.id, "tool": late.call.name}
+            messages.append(Message(role="user", content=text, meta=meta))
             failure = self._observe_result(late.call, result, notes, late.reply)
             if not errors_stop:  # as in a batch: a success after the call that reached the limit does not undo it
                 self._count_result(late.call, result, failure)

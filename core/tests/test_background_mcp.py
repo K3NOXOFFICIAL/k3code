@@ -11,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from k3code.agent.loop import AgentLoop, ApprovalResult
+from k3code.autonomy import advisor
 from k3code.commands.export import render_markdown
 from k3code.config import McpConfig
 from k3code.context_select import _task
@@ -108,7 +109,9 @@ async def test_the_model_is_asked_again_while_the_call_runs_and_gets_the_result_
     assert seen == [["start"]]
     placeholder = next(m for m in provider.requests[1] if m.tool_call_id == "c0")
     assert re.search(r"still running as mcp-[0-9a-f]{12};", placeholder.content)
-    assert [m.meta for m in late(loop.turn_messages)] == [{"late_result": placeholder.meta["background_call"]}]
+    assert [m.meta for m in late(loop.turn_messages)] == [
+        {"late_result": placeholder.meta["background_call"], "tool": SLOW}
+    ]
     assert "slow ok" in late(provider.requests[-1])[0].content
     assert [o for o in outcomes if o[0] == "c0"] == [("c0", "slow ok")]  # observed once, with the real result
 
@@ -305,6 +308,31 @@ async def test_a_compaction_does_not_keep_a_late_result_as_the_users_words():
     done = await compact_messages(Caller(), stored, keep=6)
     kept = json.dumps(done, default=lambda o: getattr(o, "__dict__", str(o)))
     assert "the task" in kept and "LATE" not in kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [100_000, 3000], ids=["whole", "over the budget"])
+async def test_the_advisor_reads_a_late_result_as_capped_tool_output(tmp_path, monkeypatch, budget):
+    prompts: list[str] = []
+
+    class Caller:
+        async def complete(self, kind, messages, **kw):
+            prompts.append(messages[-1].content)
+            return SimpleNamespace(text="advice", model="m", usage=None)
+
+    server, _, live, _ = await _setup(tmp_path, monkeypatch, replies=[], autonomy={"advisor": "strong"})
+    monkeypatch.setattr(advisor, "advisor_window", lambda *a: budget / advisor.BUDGET_RATIO)
+    server.model_caller = Caller()
+    loop, _ = make(tmp_path, [])
+    late = Message(role="user", content="LATE" + "x" * 50_000, meta={"late_result": "mcp-a", "tool": SLOW})
+    loop.turn_messages = [Message(role="user", content="the task"), late]
+    server._register_advisor(loop, live)
+    await loop.tools.get("advisor")[1]({})
+    (prompt,) = prompts
+    assert "user: the task" in prompt and f"tool {SLOW}: late result: LATE" in prompt and "user: LATE" not in prompt
+    cap = advisor.RESULT_CAP_CHARS if budget == 100_000 else advisor.SHORT_RESULT_CHARS
+    assert prompt.count("x" * 100) == (cap - 4) // 100
+    await server.close()
 
 
 @pytest.mark.parametrize("tools_after", [0, 6], ids=["the tail", "the kept tool results"])
