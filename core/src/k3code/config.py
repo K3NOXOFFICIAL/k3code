@@ -643,7 +643,12 @@ def load_config(
         if text is None:
             logger.debug("project config %s not applied: not trusted (k3code trust applies it)", project_dir)
         else:
-            project_config = yaml.safe_load(text) or {}
+            try:
+                project_config = yaml.safe_load(text) or {}
+            except yaml.YAMLError as e:
+                from k3code.confio import ConfigSyntaxError, _where
+
+                raise ConfigSyntaxError(f"{trust.config_path(project_dir)}: not valid YAML{_where(e)}") from None
         # Providers come from the user config only: a repo's base_url plus api_key_env would send the user's key to
         # the repo author's host (trust.describe and doctor say the section is ignored).
         if isinstance(project_config, dict) and "providers" in project_config:
