@@ -496,8 +496,16 @@ class McpManager:
             if now < retry_at:
                 continue
             logger.info("restarting mcp server %s (%s)", name, r.state.error or r.state.status)
-            self._retire(r)
+            if r.expired and r.task is not None and not r.task.done():
+                self._drain(r)  # not _retire: that would cut the calls still waiting for their answer
+            else:
+                self._retire(r)
             self._runners[name] = self._launch(name, r.cfg, r.failures)
+
+    def _drain(self, r: _Runner) -> None:
+        """Keep a replaced, expired runner until its last calls are answered; ``close`` stops it."""
+        self._draining.add(r)
+        r.task.add_done_callback(lambda _t: self._draining.discard(r))
 
     def _retire(self, r: _Runner) -> None:
         """Stop a replaced runner without holding up the turn; ``close`` waits for it."""
@@ -574,6 +582,10 @@ class McpManager:
                 # only a call the server refused or never saw: any other may have run, and is not sent twice
                 if not isinstance(e, _NotSent) and not (runner.cfg.url and _is_session_expired(e)):
                     raise
+                # a fresh session that already refuses: opening one more for each call would never end. A late refusal
+                # from a runner that was replaced meanwhile still moves to the replacement
+                if runner.unproven and self._runners.get(info.server) is runner:
+                    raise
                 fresh = await self._reconnect(runner)
                 if fresh is None or fresh.state.status != "connected":
                     raise
@@ -598,8 +610,7 @@ class McpManager:
             if runner is old:
                 old.notice_due = False
                 if old.task is not None:  # not _retire: that would cut the calls still waiting for their answer
-                    self._draining.add(old)
-                    old.task.add_done_callback(lambda _t: self._draining.discard(old))
+                    self._drain(old)
                 runner = self._runners[old.name] = self._launch(old.name, old.cfg)
                 runner.unproven = True
                 runner.state.tools = old.state.tools  # stay callable (callers wait) until the new listing arrives

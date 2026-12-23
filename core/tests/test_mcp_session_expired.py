@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from k3code.config import McpServerConfig
-from k3code.mcpclient import McpManager
+from k3code.mcpclient import McpManager, _NotSent
 
 #: how the server says it: a plain 404 (the SDK then says "Session terminated"), or its own JSON-RPC error
 EXPIRED = [None, "Session not found", "Unknown MCP session"]
@@ -145,3 +145,60 @@ async def test_a_server_that_keeps_refusing_is_retried_only_once(server):
     assert (srv.opened, srv.calls) == (2, 2)
     assert "error" in await mgr.call("mcp__remote__ping", {})
     assert (srv.opened, srv.calls) == (2, 2)  # the next call waits for the back-off, it opens no session of its own
+
+
+async def test_staggered_calls_to_a_refusing_server_open_no_session_each(server):
+    srv, mgr = server
+    srv.refuse_calls = True
+    calls = []
+    for _ in range(40):
+        calls.append(asyncio.create_task(mgr.call("mcp__remote__ping", {})))
+        await asyncio.sleep(0.005)
+    assert all("error" in r for r in await asyncio.gather(*calls))
+    assert srv.opened == 2
+
+
+async def test_a_restart_after_the_back_off_keeps_a_call_the_server_accepted(server):
+    srv, mgr = server
+    runner = mgr._runners["remote"]
+    held = asyncio.create_task(mgr.call("mcp__remote__ping", {"hold": True}))
+    try:
+        assert await asyncio.to_thread(srv.arrived.wait, 10)
+        srv.sessions.clear()
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        runner.queue.put_nowait(("ping", {}, fut))  # meets the expiry, and nobody reconnects for it
+        await asyncio.wait([fut], timeout=10)
+        later = mgr.clock() + 3600
+        mgr.clock = lambda: later
+        await mgr.ensure_started()
+        await asyncio.sleep(0.1)
+    finally:
+        srv.release.set()
+    assert await held == {"content": "held"}
+
+
+async def test_a_call_still_queued_at_an_expiry_is_marked_as_not_sent(server):
+    _, mgr = server
+    runner = mgr._runners["remote"]
+    fut: asyncio.Future = asyncio.get_running_loop().create_future()
+    runner.expired = True
+    runner.queue.put_nowait(("ping", {}, fut))
+    runner._refuse_queued()
+    runner.expired = False
+    assert isinstance(fut.exception(), _NotSent)
+
+
+async def test_close_stops_a_runner_that_is_still_draining(server):
+    srv, mgr = server
+    old = mgr._runners["remote"]
+    held = asyncio.create_task(mgr.call("mcp__remote__ping", {"hold": True}))
+    try:
+        assert await asyncio.to_thread(srv.arrived.wait, 10)
+        srv.sessions.clear()
+        assert await mgr.call("mcp__remote__ping", {}) == {"content": "pong"}
+        task = old.task
+        await mgr.close()
+        assert task.done()
+    finally:
+        srv.release.set()
+        held.cancel()
