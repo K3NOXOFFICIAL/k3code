@@ -55,13 +55,13 @@ def test_uninstall_stops_and_removes_the_recovery_unit(tmp_path: Path, monkeypat
     stop = calls.index(("stop", service.RECOVER_UNIT_NAME))
     assert stop < calls.index(("disable", "--now", service.UNIT_NAME))
     assert calls[-1] == ("daemon-reload",)
-    assert any(service.RECOVER_UNIT_NAME in line for line in out)
+    assert f"removed {service.unit_path()}" in out and f"removed {service.recover_unit_path()}" in out
     assert any(service.RECOVER_UNIT_NAME in step for step in service.uninstall(dry_run=True))
 
 
 def test_uninstall_tolerates_a_unit_file_gone_between_check_and_unlink(tmp_path: Path, monkeypatch) -> None:
     """A unit file removed between the exists() check and the unlink (another process, or a partial uninstall)
-    must not abort the uninstall: unlink(missing_ok=True) keeps going instead of raising FileNotFoundError. The
+    must not abort the uninstall: the FileNotFoundError is suppressed and the uninstall goes on. The
     file is removed while the stop/disable runs, and Path.exists is made to still report it (the race window),
     so the old exists()+unlink() would unlink a file that is already gone."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
