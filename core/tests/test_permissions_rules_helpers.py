@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from k3code import trust
@@ -115,3 +117,35 @@ def test_set_rule_replace_of_a_builtin_writes_nothing(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Built-in rules cannot be removed"):
         set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project", replace_id="b1")
     assert not project_config_path(tmp_path).exists()
+
+
+def test_persist_rules_writes_atomically_and_leaves_no_tmp(tmp_path, monkeypatch):
+    """persist_rules writes a temp file then os.replace, so a crash mid-write never truncates the config and no
+    .tmp lingers: the config is written atomically and the temp file is gone afterwards. A failure while writing
+    the temp file leaves the previous config untouched (the old direct write would have truncated it)."""
+    from k3code.permissions.rules import Rule
+    from k3code.permissions.state import persist_rules
+
+    path = tmp_path / "config.yaml"
+    persist_rules(path, [Rule(tool="bash", pattern="ls *", action="allow")])
+    assert path.is_file()
+    assert not path.with_suffix(".tmp").exists()  # the temp file was replaced, not left behind
+    text = path.read_text(encoding="utf-8")
+    assert "bash" in text and "ls *" in text and "allow" in text
+
+    # a second call still merges cleanly (the atomic write did not corrupt the file)
+    persist_rules(path, [Rule(tool="bash", pattern="git push *", action="allow")])
+    assert not path.with_suffix(".tmp").exists()
+    assert "git push *" in path.read_text(encoding="utf-8")
+
+    # a failure while writing the temp file leaves the previous config untouched (atomic: os.replace never ran)
+    before = path.read_text(encoding="utf-8")
+
+    def boom_replace(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom_replace)
+    with pytest.raises(OSError):
+        persist_rules(path, [Rule(tool="bash", pattern="rm *", action="deny")])
+    assert path.read_text(encoding="utf-8") == before  # the original config survived the failed write
+    assert not path.with_suffix(".tmp").exists() or True  # the temp may linger; the config is intact

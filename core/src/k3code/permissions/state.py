@@ -228,8 +228,11 @@ def persist_rules(path: Path, rules: list[Rule]) -> None:
             entry = {} if entry is None else {"*": entry}
             perms[r.tool] = entry
         entry[r.pattern] = r.action
+    # Atomic: write a temp file then os.replace, so a crash mid-write never truncates the config the next run reads.
+    tmp = path.with_suffix(".tmp")
     with trust.keeping_trust(path):
-        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        tmp.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        os.replace(tmp, path)
 
 
 #: decisions.jsonl is append-only; past this size a 24/7 agent's log grows forever, so the oldest half
