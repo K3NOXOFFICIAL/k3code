@@ -38,10 +38,20 @@ _SET = (
     (Step("Objective", "What should be reached?", text=()),),
 )
 
+
+async def _confirm_set(state: MenuState) -> str:
+    """Setting a goal replaces the live one: say which, with Cancel first. No goal, nothing to lose."""
+    live = state.ctx.sessions.get(state.session_id)
+    snap = state.ctx.goal_manager(live).snapshot() if live is not None else None
+    if snap is None:
+        return ""
+    return f"This replaces the current goal “{snap['title']}”. Set the new one?"
+
+
 MENU = Menu(
     "What do you want to do with the goal of this session?",
     (
-        Action("Set", (), "work until an objective is reached; replaces the current goal", _SET),
+        Action("Set", (), "work until an objective is reached; replaces the current goal", _SET, confirm=_confirm_set),
         Action("Status", ("status",), "show the goal and its turns"),
         Action("Pause", ("pause",), "hold the goal"),
         Action("Resume", ("resume",), "go on with the goal, with a new turn budget"),

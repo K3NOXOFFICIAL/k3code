@@ -57,7 +57,7 @@ def _proposal(question: str, *, pending: bool = True) -> tuple[tuple[Step, ...],
             items = [p for p in items if p.status == "pending"]
         if not items:
             raise NothingToChoose("No pending proposals." if pending else "No proposals.")
-        return [Choice(f"{p.id} [{p.kind}]", (p.id,), f"{p.status}: {p.text}") for p in items]
+        return [Choice(f"{p.id} [{p.kind}]", (p.id,), f"{p.status}: {' '.join(p.text.split())[:100]}") for p in items]
 
     return ((Step("Proposal", question, choices),),)
 
@@ -69,11 +69,20 @@ async def _confirm_dismiss(state: MenuState) -> str:
     return f"Dismiss the proposal “{p.text}” for good? It will not come back."
 
 
+async def _confirm_accept(state: MenuState) -> str:
+    p = state.ctx.autonomy.proposals.get(state.args[-1])
+    if p is None:
+        raise NothingToChoose(f"No such proposal: {state.args[-1]}")
+    return f"Accept {p.id}? It will do this:\n{p.action}"
+
+
 MENU = Menu(
     "What do you want to do with proposals?",
     (
         Action("Show", ("show",), "read one in full", _proposal("Show which proposal?", pending=False)),
-        Action("Accept", ("accept",), "do what it suggests", _proposal("Accept which proposal?")),
+        Action(
+            "Accept", ("accept",), "do what it suggests", _proposal("Accept which proposal?"), confirm=_confirm_accept
+        ),
         Action(
             "Dismiss",
             ("dismiss",),

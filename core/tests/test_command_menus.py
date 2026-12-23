@@ -967,3 +967,57 @@ def test_a_tool_never_gets_a_menu(monkeypatch):
     monkeypatch.delenv("K3CODE_NO_UI", raising=False)
     assert child_env()["K3CODE_NO_UI"] == "1"
     assert child_env({"K3CODE_NO_UI": ""})["K3CODE_NO_UI"] == "1"
+
+
+@pytest.mark.parametrize("cancel_at", [1, 2, 3, 4, 5])
+async def test_the_automations_wizard_cancels_on_an_unanswered_page(tmp_path, monkeypatch, cancel_at):
+    server, manager, _ = await gateway(tmp_path, monkeypatch)
+    eng = add_engine(server, manager)
+    cmd, sid = build_registry().get("automations"), next(iter(server.live))
+    # trigger, idle minutes, action, text, name: the page at ``cancel_at`` is answered with nothing
+    answers = iter(["idle", "12", "notify", "still there?", "nudge"])
+
+    async def clarify(question, choices, session_id):
+        n = next(answers)
+        return (
+            {"answer": ""}
+            if cancel_at == 1 + ["idle", "12", "notify", "still there?", "nudge"].index(n)
+            else {"answer": n}
+        )
+
+    monkeypatch.setattr(server, "clarify", clarify)
+    monkeypatch.setattr(eng.automations, "_arm", lambda row: None)
+    assert (await cmd.handle(server, sid, "add"))["output"].startswith("Cancelled.")
+    assert eng.db.rows("automations") == []
+
+
+async def test_the_automations_wizard_cancels_on_an_unanswered_cron(tmp_path, monkeypatch):
+    server, manager, _ = await gateway(tmp_path, monkeypatch)
+    eng = add_engine(server, manager)
+    cmd, sid = build_registry().get("automations"), next(iter(server.live))
+
+    async def clarify(question, choices, session_id):
+        return {"answer": "cron" if "trigger" in question else ""}
+
+    monkeypatch.setattr(server, "clarify", clarify)
+    assert (await cmd.handle(server, sid, "add"))["output"].startswith("Cancelled.")
+    assert eng.db.rows("automations") == []
+
+
+async def test_setting_a_goal_over_a_live_one_names_it_and_starts_on_cancel(tmp_path, monkeypatch):
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "goal")
+    line, asked = await choose(Action="Set", Check="no check", Turns="no limit", Objective="second")
+    assert asked[-1][0]["choices"] == ["Run", "Cancel"]  # nothing to replace
+    await run(line)
+    _, asked = await choose(Action="Set", Check="no check", Turns="no limit", Objective="third")
+    assert asked[-1][0]["choices"] == ["Cancel", "Run"] and "second" in asked[-1][0]["question"]
+
+
+async def test_accepting_a_proposal_shows_its_action_and_a_long_text_is_cut(tmp_path, monkeypatch):
+    server, choose, _ = await session_menu(tmp_path, monkeypatch, "proposals")
+    p = server.autonomy.proposals.add("automation", "word\n" * 60, "run the full plan now")
+    _, asked = await choose(Action="Accept", Proposal=f"{p.id} [automation]")
+    assert asked[1][0]["choices"] == [f"{p.id} [automation]"]
+    assert asked[-1][0]["choices"][0] == "Cancel" and "run the full plan now" in asked[-1][0]["question"]
+    [text] = asked[1][0]["descriptions"]
+    assert text == "pending: " + " ".join(["word"] * 60)[:100]

@@ -123,6 +123,10 @@ MENU = Menu(
 )
 
 
+class _Cancelled(Exception):
+    """An empty or cancelled answer ends the wizard: nothing is stored."""
+
+
 class AutomationsCommand(CommandDef):
     menu = MENU
 
@@ -204,8 +208,17 @@ class AutomationsCommand(CommandDef):
         return reply("\n".join(lines) + "\n/automations suggest accept <n>  |  dismiss <n>")
 
     async def _wizard(self, ctx: Any, session_id: str | None) -> dict[str, Any] | None:
+        try:
+            return await self._ask_spec(ctx, session_id)
+        except _Cancelled:
+            return None
+
+    async def _ask_spec(self, ctx: Any, session_id: str | None) -> dict[str, Any] | None:
         async def ask(q: str, choices: list[str]) -> str:
-            return str((await ctx.clarify(q, choices, session_id)).get("answer", "")).strip()
+            answer = str((await ctx.clarify(q, choices, session_id)).get("answer", "")).strip()
+            if not answer:
+                raise _Cancelled
+            return answer
 
         ttype = await ask("When should it run? (trigger)", list(TRIGGER_TYPES))
         if ttype not in TRIGGER_TYPES:
@@ -218,7 +231,7 @@ class AutomationsCommand(CommandDef):
         elif ttype == "session_event":
             trigger["event"] = await ask("On which session event?", ["completed", "failed", "needs_input"])
         elif ttype == "idle":
-            trigger["minutes"] = _minutes(await ask("Idle for how many minutes?", ["10", "30", "60"]) or "30")
+            trigger["minutes"] = _minutes(await ask("Idle for how many minutes?", ["10", "30", "60"]))
         elif ttype == "git":
             trigger["event"] = await ask("Git event?", ["commit", "checkout"])
         atype = await ask("What should it do? (action)", list(ACTION_TYPES))
