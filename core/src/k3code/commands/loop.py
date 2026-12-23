@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from k3code.automation.cronexpr import ScheduleError, parse_schedule
 from k3code.automation.loops import DEFAULT_MAX_TICKS
 from k3code.commands import CommandDef
 from k3code.commands._util import pop_option, reply, split_args
+from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
+from k3code.commands.menu_choices import interval_choices
 
 USAGE = (
     '/loop [interval] <prompt> [--times N] [--until "<condition>"] [--max-ticks N]\n'
@@ -33,7 +36,78 @@ def split_interval(args: list[str]) -> tuple[str | None, list[str]]:
     return None, args
 
 
+async def _active(state: MenuState) -> Sequence[Choice]:
+    loops = (await state.ctx.ensure_automation()).loops
+    rows = loops.list(active_only=True)
+    if not rows:
+        raise NothingToChoose("No loop is active.")
+    own = any(r["session_id"] == state.session_id for r in rows)
+    everything = [Choice("All loops of this session")] if own else []
+    return [*everything, *(Choice(r["id"], (r["id"],), loops.describe(r)) for r in rows)]
+
+
+async def _no_words_left(state: MenuState) -> Sequence[Choice]:
+    """The prompt has no choices. A typed interval that is none would become a part of it, so the menu ends here."""
+    args = list(state.args)
+    for flag in ("--times", "--until", "--max-ticks"):
+        pop_option(args, flag)
+    _, rest = split_interval(args)
+    if rest:
+        raise NothingToChoose(f"Not an interval: {' '.join(rest)}. Use 5m, 1h, daily 09:00 or a cron expression.")
+    return []
+
+
+_NEW = (
+    # Alone on the first page, where no answer cancels: the line must start with a flag, or the prompt "stop" would
+    # run /loop stop.
+    (
+        Step(
+            "Ticks",
+            "Stop after how many ticks at the latest?",
+            (
+                Choice(str(DEFAULT_MAX_TICKS), (f"--max-ticks={DEFAULT_MAX_TICKS}",), "the default"),
+                *(Choice(n, (f"--max-ticks={n}",)) for n in ("10", "200")),
+            ),
+            text=("--max-ticks",),
+        ),
+    ),
+    (
+        Step(
+            "Interval",
+            "How often? (or type 10m, daily 18:30 or a cron expression)",
+            (Choice("self-paced", help="the model picks the next delay"), *interval_choices(lambda v: (v,))),
+            text=(),
+        ),
+        Step(
+            "Times",
+            "End after a number of ticks?",
+            (Choice("no", help="it ends when the work is done"), *(Choice(n, (f"--times={n}",)) for n in ("3", "10"))),
+            text=("--times",),
+        ),
+        Step(
+            "Until",
+            "End when a condition is met? (type it)",
+            (Choice("no condition", help="it ends when the work is done"),),
+            text=("--until",),
+        ),
+    ),
+    (Step("Prompt", "What should it do on every tick?", _no_words_left, text=()),),
+)
+
+MENU = Menu(
+    "What do you want to do with loops?",
+    (
+        Action("New", (), "repeat a prompt in this session", _NEW),
+        Action("Status", ("status",), "show the active loops of this session"),
+        Action("List", ("list",), "show all loops, also the ended ones"),
+        Action("Stop", ("stop",), "end a loop", ((Step("Loop", "Stop which loop?", _active, text=()),),)),
+    ),
+)
+
+
 class LoopCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(name="loop", help=USAGE)
 

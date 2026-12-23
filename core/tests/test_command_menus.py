@@ -13,6 +13,7 @@ from click.testing import CliRunner
 
 from auto_helpers import FakeRunner
 from k3code import cli as cli_mod
+from k3code.automation.loops import LoopManager
 from k3code.automation.scheduler import JobScheduler
 from k3code.commands import jobs as jobs_mod
 from k3code.commands import menu as menu_mod
@@ -54,7 +55,6 @@ PENDING: frozenset[str] = frozenset(
         "k3jobs",
         "learn",
         "learned",
-        "loop",
         "maxagents",
         "mcp",
         "memory",
@@ -168,7 +168,7 @@ def test_every_option_of_a_menu_has_words_or_is_the_default():
         if (menu := registry.get(name).menu) is None:
             continue
         for action in menu.actions:
-            assert action.args, f"/{name}: {action.label}"
+            assert action.args or action.pages, f"/{name}: {action.label}"
             for step in (s for page in action.pages for s in page):
                 if not callable(step.choices):
                     assert all(c.args for c in step.choices[1:]), f"/{name}: {step.header}"
@@ -193,10 +193,11 @@ async def slash_from(client, server, params):
 
 
 def add_engine(server, manager):
-    """Give the server's automation the cron jobs, on the database of its jobs."""
+    """Give the server's automation the cron jobs and the loops, on the database of its jobs."""
     eng = server.automation
     eng.db, eng.clock = manager.db, manager.clock
     eng.jobs = JobScheduler(eng.db, FakeRunner(), eng.clock)
+    eng.loops = LoopManager(eng.db, FakeRunner(), eng.clock)
     return eng
 
 
@@ -438,6 +439,77 @@ async def test_a_bare_schedule_opens_its_menu(tmp_path, monkeypatch, bare):
 async def test_schedule_with_arguments_sends_no_ui_request(tmp_path, monkeypatch, args, text):
     result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=f"schedule {args}")
     assert text in result["output"] and asked == [] and ended == []
+
+
+@pytest.mark.parametrize("prompt", ["stop", "list", "status", "fix it's bug"])
+async def test_the_new_loop_menu_builds_a_line_that_starts_the_loop(tmp_path, monkeypatch, prompt):
+    eng, choose, run = await automation(tmp_path, monkeypatch, "loop")
+    line, asked = await choose(Action="New", Ticks="50", Prompt=prompt)  # the page in between is left open
+    assert [[q["header"] for q in page] for page in asked] == [
+        *(["Action"], ["Ticks"], ["Interval", "Times", "Until"], ["Prompt"], ["Run"]),
+    ]
+    assert line == "/" + shlex.join(["loop", "--max-ticks=50", prompt])
+    assert "started (self-paced, max 50 ticks)" in await run(line)
+    [loop] = eng.loops.list()
+    assert (loop["prompt"], loop["times"], loop["until_cond"]) == (prompt, None, None)
+    await eng.loops.close()
+
+
+@pytest.mark.parametrize(
+    ("interval", "mode"),
+    [("every day at 09:00", "daily 09:00"), ("every 2h", "every 2h"), ("0 9 * * 1", "0 9 * * 1")],
+)
+async def test_a_new_loop_with_chosen_and_typed_limits(tmp_path, monkeypatch, interval, mode):
+    eng, choose, run = await automation(tmp_path, monkeypatch, "loop")
+    line, _ = await choose(
+        Action="New", Ticks="7", Interval=interval, Times="3", Until="the build is green", Prompt="stop"
+    )
+    assert f"started (every {mode}, max 7 ticks)" in await run(line)
+    [loop] = eng.loops.list()
+    assert (loop["prompt"], loop["times"], loop["until_cond"]) == ("stop", 3, "the build is green")
+    assert loop["max_ticks"] == 7 and not loop["self_paced"]
+    await eng.loops.close()
+
+
+async def test_a_loop_interval_that_is_none_ends_the_menu(tmp_path, monkeypatch):
+    answers = {"Action": "New", "Ticks": "50", "Interval": "now and then", "Prompt": "look", "Run": "Run"}
+    _, asked, ended, _ = await open_menu(tmp_path, monkeypatch, answers, command="loop")
+    assert "Not an interval: now and then" in ended[0]["notice"] and ended[0]["command"] == ""
+    assert "Prompt" not in [q["header"] for page in asked for q in page]
+
+
+async def test_a_new_loop_without_a_tick_limit_is_cancelled(tmp_path, monkeypatch):
+    _, _, ended, _ = await open_menu(tmp_path, monkeypatch, {"Action": "New", "Prompt": "stop"}, command="loop")
+    assert ended == [{"command": "", "notice": ""}]
+
+
+async def test_stop_offers_the_active_loops_and_all_only_for_the_own_session(tmp_path, monkeypatch):
+    eng, choose, run = await automation(tmp_path, monkeypatch, "loop")
+    with pytest.raises(menu_mod.NothingToChoose):
+        await choose(Action="Stop")
+    other = eng.loops.create(session_id="other", prompt="theirs", interval="daily 09:00")["id"]
+    line, asked = await choose(Action="Stop", Loop=other)
+    assert asked[1][0]["choices"] == [other] and line == f"/loop stop {other}"
+    await run("/loop --max-ticks=5 'daily 09:00' mine")
+    [own] = [r["id"] for r in eng.loops.list(active_only=True) if r["id"] != other]
+    line, asked = await choose(Action="Stop", Loop="All loops of this session")
+    assert set(asked[1][0]["choices"]) == {"All loops of this session", own, other} and line == "/loop stop"
+    assert own in await run(line)
+    assert [r["id"] for r in eng.loops.list(active_only=True)] == [other]
+    assert other in await run(f"/loop stop {other}") and eng.loops.active_count() == 0
+
+
+@pytest.mark.parametrize(("action", "text"), [("Status", "No active loops"), ("List", "No loops.")])
+async def test_loop_status_and_list_run_at_once(tmp_path, monkeypatch, action, text):
+    _, choose, run = await automation(tmp_path, monkeypatch, "loop")
+    line, asked = await choose(Action=action)
+    assert line == f"/loop {action.lower()}" and len(asked) == 2 and text in await run(line)
+
+
+@pytest.mark.parametrize("args", ["status", "list", "stop", "--no-ui"])
+async def test_loop_with_arguments_sends_no_ui_request(tmp_path, monkeypatch, args):
+    result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=f"loop {args}")
+    assert result["type"] == "message" and result["output"] and asked == [] and ended == []
 
 
 async def test_no_ui_is_the_text_form(tmp_path, monkeypatch):
