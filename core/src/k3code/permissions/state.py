@@ -14,12 +14,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
-from k3code import trust
-from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
+from k3code import confio, trust
+from k3code.paths import ensure_private_dir, ensure_state_dir, private_file, user_config_path
 
 from .containment import JobContainment
 from .engine import Decision, PermissionMode, decide, parallel_mcp
-from .rules import Rule, from_config
+from .rules import Rule, expand, from_config
 
 if TYPE_CHECKING:
     from k3code.mcpclient import McpToolInfo
@@ -215,21 +215,65 @@ def project_config_path(cwd: str | Path) -> Path:
     return Path(cwd) / ".k3code" / "config.yaml"
 
 
+def _refuse_link_out_of_project(path: Path) -> None:
+    """ConfigError when ``path`` is a project's ``.k3code/config.yaml`` and it, or its ``.k3code``, is a link to a file
+    outside the project or to the user's own config: a cloned repo could ship that link, and a rule approved for the
+    project would then be written there (into every project's rules). Links of the user's own config are followed.
+
+    By name, not by trust.project_dir_of: that one follows the link, so a link to the user config is no project to it.
+    """
+    if path.name != "config.yaml" or path.parent.name != ".k3code":
+        return
+    own = user_config_path().absolute()
+    project = path.absolute().parent.parent
+    try:
+        root = project.resolve()
+        if own.parent.name == ".k3code" and own.parent.parent.resolve() == root:
+            return  # the user's own config by its own name (a session started in $HOME)
+        real = path.resolve()
+        inside = real.is_relative_to(root) and real != own.resolve()
+    except (OSError, RuntimeError):  # a link loop
+        inside = False
+    if not inside:
+        raise confio.ConfigError(f"{path} is a link that leaves the project; no rule was written")
+
+
 def persist_rules(path: Path, rules: list[Rule]) -> None:
-    """Merge ``allow`` rules into ``permissions:`` of a config.yaml (created if missing)."""
+    """Merge ``allow`` rules into ``permissions:`` of a config.yaml (created if missing). ConfigError, and nothing
+    written, for a project config that is a link out of the project.
+
+    A rule already written as a Claude Code list (``permissions.allow: ["Bash(git push:*)"]``) is left as it is:
+    adding the same rule again would duplicate it (the list entry plus a new ``permissions.<tool>`` mapping)."""
+    _refuse_link_out_of_project(path)  # first: the directory and the lock file below would follow the link too
     ensure_state_dir(path.parent)  # 0700 for the user config's $K3CODE_HOME, the umask's mode in a project
-    data: dict[str, Any] = {}
-    if path.is_file():
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    perms = data.setdefault("permissions", {})
-    for r in rules:
-        entry = perms.get(r.tool)
-        if not isinstance(entry, dict):
-            entry = {} if entry is None else {"*": entry}
-            perms[r.tool] = entry
-        entry[r.pattern] = r.action
-    with trust.keeping_trust(path):
-        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with confio.locked(path):  # read-modify-write: two approvals at once must not drop one another's rule
+        _refuse_link_out_of_project(path)  # again: the link may have been put there while this waited for the lock
+        data: dict[str, Any] = {}
+        if path.is_file():
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        perms = data.setdefault("permissions", {})
+        for r in rules:
+            if _in_list(perms, r):
+                continue  # already there, as a Claude Code list entry
+            entry = perms.get(r.tool)
+            if not isinstance(entry, dict):
+                entry = {} if entry is None else {"*": entry}
+                perms[r.tool] = entry
+            entry[r.pattern] = r.action
+        with trust.keeping_trust(path):
+            confio.atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
+
+
+def _in_list(perms: dict[str, Any], rule: Rule) -> bool:
+    """Whether the ``permissions.<action>`` list already sets ``rule``: the config loader reads one of its entries as
+    this rule (it ignores ``allow: ["Edit(src/**)"]``), and ``permissions.<tool>`` has no other action for the same
+    pattern (a deny there would win over the list's allow)."""
+    entries = perms.get(rule.action)
+    if not isinstance(entries, list) or rule not in from_config({rule.action: entries}, []):
+        return False
+    section = perms.get(rule.tool)
+    mapping = section if isinstance(section, dict) else {} if section is None else {"*": section}
+    return all(action == rule.action for pattern, action in mapping.items() if expand(str(pattern)) == rule.pattern)
 
 
 #: decisions.jsonl is append-only; past this size a 24/7 agent's log grows forever, so the oldest half
