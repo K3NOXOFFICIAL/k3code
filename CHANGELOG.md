@@ -15,6 +15,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - **`/autocompact` alone opens a menu too.** It offers auto, off, on, common limits or a typed one (`120k`, `60%`), saved or for this session, and Reset. `/autocompact --no-ui` prints the setting as before.
 - **`/scope` alone opens a menu too.** It offers trivial to huge and auto. `/scope --no-ui` prints the scope as before.
 - **`/maxagents` alone opens a menu too.** It sets the sub-agents per run or at once, saved or for this session, and offers Reset and Status. `/maxagents status` prints the limits as before.
+- **`/advisor` alone opens a menu too.** It offers Set (saved or for this session), Ask and Accept. `/advisor --no-ui` prints the advisor as before. In `/advisor ask -- <question>` all after `--` is the question.
 - **The questions of `/automations add` reject idle minutes that are not a positive number** with a message. Before, such text ended in an error.
 - **An unanswered question of `/automations add` cancels it** ("Cancelled.", nothing stored); the idle minutes no longer fall back to 30.
 - **`/goal` Set asks first when it would replace a live goal.** The question names that goal and starts on Cancel; with no goal, Run stays first.

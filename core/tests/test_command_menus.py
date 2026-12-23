@@ -30,7 +30,6 @@ from test_task_command import gateway
 PENDING: frozenset[str] = frozenset(
     [
         "add-dir",
-        "advisor",
         "artifacts",
         "bg",
         "branch",
@@ -1075,6 +1074,30 @@ async def test_maxagents_menu(tmp_path, monkeypatch):
     assert (await choose(Action="Per run"))[0] is None
     assert "back to the config" in await run((await choose(Action="Reset this session"))[0])
     assert "Sub-agents:" in await run((await choose(Action="Status"))[0])
+
+
+async def test_advisor_menu(tmp_path, monkeypatch):
+    await only_bare_opens(tmp_path, monkeypatch, "advisor", "off --session")
+    _, choose, run = await session_menu(tmp_path, monkeypatch, "advisor")
+    asked_for = []
+
+    async def advise(caller, context, question, **kw):
+        asked_for.append(question)
+        return "looks fine"
+
+    monkeypatch.setattr("k3code.autonomy.advisor.advise", advise)
+    line, asked = await choose(Action="Set", Advisor="strong")
+    assert line == "/advisor strong" and asked[1][0]["choices"][:3] == ["off", "auto", "strong"]
+    line, _ = await choose(Action="Set for this session", Advisor="off")
+    assert line == "/advisor --session off" and await run(line) == "Advisor off for this session only."
+    assert (await choose(Action="Set"))[0] is None and (await choose(Action="Ask"))[0] is None
+    for text in ("is it's --session flag ok?", "--default", "accept"):
+        line, _ = await choose(Action="Ask", Question=text)
+        assert "looks fine" in await run(line) and asked_for[-1] == text
+    await run((await choose(Action="Ask", Question="the work so far"))[0])
+    assert asked_for[-1] == ""
+    line, _ = await choose(Action="Accept")
+    assert line == "/advisor accept" and "added to the conversation" in await run(line)
 
 
 async def test_output_style_menu(tmp_path, monkeypatch):
