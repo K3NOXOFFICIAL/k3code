@@ -481,20 +481,29 @@ class JobsCommand(CommandDef):
         """Look at the job (last tick, held, KILL file), retry it only when that allows it, and say what was found."""
         found = jobs.inspect(job_id)
         waiting = found["state"] == "paused" and not found["kill_pending"]
-        live = _task_session(ctx, jobs.get(job_id)) if waiting else None
+        stopped = found["state"] == "stopped" and not found["kill_pending"]
+        row = jobs.get(job_id)
+        live = _task_session(ctx, row) if (waiting or stopped) else None
         try:
-            if live is not None:
+            if live is not None and waiting:
                 ctx.unpause_task(live)
                 done = jobs.get(job_id)
+            elif live is not None and stopped:
+                # A stopped task job must be started again, as the agent view's restart does: jobs.resume only
+                # restarts a paused job and leaves a stopped one stopped.
+                done = jobs.start(job_id)
+                ctx.release_task(live)
             else:
                 done = jobs.resume(job_id)
         except ValueError as e:
             return reply(str(e), job=job_id)
         name = done["name"]
         head = f"Job {name} ({job_id}) is now {done['state']}."
-        if found["state"] == "paused" and done["state"] == "paused" and found["kill_pending"]:
+        # only a task job is started again from stopped, so only there does removing the file help
+        resumable = found["state"] == "paused" or (found["state"] == "stopped" and row["task"])
+        if resumable and done["state"] == found["state"] and found["kill_pending"]:
             head = (
-                f"Job {name} ({job_id}) stays paused: its KILL file is still there ({jobs.kill_path(job_id)}) "
+                f"Job {name} ({job_id}) stays {done['state']}: its KILL file is still there ({jobs.kill_path(job_id)}) "
                 "and would stop it again on the first tick. Remove the file, then /jobs resume."
             )
         return reply("\n".join([head, *_found_lines(found, jobs.clock.now())]), job=job_id, state=done["state"])

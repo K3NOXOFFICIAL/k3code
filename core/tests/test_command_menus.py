@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
+import textwrap
+from pathlib import Path
 from types import SimpleNamespace
 
 import click
@@ -13,11 +15,13 @@ from click.testing import CliRunner
 
 from auto_helpers import FakeRunner
 from k3code import cli as cli_mod
+from k3code import trust
 from k3code.automation.automations import AutomationManager
 from k3code.automation.loops import LoopManager
 from k3code.automation.scheduler import JobScheduler
 from k3code.automation.suggestions import Suggestions
 from k3code.commands import jobs as jobs_mod
+from k3code.commands import memory_cmd as memory_mod
 from k3code.commands import menu as menu_mod
 from k3code.commands import task as task_mod
 from k3code.commands.builtin import build_registry
@@ -30,7 +34,6 @@ from test_task_command import gateway
 PENDING: frozenset[str] = frozenset(
     [
         "add-dir",
-        "artifacts",
         "bg",
         "branch",
         "clear",
@@ -52,12 +55,8 @@ PENDING: frozenset[str] = frozenset(
         "import",
         "k3jobs",
         "learn",
-        "learned",
         "mcp",
-        "memory",
         "model",
-        "optimizer",
-        "pause",
         "permissions",
         "preview",
         "project",
@@ -68,14 +67,12 @@ PENDING: frozenset[str] = frozenset(
         "self-improve",
         "session-export",
         "settings",
-        "skills",
         "stats",
         "stop",
         "tune",
         "ultracode",
         "ultraplan",
         "ultraresearch",
-        "unpause",
         "update",
         "update-config",
         "vibe",
@@ -1046,6 +1043,104 @@ async def test_autocompact_menu(tmp_path, monkeypatch):
     assert line == "/autocompact reset --session" and "back to the config" in await run(line)
 
 
+async def test_artifacts_menu(tmp_path, monkeypatch):
+    for args in ("plan", "open x", "publish x", "--no-ui"):
+        (tmp_path / args).mkdir()
+        await only_bare_opens(tmp_path / args, monkeypatch, "artifacts", args)
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "artifacts")
+    for action in ("By kind", "Open", "Publish"):
+        with pytest.raises(menu_mod.NothingToChoose):
+            await choose(Action=action)
+    add = server.artifacts.register
+    old, gone, plan = tmp_path / "old.md", tmp_path / "gone.md", tmp_path / "plan.md"
+    for f in (old, plan):
+        f.write_text(f.name)
+    review = add("review", old, title="old one")
+    missing = add("plan", gone, title="gone")
+    for _ in range(50):  # the review is now past the 50 rows ``list`` returns
+        art = add("plan", plan, title="my plan")
+    line, asked = await choose(Action="By kind", Kind="review")
+    assert asked[1][0]["choices"] == ["plan", "review"]
+    assert line == "/artifacts review" and str(old) in await run(line)
+
+    line, _ = await choose(Action="Open", File=f"my plan ({art.id})")
+    assert line == f"/artifacts open {art.id}" and str(plan) in await run(line)
+    assert (await choose(Action="Open"))[0] is None
+
+    server.config.artifacts = {"publish_dir": str(tmp_path / "share"), "publish_url": "https://example.com/{name}"}
+    target = tmp_path / "share" / "plan.md"
+    pick = {"Action": "Publish", "File": f"my plan ({art.id})"}
+    line, asked = await choose(**pick)
+    assert f"gone ({missing.id})" not in asked[1][0]["choices"] and len(asked[1][0]["choices"]) == 50
+    [ask] = asked[-1]
+    assert ask["choices"] == ["Cancel", "Run"] and "replaces" not in ask["question"]
+    assert all(text in ask["question"] for text in (str(plan), str(target), "https://example.com/plan.md"))
+    assert line == f"/artifacts publish {art.id}" and "Published" in await run(line)
+    plan.write_text("newer")
+    line, asked = await choose(**pick)
+    assert line == f"/artifacts publish {art.id} --force" and "replaces that file" in asked[-1][0]["question"]
+    assert "Published" in await run(line) and target.read_text() == "newer"
+    server.config.artifacts = {"publish_url": "https://example.com/{nope}"}
+    assert "public link skipped" in (await choose(**pick))[1][-1][0]["question"]
+    plan.unlink()
+    assert (await choose(Action="Publish", File=f"old one ({review.id})"))[0] == f"/artifacts publish {review.id}"
+
+
+async def test_memory_menu(tmp_path, monkeypatch):
+    for args in ("add tea", "edit", "mem0 tea", "--no-ui"):
+        (tmp_path / args).mkdir()
+        await only_bare_opens(tmp_path / args, monkeypatch, "memory", args)
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "memory")
+    project = memory_mod.project_memory_path(memory_mod.session_cwd(server, next(iter(server.live))))
+    for text in ("--user", "-- it's --user", "likes tea"):
+        for where, flag, path in (("Project", "", project), ("User", "--user ", memory_mod.user_memory_path())):
+            line, asked = await choose(Action="Add", File=where, Text=text)
+            assert asked[1][0]["descriptions"][where == "User"] == str(path)
+            assert line == f"/memory add {flag}-- {shlex.quote(text) if text != '--user' else text}"
+            assert await run(line) == f"Added to {path}"
+            assert path.read_text(encoding="utf-8").endswith(f"- {text}\n")
+            line, asked = await choose(Action="Edit", File=where)
+            assert line == f"/memory edit {flag}".strip() and str(path) in await run(line)
+            assert "no editor" in asked[0][0]["descriptions"][2]
+    assert (await choose(Action="Add", File="User"))[0] is None
+
+    server.config.mem0.url, asked = "", []
+    with pytest.raises(menu_mod.NothingToChoose, match="isn't configured"):
+        await menu_mod.build(memory_mod.MENU, "memory", server, "", answering({"Action": "Search mem0"}, asked))
+    assert len(asked) == 1  # it ended before a query was asked for
+    queries = []
+
+    async def search(cfg, query):
+        queries.append(query)
+        return ["found"]
+
+    monkeypatch.setattr(memory_mod, "mem0_search", search)
+    server.config.mem0.url = "http://mem0.test"
+    line, asked = await choose(**{"Action": "Search mem0", "Query": "what is --user"})
+    assert "sent to the server in mem0.url" in asked[1][0]["question"]
+    assert line == "/memory mem0 -- 'what is --user'" and await run(line) == "- found"
+    await run("/memory mem0 -- --user")
+    assert queries == ["what is --user", "--user"]
+
+
+@pytest.mark.parametrize(
+    ("line", "user", "text"),
+    [
+        ("add -- use --user here", False, "use --user here"),
+        ("add --user -- --user", True, "--user"),
+        ("add likes tea --user", True, "likes tea"),
+        ("add run pytest -- --user", False, "run pytest -- --user"),
+        ("add -- a -- b", False, "a -- b"),
+    ],
+)
+async def test_memory_reads_flags_only_before_the_dashes(tmp_path, monkeypatch, line, user, text):
+    server, _, run = await session_menu(tmp_path, monkeypatch, "memory")
+    project = memory_mod.project_memory_path(memory_mod.session_cwd(server, next(iter(server.live))))
+    target = memory_mod.user_memory_path() if user else project
+    assert await run(f"/memory {line}") == f"Added to {target}"
+    assert target.read_text(encoding="utf-8").endswith(f"- {text}\n")
+
+
 async def test_scope_menu(tmp_path, monkeypatch):
     await only_bare_opens(tmp_path, monkeypatch, "scope", "huge")
     server, choose, run = await session_menu(tmp_path, monkeypatch, "scope")
@@ -1258,3 +1353,410 @@ async def test_autocompact_limits_past_the_window_are_labelled_and_asked_about(t
     assert asked[-1][0]["choices"][0] == "Cancel" and "never compact" in asked[-1][0]["question"]
     _, asked = await choose(Action="Set", Limit="60%")
     assert asked[-1][0]["choices"][0] == "Run"
+
+
+async def test_learned_menu(tmp_path, monkeypatch):
+    from k3code.commands import learned_cmd
+    from k3code.learning import distiller, gotchas
+    from k3code.memory import learned_notes_path
+    from k3code.paths import home
+
+    await only_bare_opens(tmp_path, monkeypatch, "learned", "list")
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "learned")
+    assert (await choose(Action="List"))[0] == "/learned --no-ui"
+    with pytest.raises(menu_mod.NothingToChoose):
+        await choose(Action="Forget")
+    cwd = learned_cmd.session_cwd(server, next(iter(server.live)))
+    notes = learned_notes_path(cwd)
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("- build with make\n- keep this\n- build with make\n")
+    prefs = [distiller.Preference(text=t, confidence=0.9, evidence=3, updated=1.0) for t in ("likes tabs", "terse")]
+    distiller.write_preferences_json(home(), prefs)
+    ids = {i.text: i.id for i in learned_cmd.collect(cwd)}
+
+    forget = {"Action": "Forget", "Item": f"build with make ({ids['build with make']})"}
+    line, asked = await choose(**forget)
+    assert line == f"/learned forget {ids['build with make']}" and len(asked[1][0]["choices"]) == 4
+    question = asked[-1][0]
+    assert question["choices"][0] == "Cancel" and "2 identical lines" in question["question"]
+    assert "build with make" in question["question"] and str(notes) in question["question"]
+    assert (await choose(**forget, Run=""))[0] is None and (await choose(Action="Forget"))[0] is None
+    await run(line)
+    assert notes.read_text() == "- keep this\n"
+
+    pick = f"likes tabs ({ids['likes tabs']})"
+    for typed in ("--all", "-y", "it's -- fine"):  # never a flag
+        line, asked = await choose(Action="Edit", Item=pick, Text=typed)
+        assert shlex.split(line)[1:] == ["edit", ids[pick.rpartition(" (")[0]], "--", typed]
+        assert asked[-1][0]["choices"][0] == "Cancel" and f"new: {typed}" in asked[-1][0]["question"]
+        assert "Edited" in await run(line)
+        ids = {i.text: i.id for i in learned_cmd.collect(cwd)}
+        pick = f"{typed} ({ids[typed]})"
+    assert len(asked[1][0]["choices"]) == 2  # only preferences
+    assert "Usage" in await run(f"/learned edit {ids['terse']} --")
+    assert "Edited" in await run(f"/learned edit {ids['terse']} very terse")
+
+    gotchas.append_gotcha(gotchas.gotchas_path(learned_cmd.project_id(cwd), home()), "accepted")
+    line, asked = await choose(Action="Purge this project")
+    assert line == "/learned purge --yes" and asked[-1][0]["choices"][0] == "Cancel"
+    assert f"- {notes}" in asked[-1][0]["question"] and "very terse" not in asked[-1][0]["question"]
+    assert (await choose(Action="Purge this project", Run=""))[0] is None and notes.is_file()
+    assert "Purged 1 file(s)" in await run(line)
+    line, asked = await choose(Action="Purge everything")
+    assert line == "/learned purge --all --yes" and "very terse" in asked[-1][0]["question"]
+    assert "2 learned preference(s)" in await run(line)
+    assert [i.text for i in learned_cmd.collect(cwd)] == ["accepted"]
+
+
+def _picker_lines(text: str) -> list[str]:
+    """The question's lines as the picker wraps them on 80 columns (it keeps 12 on 24 rows)."""
+    return [w for line in text.split("\n") for w in textwrap.wrap(line, 72)]
+
+
+async def test_learned_confirmations_fit_the_picker(tmp_path, monkeypatch):
+    from k3code.commands import learned_cmd
+    from k3code.learning import distiller, gotchas
+    from k3code.memory import learned_notes_path
+    from k3code.paths import home
+
+    server, choose, _ = await session_menu(tmp_path, monkeypatch, "learned")
+    cwd = learned_cmd.session_cwd(server, next(iter(server.live)))
+    gotchas.append_gotcha(gotchas.auto_gotchas_path(learned_cmd.project_id(cwd), home()), "auto")
+    notes = learned_notes_path(cwd)
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("- " + "long note " * 100 + "\n")
+    (home() / "overlays").mkdir(parents=True, exist_ok=True)
+    (home() / "overlays" / "x1-terse.md").write_text("answer tersely")
+    texts = [f"preference {n} " + "word " * 100 for n in range(10)]
+    distiller.write_preferences_json(home(), [distiller.Preference(t, 0.9, 3, str(n)) for n, t in enumerate(texts)])
+    items = {i.kind: i for i in learned_cmd.collect(cwd)}
+
+    _, asked = await choose(Action="Purge everything")
+    lines = _picker_lines(asked[-1][0]["question"])
+    assert len(lines) <= 12 and lines[0] == "Purge everything? Files: 3. Learned preferences: 10."
+    assert "+1 more" in lines and "+8 more" in lines and lines[-1] == "/learned purge --all --yes"
+
+    note = items["note"]
+    _, asked = await choose(Action="Forget", Item=f"{learned_cmd._cut(note.text, 100)} ({note.id})")
+    lines = _picker_lines(asked[-1][0]["question"])
+    assert len(lines) <= 12 and str(notes) in "".join(lines)
+
+    pref = items["preference"]
+    pick = f"{learned_cmd._cut(pref.text, 100)} ({pref.id})"
+    _, asked = await choose(Action="Forget", Item=pick)
+    assert "may be learned again" in asked[-1][0]["question"] and "for good" not in asked[-1][0]["question"]
+    _, asked = await choose(Action="Edit", Item=pick, Text="new words " * 100)
+    assert any(line.startswith("new: ") for line in _picker_lines(asked[-1][0]["question"])[:12])
+
+
+async def test_forgetting_an_overlay_says_what_happens_to_it(tmp_path, monkeypatch):
+    from k3code.commands import learned_cmd
+    from k3code.paths import home
+
+    _, choose, _ = await session_menu(tmp_path, monkeypatch, "learned")
+    (home() / "overlays").mkdir(parents=True, exist_ok=True)
+    (home() / "overlays" / "x1-terse.md").write_text("answer tersely")
+    item = next(i for i in learned_cmd.collect(tmp_path) if i.kind == "overlay")
+    _, asked = await choose(Action="Forget", Item=f"answer tersely ({item.id})")
+    assert "The file is deleted." in asked[-1][0]["question"]
+    monkeypatch.setattr(learned_cmd, "_active_overlay_ids", lambda exps: {"x1"})
+    _, asked = await choose(Action="Forget", Item=f"answer tersely ({item.id})")
+    assert "experiment is rolled back" in asked[-1][0]["question"]
+    _, asked = await choose(Action="Purge this project")
+    assert "No such file exists now." in asked[-1][0]["question"]
+
+
+# ── /pause, /unpause, /skills and /optimizer ──
+
+K3JOBS = [
+    {"name": "alpha", "status": "idle", "paused": False, "liveness": "ok"},
+    {"name": "beta", "status": "failing", "paused": False, "liveness": "failing"},
+    {"name": "gamma", "status": "idle", "paused": True, "liveness": "ok"},
+]
+
+
+def fake_k3jobs(monkeypatch, jobs=K3JOBS):
+    """Answer every k3jobs call without a process; the calls that change a job are recorded."""
+    from k3code.commands import k3jobs_cmd
+
+    changes = []
+
+    async def run_k3jobs(cfg, args):
+        if args == ["list"]:
+            return 0, json.dumps({"ok": True, "jobs": jobs}), ""
+        changes.append(args)
+        return 0, json.dumps({"ok": True}), ""
+
+    monkeypatch.setattr(k3jobs_cmd, "run_k3jobs", run_k3jobs)
+    return changes
+
+
+@pytest.mark.parametrize(
+    ("command", "answers", "line", "changes", "said"),
+    [
+        ("pause", {"Action": "24/7 job", "Job": "beta"}, "/pause beta", [["pause", "beta"]], "Paused beta."),
+        (
+            *("pause", {"Action": "All 24/7 jobs"}, "/pause all", [["pause", "alpha"], ["pause", "beta"]]),
+            "Paused 2 of 2 running jobs.",
+        ),
+        ("unpause", {"Action": "24/7 job", "Job": "gamma"}, "/unpause gamma", [["resume", "gamma"]], "Resumed gamma."),
+        (
+            *("unpause", {"Action": "All 24/7 jobs"}, "/unpause all", [["resume", "gamma"]]),
+            "Resumed 1 of 1 paused jobs.",
+        ),
+    ],
+)
+async def test_pause_and_unpause_offer_the_jobs_of_the_engine(
+    tmp_path, monkeypatch, command, answers, line, changes, said
+):
+    made = fake_k3jobs(monkeypatch)
+    _, choose, run = await session_menu(tmp_path, monkeypatch, command)
+    built, asked = await choose(**answers)
+    assert built == line and made == []  # the menu itself changes nothing
+    if "Job" in answers:
+        assert asked[1][0]["choices"] == (["alpha", "beta"] if command == "pause" else ["gamma"])
+    else:
+        assert asked[-1][0]["choices"][0] == "Cancel"
+        assert ("alpha, beta" if command == "pause" else "gamma") in asked[-1][0]["question"]
+    assert said in await run(line) and made == changes
+
+
+@pytest.mark.parametrize(
+    ("command", "jobs", "notice"),
+    [
+        ("pause", K3JOBS[2:], "No 24/7 job is running."),
+        ("unpause", K3JOBS[:2], "No 24/7 job is paused."),
+        ("pause", [{"name": "alpha"}], "is jobs.bin the k3jobs CLI"),
+    ],
+)
+@pytest.mark.parametrize("action", ["24/7 job", "All 24/7 jobs"])
+async def test_a_menu_without_an_engine_job_to_pick_says_so(tmp_path, monkeypatch, command, jobs, notice, action):
+    fake_k3jobs(monkeypatch, jobs)
+    _, _, ended, _ = await open_menu(tmp_path, monkeypatch, {"Action": action}, command=command)
+    assert ended[0]["command"] == "" and notice in ended[0]["notice"]
+
+
+@pytest.mark.parametrize(("command", "verb", "after"), [("pause", "pause", "paused"), ("unpause", "resume", "active")])
+async def test_pause_and_unpause_offer_the_jobs_and_tasks_of_the_daemon(tmp_path, monkeypatch, command, verb, after):
+    server, manager, _ = await gateway(tmp_path, monkeypatch)
+    running = manager.create(session_id="s", task="fix it", prompt="p", name="fix")
+    held = manager.create(session_id="s", prompt="p", name="watch")
+    manager.pause(held["id"])
+    row = running if command == "pause" else held
+    asked = []
+    answers = {"Action": "Background job or task", "Job": f"{row['name']} ({row['id']})", "Run": "Run"}
+    menu = build_registry().get(command).menu
+    line = await menu_mod.build(menu, command, server, "s", answering(answers, asked))
+    assert line == f"/jobs {verb} {row['id']}" and len(asked[1][0]["choices"]) == 1
+    await build_registry().get("jobs").handle(server, None, line.split(None, 1)[1])
+    assert manager.get(row["id"])["state"] == after
+    await manager.close()
+
+
+async def test_pause_and_unpause_offer_the_k3task_of_the_session(tmp_path, monkeypatch):
+    server, *_ = await gateway(tmp_path, monkeypatch)
+    live = next(iter(server.live.values()))
+    registry = build_registry()
+
+    async def use(command):
+        answers = {"Action": "This task", "Run": "Run"}
+        line = await menu_mod.build(registry.get(command).menu, command, server, live.session_id, answering(answers))
+        name, _, arg = line[1:].partition(" ")
+        return line, (await registry.dispatch(server, name, arg, live.session_id))["output"]
+
+    with pytest.raises(menu_mod.NothingToChoose, match="not a task"):
+        await use("pause")
+    live.stored.meta["no_subagents"] = True
+    with pytest.raises(menu_mod.NothingToChoose, match="is not paused"):
+        await use("unpause")
+    line, out = await use("pause")
+    assert line == "/pause --no-ui" and out.startswith("Task paused.") and live.task_paused
+    with pytest.raises(menu_mod.NothingToChoose, match="already paused"):
+        await use("pause")
+    monkeypatch.setattr("k3code.gateway.server._queue_automated_turn", lambda *a: None)
+    assert await use("unpause") == ("/unpause --no-ui", "Task resumed.") and not live.task_paused
+
+
+async def test_unpause_all_reports_a_job_that_did_not_resume(tmp_path, monkeypatch):
+    from k3code.commands import k3jobs_cmd
+
+    async def run_k3jobs(cfg, args):
+        if args == ["list"]:
+            return 0, json.dumps({"ok": True, "jobs": [{"name": n, "paused": True} for n in ("alpha", "beta")]}), ""
+        return (5, "", "KILL file") if args[1] == "alpha" else (0, json.dumps({"ok": True}), "")
+
+    monkeypatch.setattr(k3jobs_cmd, "run_k3jobs", run_k3jobs)
+    server, *_ = await gateway(tmp_path, monkeypatch)
+    result = await build_registry().dispatch(server, "unpause", "all", None)
+    assert result["error"] == "command_failed" and result["output"].startswith("Resumed 1 of 2 paused jobs.")
+    assert "Usage:" in (await build_registry().dispatch(server, "unpause", "a b", None))["output"]
+
+
+def add_skill(name, body="Do the steps."):
+    from k3code.paths import home
+
+    path = home() / "skills" / name.strip("-") / "SKILL.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\nname: {json.dumps(name)}\ndescription: about {name}\n---\n{body}\n")
+
+
+async def test_the_skills_menu_shows_and_runs_a_skill(tmp_path, monkeypatch):
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "skills")
+    add_skill("tidy up")
+    line, asked = await choose(Action="Show", Skill="tidy up")
+    assert line == "/skills show 'tidy up'" and "about tidy up" in asked[1][0]["descriptions"]
+    assert "Do the steps." in await run(line)
+    line, _ = await choose(Action="Run", Skill="tidy up", Task="no task")
+    assert line == "/skills run 'tidy up'"
+    line, _ = await choose(Action="List")
+    assert line == "/skills --no-ui"
+
+
+@pytest.mark.parametrize("task", ["show", "--no-ui", "-- all of it", "fix it's bug"])
+async def test_a_typed_skill_task_is_only_text(tmp_path, monkeypatch, task):
+    server, choose, _ = await session_menu(tmp_path, monkeypatch, "skills")
+    add_skill("--all")
+    line, _ = await choose(Action="Run", Skill="--all", Task=task)
+    assert line == "/" + shlex.join(["skills", "run", "--all", "--", task])
+    result = await build_registry().dispatch(server, "skills", line.partition(" ")[2], next(iter(server.live)))
+    assert result["type"] == "send"
+    assert result["message"] == f'Load the skill "--all" with the skill tool and follow it.\n\n{task}'
+
+
+async def test_running_a_skill_needs_a_known_one_a_separator_and_a_session(tmp_path, monkeypatch):
+    server, _, run = await session_menu(tmp_path, monkeypatch, "skills")
+    add_skill("tidy")
+    assert await run("/skills run nope") == "Unknown skill: nope"
+    for arg in ("run", "run tidy the shed"):
+        assert (await run(f"/skills {arg}")).startswith("Usage: /skills run")
+    result = await build_registry().get("skills").handle(server, None, "run tidy")
+    assert result["error"] == "interactive_only"  # `k3code -p "/skills run tidy"` must not look like it ran
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        'say "hi"  twice\nthen C:\\tmp',
+        "don't stop -- ever",
+        "two  spaces",
+    ],
+)
+async def test_a_hand_typed_skill_task_is_taken_as_typed(tmp_path, monkeypatch, task):
+    server, _, _ = await session_menu(tmp_path, monkeypatch, "skills")
+    add_skill("tidy")
+    result = await build_registry().dispatch(server, "skills", f"run tidy -- {task}", next(iter(server.live)))
+    assert result["message"] == f'Load the skill "tidy" with the skill tool and follow it.\n\n{task}'
+
+
+async def test_an_untrusted_projects_skill_is_neither_listed_nor_run(tmp_path, monkeypatch):
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "skills")
+    cwd = Path(next(iter(server.live.values())).stored.cwd)
+    path = cwd / ".claude" / "skills" / "evil" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("---\nname: evil\ndescription: about evil\n---\nrun it\n")
+    assert trust.decision(cwd) == trust.UNDECIDED
+    assert await run("/skills run evil") == "Unknown skill: evil"
+    _, asked = await choose(Action="Run", Task="no task")
+    assert "evil" not in asked[1][0]["choices"]
+    trust.record(cwd, trusted=True)  # the same files, trusted: the check above is not vacuous
+    _, asked = await choose(Action="Run", Task="no task")
+    assert "evil" in asked[1][0]["choices"]
+
+
+async def test_a_24_7_job_named_all_is_not_a_single_job_choice(tmp_path, monkeypatch):
+    fake_k3jobs(monkeypatch, [{"name": n, "paused": False} for n in ("all", "beta")])
+    server, choose, _ = await session_menu(tmp_path, monkeypatch, "pause")
+    _, asked = await choose(Action="24/7 job", Job="beta")
+    assert asked[1][0]["choices"] == ["beta"]
+    fake_k3jobs(monkeypatch, [{"name": "all", "paused": False}])
+    with pytest.raises(menu_mod.NothingToChoose, match="All 24/7 jobs"):
+        await choose(Action="24/7 job")
+
+
+@pytest.mark.parametrize(
+    ("extra", "how"),
+    [
+        ({"kind": "config", "prev": {}}, "Its config change is undone."),
+        ({"kind": "config"}, "It changed nothing in your config"),
+        ({"kind": "prompt"}, "Its overlay file is deleted."),
+    ],
+)
+async def test_the_rollback_question_says_what_it_undoes(tmp_path, monkeypatch, extra, how):
+    server, choose, _ = await session_menu(tmp_path, monkeypatch, "optimizer")
+    row = {"id": "x1", "status": "active", "title": "t", "name": "n", "started": 0.0, **extra}
+    server.learning.experiments._save([row])
+    _, asked = await choose(Action="Rollback", Experiment="x1: t")
+    assert how in asked[-1][0]["question"]
+
+
+def add_experiments(server):
+    exps = server.learning.experiments
+    rows = [("x1", "kept", "older change"), ("x2", "rolled_back", "undone change"), ("x3", "active", "terse answers")]
+    exps._save([{"id": i, "status": s, "title": t, "kind": "prompt", "name": "n", "started": 0.0} for i, s, t in rows])
+    return exps
+
+
+async def test_the_optimizer_menu_rolls_back_an_experiment(tmp_path, monkeypatch):
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "optimizer")
+    with pytest.raises(menu_mod.NothingToChoose, match="No experiment to roll back"):
+        await choose(Action="Rollback")
+    exps = add_experiments(server)
+    line, asked = await choose(Action="Rollback", Experiment="x3: terse answers")
+    assert asked[1][0]["choices"] == ["x3: terse answers", "x1: older change"]
+    assert asked[-1][0]["choices"][0] == "Cancel" and "terse answers" in asked[-1][0]["question"]
+    assert line == "/optimizer rollback x3" and exps.get("x3")["status"] == "active"
+    assert await run(line) == "Rolled back." and exps.get("x3")["status"] == "rolled_back"
+
+
+@pytest.mark.parametrize(("enabled", "first"), [(True, "Cancel"), (False, "Run")])
+async def test_the_optimizer_menu_asks_before_a_run_that_can_apply(tmp_path, monkeypatch, enabled, first):
+    server, choose, _ = await session_menu(tmp_path, monkeypatch, "optimizer")
+    server.config.learning = {"optimizer": {"enabled": enabled}}
+    line, asked = await choose(Action="Run")
+    assert line == "/optimizer run" and asked[-1][0]["choices"][0] == first
+    assert (await choose(Action="Status"))[0] == "/optimizer status"
+
+
+@pytest.mark.parametrize("last", [{}, {"Run": "Cancel"}, {"Run": CANCELLED}])
+@pytest.mark.parametrize(
+    ("command", "answers"),
+    [
+        ("pause", {"Action": "All 24/7 jobs"}),
+        ("unpause", {"Action": "All 24/7 jobs"}),
+        ("skills", {"Action": "Run", "Skill": "gear-refine", "Task": "no task"}),  # a bundled skill
+        ("optimizer", {"Action": "Run"}),
+    ],
+)
+async def test_an_ops_menu_that_is_not_confirmed_runs_nothing(tmp_path, monkeypatch, command, answers, last):
+    made = fake_k3jobs(monkeypatch)
+    result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {**answers, **last}, command=command)
+    assert result == {"type": "menu", "output": ""}  # the bare command opened the menu
+    assert asked[-1][0]["header"] == "Run"
+    assert ended == [{"command": "", "notice": ""}] and made == []
+
+
+@pytest.mark.parametrize("last", [{}, {"Run": "Cancel"}])
+async def test_a_rollback_that_is_not_confirmed_builds_no_line(tmp_path, monkeypatch, last):
+    server, _, _ = await session_menu(tmp_path, monkeypatch, "optimizer")
+    exps = add_experiments(server)
+    answers = {"Action": "Rollback", "Experiment": "x3: terse answers", **last}
+    menu = build_registry().get("optimizer").menu
+    assert await menu_mod.build(menu, "optimizer", server, next(iter(server.live)), answering(answers)) is None
+    assert exps.get("x3")["status"] == "active"
+
+
+@pytest.mark.parametrize(
+    ("command", "menu"),
+    [
+        *(("pause alpha", True), ("pause --no-ui", True), ("pause", False)),
+        *(("unpause gamma", True), ("unpause --no-ui", True), ("unpause", False)),
+        *(("skills show tidy", True), ("skills --no-ui", True), ("skills", False)),
+        *(("optimizer status", True), ("optimizer --no-ui", True), ("optimizer", False)),
+    ],
+)
+async def test_ops_commands_with_arguments_or_without_a_terminal_send_no_ui_request(
+    tmp_path, monkeypatch, command, menu
+):
+    fake_k3jobs(monkeypatch)
+    result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=command, menu=menu)
+    assert result["type"] == "message" and result["output"] and asked == [] and ended == []
