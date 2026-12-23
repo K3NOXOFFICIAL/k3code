@@ -158,10 +158,10 @@ class ProviderEntry(BaseModel):
             for key in ("base_url", "api_key_env"):
                 if key not in data:
                     raise ValueError(f"{key} is required for provider kind {data.get('kind')!r}")
-            # An empty (or whitespace-only) base_url is not an endpoint: every request would go nowhere.
-            base_url = data.get("base_url")
-            if isinstance(base_url, str) and not base_url.strip():
-                raise ValueError("base_url is required for provider kind " + repr(data.get("kind")))
+            # An endpoint that is present but empty is not an endpoint: the provider would fail at the first call.
+            # api_key_env "" is legitimate (the endpoint takes no key, e.g. Ollama); only base_url must be non-empty.
+            if not str(data.get("base_url", "")).strip():
+                raise ValueError(f"base_url must not be empty for provider kind {data.get('kind')!r}")
         return data
 
     @field_validator("models", "tiers")
