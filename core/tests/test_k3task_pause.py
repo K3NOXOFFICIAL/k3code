@@ -581,13 +581,47 @@ async def test_nothing_unattended_runs_in_a_task_that_is_over(tmp_path, monkeypa
     await m.close()
 
 
+async def test_nothing_unattended_runs_in_a_session_stopped_with_x_without_a_job_row(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    live = await k3task(server, tmp_path)  # an external keeper's session: no job row says stopped
+    assert server.task_job(live) is None
+    await server.hold_session(live)
+    result = await ServerRunner(server).run_prompt("loop tick", session_id=live.session_id, kind="loop_tick")
+    assert result.extra == {"held": True} and result.error == "this session is stopped"
+    assert texts(live, "user") == []
+    await m.close()
+
+
+async def test_nothing_unattended_runs_after_x_on_a_task_whose_job_is_done(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    live, job = await new_task(server, m, tmp_path)
+    await until(lambda: m.get(job)["state"] == "done")
+    await server.hold_session(live)  # jobs.stop leaves a done row alone
+    assert m.get(job)["state"] == "done" and live.task_over is False
+    said = len(texts(live, "user"))
+    result = await ServerRunner(server).run_prompt("loop tick", session_id=live.session_id, kind="loop_tick")
+    assert result.extra == {"held": True} and result.error == "this session is stopped"
+    assert len(texts(live, "user")) == said
+    await m.close()
+
+
 async def test_an_old_stopped_job_does_not_hold_the_job_that_now_owns_the_session(tmp_path, monkeypatch):
     server, m = job_server(tmp_path, monkeypatch)
     live, job = await new_task(server, m, tmp_path)
     await until(lambda: m.get(job)["state"] == "done")
     m.db.update("agent_jobs", job, state="stopped")
     old = dict(m.db.rows("agent_jobs", "id=?", (job,))[0])
-    new = old | {"id": "newer", "name": "newer", "state": "active"}
-    monkeypatch.setattr(m.db, "rows", lambda *a, **kw: [old, new])
+    new = old | {"id": "newer", "name": "newer", "state": "active", "created_at": old["created_at"] + 1}
+    m.db.insert("agent_jobs", **new)
+    assert server.task_job(live)["id"] == "newer" and live.task_over is False
+
+
+async def test_the_newest_of_two_ended_task_jobs_decides_the_session(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    live, job = await new_task(server, m, tmp_path)
+    await until(lambda: m.get(job)["state"] == "done")
+    old = dict(m.db.rows("agent_jobs", "id=?", (job,))[0])
+    m.db.update("agent_jobs", job, state="stopped", created_at=old["created_at"] - 5)
+    m.db.insert("agent_jobs", **(old | {"id": "newer", "name": "newer", "state": "done"}))
     assert server.task_job(live)["id"] == "newer" and live.task_over is False
     await m.close()
