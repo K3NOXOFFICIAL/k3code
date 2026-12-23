@@ -9,6 +9,7 @@ from typing import Any
 from k3code import confio
 from k3code.commands import CommandDef
 from k3code.commands._util import pop_flag, reply, split_args
+from k3code.commands.menu import NO_UI_FLAG, Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.config import default_project_dir
 from k3code.context_budget import (
     COMPACT_AT_RATIO,
@@ -132,7 +133,78 @@ def describe(policy: AutoCompact, config: Any, model: str, used: int | None = No
     return text
 
 
+def _check_limit(text: str) -> None:
+    """A typed answer is a limit, never one of the words (``reset``, ``--session``)."""
+    if not _LIMIT.match(text.replace(",", "").replace("_", "")):
+        raise NothingToChoose(f"{text}: type a number of tokens (120k) or a share of the window (60%).")
+    try:
+        parse_changes(text)
+    except AutoCompactError as e:
+        raise NothingToChoose(str(e)) from e
+
+
+_PRESETS = ("60%", "80%", "120k", "200k")
+
+
+def _past_window(state: MenuState, word: str) -> int:
+    """The model's window when ``word`` is a limit at or past it (it would never compact), else 0."""
+    try:
+        changes = parse_changes(word)
+    except AutoCompactError:
+        return 0
+    if not changes:
+        return 0
+    model = AutoCompactCommand._model(state.ctx, _live_of(state))
+    window = context_window(state.ctx.config, model)
+    policy = autocompact_policy(SimpleNamespace(context=apply_changes({}, changes)))
+    return window if compact_threshold(state.ctx.config, model, policy) >= window else 0
+
+
+def _live_of(state: MenuState) -> Any:
+    return state.ctx.sessions.get(state.session_id) if state.session_id else None
+
+
+async def _limits(state: MenuState) -> list[Choice]:
+    """The presets; one at or past this model's window says it would never compact."""
+    out = [
+        Choice("auto", ("auto",), f"at {_share(COMPACT_AT_RATIO)} of the model's context window"),
+        Choice("off", ("off",), "never on its own: run /compact yourself"),
+        Choice("on", ("on",), "on again, at the limit it had"),
+    ]
+    for limit in _PRESETS:
+        window = _past_window(state, limit)
+        out.append(
+            Choice(limit, (limit,), f"past this model's {window:,}-token window: never compacts" if window else "")
+        )
+    return out
+
+
+async def _warn_past_window(state: MenuState) -> str:
+    """The Run page of a limit that can never trigger asks with Cancel first and says why; else the usual Run page."""
+    window = _past_window(state, state.args[-1]) if state.args else 0
+    return (
+        f"{state.args[-1]} is past this model's {window:,}-token window: it would never compact. Run anyway?"
+        if window
+        else ""
+    )
+
+
+_WHEN = ((Step("Limit", "Compact at which size? (or type 120k, 60%)", _limits, text=(), check=_check_limit),),)
+
+MENU = Menu(
+    "When should the conversation be compacted on its own?",
+    (
+        Action("Set", (), "save it in your config", _WHEN, confirm=_warn_past_window),
+        Action("Set for this session", ("--session",), "not saved", _WHEN, confirm=_warn_past_window),
+        Action("Reset this session", ("reset", "--session"), "back to the config's setting"),
+        Action("Show", (NO_UI_FLAG,), "the current setting"),
+    ),
+)
+
+
 class AutoCompactCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(
             name="autocompact",
