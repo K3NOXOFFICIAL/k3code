@@ -273,17 +273,18 @@ class LoopGuard:
         changed: str | None = None,
         edited: Sequence[str] = (),
         output: str = "",
+        counted: bool = True,
     ) -> GuardOutcome:
         """Record a tool call's outcome (``failure``: its error signature, None on success); NOTE once per pattern.
 
         Requests alone miss loops whose calls differ: the same failing command with tweaked args, and ABAB
         alternation between two calls. ``call`` names the call in the reminder (``bash `npm test` ``). ``changed``:
         what a write/edit changed (the wandering check's progress mark). ``edited``: one ``<path>:<content>`` mark per
-        file a bash command changed (it may change a file and then fail).
-        ``output``: the text of a successful result. A wandering STOP or RECOVER wins over the reminders; a wandering
-        note comes after them.
+        file a bash command changed (it may change a file and then fail). ``output``: the text of a successful result.
+        ``counted=False``: the call was asked for before the checkpoint the guard just requested, so it is not one more
+        call without progress. A wandering STOP or RECOVER wins over the reminders; a wandering note comes after them.
         """
-        wander = self._observe_progress(call or tool, tool, changed, edited, output)
+        wander = self._observe_progress(call or tool, tool, changed, edited, output, counted)
         if wander.verdict in (Verdict.STOP, Verdict.RECOVER):
             return wander
         key = f"{tool}:{normalize_args(args)}->{failure or 'ok'}"
@@ -332,7 +333,7 @@ class LoopGuard:
         return progress, True
 
     def _observe_progress(
-        self, call: str, tool: str, changed: str | None, edited: Sequence[str], output: str
+        self, call: str, tool: str, changed: str | None, edited: Sequence[str], output: str, counted: bool
     ) -> GuardOutcome:
         progress, renewed = self._bash_progress(edited)
         informed = self._is_information(output) or renewed
@@ -342,6 +343,7 @@ class LoopGuard:
             progress = True
         if progress:
             self._reset_wander()
+        if progress or not counted:
             return GuardOutcome(Verdict.OK)
         self._tried[tool] += 1
         if call not in self._last_calls:

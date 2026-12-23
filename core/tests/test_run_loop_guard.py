@@ -535,3 +535,10 @@ async def test_a_final_answer_or_question_in_the_checkpoint_may_end_the_turn(tmp
         assert "repeat the final answer" in follow and "ask for it" in follow and "Continue the task" not in follow
         assert provider.n == 6 and loop.turn_messages[-1].content == reply  # the repeat is no doom loop
         assert loop.escalation_reason is None and not loop.reliability.needs_input
+
+
+async def test_the_rest_of_the_step_does_not_stop_the_turn_before_its_checkpoint(tmp_path):
+    step = ([_call(i, "probe", n=i) for i in range(9)], None, None)
+    loop, provider = _loop(tmp_path, [step, ([], "Learned X.", None)], limits={"wander_note": 0, "wander_stop": 4})
+    await _run(loop)
+    assert loop.escalation_reason is None and "Checkpoint: answer" in (provider.seen[1][-1].content or "")

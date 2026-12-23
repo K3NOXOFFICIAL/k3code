@@ -252,6 +252,7 @@ class AgentLoop:
         self.parallel_tasks = True
         self._guard_stop: GuardOutcome | None = None
         self._bash_before: dict[str, tuple[int, str, str, dict[Path, str]]] = {}  # see run()
+        self._checkpoint = ""  # see run()
         self.system_prompt = system_prompt
         #: Model calls one run() may make; 0 (the default) = no cap: a task runs until the model answers without a
         #: tool call. A cap that is reached ends the run with a message saying so (it used to end silently).
@@ -1518,6 +1519,7 @@ class AgentLoop:
             changed=changed,
             edited=edited,
             output=str(result.get("content") or "") if succeeded else "",
+            counted=not self._checkpoint,
         )
         if outcome is not None and outcome.verdict is Verdict.RECOVER:
             self._checkpoint = outcome.note

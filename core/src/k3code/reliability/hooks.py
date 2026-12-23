@@ -277,13 +277,15 @@ class Reliability:
         changed: str | None = None,
         edited: Sequence[str] = (),
         output: str = "",
+        counted: bool = True,
     ) -> GuardOutcome | None:
         """Loop-guard check for a finished tool call (``failure``: its error signature, None on success; ``changed``:
-        the file a write/edit changed; ``edited``: those bash changed; ``output``: a successful result's text)."""
+        the file a write/edit changed; ``edited``: those bash changed; ``output``: a successful result's text;
+        ``counted``: False for a call of the step that already got a checkpoint request)."""
         if self.loop_guard is None:
             return None
         outcome = self.loop_guard.observe_tool_result(
-            call.name, call.arguments, failure, describe, changed=changed, edited=edited, output=output
+            call.name, call.arguments, failure, describe, changed=changed, edited=edited, output=output, counted=counted
         )
         self._emit_guard(outcome)
         return outcome
