@@ -891,8 +891,9 @@ async def test_model_chain_command_shows_cooldown(chain_home):
 def test_sandbox_argv_drops_the_daemon_environment(tmp_path):
     argv = sandbox.build_argv(tmp_path, bwrap="/usr/bin/bwrap")
     assert "--clearenv" in argv and "--unshare-ipc" in argv
-    assert "--setenv" in argv and argv[argv.index("--setenv") + 1] in sandbox.ENV_ALLOW
-    assert all(name in sandbox.ENV_ALLOW for name in (argv[i + 1] for i, a in enumerate(argv) if a == "--setenv"))
+    env = {argv[i + 1]: argv[i + 2] for i, a in enumerate(argv) if a == "--setenv"}
+    assert env.pop(sandbox.NO_UI_ENV) == "1"  # k3code's own fixed marker, not a value of the daemon
+    assert env and set(env) <= set(sandbox.ENV_ALLOW)
 
 
 @pytest.mark.skipif(not (shutil.which("bwrap") and sandbox.usable()), reason="bwrap unavailable here")

@@ -70,8 +70,16 @@ export const resolveRemote = (
 export const REMOTE_MODE: boolean = resolveRemote();
 
 export const STARTUP_RESUME_ID = (process.env.K3CODE_TUI_RESUME ?? "").trim();
-// View to open once the gateway is ready (`k3code agents` sets "agents"); other values are ignored.
+// View to open once the gateway is ready (`k3code agents` sets "agents", `k3code task` "menu:task"); other values are ignored.
 export const STARTUP_VIEW = (process.env.K3CODE_TUI_VIEW ?? "").trim();
+/** The command whose menu opens at start ("task" for `menu:task`), "" for none. */
+export const startupMenuOf = (view: string): string =>
+  view.startsWith("menu:") ? view.slice("menu:".length) : "";
+/** K3CODE_NO_UI: a bare command prints its text form instead of opening its menu. */
+export const noUi = (): boolean =>
+  !["", "0", "false", "no"].includes(
+    (process.env.K3CODE_NO_UI ?? "").trim().toLowerCase(),
+  );
 export const STARTUP_QUERY = (process.env.K3CODE_TUI_QUERY ?? "").trim();
 export const STARTUP_IMAGE = (process.env.K3CODE_TUI_IMAGE ?? "").trim();
 // Workspace the dashboard user picked for a fresh chat (`/api/pty?cwd=`). Sent as the explicit

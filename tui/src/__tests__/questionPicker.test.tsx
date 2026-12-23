@@ -543,6 +543,20 @@ describe("QuestionPicker layout", () => {
     question: `Question ${i}?`,
   }));
 
+  it.each([
+    ["no typed text", false],
+    ["typed text", true],
+  ])(
+    "draws only the selectable rows of a menu step with %s",
+    async (_, freeText) => {
+      const view = open(req([{ ...COLOUR, freeText, menu: true }]));
+
+      await waitFor(() => expect(view.frame()).toContain("Esc cancel"));
+      expect(view.frame()).not.toContain("Chat about this");
+      expect(view.frame().includes("Type something")).toBe(freeText);
+    },
+  );
+
   it("shows a long question whole instead of cutting it to two lines", async () => {
     const long = `Should we ${"really carefully consider ".repeat(10)}the final step?`;
     const view = open(req([{ ...COLOUR, question: long }, SIZE]));

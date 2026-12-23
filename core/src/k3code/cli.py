@@ -1017,6 +1017,31 @@ def _exec_tui(argv: list[str], env: dict[str, str]) -> NoReturn:
     os.execve(sh, [sh, "-c", _TUI_WAITER, "k3code", _TERMINAL_RESET, *argv], env)
 
 
+def _tui_entry() -> tuple[str | None, Path | None]:
+    """The node binary and the built TUI, each None when it is missing."""
+    from k3code.paths import find_node
+
+    repo_root = _find_repo_root()
+    entry = repo_root / "tui" / "dist" / "entry.js" if repo_root else None
+    return find_node(), entry if entry is not None and entry.is_file() else None
+
+
+def _launch_menu(name: str) -> None:
+    """Open the TUI on the daemon with the menu of ``/name`` showing; Esc there ends the TUI. Returns only when the TUI
+    cannot start."""
+    if None in _tui_entry():
+        return
+    _launch_tui(
+        env_extra={
+            "K3CODE_GATEWAY_CMD": f"{sys.executable} -m k3code.cli gateway --attach",
+            "K3CODE_TUI_RESUME": "",
+            "K3CODE_TUI_VIEW": f"menu:{name}",
+            "K3CODE_TUI_CWD": os.getcwd(),
+        },
+        require=True,
+    )
+
+
 def _launch_tui(
     *,
     model: str | None = None,
@@ -1033,12 +1058,10 @@ def _launch_tui(
     K3CODE_PROJECT_DIR. ``explicit_project_dir`` says ``project_dir`` came from --config-dir rather than from the cwd:
     then the launch keeps a private gateway (a daemon runs on its own config).
     """
-    from k3code.paths import find_node, node_problem
+    from k3code.paths import node_problem
 
-    node = find_node()
-    repo_root = _find_repo_root()
-    entry = repo_root / "tui" / "dist" / "entry.js" if repo_root else None
-    if node is None or entry is None or not entry.is_file():
+    node, entry = _tui_entry()
+    if node is None or entry is None:
         why = node_problem() if node is None else "need tui/dist/entry.js"
         if require:
             click.echo(f"The TUI is not available ({why}).", err=True)
@@ -2428,19 +2451,25 @@ def jobs_create(ctx: click.Context, args: tuple[str, ...]) -> None:
 def task_cmd(ctx: click.Context, args: tuple[str, ...]) -> None:
     """Give the daemon a task and let it work: `k3code task "text"` keeps going until `k3code task stop`.
 
-    `--once` runs one turn. `k3code task list` and `k3code task stop [id]` manage the tasks; without a text you are
-    asked for everything. Other flags (before the text): --provider, --model, --effort, --mode, --name, --cwd,
-    --budget-usd, --max-tokens, --budget-per, --allow, --deny, --yolo.
+    `--once` runs one turn. `k3code task list` and `k3code task stop [id]` manage the tasks. `k3code task` alone opens a
+    menu; `--no-ui` or K3CODE_NO_UI=1 prevents it. Other flags (before the text): --provider, --model, --effort, --mode,
+    --name, --cwd, --budget-usd, --max-tokens, --budget-per, --allow, --deny, --yolo.
     """
     import asyncio
 
     from k3code.commands.jobs import JobsUsageError
-    from k3code.commands.task import cli_command
+    from k3code.commands.menu import shell_args
+    from k3code.commands.task import MissingText, cli_command
     from k3code.daemon import slash_via_daemon
 
     cwd = os.path.realpath(".")
+    args_given, ui = shell_args(ctx.meta["verbatim_args"])
+    if ui and not args_given:
+        _launch_menu("task")
     try:
-        command = cli_command(ctx.meta["verbatim_args"], cwd, interactive=sys.stdin.isatty())
+        command = cli_command(args_given, cwd, interactive=ui)
+    except MissingText as e:
+        raise click.UsageError(str(e), ctx) from e  # usage, exit code 2
     except JobsUsageError as e:
         raise click.ClickException(str(e)) from e
     except (KeyboardInterrupt, EOFError) as e:

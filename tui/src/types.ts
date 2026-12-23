@@ -134,8 +134,12 @@ export interface ClarifyBatchQuestion {
   choices: string[] | null;
   /** Per-choice explanation, parallel to `choices` ("" = none); absent when `choices` is null. */
   descriptions?: string[];
+  /** A command menu: offer typed text too (always offered outside a menu). */
+  freeText?: boolean;
   /** Short tab label (<= 12 chars) for the picker. */
   header?: string;
+  /** A question of a command menu: no "Chat about this" row. */
+  menu?: boolean;
   multiSelect?: boolean;
   qid: string;
   question: string;

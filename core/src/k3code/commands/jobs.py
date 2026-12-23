@@ -233,7 +233,9 @@ def _spent(row: dict[str, Any]) -> str:
 
 
 def _kind(row: dict[str, Any]) -> str:
-    return f"every {row['interval']}" if row["mode"] == "interval" else "continuous"
+    if row["mode"] == "interval":
+        return f"every {row['interval']}"
+    return "once" if row["task"] and not row["forever"] else "continuous"  # task --once
 
 
 def _table(rows: list[dict[str, Any]], now: float) -> str:

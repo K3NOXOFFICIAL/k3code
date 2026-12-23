@@ -22,6 +22,7 @@ from k3code.commands.jobs import (
     _spec,
     _table,
 )
+from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.commands.tune import (
     EFFORT_WORDS,
     TuneError,
@@ -53,6 +54,11 @@ _VALUE_FLAGS = (
 )
 _BOOL_FLAGS = ("--once", "--yolo")
 
+
+class MissingText(JobsUsageError):
+    """A command line without the task text."""
+
+
 Flags = tuple[dict[str, list[str]], set[str], list[str]]
 
 
@@ -83,17 +89,29 @@ def cli_command(args: list[str], cwd: str, *, interactive: bool, prompter: Promp
     """The slash command `k3code task <args>` sends to the daemon. Raises JobsUsageError."""
     if args and args[0] in ("list", "stop"):
         return shlex.join(["task", *args])
+    bare = not args
     if args and args[0] == "create":  # as in /task create; a text that starts with the word goes after --
         args = args[1:]
     values, switches, words = _scan(args)
     text = " ".join(words).strip()
     if not text:
-        if not interactive:
-            raise JobsUsageError('give the task: k3code task "text"')
+        if not (bare and interactive):  # an argument or flag means: run at once, ask nothing
+            given = shlex.join(["k3code", "task", *args])
+            raise MissingText(f'the task text is missing: give the task as {given} "text"')
         values, switches, text = guided(prompter or InteractivePrompter(), values, switches)
     where = os.path.realpath(values["--cwd"][-1]) if "--cwd" in values else cwd  # relative to this shell
     flags = [f"{flag}={v}" for flag, given in values.items() if flag != "--cwd" for v in given]
     return shlex.join(["task", "create", f"--cwd={where}", *flags, *sorted(switches), "--", text])
+
+
+def _providers(config: Any) -> list[str]:
+    return [r["name"] for r in _provider_rows(config, active_provider(config, "")) if r["authenticated"]]
+
+
+def _models(config: Any, provider: str) -> list[str]:
+    """The model keys ``provider`` defines (all of them without one), except the one named like the default choice."""
+    rows = _model_rows(config, config.default_model, provider)
+    return [r["key"] for r in rows if (not provider or provider in r["defined_by"]) and r["key"] != DEFAULT_CHOICE]
 
 
 def guided(
@@ -112,12 +130,9 @@ def guided(
         if answer != DEFAULT_CHOICE:
             chosen[flag] = [answer]
 
-    providers = [r["name"] for r in _provider_rows(config, active_provider(config, "")) if r["authenticated"]]
-    ask("--provider", "Provider", [DEFAULT_CHOICE, *providers], DEFAULT_CHOICE)
+    ask("--provider", "Provider", [DEFAULT_CHOICE, *_providers(config)], DEFAULT_CHOICE)
     provider = chosen.get("--provider", [""])[-1]
-    rows = _model_rows(config, config.default_model, provider)
-    models = [r["key"] for r in rows if not provider or provider in r["defined_by"]]
-    ask("--model", "Model", [DEFAULT_CHOICE, *(m for m in models if m != DEFAULT_CHOICE)], DEFAULT_CHOICE)
+    ask("--model", "Model", [DEFAULT_CHOICE, *_models(config, provider)], DEFAULT_CHOICE)
     ask("--effort", "Effort", [DEFAULT_CHOICE, *(e for e in EFFORT_WORDS if e != DEFAULT_CHOICE)], DEFAULT_CHOICE)
     if "--yolo" not in on:
         ask("--mode", "Mode", list(GUIDED_MODES), DEFAULT_MODE)
@@ -129,10 +144,91 @@ def guided(
     return chosen, on, text
 
 
+# ── the menu ─────────────────────────────────────────────────────────
+
+
+def _flag_choices(flag: str, values: list[str]) -> list[Choice]:
+    return [Choice(DEFAULT_CHOICE, help="as configured"), *(Choice(v, (f"{flag}={v}",)) for v in values)]
+
+
+async def _provider_choices(state: MenuState) -> list[Choice]:
+    return _flag_choices("--provider", _providers(state.ctx.config))
+
+
+async def _model_choices(state: MenuState) -> list[Choice]:
+    provider = next((a.partition("=")[2] for a in state.args if a.startswith("--provider=")), "")
+    return _flag_choices("--model", _models(state.ctx.config, provider))
+
+
+async def _pickable(state: MenuState, *states: str) -> list[Choice]:
+    """The tasks in one of ``states``. Outside the daemon they are not known here: then only a typed id works."""
+    if getattr(state.ctx, "socket_path", None) is None:
+        return []
+    rows = [r for r in (await state.ctx.ensure_automation()).agent_jobs.list() if r["task"] and r["state"] in states]
+    if not rows:
+        raise NothingToChoose(f"No task is {' or '.join(states)}.")
+    # the id keeps two tasks with one name apart
+    return [Choice(f"{r['name']} ({r['id']})", (r["id"],), " ".join(r["task"].split())[:100]) for r in rows]
+
+
+async def _active(state: MenuState) -> list[Choice]:
+    return await _pickable(state, "active")
+
+
+async def _paused(state: MenuState) -> list[Choice]:
+    return await _pickable(state, "paused")
+
+
+async def _stoppable(state: MenuState) -> list[Choice]:
+    return [Choice("All tasks", help="active and paused"), *await _pickable(state, "active", "paused")]
+
+
+_NEW = (
+    (Step("Provider", "Which provider?", _provider_choices),),
+    (
+        Step("Model", "Which model?", _model_choices),
+        Step("Effort", "How much effort?", _flag_choices("--effort", [e for e in EFFORT_WORDS if e != DEFAULT_CHOICE])),
+        Step(
+            "Mode",
+            "Which permissions?",
+            (
+                Choice(DEFAULT_MODE, (f"--mode={DEFAULT_MODE}",), "a safety check decides on each action"),
+                Choice("accept-edits", ("--mode=accept-edits",), "file edits are allowed, the rest is asked"),
+            ),
+        ),
+        Step(
+            "Continuous",
+            "Keep going until you stop it?",
+            (Choice("Yes", help="until /task stop"), Choice("No", ("--once",), "one turn")),
+        ),
+    ),
+    (Step("Task", "What should it work on?", text=("--",)),),
+)
+
+MENU = Menu(
+    "What do you want to do with background tasks?",
+    (
+        Action("New", ("create",), "start an agent that works on one task", _NEW),
+        Action("List", ("list",), "show the tasks"),
+        Action("Stop", ("stop",), "end one task or all", ((Step("Task", "Stop which task?", _stoppable, text=()),),)),
+        Action("Pause", ("pause",), "hold one task", ((Step("Task", "Pause which task?", _active, text=()),),), "jobs"),
+        Action(
+            "Resume",
+            ("resume",),
+            "continue one task",
+            ((Step("Task", "Resume which task?", _paused, text=()),),),
+            "jobs",
+        ),
+    ),
+)
+
+
 # ── the slash command ────────────────────────────────────────────────
 
 
 class TaskCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(name="task", help=USAGE)
 

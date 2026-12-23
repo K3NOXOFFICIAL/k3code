@@ -236,6 +236,10 @@ def should_sandbox(mode: PermissionMode | str, background: bool, unattended: boo
     return background or unattended or PermissionMode(mode) in SANDBOXED_MODES
 
 
+#: Set for every child process: a bare k3code command in it never opens a menu (commands/menu.py).
+NO_UI_ENV = "K3CODE_NO_UI"
+
+
 def child_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment every child process gets: :data:`ENV_ALLOW` from the daemon, plus ``extra``.
 
@@ -247,6 +251,7 @@ def child_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     env.update(extra or {})
     for name in GATEWAY_ENV_VARS:
         env.pop(name, None)
+    env[NO_UI_ENV] = "1"  # a tool that calls k3code gets text, never a menu
     return env
 
 
@@ -1040,6 +1045,7 @@ def build_argv(
         value = os.environ.get(name)
         if value is not None:
             argv += ["--setenv", name, value]
+    argv += ["--setenv", NO_UI_ENV, "1"]  # as in child_env
     # System: read-only. /bin, /lib* are usually symlinks into /usr; recreate them as symlinks.
     shown = ["/proc", "/dev"]
     for path in ("/usr", "/etc"):
