@@ -21,6 +21,7 @@ from k3code.autonomy.proposals import Proposal, ProposalStore, dedup_key
 from k3code.learning import projectstate, recipes, stacks
 from k3code.learning.decisions import project_id
 from k3code.memory import PROJECT_FILES
+from k3code.paths import home as k3code_home
 from k3code.providers.types import Message
 from k3code.routing.tiers import TaskKind
 
@@ -161,9 +162,9 @@ def safe_commands(info: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _previous(root: Path) -> dict[str, Any]:
+def _previous(root: Path, home: Path) -> dict[str, Any]:
     """The stored state; else, once, what an older version wrote into the repository (read, never written)."""
-    state = projectstate.load(root)
+    state = projectstate.load(root, home)
     if state:
         return state
     legacy = projectstate.legacy_path(root)
@@ -190,17 +191,20 @@ async def prepare(
     session_id: str = "",
     clock: Any = time.time,
     skill_roots: list[str] | None = None,
+    home: Path | None = None,
 ) -> list[Proposal]:
     """Scan the project; when it is new or its markers changed, store the result and propose what is new.
 
     The first preparation also offers the project-wide proposals (K3CODE.md, nightly tests, risks); a re-scan only
     offers the recipes of stacks that were not there before. The scans run in a worker thread. ``caller`` and
-    ``preferences`` are unused at scan time (the K3CODE.md draft is written on acceptance)."""
+    ``preferences`` are unused at scan time (the K3CODE.md draft is written on acceptance).
+    ``home`` is the k3code home the result goes to, fixed before the first await."""
+    home = home or k3code_home()
     root = projectstate.project_root(root)
     if not_a_project(root):
         return []  # a session started in $HOME (or / above it): no project to scan, and no proposals about it
     scan = await asyncio.to_thread(stacks.scan, root)
-    prev = _previous(root)
+    prev = _previous(root, home)
     if prev.get("fingerprint") == scan.fingerprint:
         return []
     if not scan.stacks:
@@ -224,7 +228,7 @@ async def prepare(
         "detected_at": clock(),
         "proposed": sorted(known | {stacks.stack_key(s) for s in scan.stacks}),
     }
-    await asyncio.to_thread(projectstate.save, root, state)
+    await asyncio.to_thread(projectstate.save, root, state, home)
     out: list[Proposal] = []
 
     def add(kind: str, text: str, action: str, payload: dict[str, Any], key: str = "") -> None:

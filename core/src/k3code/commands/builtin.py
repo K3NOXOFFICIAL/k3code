@@ -329,7 +329,7 @@ class _AddDirCommand(CommandDef):
 
 class _StopCommand(CommandDef):
     def __init__(self) -> None:
-        super().__init__(name="stop", help="Interrupt the running turn; in a k3task session, stop the whole k3task")
+        super().__init__(name="stop", help="Interrupt the running turn; in a task session, stop the whole task")
 
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
         if not session_id:
@@ -337,7 +337,7 @@ class _StopCommand(CommandDef):
         live = ctx.sessions.get(session_id)
         if live is not None and live.no_subagents:  # its keeper sends the next turn after a plain interrupt
             await ctx.hold_session(live)
-            return {"type": "message", "message": "k3task stopped. The session and its files stay."}
+            return {"type": "message", "message": "Task stopped. The session and its files stay."}
         ok = await ctx.interrupt_turn(session_id)
         return {"type": "message", "message": "Turn interrupted." if ok else "No running turn."}
 
