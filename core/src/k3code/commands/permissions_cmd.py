@@ -5,15 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal
 
-import yaml
-
-from k3code import trust
 from k3code.commands._util import pop_flag, reply, session_cwd
 from k3code.paths import project_config_path, user_config_path
 from k3code.permissions.engine import PermissionMode, builtin_defaults
 from k3code.permissions.hardline import HARDLINE_NAMES
-from k3code.permissions.rules import ACTION_RANK, Rule, expand, from_config
-from k3code.permissions.state import PermissionState, persist_rules
+from k3code.permissions.rules import Rule, expand, from_config
+from k3code.permissions.state import PermissionState, edit_permissions, keep_rules, persist_rules
 
 USAGE = (
     "Usage: /permissions | mode <default|accept-edits|plan|auto|yolo> | "
@@ -47,13 +44,11 @@ def format_overview(perms: PermissionState) -> str:
 
 
 def _remove_from_config(path: Path, rule: Rule) -> bool:
-    if not path.is_file():
-        return False
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as e:
-        raise ValueError(f"{path} is not valid YAML ({type(e).__name__})") from None
-    perms = data.get("permissions") or {}
+    return path.is_file() and edit_permissions(path, lambda perms: _remove_entry(perms, rule))
+
+
+def _remove_entry(perms: dict[str, Any], rule: Rule) -> bool:
+    """Drop the entry of a ``permissions:`` mapping that stands for ``rule``; False when there is none."""
     section = perms.get(rule.tool)
     hit = None
     if isinstance(section, dict):
@@ -66,10 +61,8 @@ def _remove_from_config(path: Path, rule: Rule) -> bool:
         if not section:
             del perms[rule.tool]
         _keep_siblings(perms, rule, from_config({rule.tool: {hit: rule.action}}, []))
-    elif not _remove_from_list(perms, rule):
-        return False
-    with trust.keeping_trust(path):
-        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    else:
+        return _remove_from_list(perms, rule)
     return True
 
 
@@ -101,34 +94,7 @@ def _keep_siblings(perms: dict[str, Any], rule: Rule, reading: list[Rule]) -> No
     if any(rule in from_config({r.tool: {r.pattern: r.action}}, []) for r in siblings):
         names = ", ".join(f"{r.action} {r.tool} {r.pattern}" for r in reading)
         raise ValueError(f"{rule.tool} {rule.pattern} cannot be removed alone: its config entry stands for {names}.")
-    for r in siblings:
-        section = perms.get(r.tool)
-        if not isinstance(section, dict):
-            section = {} if section is None else {"*": section}
-            perms[r.tool] = section
-        key = next((k for k in section if isinstance(k, str) and expand(k) == r.pattern), r.pattern)
-        # a stricter action already there stays (one that is not an action at all is enforced as a deny)
-        if key not in section or ACTION_RANK.get(str(section[key]), ACTION_RANK["deny"]) < ACTION_RANK[r.action]:
-            section[key] = r.action
-
-
-def _lost_by_overwrite(path: Path, rule: Rule) -> list[Rule]:
-    """The rules that go when persist_rules replaces the ``permissions.<tool>`` entry of ``rule``'s pattern: what that
-    entry stands for (``mcp__fs: deny`` is ``mcp__fs__*`` too) besides the pattern being set, and that ``rule`` does
-    not set at least as strictly. Raises ValueError, before anything is written, when they cannot be kept."""
-    data = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
-    section = (data.get("permissions") or {}).get(rule.tool)
-    entries = section if isinstance(section, dict) else {} if section is None else {"*": section}
-    if rule.pattern not in entries:
-        return []
-    old = from_config({rule.tool: {rule.pattern: entries[rule.pattern]}}, [])
-    new = {
-        (r.tool, r.pattern): ACTION_RANK[r.action] for r in from_config({rule.tool: {rule.pattern: rule.action}}, [])
-    }
-    new[(rule.tool, rule.pattern)] = ACTION_RANK["deny"]  # the rule being replaced: the user's new action stands
-    lost = [r for r in old if new.get((r.tool, r.pattern), 0) < ACTION_RANK[r.action]]
-    _keep_siblings({}, rule, lost)
-    return lost
+    keep_rules(perms, siblings)
 
 
 Scope = Literal["session", "project", "user"]
@@ -193,13 +159,7 @@ def set_rule(
         perms.session_rules.append(rule)
     else:
         path = _config_path(perms, scope)
-        lost = _lost_by_overwrite(path, rule)
         persist_rules(path, [rule])
-        if lost:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
-            _keep_siblings(data["permissions"], rule, lost)
-            with trust.keeping_trust(path):
-                path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
         perms.reload()
     if old is not None:
         src, old_rule = old

@@ -461,3 +461,109 @@ def test_persist_rules_waits_for_another_edit_and_keeps_it(tmp_path):
         path.write_text(yaml.safe_dump({"permissions": {"bash": {"rm *": "deny"}}}))
     thread.join(10)
     assert yaml.safe_load(path.read_text())["permissions"]["bash"] == {"rm *": "deny", "ls *": "allow"}
+
+
+@pytest.fixture
+def written(monkeypatch) -> list[str]:
+    """Every version of a config that reaches the disk; a write that is not atomic fails the test."""
+    from pathlib import Path
+
+    from k3code import confio
+
+    texts: list[str] = []
+    atomic, plain = confio.atomic_write_text, Path.write_text
+
+    def recorded(path, text):
+        texts.append(text)
+        atomic(path, text)
+
+    def write_text(self, *args, **kwargs):
+        assert self.name != "config.yaml", "a config written in place"
+        return plain(self, *args, **kwargs)
+
+    monkeypatch.setattr(confio, "atomic_write_text", recorded)
+    monkeypatch.setattr(Path, "write_text", write_text)
+    return texts
+
+
+@pytest.mark.parametrize("entry", ["deny", {"*": "deny"}])
+@pytest.mark.parametrize("through", ["set_rule", "persist_rules", "remove_rule"])
+def test_no_version_on_disk_lacks_the_other_rule_of_an_entry(tmp_path, monkeypatch, request, entry, through):
+    """The sibling deny was put back by a second write: until then, or for good after a crash, the server was open."""
+    import yaml
+
+    from k3code.permissions.rules import from_config
+    from k3code.permissions.state import persist_rules
+
+    perms = _perms(tmp_path, monkeypatch)
+    path = project_config_path(tmp_path)
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump({"permissions": {"mcp__fs": entry}}))
+    trust.record(tmp_path, trusted=True)
+    perms.reload()
+    written = request.getfixturevalue("written")
+    if through == "set_rule":
+        set_rule(perms, action="allow", tool="mcp__fs", pattern="*", scope="project")
+    elif through == "persist_rules":
+        persist_rules(path, [Rule(tool="mcp__fs", pattern="*", action="allow")])
+    else:
+        assert remove_rule(perms, "p1") is True
+    assert len(written) == 1
+    sibling = Rule(tool="mcp__fs__*", pattern="*", action="deny")
+    assert sibling in from_config(yaml.safe_load(written[0])["permissions"])
+    assert trust.decision(tmp_path) == trust.TRUSTED
+
+
+@pytest.mark.parametrize("held", [{"mcp__fs__*": {"*": "deny"}}, {"mcp__fs__*": "deny"}, {"deny": ["mcp__fs"]}])
+def test_an_ask_that_is_kept_never_replaces_a_deny(tmp_path, held):
+    import yaml
+
+    from k3code.permissions.state import persist_rules
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"permissions": {"mcp__fs": "ask", **held}}))
+    persist_rules(path, [Rule(tool="mcp__fs", pattern="*", action="allow")])
+    assert yaml.safe_load(path.read_text())["permissions"] == {"mcp__fs": {"*": "allow"}, **held}
+
+
+@pytest.mark.parametrize("linked", ["file", "parent"])
+def test_remove_rule_refuses_a_project_config_that_links_out(tmp_path, monkeypatch, linked):
+    """`/permissions rm` of a project rule must not edit the user's own config, or any file outside the project."""
+    from k3code.commands.permissions_cmd import _remove_from_config
+    from k3code.confio import ConfigError
+
+    home, project = tmp_path / "home", tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    monkeypatch.setenv("K3CODE_HOME", str(home))
+    target = home / "config.yaml"
+    target.write_text("permissions:\n  bash: deny\n")
+    path = project_config_path(project)
+    if linked == "parent":
+        path.parent.symlink_to(home)
+    else:
+        path.parent.mkdir()
+        path.symlink_to(target)
+    with pytest.raises(ConfigError, match="leaves the project"):
+        _remove_from_config(path, Rule(tool="bash", pattern="*", action="deny"))
+    assert {p.name: p.read_text() for p in home.iterdir()} == {"config.yaml": "permissions:\n  bash: deny\n"}
+
+
+def test_remove_rule_waits_for_another_edit_and_keeps_it(tmp_path):
+    import threading
+
+    import yaml
+
+    from k3code import confio
+    from k3code.commands.permissions_cmd import _remove_from_config
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"permissions": {"bash": {"ls *": "allow"}}}))
+    thread = threading.Thread(target=_remove_from_config, args=(path, Rule("bash", "ls *", "allow")))
+    with confio.locked(path):
+        thread.start()
+        thread.join(0.3)
+        assert thread.is_alive()  # it waits for the lock
+        path.write_text(yaml.safe_dump({"permissions": {"bash": {"ls *": "allow", "rm *": "deny"}}}))
+    thread.join(10)
+    assert yaml.safe_load(path.read_text())["permissions"]["bash"] == {"rm *": "deny"}
