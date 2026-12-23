@@ -31,6 +31,7 @@ class _Proc:
         self.returncode = 0
         self._out = out.encode()
         self._hang = hang
+        self.pid = 4243  # fake: os.killpg is patched wherever a run times out
         self.killed = False
 
     async def communicate(self) -> tuple[bytes, bytes]:
@@ -129,6 +130,8 @@ async def test_suggest_timeout_kills_the_child_and_keeps_pins(monkeypatch: pytes
     procs: list[tuple[list[str], _Proc]] = []
     monkeypatch.setattr(k3suite_cmd.shutil, "which", lambda name: "/usr/bin/k3suite")
     monkeypatch.setattr(k3suite_cmd, "TIMEOUT_SECONDS", 0.05)
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(k3suite_cmd.os, "killpg", lambda pgid, sig: killed.append((pgid, sig)))
 
     async def fake_exec(*argv: str, **kw: Any) -> _Proc:
         proc = _Proc(PIN_OUT if argv[1] == "list" else SUGGEST_OUT, hang=argv[1] == "suggest")
@@ -139,7 +142,8 @@ async def test_suggest_timeout_kills_the_child_and_keeps_pins(monkeypatch: pytes
     items = await suggest_items("/tmp", 8, "")
     assert [i["kind"] for i in items] == ["pin", "pin"]
     hung = [(argv, proc) for argv, proc in procs if argv[1] == "suggest"]
-    assert len(hung) == 1 and "--json" in hung[0][0] and hung[0][1].killed
+    assert len(hung) == 1 and "--json" in hung[0][0]
+    assert killed == [(hung[0][1].pid, k3suite_cmd.signal.SIGKILL)]
 
 
 async def test_missing_binary_or_failing_k3suite_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
