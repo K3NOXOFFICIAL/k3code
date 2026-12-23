@@ -434,9 +434,9 @@ class JobsCommand(CommandDef):
                 row["id"], session_id=live.session_id, cwd=live.stored.cwd or row["cwd"], model=live.stored.model
             )
             row = jobs.get(row["id"])
-        return self._act(jobs, sub, row, ctx)
+        return await self._act(jobs, sub, row, ctx)
 
-    def _act(self, jobs: Any, sub: str, row: dict[str, Any], ctx: Any = None) -> dict[str, Any]:
+    async def _act(self, jobs: Any, sub: str, row: dict[str, Any], ctx: Any = None) -> dict[str, Any]:
         job_id, name = row["id"], row["name"]
         if sub == "attach":
             return self._attach(ctx, row)
@@ -452,6 +452,11 @@ class JobsCommand(CommandDef):
             return self._resume(jobs, job_id, ctx)
         if sub == "pause" and row["state"] == "active" and (live := _task_session(ctx, row)) is not None:
             ctx.pause_task(live)  # the job and its session: the step in progress ends first
+            done = jobs.get(job_id)
+        elif sub == "stop" and (live := _task_session(ctx, row)) is not None:
+            # A task job's session is the task itself: stopping the job must end its running turn now, as the agent
+            # view's stop does. jobs.stop alone cancels the tick but leaves the turn running.
+            await ctx.hold_session(live)
             done = jobs.get(job_id)
         else:
             done = {"stop": jobs.stop, "pause": jobs.pause}[sub](job_id)

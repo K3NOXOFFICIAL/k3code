@@ -149,6 +149,30 @@ async def test_create_makes_a_job_session_and_stop_pause_resume_rm_follow(tmp_pa
     await m.close()
 
 
+async def test_stop_a_task_job_ends_its_sessions_running_turn(tmp_path, monkeypatch):
+    """A task job's session is the task itself: /jobs stop must end its running turn now, as the agent view's stop
+    does. jobs.stop alone cancels the tick but leaves the turn running."""
+    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
+    origin = server.session
+    live = server.create_job_session(origin, prompt="keep going", cwd=str(tmp_path))
+    live.streaming = True  # the task's turn is running
+    job = m.create(
+        session_id=live.session_id,
+        prompt="keep going",
+        name="taskjob",
+        task="keep going",
+        forever=True,
+        mode="continuous",
+        permission_mode="auto",
+        cwd=str(tmp_path),
+    )
+    assert job["task"]  # a task job
+    out = await jobs(server, "stop taskjob")
+    assert "stopped" in out and m.get("taskjob")["state"] == "stopped"
+    assert live.stored.meta.get("held") is True  # the session is held: its turn is stopped
+    await m.close()
+
+
 async def test_forever_prints_the_guards_and_a_deny_list_is_stored(tmp_path, monkeypatch):
     server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
     out = await jobs(server, "create --forever --budget-usd 2 --budget-per day --deny 'Bash(rm *)' work all night")
