@@ -482,8 +482,17 @@ class AgentLoop:
         if self.on_turn_start:
             await self.on_turn_start()  # the prompt is on disk before a slow first answer: a dropped terminal keeps it
 
+        waits = 0  # replies that only waited for background calls: free, as the wait inside a foreground call is
         for turn in itertools.count():
-            if 0 < self.max_turns <= turn:
+            if 0 < self.max_turns <= turn - waits:
+                # the last call's result belongs in the history the user continues from, as any other call's does
+                await self._wait_for_background()
+                if self.interrupted:
+                    return
+                if (stop_events := self._deliver_late(messages)) is not None:
+                    for stop_event in stop_events:
+                        yield stop_event
+                    return
                 break
             if self.interrupted:
                 logger.info("Turn %d interrupted before start", turn + 1)
@@ -605,6 +614,7 @@ class AgentLoop:
                         # not finished: the results still on their way belong to this turn
                         if not reply.strip():
                             final_message.content = "(no reply)"  # some servers reject an empty assistant message
+                        waits += 1
                         await self._wait_for_background(messages)
                         continue  # the top of the loop ends an interrupted turn and delivers what is done
                     if self._nudges < self.nudge_stalled and looks_stalled(reply):
@@ -874,9 +884,10 @@ class AgentLoop:
             return running
         return await task  # done, or too many are in the background: wait for it
 
-    async def _wait_for_background(self, messages: list[Message]) -> None:
-        """Wait until every background call is done, the user steers or the turn is interrupted."""
-        while not self.interrupted and not self._drain_steer(messages):
+    async def _wait_for_background(self, messages: list[Message] | None = None) -> None:
+        """Wait until every background call is done, the user steers or the turn is interrupted. Without ``messages``
+        (no model call follows that could answer) a steering message stays queued and does not end the wait."""
+        while not self.interrupted and not (messages is not None and self._drain_steer(messages)):
             tasks = [c.task for c in self._background_calls.pending.values() if not c.task.done()]
             if not tasks:
                 return

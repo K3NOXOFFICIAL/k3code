@@ -131,6 +131,38 @@ async def test_the_turn_ends_only_after_the_pending_call(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_the_turn_cap_does_not_count_the_reply_that_waits(tmp_path):
+    gate, final = asyncio.Event(), Message(role="assistant", content="final answer")
+    replies = [asks(SLOW), Message(role="assistant", content="waiting"), final]
+    loop, provider = make(tmp_path, replies, on_request={1: gate.set})
+    loop.max_turns = 2  # what the same call takes in the foreground
+    gated(loop, gate, [])
+    assert (await drain(loop))[-1].content == "final answer"
+    assert "slow ok" in late(provider.requests[2])[0].content and loop.escalation_reason != "max_turns"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["done", "interrupt"])
+async def test_a_call_of_the_last_turn_is_waited_for_before_the_cap_ends_it(tmp_path, how):
+    gate, steer = asyncio.Event(), ["later"]
+    loop, provider = make(tmp_path, [asks(SLOW)])
+    loop.max_turns = 1
+    loop.take_steer = lambda: [steer.pop()] if steer and len(provider.requests) else []
+    gated(loop, gate, [])
+    turn = asyncio.create_task(drain(loop))
+    await asyncio.sleep(0.3)
+    assert not turn.done()
+    gate.set() if how == "done" else loop.interrupt()
+    await turn
+    assert steer == ["later"] and len(provider.requests) == 1
+    if how == "done":
+        result, stop = loop.turn_messages[-2:]
+        assert is_late_result(result) and "slow ok" in result.content and "`max_turns` cap" in stop.content
+    else:
+        assert "Cancelled" in loop.turn_messages[-1].content and loop.escalation_reason != "max_turns"
+
+
+@pytest.mark.asyncio
 async def test_a_steering_message_is_answered_while_the_turn_waits(tmp_path):
     gate, state, steer = asyncio.Event(), [], []
     loop, provider = make(tmp_path, [asks(SLOW)], on_request={2: gate.set})
