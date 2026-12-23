@@ -73,6 +73,11 @@ def is_continuous_task(row: dict[str, Any]) -> bool:
     return bool(row["task"] and row["forever"])
 
 
+def is_until_done(row: dict[str, Any]) -> bool:
+    """A `k3code task --until-done`: it ends when its session's goal is judged done, not after a number of ticks."""
+    return bool(row["task"] and row["caps"].get("until_done"))
+
+
 def _tick_prompt(row: dict[str, Any], n: int) -> str:
     """What tick ``n`` sends. A task has no LOOP_COMPLETE footer; a continuous one gets its full prompt until one
     tick completed (``guard_hash`` is empty until then), so a failed first tick does not lose it."""
@@ -242,6 +247,7 @@ class JobManager:
         guards: dict[str, Any] | None = None,
         session_policy: str = "continue",
         task: str = "",
+        until_done: bool = False,
     ) -> dict[str, Any]:
         """Validate and store a job, and start it. Interval XOR continuous: ``interval`` set means interval mode.
         Without ``forever`` the job gets a turn cap (default 50); with it, none (``max_turns`` is then an error).
@@ -258,7 +264,7 @@ class JobManager:
         for an imported job: such a job is never started (``guards_refusal``).
 
         ``task`` (the text of a `k3code task`) makes it a task job; with ``forever`` it never ends by itself
-        (``is_continuous_task``)."""
+        (``is_continuous_task``), with ``until_done`` the goal of its session ends it (``is_until_done``)."""
         imported = imported_notes is not None
         if (not session_id and not imported) or not prompt.strip():
             raise ValueError("a job needs a session and a prompt")
@@ -285,6 +291,9 @@ class JobManager:
         )
         if (existing := self._request_replay(request_key, params)) is not None:
             return existing
+        caps: dict[str, Any] = {} if forever else {"max_turns": max_turns or DEFAULT_MAX_TURNS}
+        if until_done:
+            caps = {"max_turns": 1, "until_done": True}
         now = self.clock.now()
         job_id = new_id()
         row = self.db.create_agent_job(
@@ -295,7 +304,7 @@ class JobManager:
             interval=interval or None,
             mode="interval" if sched else "continuous",
             forever=int(forever),
-            caps={} if forever else {"max_turns": max_turns or DEFAULT_MAX_TURNS},
+            caps=caps,
             budget=budget,
             spent={"usd": 0.0, "tokens": 0},
             cwd=cwd,
@@ -509,6 +518,11 @@ class JobManager:
             self._finish(row["id"], "paused", f"budget: {why}")
         return why is not None
 
+    def budget_reached(self, row: dict[str, Any], extra: dict[str, Any]) -> str | None:
+        """Why the running tick must end: with what it spent so far (``extra``) the job is at its budget cap."""
+        now = self.clock.now()
+        return _budget_tripped({**row, "spent": _add_spent(row["spent"], extra, now)}, now)
+
     async def _tick(self, row: dict[str, Any]) -> None:
         job_id = row["id"]
         n = row["ticks"] + 1
@@ -601,7 +615,13 @@ class JobManager:
 
     def _decide(self, row: dict[str, Any], result: RunResult, n: int, now: float) -> None:
         job_id = row["id"]
-        endless = is_continuous_task(row)
+        endless, until_done = is_continuous_task(row), is_until_done(row)
+        if until_done and result.extra.get("goal_done"):
+            self._finish(job_id, "done", "the goal is done")
+            return
+        if until_done and (why := result.extra.get("goal_waits")):
+            self._finish(job_id, "paused", f"goal paused: {why}")
+            return
         if result.status == "failed" or (endless and result.status in ("blocked", "needs_input")):
             self._backoff(row, result, now)
             return
@@ -613,9 +633,9 @@ class JobManager:
                 return
             self.db.update_agent_job(job_id, next_run_at=now + INTERRUPTED_DELAY_S)
             return
-        if signals_complete(result.text) and not endless:
+        if signals_complete(result.text) and not endless and not until_done:
             self._finish(job_id, "done", f"model signalled {LOOP_COMPLETE}")
-        elif (cap := row["caps"].get("max_turns")) and n >= cap:
+        elif not until_done and (cap := row["caps"].get("max_turns")) and n >= cap:
             self._finish(job_id, "done", f"max turns ({cap}) reached")
         elif self._over_budget(row, now):
             return
@@ -630,7 +650,7 @@ class JobManager:
 
     def _backoff(self, row: dict[str, Any], result: RunResult, now: float) -> None:
         streak = row["error_streak"]
-        endless = is_continuous_task(row)
+        endless = is_continuous_task(row) or is_until_done(row)
         if streak >= MAX_ERROR_STREAK and not endless:
             self._finish(row["id"], "failed", f"{streak} consecutive failures: {scrub_text(result.error)[:200]}")
             return

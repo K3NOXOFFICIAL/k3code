@@ -150,11 +150,22 @@ class ServerRunner:
                     )
                 await asyncio.sleep(BUSY_POLL_S)
                 waited += BUSY_POLL_S
-            refused = srv.goal_manager(live).plan_refused  # a paused goal is not gated: the tick would run its task
             # a loop or schedule bound to a stopped task's session runs nothing either; a session stopped with x or
             # /stop counts too: no job row may say so (an external keeper's session, or a done job that stop skips)
             over = live.task_over
             held = bool(live.stored.meta.get("held"))
+            if kind == "job_tick" and not (over or held or live.task_paused):
+                if outcome := srv.goal_outcome(live):  # an until-done task whose goal ended or waits: nothing to run
+                    waits = str(outcome.get("goal_waits", ""))
+                    return RunResult(
+                        status="blocked" if waits else "completed",
+                        error=waits,
+                        session_id=live.session_id,
+                        extra=outcome,
+                    )
+                # before the plan check: a goal that is gated again and then failed a turn would be held forever
+                srv.retry_task_goal(live)
+            refused = srv.goal_manager(live).plan_refused  # a paused goal is not gated: the tick would run its task
             if over or held or live.task_paused or refused:  # held, not failed: a job looks again later
                 why = "the goal's plan was not approved" if refused else "this task session is paused"
                 return RunResult(
@@ -165,12 +176,13 @@ class ServerRunner:
                     extra={"held": True},
                 )
             if kind == "job_tick":
-                prompt = srv.take_task_resume(live) or prompt
+                prompt = srv.take_task_resume(live) or srv.goal_tick_prompt(live) or prompt
             apply_unattended(live, perm_mode, perm_rules)
             prev_background = live.background
             live.background = True
             live.extra_tools = [_schedule_next_installer(tick)] if tick is not None else []
             tick_start = time.time()
+            live.tick_started = tick_start if kind == "job_tick" else 0.0
             live.task_kind = kind  # tier policy: loop_tick / cron_job / background_turn (cheap by default)
             if model and not existing:
                 live.stored.model = model
@@ -202,6 +214,7 @@ class ServerRunner:
                 live.background = prev_background if existing else True
                 live.extra_tools = []
                 live.task_kind = ""
+                live.tick_started = 0.0
                 if not existing:
                     await self._release(live)
                 elif not live.turn_in_flight and (queued := srv._next_prompt(live, status)) is not None:
@@ -216,6 +229,8 @@ class ServerRunner:
             session_id=live.session_id,
             extra=_turn_usage(srv, live.session_id, tick_start),
         )
+        if kind == "job_tick":
+            result.extra.update(srv.goal_outcome(live))
         if result.status == "failed":
             result.failure_kind, result.retry_after = classify_failure(result.error or text, exc or live.last_exc)
         return result
