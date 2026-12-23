@@ -19,7 +19,7 @@ from k3code.paths import ensure_private_dir, ensure_state_dir, private_file, use
 
 from .containment import JobContainment
 from .engine import Decision, PermissionMode, decide, parallel_mcp
-from .rules import Rule, from_config
+from .rules import Rule, expand, from_config
 
 if TYPE_CHECKING:
     from k3code.mcpclient import McpToolInfo
@@ -240,7 +240,10 @@ def _refuse_link_out_of_project(path: Path) -> None:
 
 def persist_rules(path: Path, rules: list[Rule]) -> None:
     """Merge ``allow`` rules into ``permissions:`` of a config.yaml (created if missing). ConfigError, and nothing
-    written, for a project config that is a link out of the project."""
+    written, for a project config that is a link out of the project.
+
+    A rule already written as a Claude Code list (``permissions.allow: ["Bash(git push:*)"]``) is left as it is:
+    adding the same rule again would duplicate it (the list entry plus a new ``permissions.<tool>`` mapping)."""
     _refuse_link_out_of_project(path)  # first: the directory and the lock file below would follow the link too
     ensure_state_dir(path.parent)  # 0700 for the user config's $K3CODE_HOME, the umask's mode in a project
     with confio.locked(path):  # read-modify-write: two approvals at once must not drop one another's rule
@@ -250,6 +253,8 @@ def persist_rules(path: Path, rules: list[Rule]) -> None:
             data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         perms = data.setdefault("permissions", {})
         for r in rules:
+            if _in_list(perms, r):
+                continue  # already there, as a Claude Code list entry
             entry = perms.get(r.tool)
             if not isinstance(entry, dict):
                 entry = {} if entry is None else {"*": entry}
@@ -257,6 +262,18 @@ def persist_rules(path: Path, rules: list[Rule]) -> None:
             entry[r.pattern] = r.action
         with trust.keeping_trust(path):
             confio.atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
+
+
+def _in_list(perms: dict[str, Any], rule: Rule) -> bool:
+    """Whether the ``permissions.<action>`` list already sets ``rule``: the config loader reads one of its entries as
+    this rule (it ignores ``allow: ["Edit(src/**)"]``), and ``permissions.<tool>`` has no other action for the same
+    pattern (a deny there would win over the list's allow)."""
+    entries = perms.get(rule.action)
+    if not isinstance(entries, list) or rule not in from_config({rule.action: entries}, []):
+        return False
+    section = perms.get(rule.tool)
+    mapping = section if isinstance(section, dict) else {} if section is None else {"*": section}
+    return all(action == rule.action for pattern, action in mapping.items() if expand(str(pattern)) == rule.pattern)
 
 
 #: decisions.jsonl is append-only; past this size a 24/7 agent's log grows forever, so the oldest half

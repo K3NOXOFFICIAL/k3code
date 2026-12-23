@@ -51,6 +51,50 @@ def test_set_rule_project_and_user_scopes_persist(tmp_path, monkeypatch):
     assert Rule(tool="bash", pattern="git push *", action="ask") in perms.user_rules
 
 
+def test_persist_rules_does_not_duplicate_a_claude_code_list_rule(tmp_path):
+    """persist_rules must not duplicate a rule already written as a Claude Code list (permissions.allow:
+    ["Bash(git push:*)"]): adding the same rule again would leave the list entry plus a new permissions.<tool>
+    mapping. A different rule is still added."""
+    import yaml
+
+    from k3code.permissions.state import persist_rules
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"permissions": {"allow": ["Bash(git push:*)"]}}))
+    persist_rules(path, [Rule(tool="bash", pattern="git push *", action="allow")])  # the same rule: no duplicate
+    assert yaml.safe_load(path.read_text())["permissions"] == {"allow": ["Bash(git push:*)"]}
+    persist_rules(path, [Rule(tool="bash", pattern="npm test", action="allow")])  # a different rule: added
+    assert yaml.safe_load(path.read_text())["permissions"]["bash"] == {"npm test": "allow"}
+
+
+@pytest.mark.parametrize(
+    ("section", "entry", "pattern"),
+    [({"git push *": "deny"}, "Bash(git push:*)", "git push *"), ("deny", "Bash", "*")],
+)
+def test_persist_rules_flips_a_section_that_overrides_the_list(tmp_path, section, entry, pattern):
+    """The list allows it but the `bash:` section denies it: the rule is not in force yet, so it must be written."""
+    import yaml
+
+    from k3code.permissions.state import persist_rules
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"permissions": {"allow": [entry], "bash": section}}))
+    persist_rules(path, [Rule(tool="bash", pattern=pattern, action="allow")])
+    assert yaml.safe_load(path.read_text())["permissions"]["bash"] == {pattern: "allow"}
+
+
+def test_persist_rules_does_not_count_a_list_entry_the_loader_ignores(tmp_path):
+    """The loader drops a relative path allow (`Edit(src/**)`), so that entry does not set the rule."""
+    import yaml
+
+    from k3code.permissions.state import persist_rules
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"permissions": {"allow": ["Edit(src/**)"]}}))
+    persist_rules(path, [Rule(tool="edit", pattern="src/**", action="allow")])
+    assert yaml.safe_load(path.read_text())["permissions"]["edit"] == {"src/**": "allow"}
+
+
 def test_set_rule_replace_id_swaps_the_rule(tmp_path, monkeypatch):
     perms = _perms(tmp_path, monkeypatch)
     set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project")
