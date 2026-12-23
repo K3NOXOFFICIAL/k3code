@@ -16,6 +16,39 @@ from m1cmd_helpers import git_repo, make_server, new_session
 NO_ADVISOR = {"advisor_on_goal": False}
 
 
+async def test_run_gate_kills_the_whole_group_on_a_timeout(monkeypatch) -> None:
+    """A timed-out gate must kill the whole process group, not just the sandbox shell: the check it runs is a
+    separate process, and a survivor holds the pipes open so wait() blocks past the timeout. The shell runs in its
+    own session (start_new_session), so killpg reaches only the gate's command."""
+    from k3code import goals
+    from k3code.reliability import sandbox
+
+    class _HangingProc:
+        pid = 4242
+
+        async def communicate(self):
+            await asyncio.sleep(60)
+            return b"", b""
+
+        def kill(self):  # the old code kills only the shell; this test asserts the group is killed instead
+            pass
+
+        async def wait(self):
+            return -1
+
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(goals.os, "killpg", lambda pgid, sig: killed.append((pgid, sig)))
+
+    async def fake_spawn(*_a, **_kw):
+        return _HangingProc()
+
+    monkeypatch.setattr(sandbox, "spawn_unattended_shell", fake_spawn)
+    gate = goals.GoalGate(command="sleep 60", timeout_seconds=1)
+    passed, code, tail = await goals.run_gate(gate, cwd=".")
+    assert passed is False and code == -1 and "timed out" in tail
+    assert killed == [(4242, goals.signal.SIGKILL)]  # the group of the shell's pid, SIGKILL
+
+
 def scripted_judge(verdicts):
     calls: list[tuple[str, str]] = []
 
