@@ -149,6 +149,10 @@ def test_from_wsl_a_windows_clone_is_pulled_with_windows_git(monkeypatch):
     cmd = upd.git_pull_command(Path("/mnt/c/Users/someone/k3code/k3code"))
     assert cmd == [
         "/mnt/c/Program Files/Git/cmd/git.exe",
+        "-c",
+        "maintenance.auto=false",  # a pull must not prune worktrees
+        "-c",
+        "gc.auto=0",
         "-C",
         "C:\\Users\\someone\\k3code\\k3code",
         "pull",
@@ -161,6 +165,10 @@ def test_other_checkouts_are_pulled_with_the_plain_git(monkeypatch):
     monkeypatch.setattr(upd, "_in_wsl", lambda: True)
     assert upd.git_pull_command(Path("/home/u/src/k3code")) == [
         "git",
+        "-c",
+        "maintenance.auto=false",  # a pull must not prune worktrees
+        "-c",
+        "gc.auto=0",
         "-c",
         "safe.directory=/home/u/src/k3code",  # a checkout owned by another user is still pulled
         "-c",

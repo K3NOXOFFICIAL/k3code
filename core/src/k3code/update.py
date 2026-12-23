@@ -23,6 +23,7 @@ import httpx
 from k3code import service
 from k3code._version import recorded_build
 from k3code.paths import GATEWAY_ENV_VARS, data_dir, home, user_config_path
+from k3code.reliability.sandbox import NO_AUTO_MAINTENANCE
 from k3code.setup.state import env_file_path
 
 DEFAULT_REPO = "K3NOXOFFICIAL/k3code"
@@ -968,11 +969,12 @@ def git_pull_command(checkout: Path) -> list[str]:
         except (OSError, subprocess.TimeoutExpired):
             win = ""  # WSL interop can hang; fall through to the WSL git command
         if win:
-            return [exe, "-C", win, "pull", "--ff-only"]
+            return [exe, *NO_AUTO_MAINTENANCE, "-C", win, "pull", "--ff-only"]
     # safe.directory: a checkout owned by another user is "dubious" and git refuses it (install.sh trusts it alike)
     # (both spellings: git before 2.46 compares the value with the symlink-free path)
     real = str(checkout.resolve())
-    return ["git", "-c", f"safe.directory={path}", "-c", f"safe.directory={real}", "-C", path, "pull", "--ff-only"]
+    trust = ("-c", f"safe.directory={path}", "-c", f"safe.directory={real}")
+    return ["git", *NO_AUTO_MAINTENANCE, *trust, "-C", path, "pull", "--ff-only"]
 
 
 def pull_checkout(checkout: Path) -> None:
