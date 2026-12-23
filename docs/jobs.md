@@ -54,6 +54,12 @@ This page covers the `/jobs` commands and what a job needs from the machine.
   `LOOP_COMPLETE` does not end it. It resumes after a daemon restart.
 - Failed, blocked and identical turns are delayed (5 s up to 15 min). They never pause or fail the task.
 - `--once` runs one turn and ends.
+- A task session gets no sub-agents: no `task` or `agent_run` tool, no fan-out, no ultra modes, no `/bg` or
+  `/jobs create`.
+- `/pause`, `/unpause` and `/stop` work on a task in its session, and `p` and `x` on its row in the agent view. A pause
+  ends the turn after the step in progress; a stop ends the task for good, until `/jobs bg <id>`.
+- A stop pauses the session's active `/goal` as "task stopped"; `/goal resume` continues it. Loops and schedules bound
+  to the session of a stopped or failed task are held.
 - `k3code task list` shows the tasks. `k3code task stop` stops all of them, `k3code task stop <id>` stops one.
 - `k3code task` and `/task` alone open a menu: New, List, Stop, Pause, Resume. It builds a command line, shows it and
   runs it after you agree. Esc closes the menu at any step (in a list with

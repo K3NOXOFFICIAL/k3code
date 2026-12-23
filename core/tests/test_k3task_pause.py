@@ -14,6 +14,7 @@ from auto_helpers import clock, make_db
 from k3code import daemon
 from k3code.automation.jobs import JobManager
 from k3code.automation.server_runner import ServerRunner
+from k3code.errors import AllProvidersUnreachable
 from k3code.gateway.server import TASK_RESUME_PROMPT, LiveSession, TypedPrompt, UnattendedPrompt, transcript_rows
 from k3code.gateway.sessions import SessionStore
 from k3code.providers.types import RESUME_META
@@ -536,4 +537,57 @@ async def test_a_task_stopped_while_its_goal_is_judged_blocks_the_goal(tmp_path,
     await asyncio.wait_for(server._run_turn(live, TypedPrompt("status?")), 10)
     assert texts(live, "user") == ["status?"] and len(judged.calls) == 1
     assert mgr.state.paused_reason == "task stopped"
+    await m.close()
+
+
+async def test_a_once_job_closed_during_a_plan_approval_is_not_done(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+
+    async def turn(session, prompt, **kw):
+        await server._confirm_plan(session, "plan", "high")
+        return "done", "went on"
+
+    monkeypatch.setattr(server, "_run_turn", turn)
+    live, job = await new_task(server, m, tmp_path)
+    await until(lambda: server._open_requests)
+    await m.close()
+    assert m.get(job)["state"] != "done" and runs(m, job) == ["interrupted"]
+
+
+async def test_a_turn_that_raises_reports_its_own_error_and_no_text(tmp_path, monkeypatch):
+    server, _ = job_server(tmp_path, monkeypatch)
+    live = await k3task(server, tmp_path)
+    live.last_error = "older failure"
+
+    async def turn(session, prompt, **kw):
+        raise AllProvidersUnreachable("boom")
+
+    monkeypatch.setattr(server, "_run_turn", turn)
+    result = await ServerRunner(server).run_prompt("go", session_id=live.session_id)
+    assert (result.status, result.text, result.error) == ("failed", "", "boom")
+    assert result.failure_kind == "unreachable"
+
+
+@pytest.mark.parametrize("state", ["stopped", "failed"])
+async def test_nothing_unattended_runs_in_a_task_that_is_over(tmp_path, monkeypatch, state):
+    server, m = job_server(tmp_path, monkeypatch)
+    live, job = await new_task(server, m, tmp_path)
+    await until(lambda: m.get(job)["state"] == "done")
+    m.db.update("agent_jobs", job, state=state)
+    said = len(texts(live, "user"))
+    result = await ServerRunner(server).run_prompt("loop tick", session_id=live.session_id, kind="loop_tick")
+    assert result.extra == {"held": True} and result.error == "this task is stopped"
+    assert len(texts(live, "user")) == said
+    await m.close()
+
+
+async def test_an_old_stopped_job_does_not_hold_the_job_that_now_owns_the_session(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    live, job = await new_task(server, m, tmp_path)
+    await until(lambda: m.get(job)["state"] == "done")
+    m.db.update("agent_jobs", job, state="stopped")
+    old = dict(m.db.rows("agent_jobs", "id=?", (job,))[0])
+    new = old | {"id": "newer", "name": "newer", "state": "active"}
+    monkeypatch.setattr(m.db, "rows", lambda *a, **kw: [old, new])
+    assert server.task_job(live)["id"] == "newer" and live.task_over is False
     await m.close()

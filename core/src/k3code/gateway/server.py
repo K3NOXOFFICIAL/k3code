@@ -1561,7 +1561,9 @@ class GatewayServer:
         if session.stored.meta.get("origin") != "job" or self.automation is None:
             return None
         jobs = self.automation.agent_jobs.db.rows("agent_jobs", "session_id=?", (session.session_id,))
-        return next((job for job in jobs if job["task"]), None)
+        # a running or paused job owns the session before one that ended earlier
+        tasks = sorted((job for job in jobs if job["task"]), key=lambda job: job["state"] not in ("active", "paused"))
+        return tasks[0] if tasks else None
 
     def _active_rows(
         self, current: str | None, cwd: str | None = None, now: float | None = None

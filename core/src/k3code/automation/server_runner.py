@@ -151,10 +151,12 @@ class ServerRunner:
                 await asyncio.sleep(BUSY_POLL_S)
                 waited += BUSY_POLL_S
             refused = srv.goal_manager(live).plan_refused  # a paused goal is not gated: the tick would run its task
-            if live.task_paused or refused:  # held, not failed: a job looks again later
+            over = live.task_over  # a loop or schedule bound to a stopped task's session runs nothing either
+            if over or live.task_paused or refused:  # held, not failed: a job looks again later
+                why = "the goal's plan was not approved" if refused else "this task session is paused"
                 return RunResult(
                     status="failed",
-                    error="the goal's plan was not approved" if refused else "this task session is paused",
+                    error="this task is stopped" if over else why,
                     failure_kind="other",
                     session_id=live.session_id,
                     extra={"held": True},
@@ -175,8 +177,12 @@ class ServerRunner:
             live.turn_task = task
             srv.broadcast_active_list()
             status, text = "interrupted", ""  # unless the turn returns; read by the finally below
+            error, exc = "", None  # what an exception out of the turn said
             try:
-                status, text = await task
+                outcome = await task
+                if (me := asyncio.current_task()) is not None and me.cancelling():
+                    raise asyncio.CancelledError  # the turn swallowed our cancel (plan approval at shutdown)
+                status, text = outcome
             except asyncio.CancelledError:
                 me = asyncio.current_task()
                 if task.cancelled() and not (me is not None and me.cancelling()):
@@ -188,7 +194,7 @@ class ServerRunner:
                     task.cancel()
                     raise
             except Exception as e:  # noqa: BLE001
-                status, text = "error", str(e)
+                status, error, exc = "error", str(e) or type(e).__name__, e
             finally:
                 live.background = prev_background if existing else True
                 live.extra_tools = []
@@ -203,12 +209,12 @@ class ServerRunner:
             status=_STATUS.get(status, "failed"),
             text=text,
             api_calls=live.last_api_calls,
-            error=live.last_error,
+            error=error or live.last_error,
             session_id=live.session_id,
             extra=_turn_usage(srv, live.session_id, tick_start),
         )
         if result.status == "failed":
-            result.failure_kind, result.retry_after = classify_failure(live.last_error or text, live.last_exc)
+            result.failure_kind, result.retry_after = classify_failure(result.error or text, exc or live.last_exc)
         return result
 
     async def _release(self, live: Any) -> None:
