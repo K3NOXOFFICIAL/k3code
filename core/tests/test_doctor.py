@@ -413,11 +413,11 @@ def test_searxng_check_warns_on_a_url_without_a_host(monkeypatch, tmp_path):
 
     monkeypatch.setenv("K3CODE_HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
-    for bad in ("https://", "not a url", "://x", "ftp://x"):
+    for bad in ("https://", "not a url", "://x", "ftp://x", "http://host:port"):
         (tmp_path / "home" / "config.yaml").write_text(f"research:\n  searxng_url: {bad}\n")
         chk = doctor.check_searxng()
         assert chk.status == doctor.WARN, f"{bad!r} should warn, got {chk.status}: {chk.detail}"
-        assert "not an http(s) URL" in chk.detail
+        assert "not a valid http(s) URL with a host" in chk.detail
 
 
 def test_doctor_install_flag_exits_zero_with_no_providers(monkeypatch):
