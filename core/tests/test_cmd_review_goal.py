@@ -232,7 +232,7 @@ async def test_goal_check_gate_retries_without_limit_when_configured_to_0(tmp_pa
     sid = await new_session(server, tmp_path)
     await run_goal(server, sid, '/goal impossible --check "exit 1"')
     st = server.goal_manager(server.session).state
-    assert st.status == "paused" and "unachievable" in st.paused_reason
+    assert st.status == "paused" and "needs your input" in st.paused_reason
     assert len(judge.calls) == 7 and st.gates[0].attempts == 6
     prompts = [m.content for seen in provider.seen for m in seen if m.role == "user"]
     assert any("(attempt 6):" in p for p in prompts) and not any("(attempt 6/" in p for p in prompts)
@@ -240,13 +240,13 @@ async def test_goal_check_gate_retries_without_limit_when_configured_to_0(tmp_pa
 
 
 async def test_goal_pause_clear_status_and_blocked(tmp_path, monkeypatch):
-    server, provider = make_server(tmp_path, monkeypatch, replies=["can't"], autonomy=NO_ADVISOR)
+    server, provider = make_server(tmp_path, monkeypatch, replies=["which account?"], autonomy=NO_ADVISOR)
     server.goal_judge = scripted_judge(["blocked"])
     sid = await new_session(server, tmp_path)
     assert "No active goal" in (await cmd(server, "/goal status", sid))["output"]
-    await run_goal(server, sid, "/goal impossible thing")
+    await run_goal(server, sid, "/goal deploy it")
     st = server.goal_manager(server.session).state
-    assert st.status == "paused" and "unachievable" in st.paused_reason and provider.n == 1
+    assert st.status == "paused" and "needs your input" in st.paused_reason and provider.n == 1
 
     assert (await cmd(server, "/goal clear", sid))["output"] == "Goal cleared."
     assert server.goal_manager(server.session).state is None

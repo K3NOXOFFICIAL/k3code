@@ -94,7 +94,8 @@ def turn_passed(row: dict[str, Any]) -> bool | None:
     """Whether one turn succeeded, from its recorded signals; None when it says nothing either way.
 
     Succeeded: it finished (``done``), was not undone and not stopped by the user, its last test/check did not fail
-    (the goal's ``--check`` run after the turn counts as the last one), and the goal judge did not call it blocked.
+    (the goal's ``--check`` run after the turn counts as the last one), and the goal judge did not call it blocked
+    or unachievable.
     A turn that merely finished used to count as a success, even one the user undid right away. A turn interrupted
     without the user asking (the daemon stopped) is not scored, like an outage. Pending is not decided here: see
     :meth:`DecisionLog.turn_outcomes`.
@@ -110,7 +111,7 @@ def turn_passed(row: dict[str, Any]) -> bool | None:
         return False
     if (row.get("gate") or row.get("test")) == "failed":
         return False
-    return row.get("judge") != "blocked"
+    return row.get("judge") not in ("blocked", "unachievable")
 
 
 def scrub(text: str) -> str:

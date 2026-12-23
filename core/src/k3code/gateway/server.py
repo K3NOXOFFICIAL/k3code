@@ -229,8 +229,25 @@ _DEFAULT_SKIN = {
     "tool_prefix": "k3",
 }
 
-#: How long an approval, plan or clarify request may wait for an answer before it is denied and the goal pauses.
+#: How long an approval, plan or clarify request may wait for an answer before it is denied (the goal goes on).
 APPROVAL_TIMEOUT_S = 1800.0
+#: Unanswered requests in a row, with no answer and no newly changed file between them, before the goal pauses.
+MAX_UNANSWERED = 5
+#: Wandering stops in a row, with no newly changed file between them, before a /goal pauses.
+MAX_WANDER_STOPS = 3
+#: What the model is told when nobody answered an approval: a refusal, never a yes.
+UNANSWERED = (
+    "nobody answered within {minutes} min, so this was NOT approved and did not run. Do not retry it and do not work "
+    "around it (another tool, command or path). Continue with other work that does not need it, and name it in your "
+    "final report as waiting for the user."
+)
+#: Starts the goal turn after a wandering stop.
+WANDER_CONTINUE = (
+    "<system-reminder>\n"
+    "[loop guard] Your last turn was stopped: too many tool calls without changing a file. Stop wandering. Change your "
+    "approach, use what you already found instead of searching again, and produce a concrete result in this turn (a "
+    "file changed with write/edit, a check that ran, or the answer).\n</system-reminder>"
+)
 
 
 def _turn_status(result: Any) -> str | None:
@@ -263,6 +280,11 @@ class HarnessPrompt(str):
     paused k3task (``TASK_RESUME_PROMPT``). Stored with ``RESUME_META``, so nothing takes it for the user's words. Made
     only from the server's own copy of the text (for a goal ``LiveSession.resume_prompt``), never on a client's flag or
     a prefix of the text. Like :class:`TypedPrompt`, the type travels with the text through ``pending_prompts``."""
+
+
+class UnattendedPrompt(str):
+    """A prompt a keeper outside the daemon sent (``prompt.submit`` with ``automated`` and ``background``): nobody
+    asked for it now, unlike the TUI's own ``automated`` text. The type travels through ``pending_prompts``."""
 
 
 @dataclass
@@ -351,6 +373,8 @@ class LiveSession:
         self.goal_continuation = False
         #: what the scope gate made of the latest prompt (None: no gate ran), so an implicit goal whose prompt it rates
         #: trivial, or whose plan was refused or fanned out, ends after its first turn, unjudged (see _run_turn_locked)
+        self.regate = False  # this turn's goal had its plan refused: the scope gate plans and asks again
+        self.goal_own_turn = False  # this turn's prompt is the goal's own (kick, resume, continuation)
         self.turn_gate: GateResult | None = None
         #: what this turn's fan-out did (its workers' tests and edits, the merges and the merge tests), for the goal
         #: judge: the turn's stored messages hold only the task and the fan-out's summary (see _run_one_turn)
@@ -387,6 +411,10 @@ class LiveSession:
         self.pause_ended = False
         #: Approval prompts of the turn in flight the user answered "deny".
         self.turn_denials = 0
+        #: Requests in a row nobody answered, and what they are counted against (goal, files changed so far): see
+        #: ``_block_on_timeout``.
+        self.unanswered = 0
+        self.unanswered_mark: tuple[float, int] = (0.0, 0)
         #: Advisor consultations of the turn in flight (``autonomy.advisor_max_calls`` caps them).
         self.advisor_calls = 0
         #: The latest permission asks and how they were answered (the permissions hub's Recent list); lives as long as
@@ -476,8 +504,10 @@ class LiveSession:
     @property
     def state(self) -> str:
         """``working`` (also while paused), ``needs_input``, ``completed``/``failed`` (last turn) or ``idle``."""
-        if self.needs_input or self.server.has_open_request(self.session_id):
+        if self.server.has_open_request(self.session_id):
             return "needs_input"
+        if self.needs_input:  # a wandering stop the goal goes on after asks nobody anything
+            return "working" if self.server._wander_goes_on(self) else "needs_input"
         if self.streaming:
             return "working"
         return self.run_result or "idle"
@@ -1788,11 +1818,14 @@ class GatewayServer:
 
     # ── server→client requests ────────────────────────────────────────
 
-    async def _ask_client(self, method: str, params: dict[str, Any], session_id: str) -> dict[str, Any]:
+    async def _ask_client(
+        self, method: str, params: dict[str, Any], session_id: str, *, pause_goal: bool = False
+    ) -> dict[str, Any]:
         """Send an approval/clarify/sudo/secret request to the session's clients and await the answer.
 
         With nobody attached the request stays open (a detached background session
-        waits) and is re-sent when a client attaches to the session.
+        waits) and is re-sent when a client attaches to the session. No answer in time raises ``ApprovalTimeout``: the
+        caller must treat it as a refusal. ``pause_goal``: the request is a plan, so a timeout pauses the goal at once.
         """
         req_id = next_request_id(method)
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
@@ -1813,7 +1846,10 @@ class GatewayServer:
                 key=f"k3.approval.{req_id}",
             )
         try:
-            return await asyncio.wait_for(fut, self.approval_timeout_s)
+            answer = await asyncio.wait_for(fut, self.approval_timeout_s)
+            if (asker := self.live.get(session_id)) is not None:
+                asker.unanswered = 0  # somebody is there
+            return answer
         except TimeoutError:
             self._open_requests.pop(req_id, None)
             self.active_list_changed()
@@ -1822,7 +1858,7 @@ class GatewayServer:
             for client in self.clients:
                 if client.session_id == session_id:
                     self._send(client, cancel)
-            self._block_on_timeout(session_id, method)
+            self._block_on_timeout(session_id, method, pause_goal=pause_goal)
             raise ApprovalTimeout(f"no answer to {method} within {int(self.approval_timeout_s)} s") from None
         except asyncio.CancelledError:
             self._open_requests.pop(req_id, None)
@@ -1841,16 +1877,28 @@ class GatewayServer:
                     self._send(client, cancel)
             raise
 
-    def _block_on_timeout(self, session_id: str, method: str) -> None:
-        """An unanswered request timed out: the goal of that session pauses with the reason, and a blocker is stored."""
+    def _unanswered_text(self) -> str:
+        return UNANSWERED.format(minutes=int(self.approval_timeout_s // 60) or 1)
+
+    def _block_on_timeout(self, session_id: str, method: str, *, pause_goal: bool = False) -> None:
+        """An unanswered request timed out: it counts as denied, and a blocker is stored. The session's goal goes on
+        with its other work; it pauses at the ``MAX_UNANSWERED``-th in a row without progress, or if ``pause_goal``."""
         live = self.live.get(session_id)
         minutes = int(self.approval_timeout_s // 60) or 1
-        text = f"No answer to the {method} request within {minutes} min. Answer it, then /goal resume."
-        if live is not None:
-            mgr = self.goal_manager(live)
-            if mgr.is_active():
-                mgr.pause(f"{method} timeout")
+        text = f"No answer to the {method} request within {minutes} min: it was denied."
+        if live is not None and (goal := (mgr := self.goal_manager(live)).state) is not None and mgr.is_active():
+            guard = live.reliability.loop_guard if live.reliability is not None else None
+            mark = (goal.created_at, guard.progress if guard is not None else 0)
+            live.unanswered = live.unanswered + 1 if mark == live.unanswered_mark else 1
+            live.unanswered_mark = mark
+            if pause_goal or live.unanswered >= MAX_UNANSWERED:
+                live.unanswered = 0
+                # an unanswered plan is a refused one: the resumed goal is gated again (GoalManager.resume)
+                mgr.pause("plan not approved" if pause_goal else f"{method} timeout")
                 self.emit_goal(live)
+                text += " The goal is paused: /goal resume to continue."
+            else:
+                text += " The goal goes on without it."
         self.notify_blocker(session_id, text, level="warning", kind="approval", key=f"k3.approval.timeout.{session_id}")
 
     # ── router wiring ─────────────────────────────────────────────────
@@ -2109,6 +2157,8 @@ class GatewayServer:
         elif kind in (rev.BUDGET_EXCEEDED, rev.LOOP_DETECTED):
             session.needs_input = True
             self.active_list_changed()
+            if kind == rev.LOOP_DETECTED and self._wander_goes_on(session):
+                return  # the goal says so itself when it goes on
             label = "Budget exceeded" if kind == rev.BUDGET_EXCEEDED else "Loop detected"
             session.emit("error", {"message": f"{label}: {detail}"}, importance=ess)
         elif kind == rev.NEEDS_INPUT:
@@ -2145,14 +2195,19 @@ class GatewayServer:
 
     def _next_prompt(self, session: LiveSession, status: str) -> str | None:
         """The queued prompt to run after a turn that ended with ``status``; None when none may run now. A paused
-        k3task runs only what the user typed: anything queued for it by its keeper or the harness stays queued."""
+        k3task runs only what the user typed: anything queued for it by its keeper or the harness stays queued. So do
+        a keeper's and a /goal resume's prompts while the goal's plan is refused: they would run its task ungated."""
         pending = self._pending_prompts(session)
         if not pending or status in ("interrupted", "halted") or (status == "paused" and session.task_paused):
             return None
-        if not session.task_paused:
-            return pending.pop(0)
+        refused = self.goal_manager(session).plan_refused
         for i, text in enumerate(pending):
-            if isinstance(text, TypedPrompt):
+            if session.task_paused:
+                runs = isinstance(text, TypedPrompt)
+            else:  # the unpause prompt asks for a refused plan again (see _run_turn_locked)
+                held = isinstance(text, (UnattendedPrompt, HarnessPrompt)) and text != TASK_RESUME_PROMPT
+                runs = not (refused and held)
+            if runs:
                 session.pausing = False
                 return pending.pop(i)
         return None
@@ -2166,6 +2221,10 @@ class GatewayServer:
         prompt = text if isinstance(text, HarnessPrompt) else str(text)  # _run_one_turn stores who wrote it
         text = str(text)  # the marker only says who wrote it (and which parts were pasted)
         mgr = self.goal_manager(session)
+        if text == TASK_RESUME_PROMPT and mgr.plan_refused:
+            # the unpause resumes this goal too: a paused goal is not gated, and its task would run with no approval
+            mgr.resume()
+            self.emit_goal(session)
         # a new prompt moves the session on: an /undo now removes its turn, never an earlier one, so the earlier turns'
         # outcomes stop waiting for one (issue #140). A goal's continuations are not new prompts: an /undo after the
         # run removes all of its turns, and marks every one of them undone.
@@ -2215,8 +2274,23 @@ class GatewayServer:
             if blocked and status == "done":  # nothing was attempted for the goal: no judge call, no continuation
                 self._session_finished(session, status)
                 return status, final_text
+            if status == "needs_input" and (go_on := self._goal_after_wander(session)) is not None:
+                session.needs_input = False
+                if session.task_paused:  # the goal waits, still active, for the unpause
+                    session.run_result = "completed"
+                    self._session_finished(session, "paused")
+                    return "paused", final_text
+                self._drop_task_resume(session)
+                prompt = go_on
+                session.goal_continuation = True
+                continue
             if self.halted and mgr.is_active() and status == "done":
                 status = "halted"  # the halt arrived while the turn ran: no judge call, no continuation
+            if status == "done" and mgr.is_active() and session.turn_gate is not None and session.turn_gate.refused:
+                # a continuation is not gated again: it would run the work whose plan was just not approved
+                self._block_goal_for(session, "refused")
+                self._session_finished(session, status)
+                return status, final_text
             if status != "done" or not mgr.is_active():
                 self._block_goal_for(session, status)  # an active goal never ends silently
                 self._session_finished(session, status)
@@ -2234,9 +2308,7 @@ class GatewayServer:
                 self.emit_goal(session)
                 self._session_finished(session, status)
                 return status, final_text
-            # this turn's verdict decides how the goal goes on: a resume an unpause queued meanwhile would run it twice
-            if TASK_RESUME_PROMPT in session.pending_prompts:
-                session.pending_prompts.remove(TASK_RESUME_PROMPT)
+            self._drop_task_resume(session)
             judge = self.goal_judge or make_judge(self._goal_completer(session))
             # no strong-tier advisor veto on an implicit goal: it would review every answered question
             reviewer = None if implicit else self._goal_reviewer(session)
@@ -2264,6 +2336,12 @@ class GatewayServer:
                 return status, final_text
             prompt = decision.prompt
             session.goal_continuation = True  # unattended from here on: the goal drives the next turn
+
+    @staticmethod
+    def _drop_task_resume(session: LiveSession) -> None:
+        """This turn's outcome decides how the goal goes on: a resume an unpause queued meanwhile would run it twice."""
+        if TASK_RESUME_PROMPT in session.pending_prompts:
+            session.pending_prompts.remove(TASK_RESUME_PROMPT)
 
     def _start_implicit_goal(self, session: LiveSession, mgr: GoalManager, text: str) -> None:
         """``autonomy.auto_continue``: an interactive prompt becomes the goal of its own turn loop, judged after each
@@ -2297,6 +2375,21 @@ class GatewayServer:
         """The turn running is a goal's judge-driven continuation (implicit or /goal): the same task, gated once on
         the goal's first turn. A gate here re-ran the classifier, the strong-tier planner and its hooks every turn."""
         return session.goal_continuation and self.goal_manager(session).state is not None
+
+    @staticmethod
+    def _goal_id(mgr: GoalManager) -> tuple[float, str] | None:
+        state = mgr.state
+        return None if state is None else (state.created_at, state.goal)
+
+    def _own_goal(self, session: LiveSession, mgr: GoalManager, text: str) -> tuple[float, str] | None:
+        """The active goal's identity when ``text`` is its own turn (continuation, kick, resume, unpause, or the goal
+        itself); None for any other prompt."""
+        state = mgr.state
+        if state is None or not mgr.is_active():
+            return None
+        own = session.goal_continuation or text.strip() == state.goal
+        own = own or text in (mgr.kick_prompt(), mgr.continuation_prompt(), TASK_RESUME_PROMPT)
+        return self._goal_id(mgr) if own else None
 
     @staticmethod
     def _gate_ended_task(gate: GateResult | None) -> bool:
@@ -2400,6 +2493,41 @@ class GatewayServer:
         except Exception:  # noqa: BLE001 - config shape must never break a turn
             return False
 
+    def _wander_goes_on(self, session: LiveSession) -> bool:
+        """The turn was stopped for wandering and its /goal goes on by itself (see ``_goal_after_wander``)."""
+        guard = session.reliability.loop_guard if session.reliability is not None else None
+        if guard is None or guard.stop_kind != "wander" or self.halted:
+            return False
+        state = self.goal_manager(session).state
+        if state is None or state.status != "active" or state.implicit:
+            return False
+        if session.turn_gate is not None and session.turn_gate.refused:
+            return False  # the planning turn wandered off: the next turn would do the work without an approved plan
+        spent = dataclasses.replace(state, turns_used=state.turns_used + 1).budget_spent()
+        return guard.wander_stops + 1 < MAX_WANDER_STOPS and not spent
+
+    def _goal_after_wander(self, session: LiveSession) -> str | None:
+        """The next prompt of a /goal whose turn the wandering guard just stopped; None when the stop stands: another
+        kind of stop, no active /goal (an implicit one is an ordinary prompt), a plan nobody approved, a halted daemon,
+        the turn budget spent, or the ``MAX_WANDER_STOPS``-th in a row (the caller pauses the goal)."""
+        guard = session.reliability.loop_guard if session.reliability is not None else None
+        mgr = self.goal_manager(session)
+        state = mgr.state
+        if guard is None or guard.stop_kind != "wander" or state is None or state.status != "active" or state.implicit:
+            return None
+        goes_on = self._wander_goes_on(session)
+        state.turns_used += 1  # no judge call for this turn, but it spends the goal's turn budget like any other
+        mgr._save(state)
+        if not goes_on:  # the guard still reads stopped: a /goal resume then starts all its wandering counts afresh
+            return None
+        stops = guard.resume_after_wander()
+        self.emit_goal(session)
+        text = f"↻ Goal goes on after a wandering stop ({stops}/{MAX_WANDER_STOPS}): told to change approach."
+        if session.task_paused:
+            text = f"Wandering stop ({stops}/{MAX_WANDER_STOPS}): the goal goes on when the k3task is continued."
+        session.emit("notification.show", {"text": text, "level": "info", "kind": "info", "key": "goal"})
+        return f"{WANDER_CONTINUE}\n\n{mgr.continuation_prompt()}"
+
     def _block_goal_for(self, session: LiveSession, status: str) -> None:
         """A turn that did not finish leaves its active goal paused, with the reason and one notification.
 
@@ -2419,6 +2547,8 @@ class GatewayServer:
             reason, text = "daemon restart", "Goal stopped by the daemon restart; it resumes on the next boot."
         elif status == "interrupted":
             reason, text = "interrupted", "Goal interrupted. /goal resume to continue."
+        elif status == "refused":
+            reason, text = "plan not approved", "Goal paused: its plan was not approved. /goal resume to continue."
         elif status == "halted":
             reason, text = "halted", "Goal paused: the daemon is halted (/daemon pause). /goal resume after resume."
         elif status == "error" and isinstance(session.last_exc, (ChainExhausted, AllProvidersUnreachable)):
@@ -2743,6 +2873,7 @@ class GatewayServer:
         self.active_list_changed()
         session.current_kind = kind.value
         prompt_blocked = False
+        own_goal: tuple[float, str] | None = None
         # the prompt of a goal's continuation or of /goal resume is the harness's, not the user's: marked, so /undo goes
         # back past it to the prompt the user sent (see _session_undo)
         prompt_meta = dict(CONTINUATION_META) if session.goal_continuation else None
@@ -2754,11 +2885,31 @@ class GatewayServer:
             prompt_blocked = hooked.blocked
             try:
                 # a goal's continuation is the same task: its prompt was gated (and any plan approved) once
-                if not hooked.blocked and not self._goal_continuation(session):
-                    gate = await self.autonomy.prepare(session, text)  # M4a: scope gate + planning turn
+                # ... unless that plan was refused (GoalState.regate): the resumed goal is gated again
+                mgr = self.goal_manager(session)
+                session.regate = mgr.is_active() and mgr.state is not None and mgr.state.regate
+                # only the goal's own turn speaks for the goal: the gate of any other prompt leaves its flag alone
+                own_goal = self._own_goal(session, mgr, text)
+                session.goal_own_turn = own_goal is not None
+                if not hooked.blocked and (session.regate or not self._goal_continuation(session)):
+                    # the unpause prompt does not name the goal whose plan is asked for again
+                    replan = session.regate and text == TASK_RESUME_PROMPT
+                    task = (mgr.continuation_prompt() if replan else None) or text
+                    gate = await self.autonomy.prepare(session, task)  # M4a: scope gate + planning turn
                     session.turn_gate = gate
+                    # an unanswered plan may have paused the goal already
+                    if (gate.refused or session.regate) and own_goal and self._goal_id(mgr) == own_goal:
+                        mgr.set_regate(gate.refused)
+            except ApprovalTimeout:  # nobody approved the plan: fail closed, unlike any other error of the gate
+                gate = GateResult(prompt=text, proceed=False, refused=True, message="Plan not approved: no answer.")
+                session.turn_gate = gate
+                if own_goal and self._goal_id(self.goal_manager(session)) == own_goal:
+                    self.goal_manager(session).set_regate(True)
             except Exception:  # noqa: BLE001 - the autonomy layer must never block the user's task
                 logger.exception("autonomy gate failed; running the task directly")
+                if session.regate:  # ... but never a task whose plan was refused
+                    gate = GateResult(prompt=text, proceed=False, refused=True, message="Plan not approved.")
+                    session.turn_gate = gate
             session.current_kind = kind.value
             acfg = autonomy_cfg(config)
             if (
@@ -3454,6 +3605,9 @@ class GatewayServer:
                         },
                         session.session_id,
                     )
+            except ApprovalTimeout:  # nobody answered: denied, and the model is told to go on without it
+                _resolve_ask(session, rid, "deny", "no answer in time")
+                return ApprovalResult("deny", self._unanswered_text())
             except (asyncio.CancelledError, RuntimeError):
                 if rid:
                     _resolve_ask(session, rid, "deny", "approval request cancelled")
@@ -3481,6 +3635,8 @@ class GatewayServer:
         return approve
 
     def _plan_callback_for(self, session: LiveSession) -> Any:
+        """Asks for a plan's approval (the scope gate's, or the model's own exit_plan). No answer pauses the goal."""
+
         async def approve_plan(plan: str) -> str | None:
             self.usage.record("approval", session=session.session_id, detail="exit_plan")
             try:
@@ -3501,7 +3657,10 @@ class GatewayServer:
                         "tool_name": "exit_plan",
                     },
                     session.session_id,
+                    pause_goal=True,
                 )
+            except ApprovalTimeout:
+                raise ApprovalTimeout(self._unanswered_text()) from None  # exit_plan answers the model with it
             except (asyncio.CancelledError, RuntimeError):
                 return None
             choice = str(result.get("choice", "deny")).lower()
@@ -3902,6 +4061,9 @@ class GatewayServer:
                     "tool_name": "exit_plan",
                 },
                 session.session_id,
+                # the plan is the whole task, and a goal's next turn is not gated again: going on would run the
+                # high-risk work nobody approved
+                pause_goal=True,
             )
         except (asyncio.CancelledError, RuntimeError):
             return False
@@ -4188,6 +4350,8 @@ class GatewayServer:
             for job in jobs.db.rows("agent_jobs", "session_id=?", (session.session_id,)):
                 jobs.stop(job["id"])
         interrupted = await self.interrupt_turn(session.session_id)
+        session.pending_prompts.clear()  # between two turns the interrupt drops nothing: what was queued never runs
+        session.steer_queue.clear()
         # also with a turn running: one interrupted while the goal's judge is asked does not block the goal itself
         self._block_goal_for(session, "interrupted")
         session.user_stopped = True  # also between two turns, when there was nothing to interrupt
@@ -4886,11 +5050,18 @@ async def _prompt_submit(server: GatewayServer, params: dict[str, Any]) -> dict[
         raise _InvalidParams("the user stopped this session: it takes no more unattended prompts")
     if session.task_paused and params.get("automated") is True and params.get("background"):
         raise _InvalidParams("this k3task is paused: it takes no unattended prompts until /unpause")
+    unattended = params.get("automated") is True and bool(params.get("background"))
+    if unattended and server.goal_manager(session).plan_refused:  # a paused goal is not gated: its task would just run
+        raise _InvalidParams(
+            "the goal's plan was not approved: no unattended prompts until /goal resume or /goal clear"
+        )
     server.last_user_activity = time.time()
     spans.mark("key_enter", session=session.session_id, chars=len(str(text)))
     # `automated`: text the TUI generated (a /skill expansion, the /go send, an accepted proposal), not typed by the
     # user. Only typed text is checked for wake words and the ultracode mode, now or when it drains from the queue.
     prompt = str(text) if params.get("automated") is True else TypedPrompt(text, _paste_spans(params, text))
+    if unattended:
+        prompt = UnattendedPrompt(text)
     if session.resume_prompt and str(text) == session.resume_prompt:
         prompt = HarnessPrompt(text)
     if session.turn_in_flight:

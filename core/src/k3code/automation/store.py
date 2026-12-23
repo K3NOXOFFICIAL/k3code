@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS agent_jobs (
     error_streak INTEGER NOT NULL DEFAULT 0,
     request_key TEXT NOT NULL DEFAULT '', request_params TEXT NOT NULL DEFAULT '{}',
     description TEXT NOT NULL DEFAULT '', guards TEXT NOT NULL DEFAULT '{}',
-    session_policy TEXT NOT NULL DEFAULT 'continue');
+    session_policy TEXT NOT NULL DEFAULT 'continue', task TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS job_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, owner_kind TEXT NOT NULL DEFAULT 'job',
     scheduled_for REAL, started_at REAL NOT NULL, finished_at REAL, status TEXT NOT NULL DEFAULT 'running',
@@ -116,7 +116,7 @@ _AGENT_JOB_COLS = frozenset(
             "ticks",
         ),
         *("stop_reason", "last_result", "guard_hash", "guard_count", "error_streak"),
-        *("request_key", "request_params", "description", "guards", "session_policy"),
+        *("request_key", "request_params", "description", "guards", "session_policy", "task"),
     }
 )
 
@@ -151,6 +151,8 @@ class AutomationDB:
             self._db.execute("ALTER TABLE agent_jobs ADD COLUMN description TEXT NOT NULL DEFAULT ''")
             self._db.execute("ALTER TABLE agent_jobs ADD COLUMN guards TEXT NOT NULL DEFAULT '{}'")
             self._db.execute("ALTER TABLE agent_jobs ADD COLUMN session_policy TEXT NOT NULL DEFAULT 'continue'")
+        if "task" not in cols:  # `k3code task`: the text as typed ('' = an ordinary job)
+            self._db.execute("ALTER TABLE agent_jobs ADD COLUMN task TEXT NOT NULL DEFAULT ''")
         # Cron jobs: ``mode`` (always there, unused before) is the permission mode; ``session_id`` is the session every
         # fire continues, ``fresh`` a new session per fire as before (what the jobs stored before this keep).
         cols = {r["name"] for r in self._db.execute("PRAGMA table_info(jobs)")}

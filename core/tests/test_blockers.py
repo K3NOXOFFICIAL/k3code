@@ -47,7 +47,7 @@ async def test_pending_blocker_is_handed_to_the_next_client_and_then_taken(tmp_p
     await asyncio.wait_for(task, 10)
 
 
-async def test_unanswered_approval_times_out_and_pauses_the_goal(tmp_path, monkeypatch):
+async def test_unanswered_approval_times_out_and_the_goal_goes_on(tmp_path, monkeypatch):
     server, _ = make_server(tmp_path, monkeypatch, replies=["x"])
     stored = server.store.create(cwd=str(tmp_path))
     live = server.live_for(stored)
@@ -61,6 +61,6 @@ async def test_unanswered_approval_times_out_and_pauses_the_goal(tmp_path, monke
     else:
         raise AssertionError("an unanswered approval must time out")
     state = server.goal_manager(live).state
-    assert state.status == "paused" and state.paused_reason == "approval timeout"
+    assert state.status == "active" and state.paused_reason is None
     assert any(b["kind"] == "approval" and "No answer" in b["text"] for b in server.blockers.pending())
     await server.close()

@@ -2420,6 +2420,42 @@ def jobs_create(ctx: click.Context, args: tuple[str, ...]) -> None:
         raise click.exceptions.Exit(1)
 
 
+@cli.command(
+    "task", cls=_VerbatimArgs, context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False}
+)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+@click.pass_context
+def task_cmd(ctx: click.Context, args: tuple[str, ...]) -> None:
+    """Give the daemon a task and let it work: `k3code task "text"` keeps going until `k3code task stop`.
+
+    `--once` runs one turn. `k3code task list` and `k3code task stop [id]` manage the tasks; without a text you are
+    asked for everything. Other flags (before the text): --provider, --model, --effort, --mode, --name, --cwd,
+    --budget-usd, --max-tokens, --budget-per, --allow, --deny, --yolo.
+    """
+    import asyncio
+
+    from k3code.commands.jobs import JobsUsageError
+    from k3code.commands.task import cli_command
+    from k3code.daemon import slash_via_daemon
+
+    cwd = os.path.realpath(".")
+    try:
+        command = cli_command(ctx.meta["verbatim_args"], cwd, interactive=sys.stdin.isatty())
+    except JobsUsageError as e:
+        raise click.ClickException(str(e)) from e
+    except (KeyboardInterrupt, EOFError) as e:
+        raise click.Abort() from e
+    try:
+        out = asyncio.run(slash_via_daemon(command, cwd=cwd))
+    except TimeoutError as e:
+        raise click.ClickException("the daemon did not answer within 60 s") from e
+    except OSError as e:
+        raise click.ClickException(f"cannot reach the daemon ({e}); start it with `k3code daemon`") from e
+    click.echo(out)
+    if out.startswith(("/task ", "error:")):  # refused: nothing changed
+        raise click.exceptions.Exit(1)
+
+
 # Keep the guard last: every @cli.command / @cli.group above must be registered before cli() runs.
 if __name__ == "__main__":
     cli()

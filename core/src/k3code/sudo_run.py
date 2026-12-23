@@ -224,7 +224,10 @@ def register(tools: Any, server: Any, session: Any) -> None:
         try:
             result = await server._ask_client("sudo", {"command": scrub_text(command)}, session.session_id)
         except ApprovalTimeout:
-            return {"error": "The user did not type the sudo password in time; the command did not run."}
+            return {
+                "error": "The user did not type the sudo password in time; the command did not run. Do not retry it or "
+                "work around it: continue with other work that does not need it."
+            }
         except RuntimeError as exc:  # the client refused the request (one that cannot ask for a password)
             return {"error": f"The sudo password prompt could not be shown: {exc}. The command did not run."}
         password = str(result.get("value") or "") if isinstance(result, dict) else ""
