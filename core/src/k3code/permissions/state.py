@@ -244,12 +244,20 @@ def log_decision(*, session: str, tool: str, pattern: str, choice: str, cwd: str
     try:
         if path.is_file() and path.stat().st_size > _DECISIONS_MAX_BYTES:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            path.write_text("\n".join(lines[len(lines) // 2 :]) + "\n", encoding="utf-8")
+            # Atomic: a temp file then os.replace, so a crash mid-trim never truncates the log the next run reads.
+            _atomic_write(path, "\n".join(lines[len(lines) // 2 :]) + "\n")
     except OSError:
         pass
     row = {"session": session, "tool": tool, "pattern": pattern, "choice": choice, "cwd": cwd, "ts": time.time()}
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` through a temp file then os.replace: a crash mid-write never truncates it."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 #: Where an audit row's decision came from (see log_audit)
@@ -291,7 +299,8 @@ def log_audit(
         ensure_private_dir(path.parent)
         if path.is_file() and path.stat().st_size > _DECISIONS_MAX_BYTES:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            path.write_text("\n".join(lines[len(lines) // 2 :]) + "\n", encoding="utf-8")
+            # Atomic: a temp file then os.replace, so a crash mid-trim never truncates the audit log.
+            _atomic_write(path, "\n".join(lines[len(lines) // 2 :]) + "\n")
         row = {
             "ts": time.time(),
             "session": session,

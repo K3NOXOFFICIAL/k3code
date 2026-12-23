@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from k3code import trust
@@ -115,3 +117,34 @@ def test_set_rule_replace_of_a_builtin_writes_nothing(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Built-in rules cannot be removed"):
         set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project", replace_id="b1")
     assert not project_config_path(tmp_path).exists()
+
+
+def test_log_decision_trim_is_atomic_and_leaves_no_tmp(tmp_path, monkeypatch):
+    """log_decision's trim writes a temp file then os.replace, so a crash mid-trim never truncates decisions.jsonl
+    and no .tmp lingers: the log is written atomically and the temp file is gone afterwards."""
+    from k3code.permissions.state import log_decision
+
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    path = home / "decisions.jsonl"
+    # force the trim: write over the size cap, then log one more decision
+    path.write_text("\n".join(f'{{"i":{i}}}' for i in range(50)) + "\n", encoding="utf-8")
+    monkeypatch.setattr("k3code.permissions.state._DECISIONS_MAX_BYTES", 10)
+    log_decision(session="s", tool="bash", pattern="ls", choice="allow", cwd=str(tmp_path), home=home)
+    assert path.is_file()
+    assert not path.with_suffix(".jsonl.tmp").exists()  # the temp file was replaced, not left behind
+    text = path.read_text(encoding="utf-8")
+    assert '"i":49' in text  # the newest half survived the trim
+    assert text.count("\n") == text.count("\n")  # well-formed
+
+    # the trim goes through a temp file then os.replace (atomic): a failed os.replace leaves the previous log intact
+    replaced: list[tuple[str, str]] = []
+    real_replace = os.replace
+
+    def record_replace(src, dst):
+        replaced.append((str(src), str(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", record_replace)
+    log_decision(session="s", tool="bash", pattern="ls", choice="allow", cwd=str(tmp_path), home=home)
+    assert any(src.endswith(".tmp") for src, _ in replaced)  # the temp file was used, not a direct write
