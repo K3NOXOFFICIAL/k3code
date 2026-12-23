@@ -2234,6 +2234,9 @@ class GatewayServer:
                 self.emit_goal(session)
                 self._session_finished(session, status)
                 return status, final_text
+            # this turn's verdict decides how the goal goes on: a resume an unpause queued meanwhile would run it twice
+            if TASK_RESUME_PROMPT in session.pending_prompts:
+                session.pending_prompts.remove(TASK_RESUME_PROMPT)
             judge = self.goal_judge or make_judge(self._goal_completer(session))
             # no strong-tier advisor veto on an implicit goal: it would review every answered question
             reviewer = None if implicit else self._goal_reviewer(session)
@@ -3667,8 +3670,8 @@ class GatewayServer:
         """
         if self.halted or self.background_paused:
             return False
-        if live.task_paused or live.stored.meta.get("held"):
-            return False  # a paused k3task's goal waits for the unpause, a stopped session starts nothing unattended
+        if live.task_paused:
+            return False  # a paused k3task's goal waits for the unpause (a stop pauses the goal itself)
         mgr = self.goal_manager(live)
         goal = mgr.state
         if goal is None or goal.status != "active":

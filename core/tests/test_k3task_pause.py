@@ -193,10 +193,7 @@ async def test_a_stop_while_the_goal_is_judged_stops_the_goal(tmp_path, monkeypa
     assert await server.hold_session(live) is True
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(live.turn_task, 10)
-    assert not mgr.is_active()
-
-    mgr.resume()  # an active goal alone starts nothing in a stopped session either
-    assert mgr.is_active() and await server.watchdog_tick() == []
+    assert not mgr.is_active() and await server.watchdog_tick() == []
 
 
 async def test_a_normal_session_keeps_stop_and_pause_as_they_were(tmp_path, monkeypatch):
@@ -250,3 +247,26 @@ async def test_a_starting_daemon_loads_a_paused_k3task(tmp_path, monkeypatch):
     finally:
         holder[0].request_stop()
         await asyncio.wait_for(task, 20)
+
+
+async def test_unpausing_during_a_typed_turn_of_a_goal_task_resumes_nothing_twice(tmp_path, monkeypatch):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    live = await k3task(server, tmp_path)
+    server.goal_judge = scripted_judge(["done"])
+    server.goal_manager(live).set("tidy up")
+    await slash(server, live, "pause")
+    await m1.rpc(server, "prompt.submit", {"text": "how far are you?", "session_id": live.session_id})
+    await slash(server, live, "unpause")  # while the typed turn still runs
+    await asyncio.wait_for(live.turn_task, 20)
+    assert texts(live, "user") == ["how far are you?"] and live.pending_prompts == []
+
+
+async def test_a_goal_set_after_x_on_a_normal_session_restarts_on_boot(tmp_path, monkeypatch):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    live = server.live[await m1.new_session(server, tmp_path)]
+    live.background = True
+    await server.hold_session(live)
+    server.goal_judge = scripted_judge(["done"])
+    server.goal_manager(live).set("tidy up")
+    assert await server.resume_goals() == 1
+    await asyncio.wait_for(live.turn_task, 20)
