@@ -217,6 +217,20 @@ async def test_create_list_and_stop(tmp_path, monkeypatch):
     await m.close()
 
 
+async def test_stop_a_task_ends_its_sessions_running_turn(tmp_path, monkeypatch):
+    """A task's session is the task itself: /task stop must end its running turn now, as the agent view's stop does.
+    jobs.stop alone cancels the tick and leaves the turn running."""
+    server, m, run = await gateway(tmp_path, monkeypatch)
+    out = await run("create keep the tests green")
+    row = m.get(out["job"])
+    live = server.live[out["session_id"]]
+    live.streaming = True  # the task's turn is running
+    await run(f"stop {row['id']}")
+    assert m.get(row["id"])["state"] == "stopped"
+    assert live.stored.meta.get("held") is True  # the session is held: its turn is stopped
+    await m.close()
+
+
 async def test_a_task_session_starts_no_agents_and_a_jobs_session_may(tmp_path, monkeypatch):
     server, m, run = await gateway(tmp_path, monkeypatch)
     task = server.live[(await run("create do it"))["session_id"]]

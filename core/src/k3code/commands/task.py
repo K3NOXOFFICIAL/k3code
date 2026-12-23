@@ -239,18 +239,18 @@ class TaskCommand(CommandDef):
             return await self._create(ctx, origin, parsed)
         jobs = (await ctx.ensure_automation()).agent_jobs
         if sub == "stop":
-            return self._stop(jobs, rest)
+            return await self._stop(ctx, jobs, rest)
         rows = [r for r in jobs.list() if r["task"]]
         if not rows:
             return reply("No tasks.")
         ids = "\n".join(f"{r['id']}  {' '.join(r['task'].split())[:100]}" for r in rows)
         return reply(f"{_table(rows, jobs.clock.now())}\n\n{ids}")
 
-    def _stop(self, jobs: Any, rest: list[str]) -> dict[str, Any]:
+    async def _stop(self, ctx: Any, jobs: Any, rest: list[str]) -> dict[str, Any]:
         if not rest:
             running = [r for r in jobs.list() if r["task"] and r["state"] in ("active", "paused")]
             for row in running:
-                jobs.stop(row["id"])
+                await self._stop_one(ctx, jobs, row)
             return reply(f"Stopped {len(running)} task(s)." if running else "No task is running.")
         if not rest[0].strip():  # an unset variable in a script must not stop everything
             return reply("/task stop: the id is empty; leave it out to stop all tasks.")
@@ -262,8 +262,16 @@ class TaskCommand(CommandDef):
             return reply(f"/task stop: {e}")
         if not row["task"]:
             return reply(f"/task stop: {row['name']} is a job, not a task: use /jobs stop {row['name']}.")
-        done = jobs.stop(row["id"])
+        done = await self._stop_one(ctx, jobs, row)
         return reply(f"Task {row['name']} ({row['id']}) is now {done['state']}.", job=row["id"], state=done["state"])
+
+    async def _stop_one(self, ctx: Any, jobs: Any, row: dict[str, Any]) -> dict[str, Any]:
+        """Stop a task job and end its session's running turn: a task's session is the task itself, so stopping the
+        job must stop it now, as the agent view's stop does. jobs.stop alone cancels the tick and leaves the turn."""
+        live = ctx.sessions.get(row["session_id"]) if row.get("session_id") else None
+        if live is not None:
+            await ctx.hold_session(live)
+        return jobs.stop(row["id"])
 
     async def _create(self, ctx: Any, origin: Any, parsed: Flags) -> dict[str, Any]:
         if origin is None:
