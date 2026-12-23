@@ -131,6 +131,7 @@ def test_doctor_journal_stops_when_budget_spent(tmp_path, monkeypatch):
     monkeypatch.setattr(doctor, "JOURNAL_BUDGET_S", -1.0, raising=False)
     c = doctor.check_journal(tmp_path)
     assert c.status == "ok" and c.data["unchecked"] == 3
+    assert "time budget was spent" in c.detail
 
 
 def test_doctor_isolation_flags_hermes_env(monkeypatch):
