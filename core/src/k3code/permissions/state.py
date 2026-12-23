@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import yaml
 
 from k3code import confio, trust
-from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
+from k3code.paths import ensure_private_dir, ensure_state_dir, private_file, user_config_path
 
 from .containment import JobContainment
 from .engine import Decision, PermissionMode, decide, parallel_mcp
@@ -215,8 +215,33 @@ def project_config_path(cwd: str | Path) -> Path:
     return Path(cwd) / ".k3code" / "config.yaml"
 
 
+def _refuse_link_out_of_project(path: Path) -> None:
+    """ConfigError when ``path`` is a project's ``.k3code/config.yaml`` and it, or its ``.k3code``, is a link to a file
+    outside the project or to the user's own config: a cloned repo could ship that link, and a rule approved for the
+    project would then be written there (into every project's rules). Links of the user's own config are followed.
+
+    By name, not by trust.project_dir_of: that one follows the link, so a link to the user config is no project to it.
+    """
+    if path.name != "config.yaml" or path.parent.name != ".k3code":
+        return
+    own = user_config_path().absolute()
+    project = path.absolute().parent.parent
+    try:
+        root = project.resolve()
+        if own.parent.name == ".k3code" and own.parent.parent.resolve() == root:
+            return  # the user's own config by its own name (a session started in $HOME)
+        real = path.resolve()
+        inside = real.is_relative_to(root) and real != own.resolve()
+    except (OSError, RuntimeError):  # a link loop
+        inside = False
+    if not inside:
+        raise confio.ConfigError(f"{path} is a link that leaves the project; no rule was written")
+
+
 def persist_rules(path: Path, rules: list[Rule]) -> None:
-    """Merge ``allow`` rules into ``permissions:`` of a config.yaml (created if missing)."""
+    """Merge ``allow`` rules into ``permissions:`` of a config.yaml (created if missing). ConfigError, and nothing
+    written, for a project config that is a link out of the project."""
+    _refuse_link_out_of_project(path)  # first: the directory and the lock file below would follow the link too
     ensure_state_dir(path.parent)  # 0700 for the user config's $K3CODE_HOME, the umask's mode in a project
     with confio.locked(path):  # read-modify-write: two approvals at once must not drop one another's rule
         data: dict[str, Any] = {}
