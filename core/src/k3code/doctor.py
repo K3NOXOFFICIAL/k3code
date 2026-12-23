@@ -920,6 +920,19 @@ def check_searxng() -> Check:
     raw = confio.read_yaml(user_config_path())
     url = str(((raw.get("research") or {}).get("searxng_url")) or ((raw.get("searxng") or {}).get("url")) or "")
     if url:
+        try:
+            parsed = httpx.URL(url)
+            valid = parsed.scheme in ("http", "https") and bool(parsed.host)
+        except httpx.InvalidURL:
+            valid = False
+        if not valid:
+            return Check(
+                "searxng",
+                WARN,
+                f"SearXNG url {url!r} is not a valid http(s) URL with a host",
+                "set research.searxng_url to a full http(s) URL, e.g. https://search.example.invalid",
+                {"url": url},
+            )
         return Check("searxng", OK, f"SearXNG at {url}", data={"url": url})
     servers = (raw.get("mcp") or {}).get("servers") or {}
     if any("searxng" in str(name).lower() for name in servers):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import os
 import shutil
@@ -350,12 +351,10 @@ def uninstall(dry_run: bool = False) -> list[str]:
 
     attempt(f"stop {RECOVER_UNIT_NAME}", "stop", RECOVER_UNIT_NAME, fail="not running")
     attempt("disable --now", "disable", "--now", UNIT_NAME, fail="failed: {err}")
-    if path.exists():
-        path.unlink()
-        out.append(f"removed {path}")
-    if recover_unit_path().exists():
-        recover_unit_path().unlink()
-        out.append(f"removed {recover_unit_path()}")
+    for unit in (path, recover_unit_path()):
+        with contextlib.suppress(FileNotFoundError):  # already gone: nothing to report
+            unit.unlink()
+            out.append(f"removed {unit}")
     attempt("daemon-reload", "daemon-reload", fail="failed: {err}")
     return out
 

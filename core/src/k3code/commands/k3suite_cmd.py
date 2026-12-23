@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 from typing import Any
 
 from k3code.commands import CommandDef
@@ -53,11 +55,14 @@ async def _k3suite_run(binary: str, args: list[str]) -> tuple[int, str, str]:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=child_env(extra),  # no provider keys, no daemon socket
+        start_new_session=True,  # own process group, so a timeout can kill k3suite's children too
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(), TIMEOUT_SECONDS)
     except TimeoutError:
-        proc.kill()
+        # kill the whole group: a surviving child keeps the pipes open and wait() would block past TIMEOUT_SECONDS
+        with contextlib.suppress(ProcessLookupError):  # it may have exited while a child held the pipes open
+            os.killpg(proc.pid, signal.SIGKILL)
         await proc.wait()
         return -1, "", f"timed out after {TIMEOUT_SECONDS}s"
     return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace").strip()

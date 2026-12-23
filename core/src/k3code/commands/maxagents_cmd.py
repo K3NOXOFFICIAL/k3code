@@ -6,6 +6,7 @@ run can spend, and a session's own setting is kept in the session's metadata.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from k3code import confio
@@ -22,6 +23,7 @@ from k3code.autonomy.agents import (
 )
 from k3code.commands import CommandDef
 from k3code.commands._util import pop_flag, reply, split_args
+from k3code.commands.menu import Action, Choice, Menu, NothingToChoose, Step
 from k3code.paths import user_config_path
 
 USAGE = (
@@ -114,7 +116,45 @@ def describe(limits: AgentLimits) -> str:
     return text
 
 
+def _number(*before: str) -> Callable[[str], None]:
+    """Refuses a typed answer that sets no number after the words ``before`` (``reset``, ``status``, 99)."""
+
+    def check(text: str) -> None:
+        try:
+            changes = parse([*before, text])
+        except MaxAgentsError as e:
+            raise NothingToChoose(str(e)) from e
+        if not changes:
+            raise NothingToChoose(f"{text}: type a whole number.")
+
+    return check
+
+
+def _numbers(*values: str) -> tuple[Choice, ...]:
+    return tuple(Choice(v, (v,)) for v in values)
+
+
+_TOTAL = ((Step("Agents", "At most how many sub-agents?", _numbers(AUTO, "4", "8", "16"), text=(), check=_number()),),)
+_PARALLEL = (
+    (Step("Parallel", "At most how many?", _numbers("1", "2", "4", "8"), text=(), check=_number("parallel")),),
+)
+
+MENU = Menu(
+    "Which limit of sub-agents should be set?",
+    (
+        Action("Per run", (), "how many one /ultracode run may start; saved in your config", _TOTAL),
+        Action("Per run, this session", ("--session",), "not saved", _TOTAL),
+        Action("At once", ("parallel",), "how many run at the same time; saved in your config", _PARALLEL),
+        Action("At once, this session", ("--session", "parallel"), "not saved", _PARALLEL),
+        Action("Reset this session", ("reset", "--session"), "back to the config's limits"),
+        Action("Status", ("status",), "the limits in force"),
+    ),
+)
+
+
 class MaxAgentsCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(
             name="maxagents",

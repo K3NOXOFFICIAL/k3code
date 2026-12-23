@@ -262,11 +262,17 @@ def edit_permissions(path: Path, change: Callable[[dict[str, Any]], bool]) -> bo
 def persist_rules(path: Path, rules: list[Rule]) -> None:
     """Merge ``rules`` into ``permissions:`` of a config.yaml (see :func:`edit_permissions`). An entry that a rule
     overwrites can stand for more than its own pattern (``mcp__fs: deny`` is ``mcp__fs__*`` too): those other rules
-    are kept, in the same write."""
+    are kept, in the same write.
+
+    A rule already written as a Claude Code list (``permissions.allow: ["Bash(git push:*)"]``) is left as it is:
+    adding the same rule again would duplicate it (the list entry plus a new ``permissions.<tool>`` mapping)."""
 
     def merge(perms: dict[str, Any]) -> bool:
         lost: list[Rule] = []
+        replaced: set[tuple[str, str]] = set()  # the user's new action stands for these
         for r in rules:
+            if _in_list(perms, r):
+                continue  # already there, as a Claude Code list entry
             entry = perms.get(r.tool)
             if not isinstance(entry, dict):
                 entry = {} if entry is None else {"*": entry}
@@ -274,7 +280,7 @@ def persist_rules(path: Path, rules: list[Rule]) -> None:
             if r.pattern in entry:
                 lost += from_config({r.tool: {r.pattern: entry[r.pattern]}}, [])
             entry[r.pattern] = r.action
-        replaced = {(r.tool, r.pattern) for r in rules}  # the user's new action stands for these
+            replaced.add((r.tool, r.pattern))  # not a rule skipped above: nothing was written for it
         keep_rules(perms, [r for r in lost if (r.tool, r.pattern) not in replaced])
         return True
 
@@ -294,6 +300,18 @@ def keep_rules(perms: dict[str, Any], rules: list[Rule]) -> None:
             perms[r.tool] = section
         key = next((k for k in section if isinstance(k, str) and expand(k) == r.pattern), r.pattern)
         section[key] = r.action
+
+
+def _in_list(perms: dict[str, Any], rule: Rule) -> bool:
+    """Whether the ``permissions.<action>`` list already sets ``rule``: the config loader reads one of its entries as
+    this rule (it ignores ``allow: ["Edit(src/**)"]``), and ``permissions.<tool>`` has no other action for the same
+    pattern (a deny there would win over the list's allow)."""
+    entries = perms.get(rule.action)
+    if not isinstance(entries, list) or rule not in from_config({rule.action: entries}, []):
+        return False
+    section = perms.get(rule.tool)
+    mapping = section if isinstance(section, dict) else {} if section is None else {"*": section}
+    return all(action == rule.action for pattern, action in mapping.items() if expand(str(pattern)) == rule.pattern)
 
 
 #: decisions.jsonl is append-only; past this size a 24/7 agent's log grows forever, so the oldest half
