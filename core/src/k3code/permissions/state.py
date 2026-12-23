@@ -158,7 +158,7 @@ def mcp_trusted_servers(section: object) -> frozenset[str]:
     if not isinstance(raw, list) or not all(isinstance(n, str) and n.strip() for n in raw):
         _warn_once("permissions", ["mcp_trusted_servers: must be a list of MCP server names; ignored"])
         return frozenset()
-    return frozenset(raw)
+    return frozenset(n.strip() for n in raw)  # a padded name in config names the same server as a clean one
 
 
 def mcp_parallel_servers(section: object) -> frozenset[str]:
@@ -170,7 +170,7 @@ def mcp_parallel_servers(section: object) -> frozenset[str]:
     if not isinstance(raw, list) or not all(isinstance(n, str) and n.strip() for n in raw):
         _warn_once("mcp", ["parallel_servers: must be a list of MCP server names; ignored"])
         return frozenset()
-    return frozenset(raw)
+    return frozenset(n.strip() for n in raw)
 
 
 def _hardline(value: object, problems: list[str]) -> list[str]:
