@@ -10,6 +10,7 @@ from k3code.autonomy import preview as preview_mod
 from k3code.autonomy.proposals import LEARNED_KINDS, format_proposals
 from k3code.autonomy.scope import SCOPES
 from k3code.commands import CommandDef
+from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.commands.ultra_cmd import JobSpec, start_spec
 from k3code.errors import ChainExhausted
 from k3code.learning import curator
@@ -47,7 +48,47 @@ class ScopeCommand(CommandDef):
         return _msg(f"The next task will be treated as '{level}' (danger checks still apply).")
 
 
+def _proposal(question: str, *, pending: bool = True) -> tuple[tuple[Step, ...], ...]:
+    """The page that picks a proposal: a pending one, or any of them with the pending ones first."""
+
+    async def choices(state: MenuState) -> list[Choice]:
+        items = sorted(state.ctx.autonomy.proposals.all(), key=lambda p: p.status != "pending")
+        if pending:
+            items = [p for p in items if p.status == "pending"]
+        if not items:
+            raise NothingToChoose("No pending proposals." if pending else "No proposals.")
+        return [Choice(f"{p.id} [{p.kind}]", (p.id,), f"{p.status}: {p.text}") for p in items]
+
+    return ((Step("Proposal", question, choices),),)
+
+
+async def _confirm_dismiss(state: MenuState) -> str:
+    p = state.ctx.autonomy.proposals.get(state.args[-1])
+    if p is None:
+        raise NothingToChoose(f"No such proposal: {state.args[-1]}")
+    return f"Dismiss the proposal “{p.text}” for good? It will not come back."
+
+
+MENU = Menu(
+    "What do you want to do with proposals?",
+    (
+        Action("Show", ("show",), "read one in full", _proposal("Show which proposal?", pending=False)),
+        Action("Accept", ("accept",), "do what it suggests", _proposal("Accept which proposal?")),
+        Action(
+            "Dismiss",
+            ("dismiss",),
+            "never suggest it again",
+            _proposal("Dismiss which proposal?"),
+            confirm=_confirm_dismiss,
+        ),
+        Action("All", ("all",), "list them all, answered ones too"),
+    ),
+)
+
+
 class ProposalsCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(name="proposals", help="List proposals: /proposals [all|show <id>|accept <id>|dismiss <id>]")
 

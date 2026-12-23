@@ -58,9 +58,10 @@ Esc closes the menu.
 | `/loop` (no shell command) | New, Status, List, Stop |
 | `/goal` (no shell command) | Set, Status, Pause, Resume, Clear |
 | `/automations` (no shell command) | Add, List, Pause, Resume, Test, Remove, Accept a suggestion, Dismiss a suggestion |
+| `/proposals` (no shell command) | Show, Accept, Dismiss, All |
 
 - Actions on something that exists show a list to pick from; you can type an id or name instead, except for a
-  suggestion.
+  suggestion or a proposal.
 - New and Add ask for the common settings. Yolo and the flags they do not ask for need the typed command.
 - Remove, Clear and Dismiss cannot be undone, and Test really fires the automation, so there the last question starts
   on Cancel.

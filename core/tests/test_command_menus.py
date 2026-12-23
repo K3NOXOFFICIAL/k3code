@@ -65,7 +65,6 @@ PENDING: frozenset[str] = frozenset(
         "permissions",
         "preview",
         "project",
-        "proposals",
         "provider",
         "refine",
         "rename",
@@ -703,6 +702,44 @@ async def test_a_cancelled_automations_page_runs_nothing(tmp_path, monkeypatch):
 async def test_automations_with_arguments_sends_no_ui_request(tmp_path, monkeypatch, args, text):
     result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=f"automations {args}")
     assert text in result["output"] and asked == [] and ended == []
+
+
+async def test_proposals_are_shown_accepted_and_dismissed_from_the_menu(tmp_path, monkeypatch):
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "proposals")
+    cmd, sid = build_registry().get("proposals"), next(iter(server.live))
+    with pytest.raises(menu_mod.NothingToChoose, match="No proposals"):
+        await choose(Action="Show")
+    store = server.autonomy.proposals
+    first, second, third = (store.add("automation", f"idea {n}", f"do idea {n}") for n in (1, 2, 3))
+    store.set_status(first.id, "accepted")
+
+    def label(p):
+        return f"{p.id} [automation]"
+
+    line, asked = await choose(Action="Show", Proposal=label(first))
+    assert asked[1][0]["choices"] == [label(second), label(third), label(first)]  # pending first
+    assert line == f"/proposals show {first.id}" and "idea 1" in await run(line)
+    line, asked = await choose(Action="Accept", Proposal=label(second))
+    assert line == f"/proposals accept {second.id}"
+    assert asked[1][0]["choices"] == [label(second), label(third)]
+    assert (await cmd.handle(server, sid, line.partition(" ")[2]))["message"] == "do idea 2"
+    line, asked = await choose(Action="Dismiss", Proposal=label(third))
+    assert asked[1][0]["choices"] == [label(third)]
+    assert asked[-1][0]["choices"][0] == "Cancel" and "idea 3" in asked[-1][0]["question"]
+    assert line == f"/proposals dismiss {third.id}" and "will not come back" in await run(line)
+    assert store.get(third.id).status == "dismissed"
+    for action in ("Accept", "Dismiss"):
+        with pytest.raises(menu_mod.NothingToChoose, match="No pending proposals"):
+            await choose(Action=action)
+    line, _ = await choose(Action="All")
+    assert line == "/proposals all" and "idea 3" in await run(line)
+
+
+async def test_a_bare_proposals_opens_its_menu(tmp_path, monkeypatch):
+    answers = {"Action": "All", "Run": "Run"}
+    result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, answers, command="proposals")
+    assert result["type"] == "menu" and len(asked) == 2
+    assert ended == [{"command": "/proposals all", "notice": ""}]
 
 
 async def test_no_ui_is_the_text_form(tmp_path, monkeypatch):
