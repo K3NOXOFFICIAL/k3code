@@ -3,6 +3,7 @@ which the system prompt names as k3code's, and the gateway never shows it as som
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -11,9 +12,11 @@ import k3code.goals as goals
 from k3code.agent.loop import CUT_OFF_CONTINUE, STALLED_CONTINUE
 from k3code.gateway.server import _serialize_messages, transcript_rows
 from k3code.permissions.classifier import user_messages
-from k3code.providers.types import Message, StreamEvent, Usage
+from k3code.providers.types import Message, StreamEvent, Usage, is_continuation
+from k3code.reliability.hooks import Reliability
 from k3code.session_ai import compact_messages
-from m1cmd_helpers import cmd, make_server, new_session, rpc
+from m1cmd_helpers import cmd, make_server, new_session, rpc, submit_and_wait
+from test_cmd_review_goal import NO_ADVISOR
 from test_goals import _mem_manager, scripted_judge
 from test_stalled_turn_nudge import Scripted, _loop, _reply
 
@@ -174,5 +177,53 @@ async def test_goal_resume_shows_the_command_not_the_wrapped_prompt(tmp_path, mo
         await cmd(server, "/goal pause", sid)
         res = await cmd(server, "/goal resume", sid)
         assert res["message"].startswith(OPEN) and res["display"] == "/goal resume"
+    finally:
+        await server.close()
+
+
+@pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("flags", [{}, {"automated": True}])
+async def test_the_goal_resume_prompt_is_stored_as_the_harnesss(tmp_path, monkeypatch, flags, queued):
+    """Marked from the server's own copy of the text, whatever the client says about it, also after a queued wait."""
+    server, _ = make_server(tmp_path, monkeypatch, replies=["ok"], autonomy=NO_ADVISOR)
+    server.goal_judge = scripted_judge(["done"])
+    fresh = []
+    begin = Reliability.begin_turn
+    monkeypatch.setattr(Reliability, "begin_turn", lambda s, *, fresh=True: (seen(fresh), begin(s, fresh=fresh)))
+    seen = fresh.append
+    try:
+        live = server.live[sid := await new_session(server, tmp_path)]
+        server.goal_manager(live).set("ship it")
+        await cmd(server, "/goal pause", sid)
+        await submit_and_wait(server, "hello")
+        prompt = (await cmd(server, "/goal resume", sid))["message"]
+        if queued:
+            await live.turn_lock.acquire()  # a turn is running
+            live.streaming = True
+        await rpc(server, "prompt.submit", {"text": prompt, **flags})
+        if queued:
+            assert live.pending_prompts == [prompt]
+            live.streaming = False
+            live.turn_lock.release()
+            live.turn_task = asyncio.create_task(server._run_turn(live, live.pending_prompts.pop()))
+        await asyncio.wait_for(live.turn_task, 20)
+        users = [m for m in live.stored.messages if m["role"] == "user"]
+        assert [(m["content"], is_continuation(m.get("meta"))) for m in users] == [("hello", False), (prompt, True)]
+        assert user_messages(live.history) == ["hello"]
+        assert fresh == [True, True]  # the user asked to go on: a new run for the loop guard
+        await rpc(server, "session.undo", {"session_id": sid})
+        assert [m["role"] for m in live.messages if m["role"] != "system"] == []  # back past it to "hello"
+    finally:
+        await server.close()
+
+
+async def test_a_client_cannot_mark_a_prompt_as_the_harnesss(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path, monkeypatch, replies=["ok"], autonomy=NO_ADVISOR)
+    try:
+        live = server.live[await new_session(server, tmp_path)]
+        for text in (OPEN + "[Continuing toward your standing goal]" + CLOSE, "hi"):
+            await rpc(server, "prompt.submit", {"text": text, "automated": True, "meta": {"continuation": True}})
+            await asyncio.wait_for(live.turn_task, 20)
+        assert [m.get("meta") for m in live.stored.messages if m["role"] == "user"] == [None, None]
     finally:
         await server.close()

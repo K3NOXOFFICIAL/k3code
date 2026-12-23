@@ -126,7 +126,15 @@ from k3code.permissions.state import PermissionState, mcp_trusted_servers, persi
 from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
 from k3code.providers import effort as effort_mod
 from k3code.providers import make_providers, provider_signature
-from k3code.providers.types import CONTINUATION_META, Message, StreamEvent, ToolCall, Usage, is_continuation
+from k3code.providers.types import (
+    CONTINUATION_META,
+    RESUME_META,
+    Message,
+    StreamEvent,
+    ToolCall,
+    Usage,
+    is_continuation,
+)
 from k3code.redact import REDACTED, redact, scrub_text, scrub_urls
 from k3code.reliability import BudgetExceeded, DiskGuardFull, Reliability, build_reliability, shared_netwatch
 from k3code.reliability import events as rev
@@ -242,6 +250,13 @@ class TypedPrompt(str):
         return self
 
 
+class HarnessPrompt(str):
+    """A prompt the server wrote and a client sent back to run it (``/goal resume``): stored with ``RESUME_META``, so
+    nothing takes it for the user's words. Made only from the server's own copy of the text
+    (``LiveSession.resume_prompt``), never on a client's flag or a prefix of the text. Like :class:`TypedPrompt`, the
+    type travels with the text through ``pending_prompts``."""
+
+
 @dataclass
 class _Route:
     """Where a typed prompt goes instead of a normal turn: the job (or the immediate reply) and what to announce."""
@@ -275,6 +290,8 @@ class LiveSession:
         self.approval_lock = asyncio.Lock()
         #: Prompts submitted while a turn was running; each runs as its own turn when the current one ends.
         self.pending_prompts: list[str] = []
+        #: the prompt the last /goal resume gave the client to send: the same text submitted is a HarnessPrompt
+        self.resume_prompt = ""
         #: session.steer messages for the running turn: the live AgentLoop takes them before its next model call;
         #: what no loop took (a job ran, or the loop had already answered) runs as the next prompt.
         self.steer_queue: list[str] = []
@@ -2103,7 +2120,8 @@ class GatewayServer:
         effort_mod.REASONING_EFFORT.set(session.reasoning_effort)  # /effort, read by the providers
         typed = isinstance(text, TypedPrompt)
         pasted = text.paste_spans if isinstance(text, TypedPrompt) else ()
-        prompt = text = str(text)  # the marker only says who wrote it (and which parts were pasted)
+        prompt = text if isinstance(text, HarnessPrompt) else str(text)  # _run_one_turn stores who wrote it
+        text = str(text)  # the marker only says who wrote it (and which parts were pasted)
         mgr = self.goal_manager(session)
         # a new prompt moves the session on: an /undo now removes its turn, never an earlier one, so the earlier turns'
         # outcomes stop waiting for one (issue #140). A goal's continuations are not new prompts: an /undo after the
@@ -2672,6 +2690,11 @@ class GatewayServer:
         self.active_list_changed()
         session.current_kind = kind.value
         prompt_blocked = False
+        # the prompt of a goal's continuation or of /goal resume is the harness's, not the user's: marked, so /undo goes
+        # back past it to the prompt the user sent (see _session_undo)
+        prompt_meta = dict(CONTINUATION_META) if session.goal_continuation else None
+        if isinstance(text, HarnessPrompt):
+            prompt_meta = dict(RESUME_META)
         try:
             if hooked is None:
                 hooked = await self._prompt_hooks(session, loop.hooks, text)  # before anything spends a model call
@@ -2730,7 +2753,7 @@ class GatewayServer:
                     gate.proceed, gate.message = False, fan.summary()
                     session.stored.messages = [
                         *session.stored.messages,
-                        {"role": "user", "content": text},
+                        {"role": "user", "content": text, **({"meta": prompt_meta} if prompt_meta else {})},
                         {"role": "assistant", "content": gate.message},
                     ]
                     await self._save_stored(session.stored, session=session)
@@ -2739,9 +2762,6 @@ class GatewayServer:
             if not gate.proceed:
                 final_text = gate.message
                 session.emit("message.delta", {"text": gate.message})
-            # a goal's continuation prompt is the harness's, not the user's: marked, so /undo goes back past it to the
-            # prompt the user sent (see _session_undo); a stall prompt inside a continuation turn is part of it too
-            prompt_meta = dict(CONTINUATION_META) if session.goal_continuation else None
             while gate.proceed:
                 async for event in loop.run(
                     prompt,
@@ -4744,6 +4764,8 @@ async def _prompt_submit(server: GatewayServer, params: dict[str, Any]) -> dict[
     # `automated`: text the TUI generated (a /skill expansion, the /go send, an accepted proposal), not typed by the
     # user. Only typed text is checked for wake words and the ultracode mode, now or when it drains from the queue.
     prompt = str(text) if params.get("automated") is True else TypedPrompt(text, _paste_spans(params, text))
+    if session.resume_prompt and str(text) == session.resume_prompt:
+        prompt = HarnessPrompt(text)
     if session.turn_in_flight:
         # really queued: it runs when the current turn ends. The task check covers a turn that has not reached
         # `streaming = True` yet (compaction, MCP start): a second task there overwrote turn_task, so /stop missed one.

@@ -59,6 +59,9 @@ def with_cache_breakpoint(content: Any) -> Any:
 #: the loop's nudges (a stalled turn, an answer cut off at the output limit). Stored with it as ``"meta"``, never sent
 #: to a provider. /undo, the permission classifier and compaction skip these to reach what the user said.
 CONTINUATION_META: dict[str, Any] = {"continuation": True}
+#: The same for a prompt the harness wrote and the user asked for (``/goal resume``): not the user's words either, but a
+#: new run, so the loop guard's run-level counts start afresh.
+RESUME_META: dict[str, Any] = {**CONTINUATION_META, "resumed": True}
 
 
 def is_continuation(meta: Any) -> bool:

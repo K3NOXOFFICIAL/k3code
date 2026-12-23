@@ -35,9 +35,11 @@ class GoalCommand(CommandDef):
             if (resumed := mgr.resume()) is None:
                 return reply("No goal to resume.")
             ctx.emit_goal(live)
+            # the client sends this text back as a prompt: the server knows it again and marks it as the harness's
+            live.resume_prompt = mgr.continuation_prompt() or ""
             return {
                 "type": "send",
-                "message": mgr.continuation_prompt() or "",
+                "message": live.resume_prompt,
                 "display": "/goal resume",
                 "notice": "Goal resumed (turn budget reset)." if resumed.max_turns > 0 else "Goal resumed.",
                 "output": "Goal resumed.",

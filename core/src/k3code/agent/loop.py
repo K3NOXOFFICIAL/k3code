@@ -28,6 +28,7 @@ from k3code.providers.types import (
     Message,
     StreamEvent,
     ToolCall,
+    is_continuation,
 )
 from k3code.redact import scrub_text
 from k3code.reliability import Reliability, ReliabilitySettings, sandbox
@@ -433,8 +434,9 @@ class AgentLoop:
         # (another loop on a different tier may have attached its own since construction).
         self.reliability.attach_router(self.router)
         # a goal's continuation turn keeps the guard's run-level counts; a prompt the user sent starts them afresh
-        # (and so does a tier climb's re-run of the same task, ``continues_run``)
-        self.reliability.begin_turn(fresh=not ((prompt_meta or {}).get("continuation") or self.continues_run))
+        # (and so does a tier climb's re-run of the same task, ``continues_run``); so does a /goal resume (RESUME_META)
+        continuation = is_continuation(prompt_meta) and not (prompt_meta or {}).get("resumed")
+        self.reliability.begin_turn(fresh=not (continuation or self.continues_run))
         #: tool-call id -> refusal reason of the calls the permission policy refused in the current step
         self._denied: dict[str, str] = {}
         #: a loop-guard STOP met while the step's tool results were still coming in: applied once they are all in
