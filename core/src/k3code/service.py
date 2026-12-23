@@ -350,11 +350,9 @@ def uninstall(dry_run: bool = False) -> list[str]:
 
     attempt(f"stop {RECOVER_UNIT_NAME}", "stop", RECOVER_UNIT_NAME, fail="not running")
     attempt("disable --now", "disable", "--now", UNIT_NAME, fail="failed: {err}")
-    if path.exists():
-        path.unlink()
+    if path.unlink(missing_ok=True):
         out.append(f"removed {path}")
-    if recover_unit_path().exists():
-        recover_unit_path().unlink()
+    if recover_unit_path().unlink(missing_ok=True):
         out.append(f"removed {recover_unit_path()}")
     attempt("daemon-reload", "daemon-reload", fail="failed: {err}")
     return out
