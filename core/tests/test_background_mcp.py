@@ -24,6 +24,7 @@ from k3code.learning.review import user_turns
 from k3code.mcpclient import McpToolInfo
 from k3code.permissions import Decision
 from k3code.permissions.classifier import user_messages
+from k3code.providers.claude_cli import render_delta, render_prompt
 from k3code.providers.types import Message, ToolSpec, is_late_result
 from k3code.router import Router, build_chain
 from k3code.session_ai import compact_messages, split_for_compaction, task_anchor
@@ -332,6 +333,13 @@ def test_an_old_late_result_is_elided_like_a_tool_result():
     assert elide_old_results(messages, over=False, elided=elided, notes=decision) == out
     assert elide_old_results(messages, over=True, elided=set(), keep=set(elided)) == messages
     assert not elision_candidates(messages[:-1], elided=set())  # among the last results
+
+
+def test_claude_cli_does_not_label_a_late_result_as_the_user():
+    late = Message(role="user", content="LATE", meta={"late_result": "mcp-a", "tool": SLOW})
+    messages = [Message(role="user", content="the task"), late]
+    for prompt in (render_prompt(messages, [])[1], render_delta(messages, [], [])):
+        assert "[user]\nthe task" in prompt and f"[late tool result: {SLOW}]\nLATE" in prompt
 
 
 def test_a_late_result_is_clipped():
