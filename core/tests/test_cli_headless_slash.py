@@ -117,3 +117,22 @@ def test_help_and_skills_leave_the_home_alone(tmp_path):
         assert res.returncode == 0, res.stderr
         files = {p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()}
         assert files == written, (command, sorted(files - written))
+
+
+#: Answers every k3jobs call in the child process: one paused job, and a resume that works.
+_FAKE_K3JOBS = """
+import json
+from k3code.commands import k3jobs_cmd
+async def _k3jobs(cfg, args):
+    return 0, json.dumps({"ok": True, "jobs": [{"name": "gamma", "paused": True}]}), ""
+k3jobs_cmd.run_k3jobs = _k3jobs
+"""
+
+
+def test_unpause_runs_headless_without_a_server(tmp_path):
+    res = _run(tmp_path, "-p", "/unpause all", providers=False, setup=_FAKE_K3JOBS)
+    assert res.returncode == 0, res.stderr
+    assert "gamma" in res.stdout
+    res = _run(tmp_path, "-p", "/unpause", providers=False, setup=_FAKE_K3JOBS)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == "No active session.\n"

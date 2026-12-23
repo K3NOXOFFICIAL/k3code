@@ -6,8 +6,8 @@ import contextlib
 import os
 import shlex
 import time
-from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from k3code.automation.cronexpr import ScheduleError
@@ -311,6 +311,26 @@ def _take_count(rest: list[str], default: int) -> tuple[int, list[str], str]:
     return default, args, ""
 
 
+def _tail_lines(path: Path, count: int) -> list[str]:
+    """The last ``count`` lines of ``path`` without reading the whole file: read chunks from the end until ``count``
+    newlines are held. A job's log grows without bound, so a full read of a long-lived job's log is wasteful."""
+    with path.open("rb") as f:
+        f.seek(0, 2)  # end
+        size = f.tell()
+        chunk = 8192
+        held = b""
+        while size > 0 and held.count(b"\n") < count + 1:
+            step = min(chunk, size)
+            size -= step
+            f.seek(size)
+            held = f.read(step) + held
+        lines = held.decode("utf-8", "replace").splitlines()
+        # the first line may be a partial line cut by the chunk boundary: drop it unless the whole file is held
+        if size > 0 and len(lines) > 1:
+            lines = lines[1:]
+        return [line.rstrip("\n") for line in lines[-count:]]
+
+
 def _task_session(ctx: Any, row: dict[str, Any]) -> Any:
     """The live session of a `k3code task` job, loaded when needed; None for any other job or a deleted session."""
     if ctx is None or not row["task"] or not row["session_id"]:
@@ -461,20 +481,29 @@ class JobsCommand(CommandDef):
         """Look at the job (last tick, held, KILL file), retry it only when that allows it, and say what was found."""
         found = jobs.inspect(job_id)
         waiting = found["state"] == "paused" and not found["kill_pending"]
-        live = _task_session(ctx, jobs.get(job_id)) if waiting else None
+        stopped = found["state"] == "stopped" and not found["kill_pending"]
+        row = jobs.get(job_id)
+        live = _task_session(ctx, row) if (waiting or stopped) else None
         try:
-            if live is not None:
+            if live is not None and waiting:
                 ctx.unpause_task(live)
                 done = jobs.get(job_id)
+            elif live is not None and stopped:
+                # A stopped task job must be started again, as the agent view's restart does: jobs.resume only
+                # restarts a paused job and leaves a stopped one stopped.
+                done = jobs.start(job_id)
+                ctx.release_task(live)
             else:
                 done = jobs.resume(job_id)
         except ValueError as e:
             return reply(str(e), job=job_id)
         name = done["name"]
         head = f"Job {name} ({job_id}) is now {done['state']}."
-        if found["state"] == "paused" and done["state"] == "paused" and found["kill_pending"]:
+        # only a task job is started again from stopped, so only there does removing the file help
+        resumable = found["state"] == "paused" or (found["state"] == "stopped" and row["task"])
+        if resumable and done["state"] == found["state"] and found["kill_pending"]:
             head = (
-                f"Job {name} ({job_id}) stays paused: its KILL file is still there ({jobs.kill_path(job_id)}) "
+                f"Job {name} ({job_id}) stays {done['state']}: its KILL file is still there ({jobs.kill_path(job_id)}) "
                 "and would stop it again on the first tick. Remove the file, then /jobs resume."
             )
         return reply("\n".join([head, *_found_lines(found, jobs.clock.now())]), job=job_id, state=done["state"])
@@ -512,8 +541,7 @@ class JobsCommand(CommandDef):
             return reply(str(e))
         path = jobs.log_path(row["id"])
         try:
-            with path.open(encoding="utf-8", errors="replace") as f:
-                tail = [line.rstrip("\n") for line in deque(f, maxlen=count)]
+            tail = _tail_lines(path, count)
         except OSError:
             return reply(f"Job {row['name']} has no log yet ({path}).")
         return reply("\n".join(tail) if tail else f"The log of {row['name']} is empty.", job=row["id"])

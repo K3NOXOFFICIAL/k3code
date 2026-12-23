@@ -19,7 +19,10 @@ _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "true"}
 
 
 async def git(cwd: str | Path, *args: str, timeout: float = 60) -> tuple[int, str]:
-    """Run git non-interactively; returns (returncode, stdout+stderr). Never raises on a non-zero exit."""
+    """Run git non-interactively; returns (returncode, text). On success the text is stdout alone, so a value a caller
+    parses (a path, a SHA, a directory) is never polluted by a warning git prints on stderr; on a non-zero exit the
+    text is stdout then stderr, so an error message keeps its detail (``git merge`` names a CONFLICT on stdout). Never
+    raises on a non-zero exit."""
     from k3code.permissions.job_exec import clone_refusal
 
     if why := clone_refusal(cwd, f"git {args[0] if args else ''}".strip()):
@@ -30,11 +33,11 @@ async def git(cwd: str | Path, *args: str, timeout: float = 60) -> tuple[int, st
         cwd=str(cwd),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stderr=asyncio.subprocess.PIPE,
         env=harness_git_env(_GIT_ENV),
     )
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except TimeoutError:
         proc.kill()
         await proc.wait()
@@ -43,7 +46,10 @@ async def git(cwd: str | Path, *args: str, timeout: float = 60) -> tuple[int, st
         proc.kill()  # /stop mid-git: the process must not outlive the turn (a half-done merge, a held index lock)
         await asyncio.shield(proc.wait())
         raise
-    return proc.returncode or 0, out.decode("utf-8", "replace")
+    rc = proc.returncode or 0
+    stdout = out.decode("utf-8", "replace")
+    stderr = err.decode("utf-8", "replace")
+    return rc, stdout if rc == 0 else stdout + stderr
 
 
 #: One lock per repository checkout: every merge touches the one shared working tree and index, so two merges (two
@@ -268,8 +274,10 @@ async def remove(wt: Worktree, *, keep_branch: bool) -> None:
 
 
 async def head_sha(repo: str | Path) -> str:
-    _, out = await git(repo, "rev-parse", "HEAD")
-    return out.strip()
+    """The commit HEAD names, or "" when the repository has no commit yet: an empty answer lets a caller's truthiness
+    check ("not head_sha") skip it, instead of the git error text standing in for a SHA."""
+    rc, out = await git(repo, "rev-parse", "HEAD")
+    return out.strip() if rc == 0 else ""
 
 
 async def merge_trial(wt: Worktree) -> tuple[bool, str]:

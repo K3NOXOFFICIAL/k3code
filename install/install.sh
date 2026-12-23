@@ -179,6 +179,75 @@ sha256_of() { # sha256_of FILE
 
 can_fetch() { have curl || have wget; }
 
+tar_extract() { # tar_extract TARBALL DIR [STRIP]: unpack a tar archive (gz or not) into DIR, dropping the first
+  # STRIP path components of each member when STRIP is given; when tar cannot create directories (its openat2 mkdir
+  # returns ENOSYS on some kernels and sandboxes), extract member by member: mkdir makes the directories, tar -xO
+  # writes each file's content with the mode the archive lists for it, and ln -s recreates a symlink. POSIX sh.
+  # install/install.sh and scripts/release/build_release.sh hold the same copy; a test compares them.
+  _te_tb="$1"; _te_dst="$2"; _te_strip="${3:-0}"
+  if [ "$_te_strip" = 0 ]; then
+    if tar -xf "$_te_tb" -C "$_te_dst" 2>/dev/null; then return 0; fi
+  else
+    if tar -xf "$_te_tb" -C "$_te_dst" --strip-components="$_te_strip" 2>/dev/null; then return 0; fi
+  fi
+  # A TMPDIR that does not exist would fail mktemp: fall back to /tmp.
+  _te_tmp=$(mktemp -d "${TMPDIR:-/tmp}/k3code-tarlist.XXXXXX" 2>/dev/null) ||
+    _te_tmp=$(mktemp -d "/tmp/k3code-tarlist.XXXXXX" 2>/dev/null) || return 1
+  # One verbose pass lists every member with its mode and any symlink target (tab-separated: name, mode, target),
+  # so the loop below runs only tar -xO per file. The name is the fields after the time column; a symlink's line
+  # ends in "name -> target", whose target becomes the third field. The listing goes through a file, not a pipe: a
+  # pipe hides tar's exit status, and a damaged archive would pass as an unpacked one.
+  if ! tar -tvf "$_te_tb" >"$_te_tmp/raw" 2>/dev/null || ! awk '{
+    mode = $1
+    name = ""
+    for (i = 6; i <= NF; i++) name = name (name == "" ? "" : " ") $i
+    target = ""
+    p = index(name, " -> ")
+    if (p > 0) { target = substr(name, p + 4); name = substr(name, 1, p - 1) }
+    print name "\t" mode "\t" target
+  }' "$_te_tmp/raw" >"$_te_tmp/list" || ! [ -s "$_te_tmp/list" ]; then
+    rm -rf "$_te_tmp"
+    return 1
+  fi
+  _te_rc=0
+  # Directories and files first, symlinks last: no member is written through a link the archive brings.
+  for _te_pass in files links; do
+    while IFS="$(printf '\t')" read -r _te_m _te_mode _te_target; do
+      [ -n "$_te_m" ] || continue
+      # tar lists a member with non-ASCII bytes escaped as octal (\303\274); printf '%b' turns them back into the bytes
+      # so the file is created under its real name, not the escaped one. _te_m stays escaped: that is the name tar -xO
+      # finds the member by.
+      _te_out=$(printf '%b' "$_te_m")
+      case "/$_te_out/" in */../*) rm -rf "$_te_tmp"; return 1 ;; esac # it would leave DIR
+      # Drop the first STRIP components of the member path (a directory keeps its trailing slash).
+      _te_i=0
+      while [ "$_te_i" -lt "$_te_strip" ]; do
+        case "$_te_out" in */*) _te_out="${_te_out#*/}" ;; *) _te_out="" ;; esac
+        _te_i=$(( _te_i + 1 ))
+      done
+      [ -n "$_te_out" ] || continue
+      if [ "$_te_pass" = links ]; then
+        case "$_te_mode" in l*) ;; *) continue ;; esac
+        # The path is taken by another member: ln would fail, or put the link inside the directory that is there.
+        if [ -e "$_te_dst/$_te_out" ] || [ -L "$_te_dst/$_te_out" ]; then _te_rc=1; continue; fi
+        ln -s "$(printf '%b' "$_te_target")" "$_te_dst/$_te_out" || _te_rc=1
+        continue
+      fi
+      case "$_te_out" in
+        */) mkdir -p "$_te_dst/$_te_out" || _te_rc=1; continue ;;
+        */*) mkdir -p "$_te_dst/${_te_out%/*}" || _te_rc=1 ;;
+      esac
+      # The failed tar above can have left a symlink here: writing the file would follow it.
+      rm -f "$_te_dst/$_te_out" || _te_rc=1
+      case "$_te_mode" in l*) continue ;; esac
+      if ! tar -xOf "$_te_tb" -- "$_te_m" >"$_te_dst/$_te_out"; then _te_rc=1; continue; fi
+      case "$_te_mode" in ???x*) chmod 755 "$_te_dst/$_te_out" ;; *) chmod 644 "$_te_dst/$_te_out" ;; esac
+    done <"$_te_tmp/list"
+  done
+  rm -rf "$_te_tmp"
+  return "$_te_rc"
+}
+
 as_root() { # as_root CMD...: root directly, or through sudo only after a person said yes at a terminal
   if [ "$(id -u)" = 0 ]; then "$@"; elif [ "${ROOT_APPROVED:-0}" = 1 ]; then sudo "$@"; else return 1; fi
 }
@@ -562,7 +631,7 @@ ensure_uv() {
   if [ "$got" != "$published" ] || [ "$got" != "$pinned" ]; then
     die "the uv download does not match its checksum (sha256 $got; the release lists ${published:-nothing}, this installer pins $pinned): nothing was installed"
   fi
-  tar -xzf "$UV_TMP/uv.tar.gz" -C "$UV_TMP" || die "could not unpack the uv archive"
+  tar_extract "$UV_TMP/uv.tar.gz" "$UV_TMP" || die "could not unpack the uv archive"
   mkdir -p "$BIN"
   for x in uv uvx; do
     [ -f "$UV_TMP/uv-$target/$x" ] || continue
@@ -652,7 +721,7 @@ ensure_node() { # a private Node 22 LTS in DATA/node/<ver>, checked against node
   nver=${name%-"$NODE_OS"-*}
   log "fetching $nver ($NODE_OS-$NODE_ARCH) into $DATA/node for the TUI"
   if fetch "$base/$name" "$t/$name" && [ "$(sha256_of "$t/$name")" = "$want" ] &&
-    mkdir -p "$DATA/node" && tar -xzf "$t/$name" -C "$t" && rm -rf "${DATA:?}/node/$nver" &&
+    mkdir -p "$DATA/node" && tar_extract "$t/$name" "$t" && rm -rf "${DATA:?}/node/$nver" &&
     mv "$t/${name%.tar.gz}" "$DATA/node/$nver"; then
     for d in "$DATA"/node/*; do # keep only this Node
       if [ "$d" != "$DATA/node/$nver" ]; then rm -rf "$d"; fi
@@ -685,7 +754,7 @@ ensure_go() { # the Go release panes/go.mod asks for, from go.dev, checked again
   if [ -z "$want" ]; then
     log "WARNING: no sha256 for $name from go.dev (unreachable, or no such release); Go is not downloaded"
   elif ! { fetch "https://go.dev/dl/$name" "$t/$name" && [ "$(sha256_of "$t/$name")" = "$want" ] &&
-    tar -xzf "$t/$name" -C "$t"; }; then
+    tar_extract "$t/$name" "$t"; }; then
     log "WARNING: the Go download failed or did not match the sha256 go.dev lists; nothing was installed"
   elif [ -z "$(go_version_of "$t/go/bin/go")" ]; then # run it: [ -x ] says no on a noexec mount even when go works
     log "WARNING: the downloaded Go does not run here ('$t/go/bin/go version' failed); nothing was installed"
@@ -785,7 +854,7 @@ archive_source() { # without git: REF's tree from GitHub's codeload into SRC_ROO
     return 1
   fi
   fetch "https://codeload.github.com/$(github_slug)/tar.gz/$path" "$TMP/src.tar.gz" 2>"$GIT_ERR" || return 1
-  tar -xzf "$TMP/src.tar.gz" -C "$SRC_ROOT" --strip-components=1 2>"$GIT_ERR" || return 1
+  tar_extract "$TMP/src.tar.gz" "$SRC_ROOT" 1 2>"$GIT_ERR" || return 1
   rm -f "$TMP/src.tar.gz"
   SHA=$(printf '%s' "$sha" | cut -c 1-7)
 }
@@ -1035,10 +1104,14 @@ build_tui() {
     TUI_TMP=$(stage_dir tui)
     # cleanup removes it on exit; after a SIGKILL the run that takes over the lock finds it here
     record_tmp tui "$TUI_TMP"
-    if ! (cd "$SRC_ROOT" && tar -cf - --exclude=node_modules --exclude=dist tui) | (cd "$TUI_TMP" && tar -xf -); then
+    # Copy through a tarball file, not a tar pipe: tar's own mkdir can fail (openat2 ENOSYS) on some kernels and
+    # sandboxes, and tar_extract falls back to a member-wise copy there. The tarball is removed with the stage dir.
+    if ! tar -cf "$TUI_TMP/tui.tar" -C "$SRC_ROOT" --exclude=node_modules --exclude=dist tui ||
+      ! tar_extract "$TUI_TMP/tui.tar" "$TUI_TMP"; then
       tui_failed "could not copy the TUI sources to $TUI_TMP"
       return 0
     fi
+    rm -f "$TUI_TMP/tui.tar"
     tui=$TUI_TMP/tui
   fi
   if (cd "$tui" && npm ci --no-audit --no-fund >&2 && npm run build:ink >&2 && npm run build >&2) &&

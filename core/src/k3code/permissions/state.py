@@ -14,12 +14,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
-from k3code import trust
-from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
+from k3code import confio, trust
+from k3code.paths import ensure_private_dir, ensure_state_dir, private_file, user_config_path
 
 from .containment import JobContainment
 from .engine import Decision, PermissionMode, decide, parallel_mcp
-from .rules import Rule, from_config
+from .rules import ACTION_RANK, Rule, expand, from_config
 
 if TYPE_CHECKING:
     from k3code.mcpclient import McpToolInfo
@@ -158,7 +158,7 @@ def mcp_trusted_servers(section: object) -> frozenset[str]:
     if not isinstance(raw, list) or not all(isinstance(n, str) and n.strip() for n in raw):
         _warn_once("permissions", ["mcp_trusted_servers: must be a list of MCP server names; ignored"])
         return frozenset()
-    return frozenset(raw)
+    return frozenset(n.strip() for n in raw)  # a padded name in config names the same server as a clean one
 
 
 def mcp_parallel_servers(section: object) -> frozenset[str]:
@@ -170,7 +170,7 @@ def mcp_parallel_servers(section: object) -> frozenset[str]:
     if not isinstance(raw, list) or not all(isinstance(n, str) and n.strip() for n in raw):
         _warn_once("mcp", ["parallel_servers: must be a list of MCP server names; ignored"])
         return frozenset()
-    return frozenset(raw)
+    return frozenset(n.strip() for n in raw)
 
 
 def _hardline(value: object, problems: list[str]) -> list[str]:
@@ -215,21 +215,103 @@ def project_config_path(cwd: str | Path) -> Path:
     return Path(cwd) / ".k3code" / "config.yaml"
 
 
-def persist_rules(path: Path, rules: list[Rule]) -> None:
-    """Merge ``allow`` rules into ``permissions:`` of a config.yaml (created if missing)."""
+def _refuse_link_out_of_project(path: Path) -> None:
+    """ConfigError when ``path`` is a project's ``.k3code/config.yaml`` and it, or its ``.k3code``, is a link to a file
+    outside the project or to the user's own config: a cloned repo could ship that link, and a rule approved for the
+    project would then be written there (into every project's rules). Links of the user's own config are followed.
+
+    By name, not by trust.project_dir_of: that one follows the link, so a link to the user config is no project to it.
+    """
+    if path.name != "config.yaml" or path.parent.name != ".k3code":
+        return
+    own = user_config_path().absolute()
+    project = path.absolute().parent.parent
+    try:
+        root = project.resolve()
+        if own.parent.name == ".k3code" and own.parent.parent.resolve() == root:
+            return  # the user's own config by its own name (a session started in $HOME)
+        real = path.resolve()
+        inside = real.is_relative_to(root) and real != own.resolve()
+    except (OSError, RuntimeError):  # a link loop
+        inside = False
+    if not inside:
+        raise confio.ConfigError(f"{path} is a link that leaves the project; no rule was written")
+
+
+def edit_permissions(path: Path, change: Callable[[dict[str, Any]], bool]) -> bool:
+    """Let ``change`` edit the ``permissions:`` mapping of a config.yaml (created if missing) and write the file once,
+    atomically and under its lock; its answer, and nothing is written when that is False. ConfigError, and nothing
+    written, for a project config that is a link out of the project and for a file that is not valid YAML."""
+    _refuse_link_out_of_project(path)  # first: the directory and the lock file below would follow the link too
     ensure_state_dir(path.parent)  # 0700 for the user config's $K3CODE_HOME, the umask's mode in a project
-    data: dict[str, Any] = {}
-    if path.is_file():
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    perms = data.setdefault("permissions", {})
+    with confio.locked(path):  # read-modify-write: two approvals at once must not drop one another's rule
+        _refuse_link_out_of_project(path)  # again: the link may have been put there while this waited for the lock
+        data: dict[str, Any] = {}
+        if path.is_file():
+            try:
+                data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            except yaml.YAMLError as e:
+                raise confio.ConfigError(f"{path} is not valid YAML ({type(e).__name__})") from None
+        if not change(data.setdefault("permissions", {})):
+            return False
+        with trust.keeping_trust(path):
+            confio.atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
+    return True
+
+
+def persist_rules(path: Path, rules: list[Rule]) -> None:
+    """Merge ``rules`` into ``permissions:`` of a config.yaml (see :func:`edit_permissions`). An entry that a rule
+    overwrites can stand for more than its own pattern (``mcp__fs: deny`` is ``mcp__fs__*`` too): those other rules
+    are kept, in the same write.
+
+    A rule already written as a Claude Code list (``permissions.allow: ["Bash(git push:*)"]``) is left as it is:
+    adding the same rule again would duplicate it (the list entry plus a new ``permissions.<tool>`` mapping)."""
+
+    def merge(perms: dict[str, Any]) -> bool:
+        lost: list[Rule] = []
+        replaced: set[tuple[str, str]] = set()  # the user's new action stands for these
+        for r in rules:
+            if _in_list(perms, r):
+                continue  # already there, as a Claude Code list entry
+            entry = perms.get(r.tool)
+            if not isinstance(entry, dict):
+                entry = {} if entry is None else {"*": entry}
+                perms[r.tool] = entry
+            if r.pattern in entry:
+                lost += from_config({r.tool: {r.pattern: entry[r.pattern]}}, [])
+            entry[r.pattern] = r.action
+            replaced.add((r.tool, r.pattern))  # not a rule skipped above: nothing was written for it
+        keep_rules(perms, [r for r in lost if (r.tool, r.pattern) not in replaced])
+        return True
+
+    edit_permissions(path, merge)
+
+
+def keep_rules(perms: dict[str, Any], rules: list[Rule]) -> None:
+    """Write ``rules``, which an entry removed from ``perms`` stood for, back as explicit
+    ``permissions.<tool>: {pattern: action}``. One that ``perms`` still holds at least as strictly is left out."""
     for r in rules:
-        entry = perms.get(r.tool)
-        if not isinstance(entry, dict):
-            entry = {} if entry is None else {"*": entry}
-            perms[r.tool] = entry
-        entry[r.pattern] = r.action
-    with trust.keeping_trust(path):
-        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        held = [ACTION_RANK[x.action] for x in from_config(perms, []) if (x.tool, x.pattern) == (r.tool, r.pattern)]
+        if max(held, default=0) >= ACTION_RANK[r.action]:
+            continue
+        section = perms.get(r.tool)
+        if not isinstance(section, dict):
+            section = {} if section is None else {"*": section}
+            perms[r.tool] = section
+        key = next((k for k in section if isinstance(k, str) and expand(k) == r.pattern), r.pattern)
+        section[key] = r.action
+
+
+def _in_list(perms: dict[str, Any], rule: Rule) -> bool:
+    """Whether the ``permissions.<action>`` list already sets ``rule``: the config loader reads one of its entries as
+    this rule (it ignores ``allow: ["Edit(src/**)"]``), and ``permissions.<tool>`` has no other action for the same
+    pattern (a deny there would win over the list's allow)."""
+    entries = perms.get(rule.action)
+    if not isinstance(entries, list) or rule not in from_config({rule.action: entries}, []):
+        return False
+    section = perms.get(rule.tool)
+    mapping = section if isinstance(section, dict) else {} if section is None else {"*": section}
+    return all(action == rule.action for pattern, action in mapping.items() if expand(str(pattern)) == rule.pattern)
 
 
 #: decisions.jsonl is append-only; past this size a 24/7 agent's log grows forever, so the oldest half
@@ -244,7 +326,8 @@ def log_decision(*, session: str, tool: str, pattern: str, choice: str, cwd: str
     try:
         if path.is_file() and path.stat().st_size > _DECISIONS_MAX_BYTES:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            path.write_text("\n".join(lines[len(lines) // 2 :]) + "\n", encoding="utf-8")
+            # Atomic: a temp file then os.replace, so a crash mid-trim never truncates the log the next run reads.
+            confio.atomic_write_text(path, "\n".join(lines[len(lines) // 2 :]) + "\n")
     except OSError:
         pass
     row = {"session": session, "tool": tool, "pattern": pattern, "choice": choice, "cwd": cwd, "ts": time.time()}
@@ -291,7 +374,8 @@ def log_audit(
         ensure_private_dir(path.parent)
         if path.is_file() and path.stat().st_size > _DECISIONS_MAX_BYTES:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            path.write_text("\n".join(lines[len(lines) // 2 :]) + "\n", encoding="utf-8")
+            # Atomic: a temp file then os.replace, so a crash mid-trim never truncates the audit log.
+            confio.atomic_write_text(path, "\n".join(lines[len(lines) // 2 :]) + "\n")
         row = {
             "ts": time.time(),
             "session": session,
