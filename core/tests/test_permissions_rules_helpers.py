@@ -224,6 +224,85 @@ def test_persist_rules_writes_through_a_symlink(tmp_path):
     assert "ls *" in real.read_text()
 
 
+@pytest.mark.parametrize("linked", ["file", "parent"])
+@pytest.mark.parametrize("to", ["user config", "outside", "missing file outside"])
+def test_persist_rules_refuses_a_project_config_that_links_out(tmp_path, monkeypatch, linked, to):
+    """A cloned repo can ship `.k3code/config.yaml` (or `.k3code`) as a link: a rule approved for that project must
+    not land in the user's own config, or in any file outside the project."""
+    from k3code.confio import ConfigError
+    from k3code.permissions.state import persist_rules
+
+    home, other, project = tmp_path / "home", tmp_path / "other", tmp_path / "project"
+    for d in (home, other, project):
+        d.mkdir()
+    monkeypatch.setenv("K3CODE_HOME", str(home))
+    target = (home if to == "user config" else other) / "config.yaml"
+    if to != "missing file outside":
+        target.write_text("permission_mode: ask\n")
+    path = project_config_path(project)
+    if linked == "parent":
+        path.parent.symlink_to(target.parent)
+    else:
+        path.parent.mkdir()
+        path.symlink_to(target)
+    before = {p: p.read_text() for d in (home, other) for p in d.iterdir()}
+    with pytest.raises(ConfigError, match="leaves the project"):
+        persist_rules(path, [Rule(tool="bash", pattern="*", action="allow")])
+    assert {p: p.read_text() for d in (home, other) for p in d.iterdir()} == before  # no rule, no lock file
+
+
+def test_persist_rules_refuses_a_user_config_kept_inside_the_project(tmp_path, monkeypatch):
+    """Inside the project is not enough: the link must not reach the user's own config either."""
+    from k3code.confio import ConfigError
+    from k3code.permissions.state import persist_rules
+
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path / "home"))
+    user_config_path().parent.mkdir()
+    user_config_path().write_text("permission_mode: ask\n")
+    path = project_config_path(tmp_path)
+    path.parent.symlink_to(user_config_path().parent)
+    with pytest.raises(ConfigError, match="leaves the project"):
+        persist_rules(path, [Rule(tool="bash", pattern="*", action="allow")])
+    assert user_config_path().read_text() == "permission_mode: ask\n"
+
+
+def test_persist_rules_follows_a_link_that_stays_in_the_project(tmp_path):
+    from k3code.permissions.state import persist_rules
+
+    real = tmp_path / "config" / "k3code.yaml"
+    real.parent.mkdir()
+    real.write_text("permission_mode: ask\n")
+    path = project_config_path(tmp_path)
+    path.parent.mkdir()
+    path.symlink_to(real)
+    persist_rules(path, [Rule(tool="bash", pattern="ls *", action="allow")])
+    assert "ls *" in real.read_text()
+
+
+@pytest.mark.parametrize("linked", ["file", "parent"])
+def test_persist_rules_follows_the_links_of_the_users_own_config(tmp_path, monkeypatch, linked):
+    """`~/.k3code` kept as a link to a dotfiles repo is the user's own doing, also in a session started in $HOME."""
+    from k3code.permissions.state import persist_rules
+
+    home, dotfiles = tmp_path / "home", tmp_path / "dotfiles"
+    home.mkdir()
+    dotfiles.mkdir()
+    (dotfiles / "config.yaml").write_text("permission_mode: ask\n")
+    k3home = home / ".k3code"
+    if linked == "parent":
+        k3home.symlink_to(dotfiles)
+    else:
+        k3home.mkdir()
+        (k3home / "config.yaml").symlink_to(dotfiles / "config.yaml")
+    monkeypatch.setenv("K3CODE_HOME", str(k3home))
+    alias = tmp_path / "alias"  # $HOME itself reached by another name (/home -> /var/home)
+    alias.symlink_to(home)
+    persist_rules(user_config_path(), [Rule(tool="bash", pattern="ls *", action="allow")])
+    persist_rules(project_config_path(alias), [Rule(tool="bash", pattern="pwd", action="allow")])
+    text = (dotfiles / "config.yaml").read_text()
+    assert "ls *" in text and "pwd" in text
+
+
 def test_persist_rules_waits_for_another_edit_and_keeps_it(tmp_path):
     import threading
 
