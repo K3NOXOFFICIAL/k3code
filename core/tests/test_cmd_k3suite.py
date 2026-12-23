@@ -45,6 +45,8 @@ def _fake_k3suite(
         return _FakeProc(rc, out, err, hang)
 
     monkeypatch.setattr(k3suite_cmd.asyncio, "create_subprocess_exec", fake_exec)
+    # the fake pid may be a real process group on this machine: a timeout must never signal it
+    monkeypatch.setattr(k3suite_cmd.os, "killpg", lambda pgid, sig: calls.append({"killpg": (pgid, sig)}))
     return calls
 
 
@@ -107,7 +109,8 @@ async def test_timeout_kills_the_child(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _fake_k3suite(monkeypatch, hang=True)
     monkeypatch.setattr(k3suite_cmd, "TIMEOUT_SECONDS", 0.01)
     out = await ClipCommand().handle(None, None, "")
-    assert len(calls) == 1 and "timed out" in out["message"]
+    assert "timed out" in out["message"]
+    assert calls[1:] == [{"killpg": (4242, k3suite_cmd.signal.SIGKILL)}]  # one run, then its group is killed
 
 
 async def test_timeout_kills_the_whole_group_and_the_child_runs_in_its_own_session(
