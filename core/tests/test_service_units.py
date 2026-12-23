@@ -55,8 +55,39 @@ def test_uninstall_stops_and_removes_the_recovery_unit(tmp_path: Path, monkeypat
     stop = calls.index(("stop", service.RECOVER_UNIT_NAME))
     assert stop < calls.index(("disable", "--now", service.UNIT_NAME))
     assert calls[-1] == ("daemon-reload",)
-    assert any(service.RECOVER_UNIT_NAME in line for line in out)
+    assert f"removed {service.unit_path()}" in out and f"removed {service.recover_unit_path()}" in out
     assert any(service.RECOVER_UNIT_NAME in step for step in service.uninstall(dry_run=True))
+
+
+def test_uninstall_tolerates_a_unit_file_gone_between_check_and_unlink(tmp_path: Path, monkeypatch) -> None:
+    """A unit file removed between the exists() check and the unlink (another process, or a partial uninstall)
+    must not abort the uninstall: the FileNotFoundError is suppressed and the uninstall goes on. The
+    file is removed while the stop/disable runs, and Path.exists is made to still report it (the race window),
+    so the old exists()+unlink() would unlink a file that is already gone."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    calls: list[tuple[str, ...]] = []
+    gone = set()
+
+    def fake(*args: str) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        # the unit files vanish while the stop/disable runs (the race the old exists()+unlink() hit)
+        service.unit_path().unlink(missing_ok=True)
+        service.recover_unit_path().unlink(missing_ok=True)
+        gone.add(str(service.unit_path()))
+        gone.add(str(service.recover_unit_path()))
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(service, "_systemctl", fake)
+    service.install()
+    # report the unit files as present even though they are gone (the exists()->unlink() race window)
+    real_exists = Path.exists
+
+    def lying_exists(self: Path) -> bool:
+        return True if str(self) in gone else real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", lying_exists)
+    service.uninstall()  # must not raise; the daemon-reload still runs
+    assert ("daemon-reload",) in calls
 
 
 def test_install_dry_run_prints_every_unit_it_would_write(tmp_path: Path, monkeypatch) -> None:

@@ -204,7 +204,7 @@ def edit_yaml(
         return write_yaml(path, data, backup=backup, keep_trust=keep_trust)
 
 
-def set_in_place(path: Path, key: str, value: Any) -> Path | None:
+def set_in_place(path: Path, key: str, value: Any, *, backup: bool = True) -> Path | None:
     """Set ``key`` (``section.name``) to the scalar ``value`` by changing only that line of ``path`` (or adding it), so
     the user's comments and layout stay as written; :func:`write_yaml` rewrites the whole file. A layout the line edit
     does not cover (flow style, a deeper key) is rewritten whole. Validated first; returns the backup."""
@@ -215,8 +215,8 @@ def set_in_place(path: Path, key: str, value: Any) -> Path | None:
         old = path.read_text(encoding="utf-8") if path.is_file() else ""
         text = _line_edited(old, key, value)
         if text is None or _loads(text) != data:  # the edit must read back as exactly the new config
-            return write_yaml(path, data)
-        return _write_text(path, text)
+            return write_yaml(path, data, backup=backup)
+        return _write_text(path, text, backup)
 
 
 def _loads(text: str) -> Any:

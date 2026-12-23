@@ -84,6 +84,20 @@ async def test_publish_refuses_to_overwrite_without_force(tmp_path, monkeypatch)
     assert "Published" in out["output"] and dest.read_text() == "v2"
 
 
+async def test_publish_refuses_a_path_that_became_a_link(tmp_path, monkeypatch):
+    server = make(tmp_path, monkeypatch, [])
+    await start(server, tmp_path)
+    f, other = tmp_path / "plan.md", tmp_path / "secret.txt"
+    f.write_text("the plan")
+    other.write_text("private")
+    art = server.artifacts.register("plan", f, title="the plan")
+    f.unlink()
+    f.symlink_to(other)
+    out = await call(server, "slash.exec", {"command": f"artifacts publish {art.id}"})
+    assert "Cannot publish" in out["output"] and str(other) in out["output"]
+    assert not (k3home(tmp_path) / "published" / "plan.md").exists()
+
+
 async def test_publish_never_uploads_when_no_url_is_configured(tmp_path, monkeypatch):
     server = make(tmp_path, monkeypatch, [])
     await start(server, tmp_path)

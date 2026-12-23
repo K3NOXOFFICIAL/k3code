@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from k3code.confio import read_yaml
+from k3code.confio import backups, read_yaml
 from k3code.paths import user_config_path
 from test_permissions_gateway import call, make_server
 
@@ -17,6 +17,19 @@ async def test_indicator_set_get_and_saved(tmp_path, monkeypatch):
     full = await call(server, "config.get", {"key": "full"})
     assert full["config"]["display"]["tui_status_indicator"] == "ascii"
     assert read_yaml(user_config_path())["display"]["tui_status_indicator"] == "ascii"
+
+
+async def test_a_display_set_keeps_the_comments_of_the_config(tmp_path, monkeypatch):
+    server, _ = make_server(tmp_path, ["ok"], monkeypatch)
+    cfg = user_config_path()
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text("# my config\ndisplay:\n  # quiet screen\n  focus_mode: false  # for demos\n  battery: true\n")
+    await call(server, "config.set", {"key": "focus", "value": "on"})
+    await call(server, "config.set", {"key": "battery", "value": "off"})
+    assert cfg.read_text() == (
+        "# my config\ndisplay:\n  # quiet screen\n  focus_mode: true  # for demos\n  battery: false\n"
+    )
+    assert backups(cfg) == []  # a display toggle makes no backup
 
 
 @pytest.mark.parametrize(
