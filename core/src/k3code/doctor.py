@@ -519,6 +519,15 @@ def check_install_links() -> Check:
             f"`current` points at {os.readlink(current)}, which is missing",
             "re-run the installer, or point `current` at a directory in versions/",
         )
+    resolved = current.resolve()
+    versions = (data / "versions").resolve()
+    if not resolved.is_relative_to(versions):
+        return Check(
+            "install-links",
+            WARN,
+            f"`current` points at {resolved}, which is not in {versions} (it may run code from an arbitrary place)",
+            f"re-run the installer, or point `current` at a directory in {versions}",
+        )
     previous = data / "previous"
     try:
         prev_name = previous.read_text(encoding="utf-8").strip() if previous.is_file() else ""
@@ -784,17 +793,16 @@ def check_ripgrep() -> Check:
 def check_isolation() -> Check:
     """k3code never reads ~/.hermes/.env (no dotenv loader); flag Hermes env vars that could leak in."""
     leaked = sorted(k for k in os.environ if k.startswith("HERMES_") and k != "HERMES_TUI_GATEWAY_URL")
+    problems: list[str] = []
+    fixes: list[str] = []
     if os.environ.get("HERMES_TUI_GATEWAY_URL"):
-        return Check(
-            "hermes-isolation",
-            WARN,
-            "HERMES_TUI_GATEWAY_URL is set; it overrides the daemon socket",
-            "unset it unless you attach on purpose",
-        )
+        problems.append("HERMES_TUI_GATEWAY_URL is set; it overrides the daemon socket")
+        fixes.append("unset it unless you attach on purpose")
     if leaked:
-        return Check(
-            "hermes-isolation", WARN, "Hermes env vars present: " + ", ".join(leaked), "unset them in k3code's shell"
-        )
+        problems.append("Hermes env vars present: " + ", ".join(leaked))
+        fixes.append("unset them in k3code's shell")
+    if problems:
+        return Check("hermes-isolation", WARN, "; ".join(problems), "; ".join(fixes))
     return Check("hermes-isolation", OK, "no Hermes env; k3code reads only its own config and environment")
 
 
@@ -821,12 +829,20 @@ def _missing_libraries(binary: Path) -> list[str]:
 
 
 def _apt_package(name: str) -> str:
-    """Ubuntu 24.04 renamed some libraries to ``<name>t64`` (libasound2 among them); older releases keep ``name``."""
+    """Ubuntu 24.04 renamed some libraries to ``<name>t64`` (libasound2 among them); older releases keep ``name``.
+
+    The ``t64`` package is used only when apt-cache actually lists it: ``apt-cache show`` can exit 0 for "no packages
+    found" (an empty or stale list), so the exit code alone is not proof the package exists — the output must carry a
+    ``Package:`` header. Without apt-cache, or with no readable output, the plain ``name`` is the safe answer."""
     try:
-        r = subprocess.run(["apt-cache", "show", name + "t64"], capture_output=True, timeout=10, check=False)
+        r = subprocess.run(["apt-cache", "show", name + "t64"], capture_output=True, text=True, timeout=10, check=False)
+        found = r.returncode == 0 and any(
+            ln.startswith("Package:") and ln.split(":", 1)[1].strip() == name + "t64"
+            for ln in (r.stdout or "").splitlines()
+        )
     except (OSError, subprocess.SubprocessError):
         return name
-    return name + "t64" if r.returncode == 0 else name
+    return name + "t64" if found else name
 
 
 def _libraries_fix(missing: list[str]) -> str:
@@ -846,7 +862,7 @@ def check_browser() -> Check:
 
     has_playwright = importlib.util.find_spec("playwright") is not None
     location = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or data_dir() / "browsers")
-    has_chromium = location.is_dir() and any(location.glob("chromium*"))
+    has_chromium = location.is_dir() and any(p.is_dir() for p in location.glob("chromium*"))
     if has_playwright and has_chromium:
         # a directory is not a browser: look for the executable (never launched here); Playwright 1.63's headless
         # shell is chrome-headless-shell, older builds named it headless_shell
