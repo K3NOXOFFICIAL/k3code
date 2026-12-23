@@ -4205,9 +4205,9 @@ class GatewayServer:
         if not session.task_paused:
             raise ValueError("this session is not a paused k3task")
         # a turn that has not reached its next step yet just goes on
-        if not session.pausing or session.pause_ended:
-            if (why := _queue_automated_turn(self, session, TASK_RESUME_PROMPT)) is not None:
-                raise ValueError(why)
+        resume = not session.pausing or session.pause_ended
+        if resume and (why := _queue_automated_turn(self, session, TASK_RESUME_PROMPT)) is not None:
+            raise ValueError(why)
         session.pausing = False
         session.stored.meta.pop("task_paused", None)
         self.store.save(session.stored)
