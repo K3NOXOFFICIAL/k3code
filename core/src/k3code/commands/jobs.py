@@ -453,7 +453,7 @@ class JobsCommand(CommandDef):
         if sub == "pause" and row["state"] == "active" and (live := _task_session(ctx, row)) is not None:
             ctx.pause_task(live)  # the job and its session: the step in progress ends first
             done = jobs.get(job_id)
-        elif sub == "stop" and (live := _task_session(ctx, row)) is not None:
+        elif sub == "stop" and row["state"] in ("active", "paused") and (live := _task_session(ctx, row)) is not None:
             # A task job's session is the task itself: stopping the job must end its running turn now, as the agent
             # view's stop does. jobs.stop alone cancels the tick but leaves the turn running.
             await ctx.hold_session(live)

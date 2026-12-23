@@ -173,6 +173,27 @@ async def test_stop_a_task_job_ends_its_sessions_running_turn(tmp_path, monkeypa
     await m.close()
 
 
+async def test_stop_a_done_task_job_leaves_its_session_alone(tmp_path, monkeypatch):
+    """A done task has nothing to stop: holding its session would mark a finished task as stopped by the user."""
+    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
+    live = server.create_job_session(server.session, prompt="keep going", cwd=str(tmp_path))
+    job = m.create(
+        session_id=live.session_id,
+        prompt="keep going",
+        name="taskjob",
+        task="keep going",
+        forever=True,
+        mode="continuous",
+        permission_mode="auto",
+        cwd=str(tmp_path),
+    )
+    m.db.update_agent_job(job["id"], state="done")
+    out = await jobs(server, "stop taskjob")
+    assert "is now done" in out and m.get("taskjob")["state"] == "done"
+    assert "held" not in live.stored.meta
+    await m.close()
+
+
 async def test_forever_prints_the_guards_and_a_deny_list_is_stored(tmp_path, monkeypatch):
     server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
     out = await jobs(server, "create --forever --budget-usd 2 --budget-per day --deny 'Bash(rm *)' work all night")
