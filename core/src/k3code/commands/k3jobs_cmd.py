@@ -379,7 +379,9 @@ async def _engine_jobs(state: MenuState, *, paused: bool) -> list[dict[str, Any]
 
 def _engine_job(question: str, *, paused: bool) -> tuple[Step, ...]:
     async def choices(state: MenuState) -> Sequence[Choice]:
-        rows = await _engine_jobs(state, paused=paused)
+        rows = [j for j in await _engine_jobs(state, paused=paused) if j["name"] != "all"]
+        if not rows:  # "/pause all" means every job, without the question "All 24/7 jobs" asks
+            raise NothingToChoose('The only such job is named "all"; choose "All 24/7 jobs".')
         return [
             Choice(j["name"], (j["name"],), f"{j.get('status') or '-'}, liveness {j.get('liveness') or '-'}")
             for j in rows
@@ -472,6 +474,8 @@ class PauseCommand(CommandDef):
 class UnpauseCommand(CommandDef):
     """Not ``/resume``: that opens a stored session. With a job name it resumes that 24/7 job, like ``/pause <job>``."""
 
+    headless = True
+    needs_server = False
     menu = UNPAUSE_MENU
 
     def __init__(self) -> None:
@@ -484,7 +488,8 @@ class UnpauseCommand(CommandDef):
         if args:
             cfg = ctx.config.jobs
             return outcome(await (do_resume_all(cfg) if args[0] == "all" else do_resume(cfg, args[0])))
-        live = ctx.sessions.get(session_id) if session_id else None
+        sessions = getattr(ctx, "sessions", None)  # None under ``k3code -p``
+        live = sessions.get(session_id) if sessions is not None and session_id else None
         if live is None:
             return reply("No active session.")
         try:

@@ -68,7 +68,12 @@ async def _confirm_rollback(state: MenuState) -> str:
     exp = next((x for x in _undoable(state) if x["id"] == state.args[-1]), None)
     if exp is None:
         raise NothingToChoose(f"No active experiment {state.args[-1]}.")
-    how = "Its config change is undone." if exp["kind"] == "config" else "Its overlay file is deleted."
+    if exp["kind"] != "config":
+        how = "Its overlay file is deleted."
+    elif "prev" in exp:  # as ``Experiments.rollback``: only then was the config written
+        how = "Its config change is undone."
+    else:
+        how = "It changed nothing in your config; the experiment is only closed."
     return f"Roll back this {exp['status']} experiment for good? {how}\n{' '.join(exp['title'].split())[:200]}"
 
 

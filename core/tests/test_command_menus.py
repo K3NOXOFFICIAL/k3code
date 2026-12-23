@@ -6,6 +6,7 @@ import asyncio
 import json
 import shlex
 import textwrap
+from pathlib import Path
 from types import SimpleNamespace
 
 import click
@@ -14,6 +15,7 @@ from click.testing import CliRunner
 
 from auto_helpers import FakeRunner
 from k3code import cli as cli_mod
+from k3code import trust
 from k3code.automation.automations import AutomationManager
 from k3code.automation.loops import LoopManager
 from k3code.automation.scheduler import JobScheduler
@@ -1628,6 +1630,62 @@ async def test_running_a_skill_needs_a_known_one_a_separator_and_a_session(tmp_p
         assert (await run(f"/skills {arg}")).startswith("Usage: /skills run")
     result = await build_registry().get("skills").handle(server, None, "run tidy")
     assert result["error"] == "interactive_only"  # `k3code -p "/skills run tidy"` must not look like it ran
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        'say "hi"  twice\nthen C:\\tmp',
+        "don't stop -- ever",
+        "two  spaces",
+    ],
+)
+async def test_a_hand_typed_skill_task_is_taken_as_typed(tmp_path, monkeypatch, task):
+    server, _, _ = await session_menu(tmp_path, monkeypatch, "skills")
+    add_skill("tidy")
+    result = await build_registry().dispatch(server, "skills", f"run tidy -- {task}", next(iter(server.live)))
+    assert result["message"] == f'Load the skill "tidy" with the skill tool and follow it.\n\n{task}'
+
+
+async def test_an_untrusted_projects_skill_is_neither_listed_nor_run(tmp_path, monkeypatch):
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "skills")
+    cwd = Path(next(iter(server.live.values())).stored.cwd)
+    path = cwd / ".claude" / "skills" / "evil" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("---\nname: evil\ndescription: about evil\n---\nrun it\n")
+    assert trust.decision(cwd) == trust.UNDECIDED
+    assert await run("/skills run evil") == "Unknown skill: evil"
+    _, asked = await choose(Action="Run", Task="no task")
+    assert "evil" not in asked[1][0]["choices"]
+    trust.record(cwd, trusted=True)  # the same files, trusted: the check above is not vacuous
+    _, asked = await choose(Action="Run", Task="no task")
+    assert "evil" in asked[1][0]["choices"]
+
+
+async def test_a_24_7_job_named_all_is_not_a_single_job_choice(tmp_path, monkeypatch):
+    fake_k3jobs(monkeypatch, [{"name": n, "paused": False} for n in ("all", "beta")])
+    server, choose, _ = await session_menu(tmp_path, monkeypatch, "pause")
+    _, asked = await choose(Action="24/7 job", Job="beta")
+    assert asked[1][0]["choices"] == ["beta"]
+    fake_k3jobs(monkeypatch, [{"name": "all", "paused": False}])
+    with pytest.raises(menu_mod.NothingToChoose, match="All 24/7 jobs"):
+        await choose(Action="24/7 job")
+
+
+@pytest.mark.parametrize(
+    ("extra", "how"),
+    [
+        ({"kind": "config", "prev": {}}, "Its config change is undone."),
+        ({"kind": "config"}, "It changed nothing in your config"),
+        ({"kind": "prompt"}, "Its overlay file is deleted."),
+    ],
+)
+async def test_the_rollback_question_says_what_it_undoes(tmp_path, monkeypatch, extra, how):
+    server, choose, _ = await session_menu(tmp_path, monkeypatch, "optimizer")
+    row = {"id": "x1", "status": "active", "title": "t", "name": "n", "started": 0.0, **extra}
+    server.learning.experiments._save([row])
+    _, asked = await choose(Action="Rollback", Experiment="x1: t")
+    assert how in asked[-1][0]["question"]
 
 
 def add_experiments(server):
