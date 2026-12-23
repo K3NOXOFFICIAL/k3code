@@ -49,7 +49,10 @@ def format_overview(perms: PermissionState) -> str:
 def _remove_from_config(path: Path, rule: Rule) -> bool:
     if not path.is_file():
         return False
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as e:
+        raise ValueError(f"{path} is not valid YAML ({type(e).__name__})") from None
     perms = data.get("permissions") or {}
     section = perms.get(rule.tool)
     hit = None

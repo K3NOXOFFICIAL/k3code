@@ -229,6 +229,18 @@ def test_remove_rule_refuses_when_the_rest_of_its_entry_cannot_be_kept(tmp_path)
     assert path.read_text() == before
 
 
+def test_removing_from_a_config_that_is_not_valid_yaml_is_a_clean_error(tmp_path) -> None:
+    """A user config that is not valid YAML must not let PyYAML's ParserError reach the user: _remove_from_config
+    raises a clean ValueError naming the file, which the permissions command already reports."""
+    from k3code.commands.permissions_cmd import _remove_from_config
+    from k3code.permissions.rules import Rule
+
+    path = tmp_path / "config.yaml"
+    path.write_text("permissions:\n  - [unclosed\nbad: [yaml\n")
+    with pytest.raises(ValueError, match="not valid YAML"):
+        _remove_from_config(path, Rule(tool="bash", pattern="ls *", action="allow"))
+
+
 def test_set_rule_replace_keeps_the_old_rule_when_the_add_fails(tmp_path, monkeypatch):
     perms = _perms(tmp_path, monkeypatch)
     set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project")

@@ -54,7 +54,8 @@ def test_the_advisor_tool_gets_the_whole_conversation_under_its_budget():
     ]
     text = advisor.budgeted_transcript(messages, 100_000)
     assert "SYSTEM PROMPT" not in text and "cut]" not in text
-    assert "u" * 5000 in text and "w" * 3000 in text and "tool bash: tool: " + "r" * 3000 in text
+    # the tool result names the tool it answers (no generic "tool:" role prefix inside): "tool bash: …"
+    assert "u" * 5000 in text and "w" * 3000 in text and "tool bash: " + "r" * 3000 in text
 
 
 def test_one_huge_tool_result_is_capped():
@@ -76,3 +77,14 @@ def test_no_transcript_when_even_cut_results_do_not_fit():
 def test_the_compaction_transcript_keeps_its_caps():
     text = advisor.transcript_text([{"role": "user", "content": "u" * 5000}])
     assert text == "user: " + "u" * 1500
+
+
+def test_a_tool_result_line_names_the_tool_not_the_generic_role_prefix():
+    """A tool result must read "tool <name>: …", not "tool <name>: tool: …": the generic role prefix inside the
+    named line is noise to the summarizer. A tool message with no call carries its name once."""
+    text = advisor.transcript_text([_tool("the result", name="bash")])
+    assert text == "tool bash: the result"
+    assert "tool bash: tool:" not in text
+    # a tool message without a name keeps the generic role prefix (no name to use)
+    text2 = advisor.transcript_text([{"role": "tool", "content": "res"}])
+    assert text2 == "tool: res"

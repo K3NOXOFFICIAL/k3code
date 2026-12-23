@@ -83,6 +83,23 @@ def test_store_sweep_honours_max_age_and_keep(tmp_path):
     assert store.get(a.session_id) is None and store.get(b.session_id) is not None
 
 
+def test_store_sweep_keeps_a_row_that_became_kept_after_the_read(tmp_path):
+    """The guard is a Python callable, not a SQL condition: a row that is unclaimed when the batch reads it but becomes
+    kept (a loop, automation or client now points at it) before the DELETE runs must survive, not be swept."""
+    store = SessionStore(tmp_path / "s.db")
+    sess = store.create()
+    now = time.time()
+    _age(store, sess.session_id, now - 2 * DAY)
+    calls = {"n": 0}
+
+    def keep(_sid: str) -> bool:
+        calls["n"] += 1
+        return calls["n"] > 1  # unclaimed at the read (doomed), kept by the time the DELETE re-checks
+
+    assert store.sweep_empty(now=now, max_age=DAY, keep=keep) == 0
+    assert store.get(sess.session_id) is not None  # kept, not swept
+
+
 async def _wait_until(cond, what: str, timeout: float = 10.0) -> None:
     """Poll ``cond`` until it holds: a bounded wait that fails naming ``what`` instead of stalling the suite."""
     deadline = time.monotonic() + timeout
@@ -561,8 +578,11 @@ def test_sweep_does_not_delete_a_row_saved_after_its_read(tmp_path, change):
     for sid in (raced.session_id, idle.session_id):
         _age(daemon_store, sid, now - 31 * DAY)
 
-    def keep(sid: str) -> bool:  # runs after the batch read, before the delete: the gap another process can hit
-        if sid == raced.session_id:
+    saved = {"done": False}
+
+    def keep(sid: str) -> bool:  # runs after the batch read and again before the delete: the gap to hit
+        if sid == raced.session_id and not saved["done"]:
+            saved["done"] = True  # the row changes once, in the gap; a second save would only repeat it
             change(stdio_store, raced)
         return False
 

@@ -11,10 +11,13 @@ the parent (the branch is kept, the parent model gets the details).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import os
 import re
 import shlex
+import signal
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,7 +110,10 @@ async def run_tests(cmd: str, cwd: str | Path, timeout: float = 600) -> tuple[bo
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
     except TimeoutError:
-        proc.kill()
+        # kill the whole group: bwrap's shell and the test process inside it are separate processes; killing only
+        # bwrap leaves the test running and it holds the pipes open, so wait() blocks past the timeout
+        with contextlib.suppress(ProcessLookupError):  # it may have exited while a child held the pipes open
+            os.killpg(proc.pid, signal.SIGKILL)
         await proc.wait()
         return False, f"tests timed out after {timeout:.0f}s"
     text = out.decode("utf-8", "replace")
