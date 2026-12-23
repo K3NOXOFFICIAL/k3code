@@ -274,8 +274,10 @@ async def remove(wt: Worktree, *, keep_branch: bool) -> None:
 
 
 async def head_sha(repo: str | Path) -> str:
-    _, out = await git(repo, "rev-parse", "HEAD")
-    return out.strip()
+    """The commit HEAD names, or "" when the repository has no commit yet: an empty answer lets a caller's truthiness
+    check ("not head_sha") skip it, instead of the git error text standing in for a SHA."""
+    rc, out = await git(repo, "rev-parse", "HEAD")
+    return out.strip() if rc == 0 else ""
 
 
 async def merge_trial(wt: Worktree) -> tuple[bool, str]:

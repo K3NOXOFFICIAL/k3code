@@ -307,3 +307,19 @@ async def test_the_git_helper_returns_stdout_alone_so_a_parsed_value_is_never_po
     victim = victim_tree(tmp_path)
     (repo / ".git" / "worktrees").symlink_to(victim, target_is_directory=True)
     assert await wt.worktrees_dir_problem(repo) is not None
+
+
+async def test_head_sha_is_empty_when_the_repository_has_no_commit(tmp_path) -> None:
+    """A caller's truthiness check ("not head_sha") must skip a repository with no commit yet: head_sha returns ""
+    there, not the git error text standing in for a SHA."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    assert await wt.head_sha(repo) == ""  # no commit: empty, so "not head_sha" skips it
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-q", "--allow-empty", "-m", "x"],
+        cwd=repo,
+        check=True,
+    )
+    sha = await wt.head_sha(repo)
+    assert len(sha) == 40 and sha.isalnum()  # a real SHA once there is a commit
