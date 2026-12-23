@@ -62,6 +62,10 @@ SANDBOXED_MODES = (PermissionMode.AUTO, PermissionMode.YOLO)
 #: the sandboxed command and for every unsandboxed child too (tools, gates, fan-out, git, MCP stdio): see
 #: :func:`child_env`.
 ENV_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "NO_COLOR", "COLORTERM")
+#: No ``git maintenance run --auto`` (``gc --auto`` before git 2.29) after a commit, a merge or a fetch. It prunes
+#: worktrees, and with ``.git/worktrees`` a symlink (a sandboxed command can plant one, see
+#: :func:`k3code.subagents.worktree.worktrees_dir_problem`) it deletes what is in the folder the link points to.
+NO_AUTO_MAINTENANCE = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
 #: Harness git (worktrees, merges, triggers, scope classification) runs in the daemon, outside the sandbox, on a
 #: repository the model may have written to. It never runs a hook or a fsmonitor program, and it reads no system or
 #: global git config (see :data:`HARNESS_GIT_ENV`). Diff callers add :data:`HARNESS_GIT_DIFF_FLAGS`.
@@ -74,7 +78,7 @@ ENV_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "T
 #: hooks and ``info/`` read-only (see :data:`GIT_CODE_ENTRIES`). It stays open for a repository config changed by
 #: anything else (an unsandboxed command someone approved, a process outside k3code) and for a driver the user keeps
 #: in the repository on purpose.
-HARNESS_GIT_CONFIG = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+HARNESS_GIT_CONFIG = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *NO_AUTO_MAINTENANCE)
 #: Environment of harness git: no system or global config (``~/.gitconfig`` could define a driver or an alias too).
 #: The cost is that the user's own settings do not apply to it either (``safe.directory``, LFS filters, a global
 #: ignore file).
