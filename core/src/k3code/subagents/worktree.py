@@ -19,7 +19,10 @@ _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "true"}
 
 
 async def git(cwd: str | Path, *args: str, timeout: float = 60) -> tuple[int, str]:
-    """Run git non-interactively; returns (returncode, stdout+stderr). Never raises on a non-zero exit."""
+    """Run git non-interactively; returns (returncode, text). On success the text is stdout alone, so a value a caller
+    parses (a path, a SHA, a directory) is never polluted by a warning git prints on stderr; on a non-zero exit the
+    text is stderr (or stdout when stderr is empty), so an error message keeps its detail. Never raises on a non-zero
+    exit."""
     from k3code.permissions.job_exec import clone_refusal
 
     if why := clone_refusal(cwd, f"git {args[0] if args else ''}".strip()):
@@ -30,11 +33,11 @@ async def git(cwd: str | Path, *args: str, timeout: float = 60) -> tuple[int, st
         cwd=str(cwd),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stderr=asyncio.subprocess.PIPE,
         env=harness_git_env(_GIT_ENV),
     )
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except TimeoutError:
         proc.kill()
         await proc.wait()
@@ -43,7 +46,10 @@ async def git(cwd: str | Path, *args: str, timeout: float = 60) -> tuple[int, st
         proc.kill()  # /stop mid-git: the process must not outlive the turn (a half-done merge, a held index lock)
         await asyncio.shield(proc.wait())
         raise
-    return proc.returncode or 0, out.decode("utf-8", "replace")
+    rc = proc.returncode or 0
+    stdout = out.decode("utf-8", "replace")
+    stderr = err.decode("utf-8", "replace")
+    return rc, (stderr or stdout) if rc != 0 else stdout
 
 
 #: One lock per repository checkout: every merge touches the one shared working tree and index, so two merges (two
@@ -106,9 +112,7 @@ async def worktrees_dir_problem(path: str | Path) -> str | None:
     rc, out = await git(path, "rev-parse", "--git-common-dir")
     if rc != 0 or not out.strip():
         return None  # not a repository: the git call that follows reports it
-    # Only the first line is the directory: the git helper merges stderr into stdout, so a warning git prints under
-    # load would otherwise become part of the path and make the folder check below look at the wrong place.
-    common = Path(path) / out.strip().splitlines()[0].strip()
+    common = Path(path) / out.strip()  # absolute for a linked worktree, relative to ``path`` otherwise
     folder = common / "worktrees"
     try:
         if folder.is_symlink() or (folder.exists() and not folder.resolve().is_relative_to(common.resolve())):

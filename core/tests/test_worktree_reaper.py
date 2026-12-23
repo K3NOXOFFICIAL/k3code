@@ -294,23 +294,16 @@ async def test_a_link_entry_to_a_file_in_the_worktrees_folder_also_stops_the_rea
     assert (victim / "marker.txt").exists()
 
 
-async def test_the_worktrees_check_reads_only_the_first_line_of_the_git_answer(tmp_path, monkeypatch) -> None:
-    """The git helper merges stderr into stdout, so a warning git prints under load lands after the common dir. The
-    check must read only the first line: a polluted answer would otherwise point the folder check at a path that does
-    not exist and miss the symlink, letting git worktree add prune through the link into its target."""
+async def test_the_git_helper_returns_stdout_alone_so_a_parsed_value_is_never_polluted(tmp_path) -> None:
+    """The git helper must not merge stderr into stdout: a warning git prints on stderr would land after a value the
+    caller parses (the common directory, a root path, a commit SHA) and corrupt it. On a zero exit the helper returns
+    stdout alone, so the value it parses is exactly what git wrote to stdout."""
     repo = git_repo(tmp_path / "repo")
+    rc, out = await wt.git(repo, "rev-parse", "--git-common-dir")
+    assert rc == 0 and out.strip() == ".git"  # the common directory, unpolluted
+    rc2, head = await wt.git(repo, "rev-parse", "HEAD")
+    assert rc2 == 0 and len(head.strip()) == 40 and head.strip().isalnum()  # a clean SHA, no stderr text mixed in
+    # The end-to-end value: the worktrees check reads the common directory and still sees the symlink.
     victim = victim_tree(tmp_path)
     (repo / ".git" / "worktrees").symlink_to(victim, target_is_directory=True)
-    before = sorted(p.relative_to(victim) for p in victim.rglob("*"))
-    real_git = wt.git
-
-    async def polluted(cwd, *args, **kw):
-        rc, out = await real_git(cwd, *args, **kw)
-        if args[:2] == ("rev-parse", "--git-common-dir"):
-            out = out + "warning: a load noise git printed to stderr\n"  # the helper merges stderr into stdout
-        return rc, out
-
-    monkeypatch.setattr(wt, "git", polluted)
-    assert await wt.worktrees_dir_problem(repo) is not None  # the symlink is still seen despite the polluted answer
-    assert await wt.reap(repo) is None
-    assert sorted(p.relative_to(victim) for p in victim.rglob("*")) == before  # the target was not pruned through
+    assert await wt.worktrees_dir_problem(repo) is not None
