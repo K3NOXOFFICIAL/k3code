@@ -129,10 +129,15 @@ if ! tar -xf "$work/src.tar" -C "$stage" 2>/dev/null; then
     case "$_br_m" in
       */) mkdir -p "$stage/$_br_m" ;;
       *)
-        _br_mode=$(tar -tvf "$work/src.tar" "$_br_m" 2>/dev/null | awk 'NR==1 { print $1 }')
+        _br_line=$(tar -tvf "$work/src.tar" "$_br_m" 2>/dev/null | awk 'NR==1 { print }')
+        _br_mode=${_br_line%% *}; _br_target=""
+        case "$_br_line" in *" -> "*) _br_target=${_br_line#* -> } ;; esac
         case "$_br_m" in */*) mkdir -p "$stage/${_br_m%/*}" ;; esac
-        tar -xOf "$work/src.tar" "$_br_m" >"$stage/$_br_m" || die "could not extract $_br_m"
-        case "$_br_mode" in *-x*) chmod 755 "$stage/$_br_m" ;; *) chmod 644 "$stage/$_br_m" ;; esac
+        case "$_br_mode" in
+          l*) rm -f "$stage/$_br_m"; ln -s "$_br_target" "$stage/$_br_m" || die "could not link $_br_m" ;;
+          *) tar -xOf "$work/src.tar" "$_br_m" >"$stage/$_br_m" || die "could not extract $_br_m"
+             case "$_br_mode" in *-x*) chmod 755 "$stage/$_br_m" ;; *) chmod 644 "$stage/$_br_m" ;; esac ;;
+        esac
         ;;
     esac
   done <"$_br_list"

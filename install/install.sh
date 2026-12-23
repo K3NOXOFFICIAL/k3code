@@ -181,8 +181,8 @@ can_fetch() { have curl || have wget; }
 
 tar_extract() { # tar_extract TARBALL DIR [STRIP]: unpack a tar archive (gz or not) into DIR, dropping the first
   # STRIP path components of each member when STRIP is given; when tar cannot create directories (its openat2 mkdir
-  # returns ENOSYS on some kernels and sandboxes), extract member by member: mkdir makes the directories and tar -xO
-  # writes each file's content, with the mode the archive lists for it. POSIX sh.
+  # returns ENOSYS on some kernels and sandboxes), extract member by member: mkdir makes the directories, ln -s
+  # recreates a symlink, and tar -xO writes each file's content with the mode the archive lists for it. POSIX sh.
   tb="$1"; dir="$2"; strip="${3:-0}"
   if [ "$strip" = 0 ]; then
     if tar -xf "$tb" -C "$dir" 2>/dev/null; then return 0; fi
@@ -206,8 +206,18 @@ tar_extract() { # tar_extract TARBALL DIR [STRIP]: unpack a tar archive (gz or n
       mkdir -p "$dir/$_te_out"
       continue
     fi
-    _te_mode=$(tar -tvf "$tb" "$_te_m" 2>/dev/null | awk 'NR==1 { print $1 }')
+    # One verbose line: its first field is the mode, and a symlink's line ends in "name -> target".
+    _te_line=$(tar -tvf "$tb" "$_te_m" 2>/dev/null | awk 'NR==1 { print }')
+    _te_mode=${_te_line%% *}; _te_target=""
+    case "$_te_line" in *" -> "*) _te_target=${_te_line#* -> } ;; esac
     case "$_te_out" in */*) mkdir -p "$dir/${_te_out%/*}" ;; esac
+    case "$_te_mode" in
+      l*) # a symlink: recreate the link, its target as the archive lists it
+        rm -f "$dir/$_te_out"
+        if [ -n "$_te_target" ] && ! ln -s "$_te_target" "$dir/$_te_out"; then _te_rc=1; fi
+        continue
+        ;;
+    esac
     if ! tar -xOf "$tb" "$_te_m" >"$dir/$_te_out"; then _te_rc=1; continue; fi
     case "$_te_mode" in *-x*) chmod 755 "$dir/$_te_out" ;; *) chmod 644 "$dir/$_te_out" ;; esac
   done <"$_te_list"

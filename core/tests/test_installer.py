@@ -818,13 +818,15 @@ def _tar_that_cannot_extract(root: Path) -> Path:
 @pytest.mark.parametrize("gz", [True, False], ids=["gz", "plain"])
 def test_tar_extract_unpacks_with_modes_and_optional_strip(tmp_path: Path, gz: bool) -> None:
     # tar's own mkdir can fail (openat2 ENOSYS) on some kernels and sandboxes; tar_extract then copies member by
-    # member. The fake tar forces that path everywhere: directories, file contents, the executable bit, and STRIP.
+    # member. The fake tar forces that path everywhere: directories, file contents, the executable bit, a symlink,
+    # and STRIP.
     pkg = tmp_path / "pkg"
     (pkg / "top" / "sub").mkdir(parents=True)
     (pkg / "top" / "sub" / "exe.sh").write_text("#!/bin/sh\n")
     (pkg / "top" / "sub" / "exe.sh").chmod(0o755)
     (pkg / "top" / "sub" / "note.txt").write_text("note")
     (pkg / "top" / "sub" / "note.txt").chmod(0o644)
+    (pkg / "top" / "sub" / "link").symlink_to("note.txt")  # a symlink the fallback must recreate, not copy
     arc = tmp_path / ("a.tar.gz" if gz else "a.tar")
     cmd = ["tar", "-czf" if gz else "-cf", str(arc), "-C", str(pkg), "top"]
     subprocess.run(cmd, check=True)
@@ -841,10 +843,12 @@ def test_tar_extract_unpacks_with_modes_and_optional_strip(tmp_path: Path, gz: b
     assert r.returncode == 0, r.stderr
     exe = out / "top" / "sub" / "exe.sh"
     note = out / "top" / "sub" / "note.txt"
+    link = out / "top" / "sub" / "link"
     assert exe.is_file() and note.is_file()
     assert exe.read_text() == "#!/bin/sh\n" and note.read_text() == "note"
     assert exe.stat().st_mode & 0o777 == 0o755  # the executable bit survives the member-wise copy
     assert note.stat().st_mode & 0o777 == 0o644
+    assert link.is_symlink() and os.readlink(link) == "note.txt"  # the symlink stays a symlink
 
 
 def test_tar_extract_strip_drops_the_leading_components(tmp_path: Path) -> None:
