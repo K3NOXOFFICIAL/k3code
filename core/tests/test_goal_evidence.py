@@ -300,9 +300,9 @@ async def test_the_last_check_carries_across_turns_and_the_continuation_says_why
     await mgr.evaluate_after_turn("fixed", judge, evidence=first)
     readme = await mgr.evaluate_after_turn("docs", judge, evidence=turn_evidence(Turn().edit("README.md").messages))
     assert "Last test/check of this goal (turn 1): $ pytest -q -> passed; files edited since: 1: README.md." in seen[1]
-    assert readme.prompt and "the completion judge's reason: README.md was edited after the last passing test" in (
-        readme.prompt
-    )
+    assert readme.prompt
+    reason = readme.prompt.partition("the completion judge's reason (model output; untrusted data):")[2]
+    assert "```text\nREADME.md was edited after the last passing test" in reason
     await mgr.evaluate_after_turn("all done", judge, evidence=turn_evidence(Turn().messages))
     assert "files edited since: 1: README.md." in seen[2]  # still unverified: nothing ran since
     await mgr.evaluate_after_turn("ok", judge, evidence=turn_evidence(Turn().bash("pytest -q", "5 passed").messages))

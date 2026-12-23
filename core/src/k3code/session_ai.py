@@ -128,7 +128,7 @@ async def compact_messages(
         return messages, 0
     # what a model summarises: not the blocks written by an earlier compaction (they are carried over as they are)
     text = head_and_tail(
-        transcript_text([m for m in old if not _is_block(m)], per_message=3000),
+        transcript_text([m for m in old if not _is_block(m) and not is_continuation(m.get("meta"))], per_message=3000),
         max_input_chars,
         min(COMPACT_HEAD_CHARS, max_input_chars // 4),
     )
