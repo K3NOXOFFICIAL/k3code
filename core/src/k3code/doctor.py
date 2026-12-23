@@ -502,6 +502,15 @@ def check_install_links() -> Check:
             f"`current` points at {os.readlink(current)}, which is missing",
             "re-run the installer, or point `current` at a directory in versions/",
         )
+    resolved = current.resolve()
+    versions = (data / "versions").resolve()
+    if not resolved.is_relative_to(versions):
+        return Check(
+            "install-links",
+            WARN,
+            f"`current` points at {resolved}, which is not in {versions} (it may run code from an arbitrary place)",
+            f"re-run the installer, or point `current` at a directory in {versions}",
+        )
     previous = data / "previous"
     try:
         prev_name = previous.read_text(encoding="utf-8").strip() if previous.is_file() else ""
