@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 NO_UI_FLAG = "--no-ui"
 #: Shell commands whose bare form opens the menu of the slash command of the same name (cli.py: ``_bare_menu``).
-SHELL_MENUS = frozenset({"task"})
+SHELL_MENUS = frozenset({"jobs", "task"})
 RUN, CANCEL = "Run", "Cancel"
 
 
@@ -69,13 +69,15 @@ class Step:
 class Action:
     """One entry of the menu. The steps of a page are asked together; a later page sees the answers of the earlier ones.
 
-    ``command`` names another slash command when that is the one which does the work."""
+    ``command`` names another slash command when that is the one which does the work. ``confirm`` is for what cannot be
+    undone: the last question asks this instead, with Cancel as its first choice."""
 
     label: str
     args: tuple[str, ...] = ()
     help: str = ""
     pages: tuple[tuple[Step, ...], ...] = ()
     command: str = ""
+    confirm: str = ""
 
 
 @dataclass(frozen=True)
@@ -146,7 +148,8 @@ async def build(menu: Menu, name: str, ctx: Any, session_id: str, ask: Ask) -> s
             return None
         words += more
     line = f"/{shlex.join([action.command or name, *words])}"
-    agreed = await _pick(ask, "Run", f"Run this command?\n{line}", (Choice(RUN), Choice(CANCEL)))
+    options = (Choice(CANCEL), Choice(RUN)) if action.confirm else (Choice(RUN), Choice(CANCEL))
+    agreed = await _pick(ask, "Run", f"{action.confirm or 'Run this command?'}\n{line}", options)
     return line if agreed == RUN else None
 
 

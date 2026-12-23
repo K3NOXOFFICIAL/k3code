@@ -22,6 +22,7 @@ from k3code.automation.jobs_import import guard_lines
 from k3code.automation.unattended_perms import YOLO_WARNING, mode_badge
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, split_args
+from k3code.commands.jobs_menu import MENU
 
 USAGE = (
     "/jobs [list] | create|add|new [flags] <prompt> | status|stop|pause|resume|rm|logs <job> | bg | attach <job>\n"
@@ -368,6 +369,8 @@ def _prereq_warnings() -> list[str]:
 
 
 class JobsCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(name="jobs", help=USAGE)
 

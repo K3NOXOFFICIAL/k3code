@@ -12,6 +12,7 @@ import pytest
 from click.testing import CliRunner
 
 from k3code import cli as cli_mod
+from k3code.commands import jobs as jobs_mod
 from k3code.commands import menu as menu_mod
 from k3code.commands import task as task_mod
 from k3code.commands.builtin import build_registry
@@ -47,7 +48,6 @@ PENDING: frozenset[str] = frozenset(
         "help",
         "hist",
         "import",
-        "jobs",
         "k3jobs",
         "learn",
         "learned",
@@ -262,10 +262,96 @@ async def test_stop_offers_the_running_tasks_and_pause_uses_jobs(tmp_path, monke
 
 @pytest.mark.parametrize(
     ("command", "menu"),
-    [("task list", True), ("task --no-ui", True), ("task", False), ("task create --once", True), ("jobs", True)],
+    [("task list", True), ("task --no-ui", True), ("task", False), ("task create --once", True), ("maxagents", True)],
 )
 async def test_arguments_no_ui_and_other_clients_send_no_ui_request(tmp_path, monkeypatch, command, menu):
     result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=command, menu=menu)
+    assert result["type"] == "message" and result["output"] and asked == [] and ended == []
+
+
+def answering(answers, asked=None):
+    """An ``ask`` for menu.build that answers each question by its header."""
+
+    async def ask(questions):
+        if asked is not None:
+            asked.append(questions)
+        return {q["qid"]: answers[q["header"]] for q in questions if q["header"] in answers}
+
+    return ask
+
+
+async def test_the_new_job_menu_builds_a_create_line(tmp_path, monkeypatch):
+    answers = {"Action": "New", "Schedule": "every day at 09:00", "Mode": "accept-edits", "Turns": "no limit"}
+    answers |= {"Budget": "2.5", "Name": "night watch", "Prompt": "fix --yolo's docs", "Run": "Run"}
+    _, asked, ended, _ = await open_menu(tmp_path, monkeypatch, answers, command="jobs")
+    assert [[q["header"] for q in page] for page in asked] == [
+        *(["Action"], ["Model", "Schedule", "Mode", "Turns"], ["Budget", "Name"], ["Prompt"], ["Run"]),
+    ]
+    assert ended[0]["notice"] == ""
+    words = shlex.split(ended[0]["command"])
+    assert words[:2] == ["/jobs", "create"]
+    spec = jobs_mod.parse_create(words[2:])
+    want = {"interval": "daily 09:00", "mode": "accept-edits", "forever": True, "budget_usd": 2.5}
+    want |= {"name": "night watch", "prompt": "fix --yolo's docs", "yolo_ok": False, "model": "", "max_turns": None}
+    assert {k: getattr(spec, k) for k in want} == want
+
+
+async def test_a_new_job_with_only_a_prompt_and_with_typed_limits(tmp_path, monkeypatch):
+    server, _, _ = await gateway(tmp_path, monkeypatch)
+    menu = build_registry().get("jobs").menu
+    answers = {"Action": "New", "Budget": "no cap", "Prompt": "look", "Run": "Run"}
+    line = await menu_mod.build(menu, "jobs", server, "s", answering({**answers, "Mode": "auto"}))
+    assert line == "/jobs create --mode=auto -- look"
+    typed = {**answers, "Schedule": "0 9 * * 1", "Turns": "7"}
+    line = await menu_mod.build(menu, "jobs", server, "s", answering(typed))
+    spec = jobs_mod.parse_create(shlex.split(line)[2:])
+    assert (spec.interval, spec.max_turns, spec.budget_usd) == ("0 9 * * 1", 7, None)
+
+
+@pytest.mark.parametrize(
+    ("action", "more", "line", "state"),
+    [
+        ("Status", {}, "/jobs status {id}", "active"),
+        ("Status", {"Job": "All jobs"}, "/jobs status", "active"),
+        ("Logs", {"Lines": "default"}, "/jobs logs {id}", "active"),
+        ("Logs", {"Lines": "100"}, "/jobs logs {id} -n 100", "active"),
+        ("Ticks", {"Runs": "7"}, "/jobs ticks {id} -n 7", "active"),
+        ("Pause", {}, "/jobs pause {id}", "paused"),
+        ("Resume", {}, "/jobs resume {id}", "active"),
+        ("Stop", {}, "/jobs stop {id}", "stopped"),
+        ("Remove", {}, "/jobs rm {id}", None),
+        ("Attach", {}, "/jobs attach {id}", "active"),
+    ],
+)
+async def test_each_jobs_action_picks_a_job_and_its_line_runs(tmp_path, monkeypatch, action, more, line, state):
+    server, manager, _ = await gateway(tmp_path, monkeypatch)
+    row = manager.create(session_id="s", prompt="p", name="fix")
+    if action == "Resume":
+        manager.pause(row["id"])
+    asked = []
+    answers = {"Action": action, "Job": f"fix ({row['id']})", "Run": "Run", **more}
+    cmd = build_registry().get("jobs")
+    built = await menu_mod.build(cmd.menu, "jobs", server, "s", answering(answers, asked))
+    assert built == line.format(id=row["id"])
+    assert asked[-1][0]["choices"][0] == ("Cancel" if action == "Remove" else "Run")
+    out = (await cmd.handle(server, None, built.partition(" ")[2]))["output"]
+    assert "fix" in out and "Unknown" not in out and "No job matches" not in out
+    left = {r["id"]: r["state"] for r in manager.list()}
+    assert left == ({row["id"]: state} if state else {})
+    await manager.close()
+
+
+@pytest.mark.parametrize(
+    ("action", "notice"), [("Logs", "No jobs."), ("Pause", "No job is active."), ("Resume", "No job is paused.")]
+)
+async def test_a_jobs_action_without_a_job_to_pick_says_so(tmp_path, monkeypatch, action, notice):
+    _, _, ended, _ = await open_menu(tmp_path, monkeypatch, {"Action": action}, command="jobs")
+    assert ended == [{"command": "", "notice": notice}]
+
+
+@pytest.mark.parametrize("command", ["jobs list", "jobs status", "jobs create --plan", "jobs --no-ui"])
+async def test_jobs_with_arguments_sends_no_ui_request(tmp_path, monkeypatch, command):
+    result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=command)
     assert result["type"] == "message" and result["output"] and asked == [] and ended == []
 
 
@@ -396,6 +482,12 @@ def test_arguments_run_at_once_and_flags_without_a_text_name_what_is_missing(she
     result, launched, sent = shell("task", "--once")
     assert result.exit_code == 2 and launched == [] and len(sent) == 1
     assert "the task text is missing" in result.output and "k3code task --once" in result.output
+
+
+def test_jobs_with_a_subcommand_runs_at_once(shell):
+    for no_ui in ([], ["--no-ui"]):
+        result, launched, sent = shell("jobs", *no_ui, "create", "--once-more", "fix it")
+        assert result.exit_code == 0 and launched == [] and sent.pop().endswith(" --once-more 'fix it'")
 
 
 def test_without_a_tui_the_shell_asks_with_the_arrow_key_prompt(shell, monkeypatch):

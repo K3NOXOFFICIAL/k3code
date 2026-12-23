@@ -1042,6 +1042,17 @@ def _launch_menu(name: str) -> None:
     )
 
 
+def _bare_menu(ctx: click.Context, name: str, no_ui: bool) -> None:
+    """The bare form of a command group: the menu of ``/name``, or the group's help and exit code 2 without a UI."""
+    from k3code.commands.menu import NO_UI_FLAG, shell_args
+
+    _, ui = shell_args([NO_UI_FLAG] if no_ui else [])
+    if ui:
+        _launch_menu(name)
+    click.echo(ctx.get_help(), err=True)
+    ctx.exit(2)
+
+
 def _launch_tui(
     *,
     model: str | None = None,
@@ -2294,9 +2305,13 @@ def slash_cmd(command: tuple[str, ...], socket_opt: Path | None) -> None:
 # ── jobs (k3jobs spec import) ─────────────────────────────────────────
 
 
-@cli.group("jobs")
-def jobs_group() -> None:
-    """Manage /jobs: create one in the daemon, import old k3jobs specs."""
+@cli.group("jobs", invoke_without_command=True)
+@click.option("--no-ui", is_flag=True, help="Never open the menu")
+@click.pass_context
+def jobs_group(ctx: click.Context, no_ui: bool) -> None:
+    """Manage /jobs: create one in the daemon, import old k3jobs specs. Alone it opens a menu of all /jobs actions."""
+    if ctx.invoked_subcommand is None:
+        _bare_menu(ctx, "jobs", no_ui)
 
 
 @jobs_group.command("import")
