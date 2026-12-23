@@ -59,6 +59,11 @@ class ScopeCommand(CommandDef):
         return _msg(f"The next task will be treated as '{level}' (danger checks still apply).")
 
 
+def _one_line(text: str, limit: int = 100) -> str:
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else flat[:limit] + "…"
+
+
 def _proposal(question: str, *, pending: bool = True) -> tuple[tuple[Step, ...], ...]:
     """The page that picks a proposal: a pending one, or any of them with the pending ones first."""
 
@@ -68,9 +73,66 @@ def _proposal(question: str, *, pending: bool = True) -> tuple[tuple[Step, ...],
             items = [p for p in items if p.status == "pending"]
         if not items:
             raise NothingToChoose("No pending proposals." if pending else "No proposals.")
-        return [Choice(f"{p.id} [{p.kind}]", (p.id,), f"{p.status}: {' '.join(p.text.split())[:100]}") for p in items]
+        return [Choice(f"{p.id} [{p.kind}]", (p.id,), f"{p.status}: {_one_line(p.text)}") for p in items]
 
     return ((Step("Proposal", question, choices),),)
+
+
+_BODY_EXCERPT = 1500  # the accept confirmation cuts a long SKILL.md or file body here
+
+
+def _clip(text: str, limit: int | None, pid: str) -> str:
+    text = text.rstrip()
+    if limit is None or len(text) <= limit:
+        return text
+    return f"{text[:limit].rstrip()}\n… see /proposals show {pid}"
+
+
+def _pick(d: dict[str, Any], *keys: str) -> str:
+    return ", ".join(f"{k}={d[k]}" for k in keys if d.get(k) not in (None, "", [], {}))
+
+
+def _payload_lines(p: Any, limit: int | None = None) -> list[str]:
+    """What accepting a learned proposal applies, for `/proposals show` (limit None) and the accept confirmation."""
+    pl = p.payload
+    if p.kind == "skill" and pl.get("op") == "save":
+        body = curator.draft_text(pl) or pl.get("body") or "(the draft is gone)"
+        return ["", "SKILL.md that accepting saves:", _clip(str(body), limit, p.id)]
+    if p.kind == "permission_rule":
+        if pl.get("auto_do"):
+            return [
+                f"Effect: auto mode approves high-risk plans without asking in {pl.get('project') or '(no project)'}"
+            ]
+        return [f"Rule: {_pick(pl, 'tool', 'pattern', 'action', 'scope')}"]
+    kind, op = pl.get("type"), pl.get("op")
+    if op == "recipe" and kind == "skill":
+        return [f"Pins skills: {', '.join(str(n) for n in pl.get('skills') or [])}"]
+    if op == "recipe" and kind == "commands":
+        cmds = pl.get("commands") or {}
+        return [f"Commands ({pl.get('stack')}@{pl.get('dir', '.')}):", *(f"  {k}: {v}" for k, v in cmds.items())]
+    if kind == "rule" or op == "allow_rules":
+        rules = pl.get("rules") or []
+        return [
+            "Rules:",
+            *(f"  {_pick(r, 'tool', 'pattern', 'action')}" for r in rules),
+        ]
+    if op == "recipe" and kind == "mcp":
+        srv = pl.get("server") or {}
+        return [f"MCP server {pl.get('name')}: {_pick(srv, 'command', 'args', 'url', 'bearer_env')}"]
+    if op == "recipe" and kind == "hook":
+        entry = pl.get("entry") or {}
+        return [f"Hook on {pl.get('event') or 'PostToolUse'}: {_pick(entry, 'command', 'matcher', 'project')}"]
+    if op == "write_file":
+        return [f"Writes {pl.get('path')}:", _clip(str(pl.get("content") or ""), limit, p.id)]
+    if op == "draft_memory":
+        return [f"Drafts and writes {pl.get('path')}"]
+    if p.kind == "preference":
+        return [f"Remembers: {pl.get('text')}"]
+    if p.kind == "project_gotcha":
+        return [f"Adds the pitfall: {pl.get('line')}"]
+    if p.kind == "optimizer":
+        return [f"Overlay: {pl.get('overlay') or {'task_tiers': pl.get('task_tiers')}}"]
+    return []
 
 
 async def _confirm_dismiss(state: MenuState) -> str:
@@ -84,7 +146,8 @@ async def _confirm_accept(state: MenuState) -> str:
     p = state.ctx.autonomy.proposals.get(state.args[-1])
     if p is None:
         raise NothingToChoose(f"No such proposal: {state.args[-1]}")
-    return f"Accept {p.id}? It will do this:\n{p.action}"
+    lines = [f"Accept {p.id} [{p.kind}]? It will do this:", p.text, p.action, *_payload_lines(p, _BODY_EXCERPT)]
+    return "\n".join(lines)
 
 
 MENU = Menu(
@@ -122,9 +185,7 @@ class ProposalsCommand(CommandDef):
             if p is None:
                 return _msg(f"No such proposal: {parts[1]}")
             lines = [f"{p.id} [{p.kind}] ({p.status})", p.text, f"Accepting: {p.action}"]
-            if p.kind == "skill" and p.payload.get("op") == "save":
-                body = curator.draft_text(p.payload) or p.payload.get("body") or "(the draft is gone)"
-                lines += ["", "SKILL.md that accepting saves:", str(body).rstrip()]
+            lines += _payload_lines(p)
             return _msg("\n".join(lines))
         if parts[:1] in (["accept"], ["dismiss"]):
             if len(parts) < 2:
