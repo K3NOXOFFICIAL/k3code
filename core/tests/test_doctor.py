@@ -189,6 +189,24 @@ def test_browser_check_reports_playwright_and_chromium(monkeypatch, tmp_path):
     assert chk.status == doctor.OK and "Playwright and Chromium" in chk.detail
 
 
+def test_browser_check_counts_only_directories_as_chromium(monkeypatch, tmp_path):
+    """A file named ``chromium*`` in the browsers dir is not a Chromium install: the check reports Chromium missing
+    instead of treating the stray file as a Chromium directory."""
+    import importlib.util
+
+    from k3code import doctor
+
+    monkeypatch.setenv("K3CODE_DATA", str(tmp_path / "data"))
+    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "playwright" else None)
+    browsers = tmp_path / "data" / "browsers"
+    browsers.mkdir(parents=True)
+    (browsers / "chromium_stray").write_text("")  # a file, not a directory
+    chk = doctor.check_browser()
+    assert chk.status == doctor.WARN
+    assert "Chromium is missing" in chk.detail
+
+
 def test_browser_check_finds_the_headless_shell_playwright_installs(monkeypatch, tmp_path):
     """#104: Playwright 1.63 names the binary chrome-headless-shell; the check only knew chrome and headless_shell, so
     every fresh install warned 'no executable browser' and told the user to re-run an installer that skips Chromium."""
@@ -233,7 +251,11 @@ def _browser_with_tools(monkeypatch, tmp_path, ldd_out=None, apt=True, apt_knows
         tools["ldd"] = "".join(f"echo '{ln}'\n" for ln in ldd_out)
     if apt:
         tools["apt-get"] = "exit 0\n"
-        tools["apt-cache"] = 'case "$2" in ' + "|".join(apt_knows or ("-",)) + ") exit 0 ;; *) exit 100 ;; esac\n"
+        # real `apt-cache show <pkg>` prints a "Package: <name>" header and exits 0 for a package it lists, 100
+        # otherwise; the mock must do the same so the output check (not just the exit code) is exercised
+        tools["apt-cache"] = (
+            'case "$2" in ' + "|".join(apt_knows or ("-",)) + ') echo "Package: $2"; exit 0 ;; *) exit 100 ;; esac\n'
+        )
     for name, body in tools.items():
         (bindir / name).write_text("#!/bin/sh\n" + body)
         (bindir / name).chmod(0o755)
@@ -268,6 +290,35 @@ def test_browser_check_picks_the_alsa_package_this_release_has(monkeypatch, tmp_
     """Ubuntu 24.04 renamed libasound2 to libasound2t64; older releases still ship libasound2."""
     doctor = _browser_with_tools(monkeypatch, tmp_path, ("\tlibasound.so.2 => not found",))
     assert doctor.check_browser().fix == "sudo apt-get install -y libasound2"
+
+
+def test_apt_package_needs_a_listed_package_not_just_a_zero_exit(monkeypatch):
+    """apt-cache show can exit 0 for "no packages found" (an empty or stale list); the t64 package is used only
+    when the output actually carries its Package: header, so a zero exit with no such header keeps the plain name."""
+    import subprocess
+
+    from k3code import doctor
+
+    # exit 0 but no Package: header (the "no packages found" case)
+    monkeypatch.setattr(
+        doctor.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="No packages found\n", stderr=""),
+    )
+    assert doctor._apt_package("libasound2") == "libasound2"
+    # a real listing carries the header
+    listed = "Package: libasound2t64\nArchitecture: amd64\n"
+    monkeypatch.setattr(
+        doctor.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=listed, stderr="")
+    )
+    assert doctor._apt_package("libasound2") == "libasound2t64"
+    # a non-zero exit keeps the plain name
+    monkeypatch.setattr(
+        doctor.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 100, stdout="", stderr=""),
+    )
+    assert doctor._apt_package("libasound2") == "libasound2"
 
 
 def test_browser_check_sends_other_missing_libraries_to_playwright_install_deps(monkeypatch, tmp_path):
@@ -311,6 +362,23 @@ def test_env_file_check_flags_a_loose_mode_and_export_lines(monkeypatch, tmp_pat
     chk = doctor.check_env_file()
     assert chk.status == doctor.WARN and "rejects 'export'" in chk.detail and "line 2" in chk.detail
     assert "fake" not in chk.detail + chk.fix  # values are never echoed
+
+
+def test_env_file_check_flags_a_line_without_an_equals(monkeypatch, tmp_path):
+    """systemd EnvironmentFile is KEY=value per line: a line that is not a comment, not blank and holds no '=' is
+    not a variable the daemon can read, so the check warns (a stray word or a half-pasted line)."""
+    from k3code import doctor
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    env = tmp_path / "k3code" / "env"
+    env.parent.mkdir()
+    env.write_text("K3CODE_API_KEY=fake\nstray word\n\n# a comment\n")
+    env.chmod(0o600)
+    chk = doctor.check_env_file()
+    assert chk.status == doctor.WARN and "hold no '='" in chk.detail and "line 2" in chk.detail
+    # comments ("#" and ";"), blanks and "\"-continued values are fine
+    env.write_text("# just a comment\n; comment\n\nK3CODE_API_KEY=fake\\\ncontinued\n")
+    assert doctor.check_env_file().status == doctor.OK
 
 
 def test_linger_check_warns_only_for_an_installed_unit_with_lingering_off(monkeypatch, tmp_path):
@@ -373,6 +441,22 @@ def test_install_links_check_flags_a_dangling_current_and_a_missing_previous(mon
     assert doctor.check_install_links().status == doctor.OK
 
 
+def test_install_links_check_warns_when_current_points_outside_versions(monkeypatch, tmp_path):
+    """A ``current`` symlink that resolves to a directory outside ``versions/`` runs code from an arbitrary place:
+    the check says so instead of reporting it installed."""
+    from k3code import doctor
+
+    data = tmp_path / "data"
+    (data / "versions").mkdir(parents=True)
+    outside = tmp_path / "somewhere-else"
+    outside.mkdir()
+    monkeypatch.setenv("K3CODE_DATA", str(data))
+    (data / "current").symlink_to(outside)
+    chk = doctor.check_install_links()
+    assert chk.status == doctor.WARN
+    assert "not in" in chk.detail and "arbitrary place" in chk.detail
+
+
 async def test_check_daemon_reports_the_running_version(tmp_path):
     import asyncio
 
@@ -404,6 +488,20 @@ def test_searxng_check_reads_the_research_setting(monkeypatch, tmp_path):
     assert "not configured" in doctor.check_searxng().detail
     (tmp_path / "home" / "config.yaml").write_text("research:\n  searxng_url: https://search.example.invalid\n")
     assert "search.example.invalid" in doctor.check_searxng().detail
+
+
+def test_searxng_check_warns_on_a_url_without_a_host(monkeypatch, tmp_path):
+    """A ``searxng_url`` with no host (``https://``, ``not a url``, ``://x``) is not a working search endpoint: the
+    check says so instead of reporting it configured."""
+    from k3code import doctor
+
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    for bad in ("https://", "not a url", "://x", "ftp://x", "http://host:port"):
+        (tmp_path / "home" / "config.yaml").write_text(f"research:\n  searxng_url: {bad}\n")
+        chk = doctor.check_searxng()
+        assert chk.status == doctor.WARN, f"{bad!r} should warn, got {chk.status}: {chk.detail}"
+        assert "not a valid http(s) URL with a host" in chk.detail
 
 
 def test_doctor_install_flag_exits_zero_with_no_providers(monkeypatch):
@@ -798,3 +896,25 @@ def test_check_vendor_warns_when_the_script_times_out(monkeypatch, tmp_path):
     monkeypatch.setattr(doctor.subprocess, "run", run)
     c = doctor.check_vendor()
     assert c.status == doctor.WARN and "timed out" in c.detail
+
+
+def test_isolation_check_reports_the_tui_url_and_other_hermes_vars_together(monkeypatch):
+    """The check names every Hermes env that leaks in: HERMES_TUI_GATEWAY_URL (overrides the daemon socket) AND the
+    other HERMES_ vars, not only one of them — an early return used to drop the others when the TUI URL was set."""
+    from k3code import doctor
+
+    monkeypatch.setenv("HERMES_TUI_GATEWAY_URL", "unix:///tmp/x.sock")
+    monkeypatch.setenv("HERMES_API_KEY", "x")
+    monkeypatch.setenv("HERMES_MODEL", "y")
+    chk = doctor.check_isolation()
+    assert chk.status == doctor.WARN
+    assert "HERMES_TUI_GATEWAY_URL" in chk.detail and "overrides the daemon socket" in chk.detail
+    assert "HERMES_API_KEY" in chk.detail and "HERMES_MODEL" in chk.detail  # the others are named too
+    # only the TUI URL set: one problem, no leaked list
+    monkeypatch.delenv("HERMES_API_KEY")
+    monkeypatch.delenv("HERMES_MODEL")
+    chk = doctor.check_isolation()
+    assert chk.status == doctor.WARN and "HERMES_TUI_GATEWAY_URL" in chk.detail
+    # nothing set: OK
+    monkeypatch.delenv("HERMES_TUI_GATEWAY_URL")
+    assert doctor.check_isolation().status == doctor.OK

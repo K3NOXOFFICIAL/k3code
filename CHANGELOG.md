@@ -12,6 +12,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - **A wandering stop no longer stops a /goal.** The checkpoint comes first (`reliability.loop_limits.wander_recoveries`, one by default). At a wandering stop after it (`wander_stop`), the next turn starts with a note to change approach and produce a result; the goal pauses at the third stop in a row without progress. Going on does not renew the checkpoint; `/goal resume` renews the checkpoint and the count of stops.
 
 ### Fixed
+- **A `config.yaml` that is not valid YAML reports a clean error, not a traceback.** `load_config` let PyYAML's ParserError reach the user as a stack trace. It now raises a clean `confio.ConfigError` naming the file and the line, and the CLI prints it and exits with the config error code (78). A test covers it.
 - **Deleting a session or `/daemon pause` ends its running job precheck.** The precheck ran on, and after a deletion the cycle still started a turn in the deleted session.
 - **The daily learning pass writes only in its own daemon's home.** It looked the home up again after a wait, so a test's leftover task could write `~/.k3code/skills/.curator.json`.
 - **A `--once` job interrupted during a plan approval no longer ends as done.** When the daemon shut down while the approval was open, the run read as completed.
