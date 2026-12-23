@@ -878,6 +878,28 @@ def test_tar_extract_strip_drops_the_leading_components(tmp_path: Path) -> None:
     assert not (out / "repo-1").exists()
 
 
+def test_tar_extract_falls_back_to_tmp_when_tmpdir_does_not_exist(tmp_path: Path) -> None:
+    # The fallback stages its member list in TMPDIR; a TMPDIR that does not exist would fail mktemp and lose the whole
+    # extraction. It falls back to /tmp, so the archive still unpacks.
+    pkg = tmp_path / "pkg"
+    (pkg / "t").mkdir(parents=True)
+    (pkg / "t" / "f.txt").write_text("x")
+    arc = tmp_path / "a.tar.gz"
+    subprocess.run(["tar", "-czf", str(arc), "-C", str(pkg), "t"], check=True)
+    out = tmp_path / "out"
+    out.mkdir()
+    fake = _tar_that_cannot_extract(tmp_path)
+    r = subprocess.run(
+        ["sh", "-c", _tar_extract_fn() + '\ntar_extract "$1" "$2" "${3:-0}"', "x", str(arc), str(out), "0"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": f"{fake}:{os.environ['PATH']}", "TMPDIR": str(tmp_path / "does-not-exist")},
+    )
+    assert r.returncode == 0, r.stderr
+    assert (out / "t" / "f.txt").is_file()
+
+
 def test_a_stale_lock_takes_the_stage_dir_the_killed_install_left(tmp_path: Path) -> None:
     # SIGKILL skips the trap: a from-git checkout or a Go unpacked in DATA/tmp stays until the next run takes the lock
     lock = _stale_lock(tmp_path)

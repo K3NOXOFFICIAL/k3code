@@ -192,7 +192,10 @@ tar_extract() { # tar_extract TARBALL DIR [STRIP]: unpack a tar archive (gz or n
   # One verbose pass lists every member with its mode and any symlink target (tab-separated: name, mode, target),
   # so the loop below runs only tar -xO per file. The name is the fields after the time column; a symlink's line
   # ends in "name -> target", whose target becomes the third field.
-  _te_list=$(mktemp "${TMPDIR:-/tmp}/k3code-tarlist.XXXXXX") || return 1
+  # A TMPDIR that does not exist would fail mktemp: fall back to /tmp, which the fallback only reaches when the
+  # whole extraction already failed.
+  _te_list=$(mktemp "${TMPDIR:-/tmp}/k3code-tarlist.XXXXXX" 2>/dev/null) ||
+    _te_list=$(mktemp "/tmp/k3code-tarlist.XXXXXX" 2>/dev/null) || return 1
   tar -tvf "$tb" 2>/dev/null | awk '{
     mode = $1
     name = ""
