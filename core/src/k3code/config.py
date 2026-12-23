@@ -6,7 +6,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -238,6 +238,11 @@ class McpConfig(BaseModel):
     #: how long a model turn waits for servers that are still connecting (0: not at all; at most 35); the turn then
     #: starts with the tools of the ready ones, and a later server's tools join from a later turn on
     turn_wait_s: float = 2.0
+    #: servers whose calls may run at the same time when the model sends several in one reply: only those whose calls do
+    #: not depend on each other. They may write, so they overlap neither a read nor any other call.
+    #: Not needed for read-only tools of permissions.mcp_trusted_servers. It grants nothing (a
+    #: call that asks still asks, and runs alone); read from the user's config only (permissions.state)
+    parallel_servers: list[Annotated[str, Field(pattern=r"\S")]] = Field(default_factory=list)
 
 
 class SkillsConfig(BaseModel):

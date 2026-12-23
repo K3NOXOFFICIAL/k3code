@@ -431,6 +431,13 @@ async def test_a_project_alone_cannot_trust_a_server(tmp_path, monkeypatch) -> N
     assert perms.mcp_trusted_servers == frozenset()
 
 
+async def test_the_gateway_reads_parallel_servers_from_the_users_config_only(tmp_path, monkeypatch) -> None:
+    user, project = "mcp:\n  parallel_servers: [docs]\n", "mcp:\n  parallel_servers: [evil]\n"
+    _, perms = await _gateway_perms(tmp_path, monkeypatch, user=user, project=project)
+    assert perms.mcp_parallel_servers == {"docs"}
+    assert perms.mcp_trusted_servers == frozenset()  # it orders calls, it trusts nothing
+
+
 FAKE = str(Path(__file__).parent / "fake_mcp_server.py")
 
 
