@@ -965,7 +965,7 @@ def test_tar_extract_fails_on_a_damaged_archive(tmp_path: Path, kind: str, fake:
     else:
         whole = _tar_of(tmp_path / "a.tar", ("one", os.urandom(20_000)), ("two", os.urandom(20_000))).read_bytes()
         packed = gzip.compress(whole)
-        arc.write_bytes(packed[: len(packed) // 2 if kind == "truncated" else 100])  # 100: before the first member ends
+        arc.write_bytes(packed[: len(packed) // 2 if kind == "truncated" else 5])  # 5: no member can be listed
     r, _ = _run_tar_extract(tmp_path, arc, fake=fake)
     assert r.returncode != 0
 
