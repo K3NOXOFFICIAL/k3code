@@ -20,7 +20,8 @@ from k3code.learning.critic import SKILL_NAME, Candidate, Gate
 from k3code.learning.ranking import jaccard, tokens
 from k3code.memory import MAX_FACT_CHARS as MAX_FACT_CHARS  # the cap lives in memory, which re-applies it on read
 from k3code.memory import MAX_LEARNED_NOTES, Note, clean_fact, read_notes, write_learned
-from k3code.paths import ensure_private_dir, home, private_file
+from k3code.paths import ensure_private_dir, private_file
+from k3code.paths import home as k3code_home
 from k3code.providers.types import Message, is_harness_text
 from k3code.redact import scrub_text
 from k3code.routing.tiers import TaskKind
@@ -180,8 +181,8 @@ def reconcile(
     return kept, changed
 
 
-def write_draft(name: str, description: str, body: str) -> Path:
-    d = home() / "skills" / "_drafts" / name
+def write_draft(name: str, description: str, body: str, home: Path | None = None) -> Path:
+    d = (home or k3code_home()) / "skills" / "_drafts" / name
     ensure_private_dir(d)  # a draft is written from the session: 0700/0600, and it keeps both when accepted
     md = private_file(d / "SKILL.md")
     md.write_text(f"---\nname: {name}\ndescription: {description}\n---\n\n{body.strip()}\n", encoding="utf-8")
@@ -192,10 +193,10 @@ def _is_save_card(p: Proposal) -> bool:
     return p.kind == "skill" and p.payload.get("op") == "save"
 
 
-def _known_skills(existing: list[Proposal]) -> list[set[str]]:
+def _known_skills(existing: list[Proposal], home: Path) -> list[set[str]]:
     """Token sets of the live skills and of every skill a card was made for, dismissed ones included (the draft of
     a card that was answered is gone, so its body is kept in the card)."""
-    out = [tokens(curator.skill_body(sk["text"])) for sk in curator.list_skills()]
+    out = [tokens(curator.skill_body(sk["text"])) for sk in curator.list_skills(home / "skills")]
     for p in existing:
         if _is_save_card(p):
             body = p.payload.get("body")
@@ -221,6 +222,7 @@ async def review_session(
     max_skill_cards: int = DEFAULTS["skill_cards_per_week"],
     now: float | None = None,
     gate: Gate | None = None,
+    home: Path | None = None,
 ) -> dict[str, Any]:
     """Returns {"skipped": bool, "facts": [...], "drafts": [paths], "proposals": [...]}.
 
@@ -231,10 +233,14 @@ async def review_session(
     reworded name is not a new skill), the ``ranker`` keeps it, and the project is under ``max_skill_cards`` per
     ``CARD_WINDOW``. A card whose name was seen never rewrites that draft. With a ``gate`` a candidate must also pass
     it (schema, lint, critic, replay: ``learning.critic``) before its draft is written; a rejected one costs no replay.
+
+    ``home`` is the k3code home everything is written to. It is fixed before the first await: a review can outlive the
+    turn (and the test) that started it, and the environment may name another home by then.
     """
+    home = home or k3code_home()
     if (user_turns(messages) if turns is None else turns) <= min_turns:
         return {"skipped": True, "facts": [], "drafts": [], "proposals": []}
-    shown = read_notes(cwd)
+    shown = read_notes(cwd, home=home)
     try:
         res = await caller.complete(
             TaskKind.CLASSIFICATION,
@@ -251,10 +257,10 @@ async def review_session(
     # (that re-injects them as project instructions for everyone): they go to $K3CODE_HOME, and the prompt shows
     # them fenced as auto-generated notes (k3code.memory). The file is read again after the call: the user may have
     # edited it while the reviewer ran.
-    current = read_notes(cwd)
+    current = read_notes(cwd, home=home)
     notes, changed = reconcile(shown, current, data, facts, date.today())
     if notes != current:
-        write_learned(cwd, notes)
+        write_learned(cwd, notes, home=home)
     if changed:
         # store_mem0 is blocking HTTP (2 s to connect, 10 s per request) and project_scope may run git: never on the
         # gateway's event loop. The facts are about this project (commands, hosts, conventions), so mem0 gets them
@@ -264,13 +270,13 @@ async def review_session(
                 config,
                 [distiller.Preference(f, 0.6, 1) for f in changed],
                 mem0_post,
-                home() / "learning" / distiller.MEM0_POSTED,  # a fact seen again in a later review is not posted again
-                home() / "learning" / distiller.MEM0_OUTBOX,  # a fact mem0 did not take goes out with the next review's
+                home / "learning" / distiller.MEM0_POSTED,  # a fact seen again in a later review is not posted again
+                home / "learning" / distiller.MEM0_OUTBOX,  # a fact mem0 did not take goes out with the next review's
                 distiller.project_scope(cwd, project),
             )
         )
     existing = store.all()
-    known = _known_skills(existing)
+    known = _known_skills(existing, home)
     seen = {p.key for p in existing}
     since = (time.time() if now is None else now) - CARD_WINDOW
     made = sum(1 for p in existing if _is_save_card(p) and p.project == project and p.ts >= since)
@@ -280,7 +286,7 @@ async def review_session(
             continue
         name = s["name"]
         key = dedup_key("skill", f"save {name}")
-        if (home() / "skills" / name).exists() or key in seen:
+        if (home / "skills" / name).exists() or key in seen:
             continue
         body = scrub_text(str(s["body"])).strip()
         mine = tokens(body)
@@ -317,7 +323,7 @@ async def review_session(
     for c in cands:
         if made >= max_skill_cards:
             break
-        md = write_draft(c["name"], c["desc"], c["body"])
+        md = write_draft(c["name"], c["desc"], c["body"], home)
         drafts.append(str(md))
         payload = {"op": "save", "name": c["name"], "draft": str(md), "body": c["body"]}
         p = store.add("skill", c["text"], c["action"], session_id, payload=payload, project=project, key=c["key"])
