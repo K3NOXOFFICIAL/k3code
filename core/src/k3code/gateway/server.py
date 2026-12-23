@@ -3697,7 +3697,11 @@ class GatewayServer:
                 session.perms.session_rules.extend(rules)
             if choice == "always" and rules:
                 target = _user_cfg() if scope == "user" else project_config_path(where.project_dir or where.cwd)
-                persist_rules(target, rules)
+                try:
+                    persist_rules(target, rules)
+                except confio.ConfigError as e:  # the call is approved and the rule holds for this session only
+                    logger.warning("approval rule not stored: %s", e)
+                    self.emit("status.update", {"kind": "status", "text": str(e)}, session=session)
             self.learning.approval(
                 session, tool_name, pattern, choice, reason=reason, command=_command_for_tool(tool_name, arguments)
             )
