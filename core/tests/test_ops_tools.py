@@ -140,6 +140,17 @@ def test_doctor_isolation_flags_hermes_env(monkeypatch):
     assert doctor.check_isolation().status == "warn"
 
 
+def test_doctor_isolation_reports_both_gateway_and_leaked_vars(monkeypatch):
+    """HERMES_TUI_GATEWAY_URL and other leaked HERMES_ vars are both reported, not just the gateway (the early
+    return hid the leaked list when the gateway URL was set)."""
+    monkeypatch.setenv("HERMES_TUI_GATEWAY_URL", "unix:///x.sock")
+    monkeypatch.setenv("HERMES_HOME", "/x")
+    c = doctor.check_isolation()
+    assert c.status == "warn"
+    assert "HERMES_TUI_GATEWAY_URL" in c.detail  # the gateway override is named
+    assert "HERMES_HOME" in c.detail  # the leaked var is named too, not hidden by the early return
+
+
 # ── stats ──
 
 
