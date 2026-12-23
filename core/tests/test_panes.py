@@ -286,6 +286,13 @@ def test_readonly_refuses_changes(tuios):
     assert link.on_client_line(json.dumps({"jsonrpc": "2.0", "id": "approval-1", "result": {}})) == ""
 
 
+def test_readonly_refuses_pausing_a_k3task(tuios):
+    link = PaneLink.from_env(readonly=True, environ=tuios.env())
+    for params in ({"session_id": "s"}, {"session_id": "s", "paused": False}):
+        err = link.on_client_line(json.dumps({"jsonrpc": "2.0", "id": 8, "method": "session.pause", "params": params}))
+        assert err and json.loads(err)["error"]["message"] == "this pane is read-only"
+
+
 def test_readonly_refuses_tune_set_but_not_tune_get(tuios):
     # tune.set switches the session's model, effort and ultracode mode and can write default_model into the user
     # config: a watch-only attach must be refused it, like config.set. tune.get only reads.
