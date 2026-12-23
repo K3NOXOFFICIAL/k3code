@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from k3code.commands import CommandDef, permissions_cmd
 from k3code.commands._util import reply, session_cwd, split_args
+from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.learning import optimizer, permrules, updateconfig
 from k3code.paths import user_config_path
 
@@ -43,7 +45,57 @@ class UpdateConfigCommand(CommandDef):
         return reply(await updateconfig.run(ctx, session_id, arg, user_config_path()))
 
 
+def _undoable(state: MenuState) -> list[dict[str, Any]]:
+    """The experiments ``rollback`` takes, newest first."""
+    return [x for x in reversed(state.ctx.learning.experiments.all()) if x["status"] in ("active", "kept")]
+
+
+async def _experiment_choices(state: MenuState) -> Sequence[Choice]:
+    found = _undoable(state)
+    if not found:
+        raise NothingToChoose("No experiment to roll back.")
+    return [Choice(f"{x['id']}: {' '.join(x['title'].split())[:100]}", (x["id"],), x["status"]) for x in found]
+
+
+async def _confirm_run(state: MenuState) -> str:
+    """Only an enabled optimizer changes anything by itself."""
+    if not state.ctx.learning.cfg["optimizer"]["enabled"]:
+        return ""
+    return "Run the optimizer? It is on, so it may apply an overlay or change your config by itself."
+
+
+async def _confirm_rollback(state: MenuState) -> str:
+    exp = next((x for x in _undoable(state) if x["id"] == state.args[-1]), None)
+    if exp is None:
+        raise NothingToChoose(f"No active experiment {state.args[-1]}.")
+    if exp["kind"] != "config":
+        how = "Its overlay file is deleted."
+    elif "prev" in exp:  # as ``Experiments.rollback``: only then was the config written
+        how = "Its config change is undone."
+    else:
+        how = "It changed nothing in your config; the experiment is only closed."
+    return f"Roll back this {exp['status']} experiment for good? {how}\n{' '.join(exp['title'].split())[:200]}"
+
+
+OPTIMIZER_MENU = Menu(
+    "What should the optimizer do?",
+    (
+        Action("Status", ("status",), "its switch, this week's numbers and the experiments"),
+        Action("Run", ("run",), "analyse the last 7 days and propose overlays now", confirm=_confirm_run),
+        Action(
+            "Rollback",
+            ("rollback",),
+            "undo one experiment",
+            ((Step("Experiment", "Roll back which experiment?", _experiment_choices),),),
+            confirm=_confirm_rollback,
+        ),
+    ),
+)
+
+
 class OptimizerCommand(CommandDef):
+    menu = OPTIMIZER_MENU
+
     def __init__(self) -> None:
         super().__init__(name="optimizer", help="/optimizer status | run | rollback <id>")
 

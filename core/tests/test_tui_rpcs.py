@@ -217,6 +217,23 @@ async def test_focus_mode_from_the_config_reaches_the_tui(tmp_path, monkeypatch)
     assert (await call(server, "config.get", {"key": "focus_view"}))["value"] == "1"
 
 
+async def test_config_set_display_field_persists(tmp_path, monkeypatch):
+    """config.set with a full display field key (display.focus_mode, display.theme) must persist to the user config,
+    like the short-key paths (focus, theme) do: the old generic path only set the field in memory."""
+    import yaml
+
+    from k3code.paths import user_config_path
+
+    server = await _server(tmp_path, monkeypatch)
+    cfg = user_config_path()
+    await call(server, "config.set", {"key": "display.focus_mode", "value": "on"})
+    assert server.config.display.focus_mode is True
+    assert yaml.safe_load(cfg.read_text())["display"]["focus_mode"] is True
+    await call(server, "config.set", {"key": "display.theme", "value": "dark"})
+    assert server.config.display.theme == "dark"
+    assert yaml.safe_load(cfg.read_text())["display"]["theme"] == "dark"
+
+
 async def test_focus_mode_is_persisted_to_the_user_config(tmp_path, monkeypatch):
     """/focus must survive a restart: the preference is written to the user config (display.focus_mode), not only
     held in memory. Both the config.set RPC and the /focus command persist it."""
