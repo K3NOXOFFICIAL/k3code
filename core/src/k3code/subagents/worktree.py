@@ -106,7 +106,9 @@ async def worktrees_dir_problem(path: str | Path) -> str | None:
     rc, out = await git(path, "rev-parse", "--git-common-dir")
     if rc != 0 or not out.strip():
         return None  # not a repository: the git call that follows reports it
-    common = Path(path) / out.strip()  # absolute for a linked worktree, relative to ``path`` otherwise
+    # Only the first line is the directory: the git helper merges stderr into stdout, so a warning git prints under
+    # load would otherwise become part of the path and make the folder check below look at the wrong place.
+    common = Path(path) / out.strip().splitlines()[0].strip()
     folder = common / "worktrees"
     try:
         if folder.is_symlink() or (folder.exists() and not folder.resolve().is_relative_to(common.resolve())):
