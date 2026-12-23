@@ -17,6 +17,24 @@ from test_autonomy_gateway import call, make, start
 NO_GATE = {"autonomy": {"plan_first": False, "proposals": False}}
 
 
+def test_tail_lines_reads_only_the_end_of_a_large_log(tmp_path):
+    """/jobs logs must not read a whole, unbounded job log: the last N lines are read from the file's end in chunks."""
+    from k3code.commands.jobs import _tail_lines
+
+    big = tmp_path / "big.log"
+    with big.open("w") as f:
+        for i in range(100_000):
+            f.write(f"line {i}\n")
+    assert _tail_lines(big, 3) == ["line 99997", "line 99998", "line 99999"]
+    small = tmp_path / "small.log"
+    small.write_text("a\nb\nc\n")
+    assert _tail_lines(small, 2) == ["b", "c"]
+    assert _tail_lines(small, 10) == ["a", "b", "c"]
+    empty = tmp_path / "empty.log"
+    empty.write_text("")
+    assert _tail_lines(empty, 5) == []
+
+
 def parse(line: str):
     return parse_create(shlex.split(line))
 

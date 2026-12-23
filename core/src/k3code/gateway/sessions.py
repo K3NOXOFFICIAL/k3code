@@ -549,7 +549,12 @@ class SessionStore:
         with self._db:  # a row and its tombstone go together or not at all
             for sid in doomed:
                 # the read above ran outside this transaction: another process may have saved the row since, so the
-                # DELETE repeats every condition of the read and the guard (same shape, in SQL) and may match nothing
+                # DELETE repeats every condition of the read and the guard (same shape, in SQL) and may match nothing.
+                # The guard is a Python callable, not a SQL condition: re-check it here too, because the row can have
+                # become kept (a loop, automation or client now points at it, or it is live) since the read.
+                if keep(sid):
+                    logger.info("empty-session sweep left %s alone: it became kept while the sweep ran", sid)
+                    continue
                 cur = self._db.execute(
                     "DELETE FROM sessions WHERE session_id = ? AND messages IN ('', '[]') AND updated_at < ?"
                     " AND (title IS NULL OR title = '') AND meta IN ('', '{}')",
