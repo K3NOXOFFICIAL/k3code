@@ -1,0 +1,174 @@
+"""A job's ``precheck`` decides whether a cycle's turn runs; it runs only inside the job's containment."""
+
+from __future__ import annotations
+
+import pytest
+
+from k3code.automation import job_limits
+from k3code.automation.jobs import STANDBY_RETRY_S
+from k3code.automation.precheck import TIMEOUT_S
+from k3code.reliability import sandbox
+from test_k3task_pause import job_server, new_task, runs, until
+
+bwrap = pytest.mark.skipif(not sandbox.usable(), reason="bwrap unavailable here")
+
+
+async def checked(tmp_path, monkeypatch, command, *, clone=True, before=None, **guards):
+    """A task whose first cycle has this precheck: ``(server, manager, live, job, prompts of its turns, clone)``."""
+    tmp_path.mkdir(exist_ok=True)
+    server, m = job_server(tmp_path, monkeypatch)
+    server.config.jobs.work_root = str(tmp_path / "jobs")
+    prompts = []
+
+    async def turn(session, prompt, **kw):
+        prompts.append(prompt)
+        return "done", "worked"
+
+    monkeypatch.setattr(server, "_run_one_turn", turn)
+    create, work = m.create, tmp_path / "jobs" / "checked" / "work"
+
+    def guarded(*args, **kw):
+        row = create(*args, **{**kw, "name": "checked"})
+        m.db.update_agent_job(row["id"], guards={"precheck": command.format(tmp=tmp_path), **guards})
+        return m.get(row["id"])
+
+    monkeypatch.setattr(m, "create", guarded)
+    if clone:
+        work.mkdir(parents=True)
+    live, job = await new_task(server, m, tmp_path, "--once")
+    if before is not None:
+        before(server, m, live, job)
+    await until(lambda: runs(m, job) and runs(m, job)[0] != "running")
+    return server, m, live, job, prompts, work
+
+
+@bwrap
+async def test_exit_0_runs_the_turn(tmp_path, monkeypatch):
+    _, m, _, job, prompts, work = await checked(tmp_path, monkeypatch, "pwd > here")
+    assert runs(m, job)[0] == "completed" and len(prompts) == 1
+    assert (work / "here").read_text().strip() == str(work)
+    await m.close()
+
+
+@bwrap
+async def test_exit_10_is_a_standby_that_costs_no_turn_and_no_daily_cycle(tmp_path, monkeypatch):
+    _, m, _, job, prompts, _ = await checked(tmp_path, monkeypatch, "exit 10", max_cycles_per_day=1)
+    assert m.get(job)["next_run_at"] - m.clock.now() == STANDBY_RETRY_S  # a continuous job never spins on it
+    await m.clock.advance(STANDBY_RETRY_S + 1)
+    await until(lambda: len(runs(m, job)) >= 2)  # the cap of one cycle did not stop the second look
+    row = m.get(job)
+    assert set(runs(m, job)) <= {"standby", "running"} and prompts == []
+    assert row["state"] == "active" and row["ticks"] == 0 and row["error_streak"] == 0
+    assert "standby: the precheck found nothing to do" in m.log_path(job).read_text()
+    await m.close()
+
+
+@bwrap
+@pytest.mark.parametrize(
+    ("command", "error"),
+    [("echo broken >&2; exit 3", "precheck exited with 3: broken"), ("sleep 60", "precheck timed out after 0.3 s")],
+)
+async def test_any_other_end_is_a_failed_run(tmp_path, monkeypatch, command, error):
+    monkeypatch.setattr("k3code.automation.precheck.TIMEOUT_S", 0.3 if "sleep" in command else TIMEOUT_S)
+    _, m, _, job, prompts, _ = await checked(tmp_path, monkeypatch, command)
+    assert m.ticks(job)[-1]["error"] == error and runs(m, job)[0] == "failed" and prompts == []
+    await until(lambda: m.get(job)["error_streak"] >= 1)
+    assert m.get(job)["last_result"] == error and f"error: {error}" in m.log_path(job).read_text()
+    await m.close()
+
+
+def _hold(server, m, live, job):
+    live.stored.meta["held"] = True
+
+
+def _refuse_plan(server, m, live, job):
+    type(server.goal_manager(live)).plan_refused = property(lambda self: True)
+
+
+def _halt(server, m, live, job):
+    type(server).halted = property(lambda self: True)
+
+
+@bwrap
+@pytest.mark.parametrize("before", [_hold, _refuse_plan, _halt])
+async def test_a_held_run_starts_no_precheck(tmp_path, monkeypatch, before):
+    from k3code.gateway.server import GatewayServer
+    from k3code.goals import GoalManager
+
+    monkeypatch.setattr(GatewayServer, "halted", GatewayServer.halted)  # both restored after the test
+    monkeypatch.setattr(GoalManager, "plan_refused", GoalManager.plan_refused)
+    _, m, _, job, prompts, work = await checked(tmp_path, monkeypatch, "touch ran", before=before)
+    assert runs(m, job)[0] == "held" and prompts == [] and not (work / "ran").exists()
+    await m.close()
+
+
+@bwrap
+async def test_a_kill_file_or_a_stop_during_the_precheck_starts_no_turn(tmp_path, monkeypatch):
+    from k3code import tools
+
+    real, seen = tools.tool_bash, {}
+
+    async def bash(*args, **kw):
+        out = await real(*args, **kw)
+        seen["during"]()
+        return out
+
+    monkeypatch.setattr(tools, "tool_bash", bash)
+
+    def kill(server, m, live, job):
+        seen["during"] = m.kill_path(job).touch
+
+    _, m, _, job, prompts, _ = await checked(tmp_path / "a", monkeypatch, "true", before=kill)
+    await until(lambda: m.get(job)["state"] == "stopped")
+    assert m.get(job)["stop_reason"] == "kill" and prompts == [] and not m.kill_path(job).exists()
+    await m.close()
+
+    def stop(server, m, live, job):
+        seen["during"] = lambda: live.stored.meta.update(held=True)
+
+    _, m, _, job, prompts, _ = await checked(tmp_path / "b", monkeypatch, "true", before=stop)
+    assert runs(m, job)[0] == "held" and prompts == []
+    await m.close()
+
+
+@bwrap
+async def test_the_command_sees_no_daemon_secret_and_writes_only_in_the_clone(tmp_path, monkeypatch):
+    monkeypatch.setenv("K3CODE_TEST_API_KEY", "daemon-secret")
+    command = 'echo "[$K3CODE_TEST_API_KEY]" > seen; touch ../outside {tmp}/outside; exit 0'
+    _, m, _, job, prompts, work = await checked(tmp_path, monkeypatch, command)
+    assert runs(m, job)[0] == "completed" and (work / "seen").read_text() == "[]\n"
+    assert not (tmp_path / "outside").exists() and not (work.parent / "outside").exists()
+    await m.close()
+
+
+@pytest.mark.parametrize("why", ["off", "unusable", "no clone", "link", "hardline"])
+async def test_what_cannot_be_contained_is_refused(tmp_path, monkeypatch, why):
+    command, clone, error = "touch {tmp}/ran", why not in ("no clone", "link"), "sandbox"
+    if why == "off":
+        monkeypatch.setattr(sandbox, "disabled", lambda: True)
+    elif why == "unusable":
+        monkeypatch.setattr(sandbox, "disabled", lambda: False)
+        monkeypatch.setattr(sandbox, "usable", lambda: False)
+        error = "bubblewrap is unusable"
+    elif why == "no clone":
+        error = f"clone {tmp_path / 'jobs' / 'checked' / 'work'} does not exist"
+    elif why == "link":
+        (tmp_path / "jobs" / "checked").mkdir(parents=True)
+        (tmp_path / "other").mkdir()
+        (tmp_path / "jobs" / "checked" / "work").symlink_to(tmp_path / "other")
+        error = "is a link to another place"
+    else:
+        command, error = "sudo true", "hardline"
+    _, m, _, job, prompts, _ = await checked(tmp_path, monkeypatch, command, clone=clone)
+    run = m.ticks(job)[-1]
+    assert run["status"] == "failed" and run["error"].startswith("precheck refused: ") and error in run["error"]
+    assert prompts == [] and not (tmp_path / "ran").exists()
+    await m.close()
+
+
+def test_the_guards_a_precheck_brings():
+    assert job_limits.refused_guards({"precheck": "true", "host_exec": False}) == []
+    assert job_limits.refused_guards({"precheck": None}) == []
+    [why] = job_limits.refused_guards({"precheck": "true", "host_exec": True})
+    assert why.startswith("host_exec (") and "never on the host" in why
+    assert "  precheck: test -s todo" in job_limits.limit_lines({"precheck": "test -s todo"})

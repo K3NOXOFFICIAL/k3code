@@ -233,7 +233,8 @@ Refusals:
 
 - **Refused, can be accepted.** A precheck or gate that reaches outside the clone (an absolute path, `~`, `$HOME` or
   `..`) needs host execution. Accept it per run with `--accept host-exec`, or for one job with `--accept NAME:host-exec`.
-  Such a job runs that command on the host under `env -i`; the job detail lists the accepted downgrade.
+  The job detail lists the accepted downgrade. Such a job is stored and never runs: k3code runs no job command on the
+  host.
 - **Refused, cannot be accepted.**
   - Network use: a URL, a network tool, a package install, or a remote file service such as Nextcloud or WebDAV in the
     goal, tasks, description, precheck or gate. Per-job network is off until scoped wrapper tools exist. The agent's own
@@ -257,8 +258,8 @@ guards and the fidelity summary.
 
 **Imported engine jobs do not run in this build.** `/jobs resume`, `/jobs bg <job>` and the daemon refuse to start a job
 that carries a guard k3code does not enforce, with the reply "guard enforcement is not available in this build yet" and
-the names of these guards. An engine job always carries some (its gate, `workdir`, `allowed_paths` and precheck).
-An unknown guard is refused too. The job loop enforces three guards, for a job that carries no others:
+the names of these guards. An engine job always carries some (its gate, `workdir` and `allowed_paths`).
+An unknown guard is refused too. The job loop enforces these guards, for a job that carries no others:
 
 - `max_cycles_per_day`: after that many cycles in one local day the job stays active and waits until midnight. Cycles
   count when they start and are stored, so a daemon restart does not reset the count. A held tick does not count.
@@ -272,6 +273,18 @@ An unknown guard is refused too. The job loop enforces three guards, for a job t
   after N s", and the job waits as after any other error, so a job that only times out fails after the usual number of
   errors in a row. It is not a stop: the session, its goal and its queued prompts go on, and `/stop` during the cycle
   works as always. Waiting for another turn in the session does not count. Without the guard there is no timeout.
+- `precheck`: a shell command that runs before each cycle's turn. Exit status 0: there is work, the turn starts. 10:
+  nothing to do; the run is recorded as `standby`, no model is called, and neither the daily cap nor the turn cap counts
+  it. The next look follows the interval (with its idle backoff), or comes after 60 seconds in a continuous job. Any
+  other status, or more than 300 seconds (`cycle_timeout_s` if that is shorter), is a failed run with the reason in the
+  job's log and `/jobs status`, and the job waits as after any other error.
+  - It runs only when a turn could run: not while the daemon is halted or the session is stopped, paused or its plan
+    refused. The same checks and the KILL file are looked at again after it.
+  - It runs as a guarded job's bash does (see above): hardline rules, bwrap, a scrubbed environment, no network, the
+    clone `<jobs.work_root>/<job>/work` as the only writable directory. A session with its own containment uses that.
+    Nothing is asked. Without a usable sandbox, or when the clone is missing or a link, the run fails with that reason.
+    k3code does not create the clone yet. The turn itself still runs in the job's own directory.
+- `host_exec`: only `false`. `true` refuses the job.
 
 Settings and prerequisites:
 

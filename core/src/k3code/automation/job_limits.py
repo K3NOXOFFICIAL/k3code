@@ -1,6 +1,7 @@
-"""The guards of a job row that the job loop enforces: the daily cycle cap, the idle backoff and the cycle timeout.
+"""The guards of a job row that the job loop enforces: the daily cycle cap, the idle backoff, the cycle
+timeout and the precheck.
 
-Any other guard key (precheck, gate, workdir, ...) is stored but not enforced, so ``jobs.guards_refusal`` keeps a row
+Any other guard key (gate, workdir, ...) is stored but not enforced, so ``jobs.guards_refusal`` keeps a row
 that carries one from running. A new limit is added to :data:`ENFORCED` in the change that enforces it, never before.
 """
 
@@ -12,7 +13,7 @@ from typing import Any
 
 from k3code.permissions.containment import READ_TOOLS
 
-ENFORCED = frozenset({"max_cycles_per_day", "idle_backoff", "cycle_timeout_s"})
+ENFORCED = frozenset({"max_cycles_per_day", "idle_backoff", "cycle_timeout_s", "precheck", "host_exec"})
 CYCLE_TIMEOUT_RANGE_S = (30, 86400)
 IDLE_DEFAULTS = {"max_factor": 8, "dwell": 2}
 _IDLE_RANGES = {"max_factor": (2, 64), "dwell": (1, 20)}
@@ -25,8 +26,8 @@ def _is_int(value: Any) -> bool:
 
 
 def refused_guards(guards: dict[str, Any]) -> list[str]:
-    """The guards a job may not run with: every key not in :data:`ENFORCED`, whatever its value, and an invalid cap or
-    cycle timeout."""
+    """The guards a job may not run with: every key not in :data:`ENFORCED`, whatever its value, an invalid cap, cycle
+    timeout or precheck, and host execution."""
     refused = sorted(set(guards) - ENFORCED)
     cap = guards.get("max_cycles_per_day")
     if cap is not None and (not _is_int(cap) or cap < 1):
@@ -34,6 +35,11 @@ def refused_guards(guards: dict[str, Any]) -> list[str]:
     timeout, (low, high) = guards.get("cycle_timeout_s"), CYCLE_TIMEOUT_RANGE_S
     if timeout is not None and (not _is_int(timeout) or not low <= timeout <= high):
         refused.append(f"cycle_timeout_s (not a whole number of seconds from {low} to {high})")
+    check = guards.get("precheck")
+    if check is not None and (not isinstance(check, str) or not check.strip()):
+        refused.append("precheck (not a shell command)")
+    if guards.get("host_exec") not in (None, False):
+        refused.append("host_exec (a job's commands run only in its sandbox, never on the host)")
     return refused
 
 
@@ -87,4 +93,5 @@ def limit_lines(guards: dict[str, Any]) -> list[str]:
     text = f"up to {idle['max_factor']}x after {idle['dwell']} idle cycles" if idle else "off"
     timeout = f"cycle timeout {t} s; " if (t := guards.get("cycle_timeout_s")) else ""
     line = f"  limits: max {cap or 'any number of'} cycles/day; {timeout}idle backoff {text}"
-    return [line + (f" ({why})" if why else "")]
+    check = [f"  precheck: {' '.join(c.split())}"] if (c := guards.get("precheck")) else []
+    return [line + (f" ({why})" if why else ""), *check]

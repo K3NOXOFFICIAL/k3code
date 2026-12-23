@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from k3code.automation.precheck import Precheck
+from k3code.automation.precheck import run as run_precheck
 from k3code.automation.retry_policy import classify_failure
 from k3code.automation.runner import RunResult, TickContext
 from k3code.automation.unattended_perms import apply_unattended, resolve_unattended
@@ -97,22 +99,18 @@ class ServerRunner:
         yolo_ok: bool = False,
         busy_wait_s: float | None = None,
         cycle_timeout_s: float | None = None,
+        precheck: Precheck | None = None,
     ) -> RunResult:
         """``busy_wait_s``: how long to wait for a turn that already runs in ``session_id`` (None: as long as it takes);
         past it the result is a failure marked ``extra["busy"]`` and nothing ran.
-        ``cycle_timeout_s``: how long the turn may run (None: no limit); past it the turn ends and the run failed."""
+        ``cycle_timeout_s``: how long the turn may run (None: no limit); past it the turn ends and the run failed.
+        ``precheck``: a job's command that runs first, contained, behind the same checks as the turn; the turn starts
+        only when it says that there is work."""
         # a per-job permission request is validated before any session is created or changed (ValueError)
         perm_mode, perm_rules = resolve_unattended(permission_mode, allow_rules, yolo_ok, deny_rules)
         srv = self.server
-        if getattr(srv, "halted", False):  # /daemon pause: catch-all for every unattended start
-            return RunResult(status="interrupted", error="daemon halted (/daemon pause)", extra={"held": True})
-        if srv.background_paused:  # held, not failed: a job retries later instead of counting an error
-            return RunResult(
-                status="failed",
-                error="background work is paused (restart-storm safe mode)",
-                failure_kind="other",
-                extra={"held": True},
-            )
+        if (stop := self._daemon_held()) is not None:
+            return stop
         existing = session_id is not None
         if existing:
             live = srv.live.get(session_id or "")
@@ -139,44 +137,19 @@ class ServerRunner:
         # streaming are separated by awaits, so two callers (two /loop commands on one session, an overdue loop
         # resumed twice) both passed it and ran concurrently, clobbering each other's background/tool flags.
         async with live.run_lock:
-            # turn_in_flight, not streaming: a user turn that is still compacting or starting MCP does not stream yet
-            waited = 0.0
-            while live.turn_in_flight:  # the user (or another run) is mid-turn in this session: wait for it
-                if busy_wait_s is not None and waited >= busy_wait_s:
-                    return RunResult(
-                        status="failed",
-                        error=f"session {live.session_id} was busy with another turn for {int(waited)}s",
-                        failure_kind="other",
-                        session_id=live.session_id,
-                        extra={"busy": True},
-                    )
-                await asyncio.sleep(BUSY_POLL_S)
-                waited += BUSY_POLL_S
-            # a loop or schedule bound to a stopped task's session runs nothing either; a session stopped with x or
-            # /stop counts too: no job row may say so (an external keeper's session, or a done job that stop skips)
-            over = live.task_over
-            held = bool(live.stored.meta.get("held"))
-            if kind == "job_tick" and not (over or held or live.task_paused):
-                if outcome := srv.goal_outcome(live):  # an until-done task whose goal ended or waits: nothing to run
-                    waits = str(outcome.get("goal_waits", ""))
-                    return RunResult(
-                        status="blocked" if waits else "completed",
-                        error=waits,
-                        session_id=live.session_id,
-                        extra=outcome,
-                    )
-                # before the plan check: a goal that is gated again and then failed a turn would be held forever
-                srv.retry_task_goal(live)
-            refused = srv.goal_manager(live).plan_refused  # a paused goal is not gated: the tick would run its task
-            if over or held or live.task_paused or refused:  # held, not failed: a job looks again later
-                why = "the goal's plan was not approved" if refused else "this task session is paused"
-                return RunResult(
-                    status="failed",
-                    error="this task is stopped" if over else "this session is stopped" if held else why,
-                    failure_kind="other",
-                    session_id=live.session_id,
-                    extra={"held": True},
-                )
+            if (stop := await self._not_now(live, kind, busy_wait_s)) is not None:
+                return stop
+            if precheck is not None:
+                skipped = await run_precheck(live, precheck, srv.config.jobs.work_root, cycle_timeout_s)
+                if precheck.killed():
+                    return self._held("the job's KILL file waits", live.session_id, killed=True)
+                if skipped is not None:
+                    return skipped
+                # it may have run for minutes: the daemon, the user or another turn can have changed everything
+                if (stop := self._daemon_held() or await self._not_now(live, kind, busy_wait_s)) is not None:
+                    return stop
+                if precheck.killed():  # it may have waited for a user's turn again
+                    return self._held("the job's KILL file waits", live.session_id, killed=True)
             if kind == "job_tick":
                 prompt = srv.take_task_resume(live) or srv.goal_tick_prompt(live) or prompt
             apply_unattended(live, perm_mode, perm_rules)
@@ -252,6 +225,63 @@ class ServerRunner:
         elif result.status == "failed":
             result.failure_kind, result.retry_after = classify_failure(result.error or text, exc or live.last_exc)
         return result
+
+    @staticmethod
+    def _held(why: str, session_id: str, **extra: Any) -> RunResult:
+        return RunResult(
+            status="failed", error=why, failure_kind="other", session_id=session_id, extra={"held": True, **extra}
+        )
+
+    def _daemon_held(self) -> RunResult | None:
+        """Why the daemon starts nothing unattended now, or None."""
+        if getattr(self.server, "halted", False):  # /daemon pause: catch-all for every unattended start
+            return RunResult(status="interrupted", error="daemon halted (/daemon pause)", extra={"held": True})
+        if self.server.background_paused:  # held, not failed: a job retries later instead of counting an error
+            return RunResult(
+                status="failed",
+                error="background work is paused (restart-storm safe mode)",
+                failure_kind="other",
+                extra={"held": True},
+            )
+        return None
+
+    async def _not_now(self, live: Any, kind: str, busy_wait_s: float | None) -> RunResult | None:
+        """Wait for the turn that runs in the session, then say why this run may not start (None: it may)."""
+        srv = self.server
+        # turn_in_flight, not streaming: a user turn that is still compacting or starting MCP does not stream yet
+        waited = 0.0
+        while live.turn_in_flight:  # the user (or another run) is mid-turn in this session: wait for it
+            if busy_wait_s is not None and waited >= busy_wait_s:
+                return RunResult(
+                    status="failed",
+                    error=f"session {live.session_id} was busy with another turn for {int(waited)}s",
+                    failure_kind="other",
+                    session_id=live.session_id,
+                    extra={"busy": True},
+                )
+            await asyncio.sleep(BUSY_POLL_S)
+            waited += BUSY_POLL_S
+        # a loop or schedule bound to a stopped task's session runs nothing either; a session stopped with x or
+        # /stop counts too: no job row may say so (an external keeper's session, or a done job that stop skips)
+        over = live.task_over
+        held = bool(live.stored.meta.get("held"))
+        if kind == "job_tick" and not (over or held or live.task_paused):
+            if outcome := srv.goal_outcome(live):  # an until-done task whose goal ended or waits: nothing to run
+                waits = str(outcome.get("goal_waits", ""))
+                return RunResult(
+                    status="blocked" if waits else "completed",
+                    error=waits,
+                    session_id=live.session_id,
+                    extra=outcome,
+                )
+            # before the plan check: a goal that is gated again and then failed a turn would be held forever
+            srv.retry_task_goal(live)
+        refused = srv.goal_manager(live).plan_refused  # a paused goal is not gated: the tick would run its task
+        if over or held or live.task_paused or refused:  # held, not failed: a job looks again later
+            why = "the goal's plan was not approved" if refused else "this task session is paused"
+            why = "this task is stopped" if over else "this session is stopped" if held else why
+            return self._held(why, live.session_id)
+        return None
 
     async def _release(self, live: Any) -> None:
         """A finished unattended session must not keep a netwatch loop alive, and ``server.live`` must not grow

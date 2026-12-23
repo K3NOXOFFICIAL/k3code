@@ -39,6 +39,7 @@ class FakeRunner:
         yolo_ok=False,
         busy_wait_s=None,
         cycle_timeout_s=None,
+        precheck=None,
     ):
         i = len(self.prompts)
         self.prompts.append(

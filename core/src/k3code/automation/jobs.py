@@ -23,6 +23,7 @@ from typing import Any
 from k3code.automation import job_limits
 from k3code.automation.clock import Clock
 from k3code.automation.cronexpr import Schedule, parse_schedule
+from k3code.automation.precheck import STANDBY, Precheck
 from k3code.automation.runner import LOOP_COMPLETE, Runner, RunResult, WaitOnline, signals_complete
 from k3code.automation.store import AutomationDB, new_id
 from k3code.automation.unattended_perms import resolve_unattended
@@ -36,6 +37,7 @@ MAX_ERROR_STREAK = 8  # consecutive failed ticks before the job is marked failed
 BACKOFF_S = (5.0, 15.0, 60.0, 300.0, 900.0)  # error ladder; the last step repeats
 HOLD_RETRY_S = 30.0  # halted / safe mode: look again later, no failure counted
 INTERRUPTED_DELAY_S = 30.0  # a stopped turn is not an error, but never re-sent at once
+STANDBY_RETRY_S = 60.0  # a continuous job whose precheck found nothing to do has no interval to wait
 GUARD_TICKS = 3  # identical consecutive ticks that pause the job
 LOG_REPLY_CHARS = 500
 LAST_RESULT_CHARS = 300
@@ -545,7 +547,7 @@ class JobManager:
         if cap is None:
             return False
         midnight, next_midnight = job_limits.day_bounds(now)
-        where = "owner=? AND started_at>=? AND status!='held'"  # a held tick ran nothing
+        where = "owner=? AND started_at>=? AND status NOT IN ('held', 'standby')"  # these ran no turn
         if len(self.db.rows("job_runs", where, (row["id"], midnight), limit=cap)) < cap:
             return False
         self._log(row["id"], f"daily cap: {cap} cycles today, next one after midnight")
@@ -565,6 +567,8 @@ class JobManager:
         run_id = self.db.insert(
             "job_runs", owner=job_id, owner_kind="agent_job", started_at=started, scheduled_for=row["next_run_at"]
         )
+        command = row["guards"].get("precheck")
+        precheck = Precheck(command, row["name"], self.kill_path(job_id).exists) if command else None
         self._ticking.add(asyncio.current_task())
         try:
             result: RunResult = await self.runner.run_prompt(
@@ -578,6 +582,7 @@ class JobManager:
                 deny_rules=row["deny"],
                 yolo_ok=bool(row["yolo_ok"]),
                 cycle_timeout_s=row["guards"].get("cycle_timeout_s"),
+                precheck=precheck,
             )
         except asyncio.CancelledError:
             self.db.update("job_runs", run_id, status="interrupted", finished_at=self.clock.now())
@@ -602,6 +607,11 @@ class JobManager:
         current = self.db.get_agent_job(job_id)
         if current is None:
             return  # removed while the tick ran
+        if result.extra.get("killed") and self._killed(job_id):
+            return
+        if result.status == STANDBY:
+            self._standby(current, now, due=row["next_run_at"])
+            return
         if held:
             self._hold(current, result, now)
             return
@@ -621,6 +631,17 @@ class JobManager:
         self._log(row["id"], f"held: {result.error}")
         if row["state"] == "active":
             self.db.update_agent_job(row["id"], next_run_at=now + HOLD_RETRY_S)
+
+    def _standby(self, row: dict[str, Any], now: float, *, due: float | None) -> None:
+        """The precheck found nothing to do: no tick of the job's turn cap, and the error streak ends."""
+        text = "standby: the precheck found nothing to do"
+        self._log(row["id"], text)
+        fields: dict[str, Any] = {"last_tick_at": now, "last_result": text, "error_streak": 0}
+        if row["state"] == "active" and row["next_run_at"] == due:  # else paused, or resumed with its own time
+            interval = row["mode"] == "interval"
+            fields["next_run_at"] = self._idle_next_run(row, now) if interval else now + STANDBY_RETRY_S
+        self.db.update_agent_job(row["id"], **fields)
+        self.on_change()
 
     def _record(self, row: dict[str, Any], result: RunResult, n: int, now: float) -> dict[str, Any]:
         """Everything one finished tick changes in the row (persisted after every tick)."""

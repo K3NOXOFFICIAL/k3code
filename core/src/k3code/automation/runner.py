@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from k3code.automation.precheck import Precheck
 
 LOOP_COMPLETE = "LOOP_COMPLETE"
 _LOOP_COMPLETE_LINE_RE = re.compile(rf"[*_`]*{LOOP_COMPLETE}[*_`]*\.?[*_`]*")
@@ -39,7 +42,7 @@ class TickContext:
 
 @dataclass
 class RunResult:
-    status: str  # completed | failed | needs_input | interrupted
+    status: str  # completed | failed | needs_input | interrupted | standby (a job's precheck found nothing to do)
     text: str = ""
     api_calls: int = 0
     error: str = ""
@@ -67,6 +70,7 @@ class Runner(Protocol):
         yolo_ok: bool = False,
         busy_wait_s: float | None = None,
         cycle_timeout_s: float | None = None,
+        precheck: Precheck | None = None,
     ) -> RunResult: ...
 
     async def judge(self, system: str, user: str, kind: str = "goal_judge") -> str:
