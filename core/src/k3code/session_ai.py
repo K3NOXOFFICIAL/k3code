@@ -55,19 +55,23 @@ COMPACT_KEEP_TOOL_RESULTS = 6
 def split_for_compaction(messages: list[dict[str, Any]], keep: int = 6) -> int:
     """Index where the kept tail starts: the latest user turn boundary at or before ``len - keep``.
 
-    Cutting only at a user message keeps assistant tool calls together with their tool results.
+    Cutting only at a user message keeps assistant tool calls together with their tool results. A late result is not
+    one: a tail that starts inside a turn makes /undo take the kept user words for that turn's prompt.
     The last COMPACT_KEEP_TOOL_RESULTS tool results are kept even if older than ``keep``.
     """
-    cut = max(0, min(len(messages) - keep, len(messages) - 1))  # keep <= 0 (config) must not index past the end
-    while cut > 0 and messages[cut].get("role") != "user":
-        cut -= 1
+
+    def turn_start(cut: int) -> int:
+        while cut > 0 and (messages[cut].get("role") != "user" or is_late_result(messages[cut])):
+            cut -= 1
+        return cut
+
+    # keep <= 0 (config) must not index past the end
+    cut = turn_start(max(0, min(len(messages) - keep, len(messages) - 1)))
     tool_idx = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
     if len(tool_idx) > COMPACT_KEEP_TOOL_RESULTS:
         need = tool_idx[-COMPACT_KEEP_TOOL_RESULTS]
         if need < cut:
-            cut = need
-            while cut > 0 and messages[cut].get("role") != "user":
-                cut -= 1
+            cut = turn_start(need)
     return cut
 
 

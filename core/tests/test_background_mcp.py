@@ -24,7 +24,7 @@ from k3code.permissions import Decision
 from k3code.permissions.classifier import user_messages
 from k3code.providers.types import Message, ToolSpec, is_late_result
 from k3code.router import Router, build_chain
-from k3code.session_ai import compact_messages, task_anchor
+from k3code.session_ai import compact_messages, split_for_compaction, task_anchor
 from k3code.tools.mcpcalls import MAX_BACKGROUND_CALLS, late_message
 from test_auto_continue import _setup, _undo
 from test_parallel_reads import ScriptedProvider, calls_for, register
@@ -305,6 +305,34 @@ async def test_a_compaction_does_not_keep_a_late_result_as_the_users_words():
     done = await compact_messages(Caller(), stored, keep=6)
     kept = json.dumps(done, default=lambda o: getattr(o, "__dict__", str(o)))
     assert "the task" in kept and "LATE" not in kept
+
+
+@pytest.mark.parametrize("tools_after", [0, 6], ids=["the tail", "the kept tool results"])
+def test_a_compaction_never_cuts_a_turn_at_a_late_result(tools_after):
+    late = {"role": "user", "content": LATE.content, "meta": LATE.meta}
+    stored = [{"role": r, "content": f"{r} {i}"} for i in range(5) for r in ("user", "assistant")]
+    stored += [{"role": "user", "content": "the prompt"}, {"role": "tool", "content": "still running"}, late]
+    stored += [{"role": "tool", "content": "x"}] * tools_after + [{"role": "assistant", "content": "a"}] * 6
+    assert stored[split_for_compaction(stored, keep=6)]["content"] == "the prompt"
+
+
+@pytest.mark.asyncio
+async def test_undo_after_a_compaction_keeps_the_users_words(tmp_path, monkeypatch):
+    class Caller:
+        async def complete(self, *a, **kw):
+            return SimpleNamespace(text="summary", model="m", usage=None)
+
+    server, _, live, _ = await _setup(tmp_path, monkeypatch, replies=[], autonomy={"auto_continue": False})
+    late = {"role": "user", "content": LATE.content, "meta": LATE.meta}
+    stored = [{"role": r, "content": f"{r} {i}"} for i in range(5) for r in ("user", "assistant")]
+    stored += [{"role": "user", "content": "the prompt"}, {"role": "assistant", "content": "a"}, late]
+    stored += [{"role": "assistant", "content": "a"}] * 6
+    live.stored.messages, folded = await compact_messages(Caller(), stored, keep=6)
+    assert folded
+    await _undo(server, live)
+    kept = json.dumps(live.stored.messages)
+    assert "user 4" in kept and "the prompt" not in kept
+    await server.close()
 
 
 @pytest.mark.asyncio
