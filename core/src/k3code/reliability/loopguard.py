@@ -14,9 +14,11 @@ whose steps all differ, which nothing above sees:
 - wandering: ``wander_note`` tool calls without progress get a note, ``wander_stop`` a checkpoint (``RECOVER``: say
   what was learned and what comes next, without tools, then go on with the count at zero), and after
   ``wander_recoveries`` checkpoints in one run a stop (hundreds of distinct reads and searches that lead nowhere).
-  Progress is a file with content the run had not produced yet (write/edit, or bash naming the file). A result with
-  ``INFO_LINES`` lines the run had not seen is not counted, for at most ``wander_stop`` calls between two changes: a
-  long audit gets twice the calls, endless reading still ends;
+  Progress is a file with content the run had not produced yet (write/edit, or bash naming the file). Bash may only
+  have written its output there (``pytest | tee out.log``) or read a log another process writes, so one path counts
+  ``BASH_RESETS`` times until a write/edit or a path new to the run; after that a change of it is information. A
+  result with ``INFO_LINES`` lines the run had not seen is information too. Information is not counted, for at most
+  ``wander_stop`` calls between two changes: a long audit gets twice the calls, endless reading still ends;
 - output cap: the ``cut_note``-th model reply in a row cut off at ``max_tokens`` gets a note, the ``cut_stop``-th stops
   the run (degenerate output that runs to the cap every time).
 A threshold of 0 turns that trigger off. These stops end the turn as ``needs_input``; they never climb a tier.
@@ -34,6 +36,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -54,6 +57,7 @@ DENY_STOP = 2  # policy refusals in one run before it stops
 WANDER_NOTE = 60  # tool calls without progress (a newly changed file) before a note
 WANDER_STOP = 120  # ... and before the checkpoint or the stop
 WANDER_RECOVERIES = 1  # checkpoints one run gets before a wandering stop ends it
+BASH_RESETS = 20  # changes of one path through bash that count as progress before they are only information
 INFO_LINES = 5  # lines the run had not seen before that make a result new information
 _INFO_LINE_CHARS = 8  # shorter lines (braces, counters) say nothing
 _INFO_SCAN = 2000  # lines of one result that are looked at
@@ -207,6 +211,7 @@ class LoopGuard:
     def _reset_run(self) -> None:
         self._denies = 0
         self._changed: set[str] = set()  # files this run changed: rewriting one is not progress
+        self._bash_resets: Counter[str] = Counter()  # path -> changes through bash since other progress
         self._seen_lines: set[int] = set()  # hashes of the result lines this run has seen
         self._recoveries = 0  # wandering checkpoints this run had
         self._reset_wander()
@@ -240,6 +245,7 @@ class LoopGuard:
             self._reset_run()
         elif self._wander_stopped:  # the user resumed a goal the stop had paused: not into the same stop at once
             self._recoveries = 0
+            self._bash_resets.clear()
             self._reset_wander()
 
     def observe_tool_call(self, tool: str, args: Any) -> GuardOutcome:
@@ -265,17 +271,19 @@ class LoopGuard:
         call: str = "",
         *,
         changed: str | None = None,
+        edited: Sequence[str] = (),
         output: str = "",
     ) -> GuardOutcome:
         """Record a tool call's outcome (``failure``: its error signature, None on success); NOTE once per pattern.
 
         Requests alone miss loops whose calls differ: the same failing command with tweaked args, and ABAB
         alternation between two calls. ``call`` names the call in the reminder (``bash `npm test` ``). ``changed``:
-        what the call changed (the wandering check's progress mark; a bash command may change a file and then fail).
+        what a write/edit changed (the wandering check's progress mark). ``edited``: one ``<path>:<content>`` mark per
+        file a bash command changed (it may change a file and then fail).
         ``output``: the text of a successful result. A wandering STOP or RECOVER wins over the reminders; a wandering
         note comes after them.
         """
-        wander = self._observe_progress(call or tool, tool, changed, output)
+        wander = self._observe_progress(call or tool, tool, changed, edited, output)
         if wander.verdict in (Verdict.STOP, Verdict.RECOVER):
             return wander
         key = f"{tool}:{normalize_args(args)}->{failure or 'ok'}"
@@ -309,10 +317,30 @@ class LoopGuard:
         self._seen_lines |= fresh
         return len(fresh) >= INFO_LINES
 
-    def _observe_progress(self, call: str, tool: str, changed: str | None, output: str) -> GuardOutcome:
-        informed = self._is_information(output)
+    def _bash_progress(self, edited: Sequence[str]) -> tuple[bool, bool]:
+        """Whether the files a bash command changed are progress, and whether any has content new to the run."""
+        fresh = [mark for mark in edited if mark not in self._changed]
+        if not fresh:
+            return False, False
+        known = {mark.rpartition(":")[0] for mark in self._changed}
+        self._changed.update(fresh)
+        paths = {mark.rpartition(":")[0] for mark in fresh}
+        if paths - known:
+            self._bash_resets.clear()
+        progress = any(self._bash_resets[path] < BASH_RESETS for path in paths)
+        self._bash_resets.update(paths)
+        return progress, True
+
+    def _observe_progress(
+        self, call: str, tool: str, changed: str | None, edited: Sequence[str], output: str
+    ) -> GuardOutcome:
+        progress, renewed = self._bash_progress(edited)
+        informed = self._is_information(output) or renewed
         if changed and changed not in self._changed:
             self._changed.add(changed)
+            self._bash_resets.clear()
+            progress = True
+        if progress:
             self._reset_wander()
             return GuardOutcome(Verdict.OK)
         self._tried[tool] += 1

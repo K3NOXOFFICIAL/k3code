@@ -248,7 +248,7 @@ class AgentLoop:
         #: children take no session slot, so they run one after another
         self.parallel_tasks = True
         self._guard_stop: GuardOutcome | None = None
-        self._batch_ns = 0  # see run()
+        self._bash_before: dict[str, tuple[int, str, dict[Path, str]]] = {}  # see run()
         self.system_prompt = system_prompt
         #: Model calls one run() may make; 0 (the default) = no cap: a task runs until the model answers without a
         #: tool call. A cap that is reached ends the run with a message saying so (it used to end silently).
@@ -389,7 +389,8 @@ class AgentLoop:
             ""  # the guard's request for a no-tools checkpoint step, sent when this step's results are in
         )
         self._in_checkpoint = False  # the model call answers that request: no tool runs in it
-        self._batch_ns = 0  # when the current batch started (wall clock): what bash changed is newer
+        #: per bash call that ran: when it started (wall clock), its command, and the marks of the files it names
+        self._bash_before = {}
         self._repeats, self._repeat_blocked = RepeatBlocker(self.max_tool_repetitions), set()
         self._tell_home_started()
         self._elided, self._pinned, self._reads, self._step, self._learned = set(), set(), {}, 0, set()
@@ -618,7 +619,7 @@ class AgentLoop:
                     steps.append(self._step)
                 names = ",".join(tc.name for tc in batch)
                 spans.mark("tool_start", session=self.session_id, turn=turn, tools=names, calls=len(batch))
-                started, self._batch_ns = time.monotonic(), time.time_ns()
+                started = time.monotonic()
                 if self._in_checkpoint:
                     results = [{"error": CHECKPOINT_SKIPPED} for _ in batch]
                 elif self._guard_stop is not None:  # the guard stopped the turn: the rest get a result, not a run
@@ -1072,6 +1073,9 @@ class AgentLoop:
         checkpoint_note = None
         try:
             if tool_call.name == "bash":
+                since, command = time.time_ns(), str(args.get("command", ""))
+                marks = await asyncio.to_thread(_marks_before, command, self.cwd or Path.cwd())
+                self._bash_before[tool_call.id] = (since, command, marks)
                 # A background job outlives this call: the handler returns as soon as the job has started, so the
                 # git_writable scrub below would run before the job writes anything and miss what it plants in .git
                 # later. Its sandbox therefore binds the git metadata read-only whatever sandbox.git_writable says
@@ -1498,14 +1502,17 @@ class AgentLoop:
         # content: an edit/test cycle on one file is progress each time, flipping it back to an old content is not
         succeeded = failure is None and "error" not in result
         changed = _change_mark(_resolve_path(str(path), self.cwd)) if succeeded and path else None
-        if tc.name == "bash":  # whatever the exit code: an edit followed by a failing test is still an edit
-            edited = bash_changes(str(tc.arguments.get("command", "")), self.cwd or Path.cwd(), self._batch_ns)
-            changed = "|".join(map(_change_mark, edited)) or None
+        edited: list[str] = []
+        if ran := self._bash_before.pop(tc.id, None):  # whatever the exit code: an edit and a failing test is an edit
+            since, command, before = ran
+            marks = {path: _change_mark(path) for path in bash_changes(command, self.cwd or Path.cwd(), since)}
+            edited = [mark for path, mark in marks.items() if mark != before.get(path)]
         outcome = self.reliability.observe_tool_result(
             tc,
             failure.signature if failure else None,
             describe_call(tc.name, tc.arguments),
             changed=changed,
+            edited=edited,
             output=str(result.get("content") or "") if succeeded else "",
         )
         if outcome is not None and outcome.verdict is Verdict.RECOVER:
@@ -1604,3 +1611,19 @@ def _change_mark(path: Path) -> str:
     except OSError:
         pass
     return f"{resolved}:{digest}"
+
+
+def _marks_before(command: str, cwd: Path) -> dict[Path, str]:
+    """Marks of the files ``command`` names, taken before it runs. At most ``_MARK_BYTES`` are read in all; a file left
+    out counts as changed when its time is new."""
+    marks: dict[Path, str] = {}
+    left = _MARK_BYTES
+    for path in bash_changes(command, cwd, 0):
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size <= left:
+            left -= size
+            marks[path] = _change_mark(path)
+    return marks

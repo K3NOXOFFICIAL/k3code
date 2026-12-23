@@ -14,7 +14,7 @@ from k3code.agent import loop as agent_loop
 from k3code.agent.loop import GUARD_SKIPPED, RUN_NOTE_META, AgentLoop
 from k3code.gateway.server import _run_level_stop
 from k3code.providers.types import Message, StreamEvent, ToolCall, ToolSpec, Usage
-from k3code.reliability import Reliability, ReliabilitySettings
+from k3code.reliability import Reliability, ReliabilitySettings, loopguard
 from k3code.reliability.hooks import loop_guard_from, reliability_settings
 from k3code.reliability.loopguard import LoopGuard, Verdict
 from k3code.router import Router, build_chain
@@ -379,6 +379,71 @@ async def test_bash_that_changes_nothing_new_is_wandering(tmp_path):
             assert loop.escalation_reason == "loop_guard:wander", commands[0]
     finally:
         outside.unlink(missing_ok=True)
+
+
+async def _wanders(tmp_path: Path, commands: list[str], **limits: int) -> bool:
+    """Whether a run of these bash commands ends in the wandering stop."""
+    steps = [([_call(i, "bash", command=c)], None, None) for i, c in enumerate(commands)]
+    loop, _ = _loop(tmp_path, steps, limits={"wander_note": 0, "wander_stop": 4, "wander_recoveries": 0, **limits})
+    await _run(loop)
+    return loop.escalation_reason == "loop_guard:wander"
+
+
+async def test_run_output_written_to_a_file_is_not_progress_for_ever(tmp_path, monkeypatch):
+    monkeypatch.setattr(loopguard, "BASH_RESETS", 5)
+    logs = ["out.log", "out.log", "other.log"]  # two logs in turn do not renew each other
+    assert await _wanders(tmp_path, [f"(true {i}; date +%s%N) > {logs[i % 3]}" for i in range(40)])
+
+
+async def test_the_bash_cap_starts_again_with_other_progress(tmp_path, monkeypatch):
+    monkeypatch.setattr(loopguard, "BASH_RESETS", 1)
+    g = LoopGuard(wander_note=0, wander_stop=2, wander_recoveries=0)
+    n = iter(range(100))
+
+    def bash(path: str) -> Verdict:
+        return g.observe_tool_result("bash", {"n": next(n)}, None, edited=[f"{path}:{next(n)}"]).verdict
+
+    for i in range(6):  # a write, or a path new to the run, after every few edits of one file
+        assert [bash("a.py") for _ in range(4)] == [Verdict.OK] * 4
+        if i % 2:
+            g.observe_tool_result("write", {"n": i}, None, changed=f"w.py:{i}")
+        else:
+            bash(f"new{i}.py")
+    assert Verdict.STOP in [bash("a.py") for _ in range(6)]
+
+
+async def test_a_log_another_process_writes_is_not_progress_for_ever(tmp_path, monkeypatch):
+    monkeypatch.setattr(loopguard, "BASH_RESETS", 5)
+    log = tmp_path / "server.log"
+    log.write_text("start\n")
+    marks_before = agent_loop._marks_before
+
+    def server_writes(command: str, cwd: Path) -> dict[Path, str]:
+        marks = marks_before(command, cwd)
+        with log.open("a") as f:
+            f.write("request\n")
+        return marks
+
+    monkeypatch.setattr(agent_loop, "_marks_before", server_writes)
+    assert await _wanders(tmp_path, [f"tail -n {i + 1} server.log" for i in range(40)])
+
+
+async def test_touching_files_and_naming_other_subsets_is_not_progress(tmp_path):
+    assert await _wanders(tmp_path, [f"touch f{i}.py" for i in range(12)])
+    names = [f"g{i}.py" for i in range(12)]
+    for name in names:
+        (tmp_path / name).write_text(name)
+    assert await _wanders(tmp_path, [f"touch {name}" for name in names])  # the time is new, the content is not
+    subsets = [" ".join(names[: i + 1]) for i in range(12)]
+    flips = [f"for f in {s}; do echo {'AB'[i % 2]} > $f; done" for i, s in enumerate(subsets[::-1])]
+    assert await _wanders(tmp_path, flips)  # each file only flips between two contents
+
+
+def test_every_file_of_a_bash_command_is_a_mark_of_its_own():
+    g = LoopGuard(wander_note=0, wander_stop=3, wander_recoveries=0)
+    subsets = [["a:1", "b:1", "c:1"], ["a:1", "b:1"], ["b:1", "c:1"], ["c:1"]]
+    verdicts = [g.observe_tool_result("bash", {"n": i}, None, edited=e).verdict for i, e in enumerate(subsets)]
+    assert verdicts == [Verdict.OK, Verdict.OK, Verdict.OK, Verdict.STOP]
 
 
 def _probes(start: int, n: int) -> list:

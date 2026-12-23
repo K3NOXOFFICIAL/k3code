@@ -30,11 +30,14 @@ def _names(command: str) -> Iterator[str]:
 
 
 def bash_changes(command: str, cwd: Path, since_ns: int) -> list[Path]:
-    """Regular files under ``cwd`` that ``command`` names and that changed at or after ``since_ns``.
+    """Regular files with content under ``cwd`` that ``command`` names and that changed at or after ``since_ns``
+    (0: every one it names, for the marks taken before it runs).
 
-    A few stat calls, no subprocess, and it works outside git. Only a file the command itself names counts, so work
-    another process does in the same tree is not this run's progress; scratch files outside ``cwd`` do not count. A
-    command that changes files without naming them (``cargo fmt``) is missed: that errs towards the guard.
+    An empty file is left out: ``touch`` alone is no progress. The time says only that a file may have changed (another
+    process may write it, ``touch`` renews it): the caller compares the content. A few stat calls, no subprocess, and
+    it works outside git. Only a file the command itself names counts, so work another process does elsewhere in the
+    tree is not this run's progress; scratch files outside ``cwd`` do not count. A command that changes files without
+    naming them (``cargo fmt``) is missed: that errs towards the guard.
     """
     command = command[:_MAX_COMMAND]
     root = cwd.resolve()
@@ -55,6 +58,6 @@ def bash_changes(command: str, cwd: Path, since_ns: int) -> list[Path]:
                 continue
             # ctime: also a rename into place (``mv new.py old.py`` keeps the mtime)
             fresh = st.st_ctime_ns >= since_ns - _CLOCK_SLACK_NS
-            if fresh and stat.S_ISREG(st.st_mode) and path.is_relative_to(root):
+            if fresh and st.st_size and stat.S_ISREG(st.st_mode) and path.is_relative_to(root):
                 found[path] = None
     return sorted(found)

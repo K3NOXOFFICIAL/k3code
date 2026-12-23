@@ -16,7 +16,7 @@ import contextlib
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -275,14 +275,15 @@ class Reliability:
         describe: str = "",
         *,
         changed: str | None = None,
+        edited: Sequence[str] = (),
         output: str = "",
     ) -> GuardOutcome | None:
         """Loop-guard check for a finished tool call (``failure``: its error signature, None on success; ``changed``:
-        what a write/edit or bash changed; ``output``: a successful result's text)."""
+        the file a write/edit changed; ``edited``: those bash changed; ``output``: a successful result's text)."""
         if self.loop_guard is None:
             return None
         outcome = self.loop_guard.observe_tool_result(
-            call.name, call.arguments, failure, describe, changed=changed, output=output
+            call.name, call.arguments, failure, describe, changed=changed, edited=edited, output=output
         )
         self._emit_guard(outcome)
         return outcome
