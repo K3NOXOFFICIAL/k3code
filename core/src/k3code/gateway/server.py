@@ -6348,6 +6348,7 @@ async def _config_set(server: GatewayServer, params: dict[str, Any]) -> dict[str
         raw = params.get("value")
         on = raw if isinstance(raw, bool) else str(raw).lower() in ("1", "true", "on", "yes")
         server.config.display.focus_mode = on
+        tui_display._persist("display.focus_mode", on)  # survives a restart; a failed write keeps the live change
         return {"ok": True, "key": key, "value": "on" if server.config.display.focus_mode else "off"}
     if key == "model":  # TUI /model <key> and the model picker: switch the session's model key
         return await _config_set_model(server, params)
