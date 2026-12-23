@@ -78,6 +78,27 @@ def test_remove_rule(tmp_path, monkeypatch):
         remove_rule(perms, "b1")
 
 
+def test_remove_rule_from_a_claude_code_list(tmp_path):
+    """/permissions rm must drop a rule stored as a Claude Code list (permissions.allow: ["Bash(git push:*)"]):
+    the old code looked for permissions.<tool> and never found it, so the rule stayed."""
+    import yaml
+
+    from k3code.commands.permissions_cmd import _remove_from_config
+
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"permissions": {"allow": ["Bash(git push:*)", "Bash(npm test)"]}}))
+    rule = Rule(tool="bash", pattern="git push *", action="allow")
+    assert _remove_from_config(path, rule) is True
+    assert yaml.safe_load(path.read_text())["permissions"]["allow"] == ["Bash(npm test)"]
+    # a specifier that does not match is left alone
+    assert _remove_from_config(path, Rule(tool="bash", pattern="nope", action="allow")) is False
+    # emptying the list drops the section
+    path2 = tmp_path / "c2.yaml"
+    path2.write_text(yaml.safe_dump({"permissions": {"allow": ["Bash(git push:*)"]}}))
+    assert _remove_from_config(path2, Rule(tool="bash", pattern="git push *", action="allow")) is True
+    assert "allow" not in yaml.safe_load(path2.read_text())["permissions"]
+
+
 def test_set_rule_replace_keeps_the_old_rule_when_the_add_fails(tmp_path, monkeypatch):
     perms = _perms(tmp_path, monkeypatch)
     set_rule(perms, action="allow", tool="bash", pattern="ls *", scope="project")

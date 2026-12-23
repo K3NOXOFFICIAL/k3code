@@ -12,7 +12,7 @@ from k3code.commands._util import pop_flag, reply, session_cwd
 from k3code.paths import project_config_path, user_config_path
 from k3code.permissions.engine import PermissionMode, builtin_defaults
 from k3code.permissions.hardline import HARDLINE_NAMES
-from k3code.permissions.rules import Rule, expand
+from k3code.permissions.rules import RULE_LISTS, Rule, expand, parse_specifier
 from k3code.permissions.state import PermissionState, persist_rules
 
 USAGE = (
@@ -50,23 +50,47 @@ def _remove_from_config(path: Path, rule: Rule) -> bool:
     if not path.is_file():
         return False
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    section = (data.get("permissions") or {}).get(rule.tool)
+    perms = data.get("permissions") or {}
+    section = perms.get(rule.tool)
     if isinstance(section, str):
         if rule.pattern != "*" or section != rule.action:
             return False
-        del data["permissions"][rule.tool]
+        del perms[rule.tool]
     elif isinstance(section, dict):
         hit = next((k for k, v in section.items() if expand(str(k)) == rule.pattern and v == rule.action), None)
         if hit is None:
             return False
         del section[hit]
         if not section:
-            del data["permissions"][rule.tool]
+            del perms[rule.tool]
+    elif rule.action in RULE_LISTS and isinstance(perms.get(rule.action), list):
+        # a Claude Code list (permissions.allow/ask/deny: ["Bash(git push:*)"]): the rule is one of those specifiers
+        removed = _remove_from_list(perms, rule.action, rule)
+        if not removed:
+            return False
     else:
         return False
     with trust.keeping_trust(path):
         path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return True
+
+
+def _remove_from_list(perms: dict[str, Any], action: str, rule: Rule) -> bool:
+    """Drop the specifier of ``rule`` from the ``permissions.<action>`` list; False when none matches."""
+    entries = perms[action]
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, str):
+            continue
+        parsed = parse_specifier(entry)
+        if parsed is None:
+            continue
+        tool, pattern = parsed
+        if tool == rule.tool and expand(pattern) == rule.pattern:
+            del entries[i]
+            if not entries:
+                del perms[action]
+            return True
+    return False
 
 
 Scope = Literal["session", "project", "user"]
