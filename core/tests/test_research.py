@@ -671,6 +671,21 @@ async def test_builtin_fetch_404_is_a_dead_link_end_to_end():
     await client.aclose()
 
 
+def test_register_source_dedupes_the_same_page_under_different_spellings():
+    """The same page reached under a trailing slash or an upper-case host is one source: the second call reuses the
+    first source's id, so the report cites it once and the source list holds one entry."""
+    from k3code.research.state import ResearchState
+
+    state = ResearchState(question="q")
+    first = state.register_source("https://Example.COM/page", "T")
+    assert first.id == "S1"
+    again = state.register_source("https://example.com/page/", "T")  # trailing slash, lower-case host
+    assert again.id == "S1"  # the same source, not a new one
+    assert len(state.sources) == 1
+    other = state.register_source("https://example.com/other", "U")
+    assert other.id == "S2" and len(state.sources) == 2
+
+
 def test_research_counts_are_clamped_to_at_least_one():
     """sources_per_topic 0 made every hit spill, so a run with hits raised "the searches returned no results"."""
     from k3code.research.flow import research_cfg

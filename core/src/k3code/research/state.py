@@ -34,6 +34,17 @@ class SubTopic:
     initial_queries: list[str]
 
 
+def _norm_url(url: str) -> str:
+    """A URL for dedupe only: the scheme and host lower-cased and a trailing slash dropped, so the same page reached
+    under different spellings is one source. The stored :attr:`Source.url` keeps the URL as it was found."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url.strip())
+    host = parts.netloc.lower()
+    path = parts.path.rstrip("/") or "/"
+    return f"{parts.scheme.lower()}://{host}{path}" if parts.scheme else f"{host}{path}"
+
+
 @dataclass
 class ResearchState:
     question: str
@@ -49,9 +60,10 @@ class ResearchState:
         return [x for x in self.learnings if x.sub_topic == sub_topic]
 
     def register_source(self, url: str, title: str) -> Source:
-        """Register a source if new; ids are stable within a run."""
+        """Register a source if new; ids are stable within a run. The same page reached under different spellings
+        (a trailing slash, an upper-case host) is one source: the first spelling is kept, the new one reuses its id."""
         for s in self.sources:
-            if s.url == url:
+            if _norm_url(s.url) == _norm_url(url):
                 return s
         source = Source(id=f"S{len(self.sources) + 1}", url=url, title=title or url)
         self.sources.append(source)
