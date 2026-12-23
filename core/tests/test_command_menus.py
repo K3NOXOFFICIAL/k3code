@@ -1559,22 +1559,22 @@ async def test_pause_and_unpause_offer_the_k3task_of_the_session(tmp_path, monke
     registry = build_registry()
 
     async def use(command):
-        answers = {"Action": "This k3task", "Run": "Run"}
+        answers = {"Action": "This task", "Run": "Run"}
         line = await menu_mod.build(registry.get(command).menu, command, server, live.session_id, answering(answers))
         name, _, arg = line[1:].partition(" ")
         return line, (await registry.dispatch(server, name, arg, live.session_id))["output"]
 
-    with pytest.raises(menu_mod.NothingToChoose, match="not a k3task"):
+    with pytest.raises(menu_mod.NothingToChoose, match="not a task"):
         await use("pause")
     live.stored.meta["no_subagents"] = True
     with pytest.raises(menu_mod.NothingToChoose, match="is not paused"):
         await use("unpause")
     line, out = await use("pause")
-    assert line == "/pause --no-ui" and out.startswith("k3task paused.") and live.task_paused
+    assert line == "/pause --no-ui" and out.startswith("Task paused.") and live.task_paused
     with pytest.raises(menu_mod.NothingToChoose, match="already paused"):
         await use("pause")
     monkeypatch.setattr("k3code.gateway.server._queue_automated_turn", lambda *a: None)
-    assert await use("unpause") == ("/unpause --no-ui", "k3task resumed.") and not live.task_paused
+    assert await use("unpause") == ("/unpause --no-ui", "Task resumed.") and not live.task_paused
 
 
 async def test_unpause_all_reports_a_job_that_did_not_resume(tmp_path, monkeypatch):

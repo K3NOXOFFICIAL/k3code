@@ -343,7 +343,7 @@ UNPAUSE_HELP = (
 
 
 def k3task_session(ctx: Any, session_id: str | None) -> Any:
-    """The live k3task session the command was typed in, else None (also without a server: ``k3code -p``)."""
+    """The live task session the command was typed in, else None (also without a server: ``k3code -p``)."""
     sessions = getattr(ctx, "sessions", None)
     live = sessions.get(session_id) if sessions is not None and session_id else None
     return live if live is not None and live.no_subagents else None
@@ -401,14 +401,14 @@ def _confirm_all(verb: str, *, paused: bool) -> Callable[[MenuState], Awaitable[
 
 
 def _this_k3task(*, paused: bool) -> Callable[[MenuState], Awaitable[str]]:
-    """No extra question, but the menu ends when this session is no k3task in that state."""
+    """No extra question, but the menu ends when this session is no task in that state."""
 
     async def check(state: MenuState) -> str:
         live = k3task_session(state.ctx, state.session_id)
         if live is None:
-            raise NothingToChoose("This session is not a k3task.")
+            raise NothingToChoose("This session is not a task.")
         if bool(live.task_paused) is not paused:
-            raise NothingToChoose(f"This k3task is {'not' if paused else 'already'} paused.")
+            raise NothingToChoose(f"This task is {'not' if paused else 'already'} paused.")
         return ""
 
     return check
@@ -417,7 +417,7 @@ def _this_k3task(*, paused: bool) -> Callable[[MenuState], Awaitable[str]]:
 PAUSE_MENU = Menu(
     "What do you want to pause?",
     (
-        Action("This k3task", (NO_UI_FLAG,), "the k3task of this session", confirm=_this_k3task(paused=False)),
+        Action("This task", (NO_UI_FLAG,), "the task of this session", confirm=_this_k3task(paused=False)),
         Action(
             "Background job or task",
             ("pause",),
@@ -433,7 +433,7 @@ PAUSE_MENU = Menu(
 UNPAUSE_MENU = Menu(
     "What do you want to continue?",
     (
-        Action("This k3task", (NO_UI_FLAG,), "the k3task of this session", confirm=_this_k3task(paused=True)),
+        Action("This task", (NO_UI_FLAG,), "the task of this session", confirm=_this_k3task(paused=True)),
         Action(
             "Background job or task",
             ("resume",),
@@ -450,7 +450,7 @@ UNPAUSE_MENU = Menu(
 class PauseCommand(CommandDef):
     """``/pause`` is its own command, not an alias: dispatch does not tell a handler which name was typed.
 
-    With a job name it pauses that 24/7 job. Without one, in a k3task session, it pauses the k3task."""
+    With a job name it pauses that 24/7 job. Without one, in a task session, it pauses the task."""
 
     headless = True
     needs_server = False
