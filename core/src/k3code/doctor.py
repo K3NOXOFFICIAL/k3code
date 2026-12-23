@@ -432,6 +432,23 @@ def check_env_file() -> Check:
             f"(line {', '.join(map(str, exported[:5]))})"
         )
         fixes.append(f"remove the leading 'export ' in {path}")
+    # systemd EnvironmentFile is KEY=value per line: a line that is not a comment ("#" or ";"), not blank, not the
+    # continuation of a "\"-ended line and holds no "=" is not a variable it can read, so the daemon silently misses it
+    # (a stray word, a half-pasted line).
+    malformed = [
+        n
+        for n, ln in enumerate(lines, 1)
+        if ln.strip()
+        and not ln.lstrip().startswith(("#", ";"))
+        and "=" not in ln
+        and not (n > 1 and lines[n - 2].endswith("\\"))
+    ]
+    if malformed:
+        problems.append(
+            f"systemd EnvironmentFile needs KEY=value on every line; {len(malformed)} line(s) hold no '=' and the "
+            f"daemon cannot read them (line {', '.join(map(str, malformed[:5]))})"
+        )
+        fixes.append(f"fix or remove the lines without '=' in {path}")
     if problems:
         return Check("env-file", WARN, f"{path}: " + "; ".join(problems), "; ".join(fixes))
     return Check("env-file", OK, f"{path} mode 0600")
@@ -812,12 +829,20 @@ def _missing_libraries(binary: Path) -> list[str]:
 
 
 def _apt_package(name: str) -> str:
-    """Ubuntu 24.04 renamed some libraries to ``<name>t64`` (libasound2 among them); older releases keep ``name``."""
+    """Ubuntu 24.04 renamed some libraries to ``<name>t64`` (libasound2 among them); older releases keep ``name``.
+
+    The ``t64`` package is used only when apt-cache actually lists it: ``apt-cache show`` can exit 0 for "no packages
+    found" (an empty or stale list), so the exit code alone is not proof the package exists — the output must carry a
+    ``Package:`` header. Without apt-cache, or with no readable output, the plain ``name`` is the safe answer."""
     try:
-        r = subprocess.run(["apt-cache", "show", name + "t64"], capture_output=True, timeout=10, check=False)
+        r = subprocess.run(["apt-cache", "show", name + "t64"], capture_output=True, text=True, timeout=10, check=False)
+        found = r.returncode == 0 and any(
+            ln.startswith("Package:") and ln.split(":", 1)[1].strip() == name + "t64"
+            for ln in (r.stdout or "").splitlines()
+        )
     except (OSError, subprocess.SubprocessError):
         return name
-    return name + "t64" if r.returncode == 0 else name
+    return name + "t64" if found else name
 
 
 def _libraries_fix(missing: list[str]) -> str:
@@ -837,7 +862,7 @@ def check_browser() -> Check:
 
     has_playwright = importlib.util.find_spec("playwright") is not None
     location = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or data_dir() / "browsers")
-    has_chromium = location.is_dir() and any(location.glob("chromium*"))
+    has_chromium = location.is_dir() and any(p.is_dir() for p in location.glob("chromium*"))
     if has_playwright and has_chromium:
         # a directory is not a browser: look for the executable (never launched here); Playwright 1.63's headless
         # shell is chrome-headless-shell, older builds named it headless_shell
@@ -895,6 +920,19 @@ def check_searxng() -> Check:
     raw = confio.read_yaml(user_config_path())
     url = str(((raw.get("research") or {}).get("searxng_url")) or ((raw.get("searxng") or {}).get("url")) or "")
     if url:
+        try:
+            parsed = httpx.URL(url)
+            valid = parsed.scheme in ("http", "https") and bool(parsed.host)
+        except httpx.InvalidURL:
+            valid = False
+        if not valid:
+            return Check(
+                "searxng",
+                WARN,
+                f"SearXNG url {url!r} is not a valid http(s) URL with a host",
+                "set research.searxng_url to a full http(s) URL, e.g. https://search.example.invalid",
+                {"url": url},
+            )
         return Check("searxng", OK, f"SearXNG at {url}", data={"url": url})
     servers = (raw.get("mcp") or {}).get("servers") or {}
     if any("searxng" in str(name).lower() for name in servers):

@@ -2,15 +2,67 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from k3code.commands import CommandDef
 from k3code.commands._util import pop_option, reply, split_args
+from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
 
 USAGE = '/goal <objective> [--check "<shell cmd>"] [--turns N] | status | pause | resume | clear'
 
 
+async def _turns(state: MenuState) -> Sequence[Choice]:
+    live = state.ctx.sessions.get(state.session_id)
+    if live is None:
+        raise NothingToChoose("No active session.")
+    default = state.ctx.goal_manager(live).default_max_turns
+    return [
+        Choice(str(n) if n > 0 else "no limit", (f"--turns={n}",), "as configured" if n == default else "")
+        for n in dict.fromkeys((default, 10, 50, 0))
+    ]
+
+
+# One question a page, where no answer cancels: the line needs both flags before the objective, or the objective "clear"
+# would run /goal clear and "--turns=5" would be read as a flag. The empty --check= means no check.
+_SET = (
+    (
+        Step(
+            "Check",
+            "Which shell command proves that it is done? (type it)",
+            (Choice("no check", ("--check=",), "the model decides when it is done"),),
+            text=("--check",),
+        ),
+    ),
+    (Step("Turns", "Pause after how many turns?", _turns, text=("--turns",)),),
+    (Step("Objective", "What should be reached?", text=()),),
+)
+
+
+async def _confirm_set(state: MenuState) -> str:
+    """Setting a goal replaces the live one: say which, with Cancel first. No goal, nothing to lose."""
+    live = state.ctx.sessions.get(state.session_id)
+    snap = state.ctx.goal_manager(live).snapshot() if live is not None else None
+    if snap is None:
+        return ""
+    return f"This replaces the current goal “{snap['title']}”. Set the new one?"
+
+
+MENU = Menu(
+    "What do you want to do with the goal of this session?",
+    (
+        Action("Set", (), "work until an objective is reached; replaces the current goal", _SET, confirm=_confirm_set),
+        Action("Status", ("status",), "show the goal and its turns"),
+        Action("Pause", ("pause",), "hold the goal"),
+        Action("Resume", ("resume",), "go on with the goal, with a new turn budget"),
+        Action("Clear", ("clear",), "drop the goal", confirm="Drop the goal of this session for good?"),
+    ),
+)
+
+
 class GoalCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(name="goal", help=USAGE)
 

@@ -158,6 +158,10 @@ class ProviderEntry(BaseModel):
             for key in ("base_url", "api_key_env"):
                 if key not in data:
                     raise ValueError(f"{key} is required for provider kind {data.get('kind')!r}")
+            # An endpoint that is present but empty is not an endpoint: the provider would fail at the first call.
+            # api_key_env "" is legitimate (the endpoint takes no key, e.g. Ollama); only base_url must be non-empty.
+            if not str(data.get("base_url", "")).strip():
+                raise ValueError(f"base_url must not be empty for provider kind {data.get('kind')!r}")
         return data
 
     @field_validator("models", "tiers")
@@ -559,7 +563,9 @@ _YAML_CACHE: dict[Path, tuple[int, int, dict[str, Any]]] = {}
 def _load_yaml(path: Path) -> dict[str, Any]:
     """``path`` parsed ({} when it is missing), re-read only when its mtime or size changes.
 
-    The returned mapping is shared with later callers: read it, never modify it."""
+    The returned mapping is shared with later callers: read it, never modify it. A file that is not valid YAML raises
+    a clean ``confio.ConfigSyntaxError`` naming the path and the line, instead of PyYAML's ParserError reaching the
+    user as a traceback."""
     try:
         st = path.stat()
     except OSError:
@@ -570,7 +576,12 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
         return hit[2]
     with path.open(encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+        try:
+            data = yaml.safe_load(f) or {}
+        except yaml.YAMLError as e:
+            from k3code.confio import ConfigSyntaxError, _where
+
+            raise ConfigSyntaxError(f"{path}: not valid YAML{_where(e)}") from None
     _YAML_CACHE[path] = (st.st_mtime_ns, st.st_size, data)
     return data
 
@@ -636,7 +647,12 @@ def load_config(
         if text is None:
             logger.debug("project config %s not applied: not trusted (k3code trust applies it)", project_dir)
         else:
-            project_config = yaml.safe_load(text) or {}
+            try:
+                project_config = yaml.safe_load(text) or {}
+            except yaml.YAMLError as e:
+                from k3code.confio import ConfigSyntaxError, _where
+
+                raise ConfigSyntaxError(f"{trust.config_path(project_dir)}: not valid YAML{_where(e)}") from None
         # Providers come from the user config only: a repo's base_url plus api_key_env would send the user's key to
         # the repo author's host (trust.describe and doctor say the section is ignored).
         if isinstance(project_config, dict) and "providers" in project_config:
