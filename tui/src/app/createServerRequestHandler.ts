@@ -3,10 +3,15 @@ import type { ServerRequest } from "@k3code/shared/json-rpc-channel";
 import type { ApprovalReq, ClarifyBatchQuestion } from "../types.js";
 
 import { patchOverlayState } from "./overlayStore.js";
-import { rememberServerRequest } from "./serverRequestStore.js";
+import {
+  rememberServerRequest,
+  respondToServerRequest,
+} from "./serverRequestStore.js";
 
 export interface ServerRequestHandlerContext {
   ringPromptBell: () => void;
+  /** A command menu ended: run `command` like a typed one ("" = nothing was chosen), after showing `notice`. */
+  runCommand?: (command: string, notice: string) => void;
   setStatus: (status: string) => void;
 }
 
@@ -53,6 +58,32 @@ const approvalScopes = (v: unknown): ApprovalReq["scopes"] => {
  * the channel answers `-32601` and the tool fails fast instead of waiting
  * out its deadline.
  */
+export interface MenuCommandRunnerContext {
+  die: () => void;
+  /** True until the menu `k3code task` opened at start has ended. */
+  startupMenuOpen: { current: boolean };
+  run: (command: string) => void;
+  sys: (text: string) => void;
+}
+
+/** What a `command.run` does: run the line, or go back to the shell when Esc closed the menu the shell opened. */
+export const createMenuCommandRunner =
+  (ctx: MenuCommandRunnerContext) =>
+  (command: string, notice: string): void => {
+    const startedByMenu = ctx.startupMenuOpen.current;
+    ctx.startupMenuOpen.current = false;
+
+    if (notice) {
+      ctx.sys(notice);
+    }
+
+    if (command) {
+      ctx.run(command);
+    } else if (startedByMenu && !notice) {
+      ctx.die();
+    }
+  };
+
 export function createServerRequestHandler(
   ctx: ServerRequestHandlerContext,
 ): (request: ServerRequest) => boolean {
@@ -73,6 +104,18 @@ export function createServerRequestHandler(
     const p = request.params;
 
     switch (request.method) {
+      case "command.run": {
+        if (!ctx.runCommand) {
+          return false;
+        }
+
+        rememberServerRequest(request);
+        respondToServerRequest(request.id, {});
+        ctx.runCommand(str(p.command), str(p.notice));
+
+        return true;
+      }
+
       case "clarify": {
         const batch: ClarifyBatchQuestion[] = (
           Array.isArray(p.questions) ? (p.questions as unknown[]) : []
@@ -98,6 +141,10 @@ export function createServerRequestHandler(
                 descriptions: choices.map((_, i) => str(rawDescriptions[i])),
               }),
               ...(header && { header }),
+              ...(q.menu === true && {
+                freeText: q.free_text === true,
+                menu: true,
+              }),
               multiSelect: q.multi_select === true,
               qid: str(q.qid),
               question: str(q.question).trim(),

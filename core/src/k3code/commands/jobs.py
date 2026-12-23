@@ -11,17 +11,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from k3code.automation.cronexpr import ScheduleError
+from k3code.automation.job_limits import limit_lines
 from k3code.automation.jobs import (
     BUDGET_PERIODS,
     DEFAULT_TICK_LIST,
     GUARD_TICKS,
     MAX_ERROR_STREAK,
     guards_refusal,
+    is_until_done,
 )
 from k3code.automation.jobs_import import guard_lines
 from k3code.automation.unattended_perms import YOLO_WARNING, mode_badge
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, split_args
+from k3code.commands.jobs_menu import MENU
 
 USAGE = (
     "/jobs [list] | create|add|new [flags] <prompt> | status|stop|pause|resume|rm|logs <job> | bg | attach <job>\n"
@@ -94,7 +97,13 @@ def _number(flag: str, raw: str, kind: type) -> Any:
         raise JobsUsageError(f"{flag} needs {want}, not {raw!r}") from None
 
 
-def _scan_flags(tokens: list[str], *, prompt_follows: bool = False) -> tuple[dict[str, list[str]], set[str], list[str]]:
+def _scan_flags(
+    tokens: list[str],
+    *,
+    prompt_follows: bool = False,
+    value_flags: tuple[str, ...] = _VALUE_FLAGS,
+    bool_flags: tuple[str, ...] = _BOOL_FLAGS,
+) -> tuple[dict[str, list[str]], set[str], list[str]]:
     """Split ``tokens`` into flag values, bool flags and the prompt words (everything after the flags).
 
     ``prompt_follows``: the words are a prompt, so a job flag among them (``do it --yolo``) is refused rather than
@@ -109,7 +118,7 @@ def _scan_flags(tokens: list[str], *, prompt_follows: bool = False) -> tuple[dic
             break
         if not tok.startswith("--"):
             if prompt_follows:
-                late = next((w for w in tokens[i:] if w.partition("=")[0] in _VALUE_FLAGS + _BOOL_FLAGS), None)
+                late = next((w for w in tokens[i:] if w.partition("=")[0] in value_flags + bool_flags), None)
                 if late is not None:
                     raise JobsUsageError(
                         f"flags must come before the prompt: found {late.partition('=')[0]!r} after it "
@@ -117,10 +126,10 @@ def _scan_flags(tokens: list[str], *, prompt_follows: bool = False) -> tuple[dic
                     )
             break
         flag, eq, inline = tok.partition("=")
-        if flag in _BOOL_FLAGS and not eq:
+        if flag in bool_flags and not eq:
             switches.add(flag)
             i += 1
-        elif flag in _VALUE_FLAGS:
+        elif flag in value_flags:
             if eq:
                 value = inline
                 i += 1
@@ -227,7 +236,9 @@ def _spent(row: dict[str, Any]) -> str:
 
 
 def _kind(row: dict[str, Any]) -> str:
-    return f"every {row['interval']}" if row["mode"] == "interval" else "continuous"
+    if row["mode"] == "interval":
+        return f"every {row['interval']}"
+    return "once" if row["task"] and not row["forever"] else "continuous"  # task --once
 
 
 def _table(rows: list[dict[str, Any]], now: float) -> str:
@@ -253,6 +264,8 @@ def _table(rows: list[dict[str, Any]], now: float) -> str:
 def _detail(row: dict[str, Any], now: float, log: str) -> str:
     caps, budget = row["caps"], row["budget"]
     limits = "no tick/turn cap (--forever)" if row["forever"] else f"max {caps.get('max_turns', '?')} turns"
+    if is_until_done(row):
+        limits = "until done"
     if budget:
         parts = [f"${budget['usd']:g}" for _ in [0] if "usd" in budget] + (
             [f"{budget['tokens']} tokens"] if "tokens" in budget else []
@@ -271,7 +284,7 @@ def _detail(row: dict[str, Any], now: float, log: str) -> str:
     ]
     if row.get("description"):
         lines.insert(1, f"  {row['description']}")
-    lines += guard_lines(row)
+    lines += limit_lines(row["guards"]) if guards_refusal(row) is None else guard_lines(row)
     if row["stop_reason"]:
         lines.append(f"  reason: {row['stop_reason']}")
     if row["last_result"]:
@@ -296,6 +309,16 @@ def _take_count(rest: list[str], default: int) -> tuple[int, list[str], str]:
             return default, args, f"-n needs a positive whole number, not {raw!r}"
         return int(raw), args, ""
     return default, args, ""
+
+
+def _task_session(ctx: Any, row: dict[str, Any]) -> Any:
+    """The live session of a `k3code task` job, loaded when needed; None for any other job or a deleted session."""
+    if ctx is None or not row["task"] or not row["session_id"]:
+        return None
+    live = ctx.live.get(row["session_id"])
+    if live is None and (stored := ctx.store.get(row["session_id"])) is not None:
+        live = ctx.live_for(stored)
+    return live
 
 
 def _found_lines(found: dict[str, Any], now: float) -> list[str]:
@@ -360,6 +383,8 @@ def _prereq_warnings() -> list[str]:
 
 
 class JobsCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(name="jobs", help=USAGE)
 
@@ -418,18 +443,31 @@ class JobsCommand(CommandDef):
         if sub == "status":
             return reply(_detail(row, jobs.clock.now(), str(jobs.log_path(job_id))), job=job_id)
         if sub == "rm":
+            live = _task_session(ctx, row) if row["state"] != "done" else None
             jobs.remove(job_id)
+            if live is not None:
+                ctx.task_removed(live)
             return reply(f"Removed job {name} ({job_id}). Its log stays at {jobs.log_path(job_id)}.", job=job_id)
         if sub == "resume":
-            return self._resume(jobs, job_id)
-        done = {"stop": jobs.stop, "pause": jobs.pause}[sub](job_id)
+            return self._resume(jobs, job_id, ctx)
+        if sub == "pause" and row["state"] == "active" and (live := _task_session(ctx, row)) is not None:
+            ctx.pause_task(live)  # the job and its session: the step in progress ends first
+            done = jobs.get(job_id)
+        else:
+            done = {"stop": jobs.stop, "pause": jobs.pause}[sub](job_id)
         return reply(f"Job {name} ({job_id}) is now {done['state']}.", job=job_id, state=done["state"])
 
-    def _resume(self, jobs: Any, job_id: str) -> dict[str, Any]:
+    def _resume(self, jobs: Any, job_id: str, ctx: Any = None) -> dict[str, Any]:
         """Look at the job (last tick, held, KILL file), retry it only when that allows it, and say what was found."""
         found = jobs.inspect(job_id)
+        waiting = found["state"] == "paused" and not found["kill_pending"]
+        live = _task_session(ctx, jobs.get(job_id)) if waiting else None
         try:
-            done = jobs.resume(job_id)
+            if live is not None:
+                ctx.unpause_task(live)
+                done = jobs.get(job_id)
+            else:
+                done = jobs.resume(job_id)
         except ValueError as e:
             return reply(str(e), job=job_id)
         name = done["name"]
@@ -497,7 +535,7 @@ class JobsCommand(CommandDef):
             if ref:
                 return reply(await _forward(f"jobs bg {shlex.quote(ref)}", origin))
         if ref:
-            return self._resume_in_daemon(await ctx.ensure_automation(), ref)
+            return self._resume_in_daemon(await ctx.ensure_automation(), ref, ctx)
         from k3code.gateway.server import _ctx_client, _InvalidParams
 
         client = _ctx_client.get()
@@ -562,9 +600,16 @@ class JobsCommand(CommandDef):
             lines.append(YOLO_WARNING)
         return "\n".join(lines + _prereq_warnings())
 
-    def _resume_in_daemon(self, eng: Any, ref: str) -> dict[str, Any]:
+    def _resume_in_daemon(self, eng: Any, ref: str, ctx: Any) -> dict[str, Any]:
         try:
-            row = eng.agent_jobs.start(ref)
+            row = eng.agent_jobs.get(ref)
+            if (live := _task_session(ctx, row)) is not None and row["state"] == "paused":
+                ctx.unpause_task(live)
+                row = eng.agent_jobs.get(row["id"])
+            else:
+                row = eng.agent_jobs.start(row["id"])
+                if live is not None:
+                    ctx.release_task(live)
         except KeyError:
             return reply(f"No job matches {ref!r}. List them with /jobs.")
         except ValueError as e:

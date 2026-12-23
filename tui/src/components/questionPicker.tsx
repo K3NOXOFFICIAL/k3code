@@ -79,6 +79,10 @@ const SUBMIT_ROWS = ["Submit answers", "Cancel"] as const;
 
 const choicesOf = (q: ClarifyBatchQuestion) => q.choices ?? [];
 
+/** A menu question that takes typed text and nothing else. */
+const isTextOnly = (q: ClarifyBatchQuestion | undefined): boolean =>
+  q?.menu === true && !choicesOf(q).length;
+
 /** Exactly one single-select question: answered on pick, no Submit tab. */
 export const hasSubmitTab = (questions: readonly ClarifyBatchQuestion[]) =>
   !(questions.length === 1 && !questions[0]!.multiSelect);
@@ -95,8 +99,8 @@ export const pickerRows = (
     label,
   })),
   ...(q.multiSelect ? [{ kind: "next" } as PickerRow] : []),
-  { kind: "type" },
-  { kind: "chat" },
+  ...(q.menu && !q.freeText ? [] : [{ kind: "type" } as PickerRow]),
+  ...(q.menu ? [] : [{ kind: "chat" } as PickerRow]),
 ];
 
 /** The multi-select entries on the wire: checked options in row order, then the typed entry. */
@@ -175,7 +179,8 @@ export const initialPickerState = (req: ClarifyReq): PickerState => {
     qs,
     submitCursor: 0,
     tab: firstOpen >= 0 ? firstOpen : lastTab(questions),
-    typing: false,
+    // A menu question that only takes text: the field is open at once.
+    typing: questions.length === 1 && isTextOnly(questions[0]),
   };
 };
 
@@ -291,8 +296,13 @@ export const pickerKey = (
   const tabDelta = key.tab ? (key.shift ? -1 : 1) : 0;
 
   if (s.typing) {
-    // The field keeps every other key; Esc only leaves it (the draft is dropped).
+    // The field keeps every other key; Esc only leaves it (the draft is dropped),
+    // or cancels a menu question that is nothing but the field.
     if (key.escape) {
+      if (isTextOnly(questions[s.tab])) {
+        return finish(s, null);
+      }
+
       return { state: { ...s, draft: "", typing: false } };
     }
 
@@ -760,7 +770,7 @@ export function QuestionPicker({
             value={view.draft}
           />
         </Box>
-      ) : (
+      ) : rows.some((row) => row.kind === "type") ? (
         rowLine(
           typeIdx,
           q.multiSelect
@@ -770,14 +780,20 @@ export function QuestionPicker({
               : "Type something",
           typedAnswer ? " ✓" : "",
         )
-      )}
+      ) : null}
 
-      <Text color={t.color.border}>{"─".repeat(width)}</Text>
-      {rowLine(typeIdx + 1, "Chat about this")}
+      {rows.some((row) => row.kind === "chat") ? (
+        <>
+          <Text color={t.color.border}>{"─".repeat(width)}</Text>
+          {rowLine(typeIdx + 1, "Chat about this")}
+        </>
+      ) : null}
 
       {hint(
         view.typing
-          ? "Enter save · Esc back · Tab switch question · Ctrl+C cancel"
+          ? isTextOnly(q)
+            ? "Enter save · Esc cancel"
+            : "Enter save · Esc back · Tab switch question · Ctrl+C cancel"
           : [
               windowed
                 ? `${win.start + 1}-${win.end} of ${options.length}`

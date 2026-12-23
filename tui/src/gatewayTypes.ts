@@ -51,6 +51,8 @@ export interface SlashExecResponse {
   /** Text the command wants on the clipboard (`/export`); `output` carries the same for a client that ignores this. */
   clipboard?: string;
   output?: string;
+  /** "menu": the command opened its menu instead of running. */
+  type?: string;
   warning?: string;
 }
 

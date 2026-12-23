@@ -41,6 +41,7 @@ def test_a_turn_passes_only_when_finished_kept_unstopped_tested_green_and_not_bl
         {"test": "failed"},
         {"test": "passed", "gate": "failed"},  # the goal's --check ran after the turn's own test: it is the last
         {"judge": "blocked"},
+        {"judge": "unachievable"},
     ):
         assert decisions.turn_passed({**ok, **failed}) is False, failed
     assert decisions.turn_passed({**ok, "test": "failed", "gate": "passed"}) is True  # the check after it passed

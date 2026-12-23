@@ -10,7 +10,7 @@ import pytest
 from k3code.providers.anthropic import AnthropicProvider
 from k3code.providers.base import ProviderError
 from k3code.providers.openai_compat import OpenAICompatProvider
-from k3code.providers.types import Message
+from k3code.providers.types import Message, ToolCall, ToolSpec
 from k3code.router.classifier import FailoverReason, classify_api_error
 
 MSGS = [Message(role="user", content="hi")]
@@ -381,3 +381,36 @@ async def test_think_opener_split_across_chunks_keeps_the_inline_block() -> None
 async def test_tag_prefix_held_inside_the_dropped_repeat_is_not_flushed_at_the_end() -> None:
     events = await run(openai(sse({"content": "A.</think>A. </"})))
     assert texts(events) == "A." and events[-1].message.content == "A."
+
+
+@pytest.mark.parametrize("rejects", [True, False])
+async def test_openai_tool_name_is_dropped_only_where_the_endpoint_rejects_it(rejects):
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        if rejects and any(m["role"] == "tool" and "name" in m for m in body["messages"]):
+            msg = "The request contains an unsupported field: name"
+            return httpx.Response(400, json={"error": {"code": "bad_request", "message": msg}})
+        return httpx.Response(200, content=OK_OPENAI.encode())
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    p = OpenAICompatProvider(name="o", base_url="https://o.test/v1", api_key="k", client=http)
+    history = [
+        *MSGS,
+        Message(role="assistant", tool_calls=[ToolCall(id="c1", name="read", arguments={})]),
+        Message(role="tool", content="data", tool_call_id="c1", name="read"),
+    ]
+    tools = [ToolSpec(name="read", description="read", parameters={"type": "object"})]
+
+    for _ in range(2):
+        assert [e async for e in p.stream(history, tools, "m")][-1].type == "done"
+
+    assert len(sent) == (3 if rejects else 2)  # one rejected try, then the model is remembered
+    for body in sent[1:]:
+        result = body["messages"][-1]
+        assert result["tool_call_id"] == "c1" and ("name" in result) is not rejects
+        assert body["messages"][-2]["tool_calls"][0]["function"]["name"] == "read"
+        assert body["tools"][0]["function"]["name"] == "read"
+    await http.aclose()

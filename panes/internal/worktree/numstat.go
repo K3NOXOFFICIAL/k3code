@@ -236,7 +236,7 @@ func ChangesCtx(ctx context.Context, path string) (int, error) {
 // runCtx is runEnv bounded by ctx: a git that takes longer than the caller
 // can wait is killed.
 func runCtx(ctx context.Context, dir string, env []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", GitArgs(args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
 	cmd.Env = append(cmd.Env, env...)

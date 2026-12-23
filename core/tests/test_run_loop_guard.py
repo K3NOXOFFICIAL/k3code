@@ -567,3 +567,17 @@ async def test_the_cut_off_note_comes_with_the_checkpoint_answer(tmp_path):
     assert is_continuation(follow.meta) and follow.content.startswith(agent_loop.CHECKPOINT_CONTINUE)
     assert follow.content.count("<system-reminder>") == follow.content.count("</system-reminder>") == 2
     assert follow.content.endswith("</system-reminder>")
+
+
+def test_going_on_keeps_the_checkpoint_spent_and_a_resume_after_the_final_stop_renews_it_and_the_count():
+    g = LoopGuard(wander_note=0, wander_stop=1, wander_recoveries=1)
+
+    def step() -> Verdict:
+        return g.observe_tool_result("glob", {}, None).verdict
+
+    assert [step(), step()] == [Verdict.RECOVER, Verdict.STOP]
+    assert g.resume_after_wander() == 1  # the goal goes on by itself
+    g.reset(run=False)
+    assert step() is Verdict.STOP and g.wander_stops == 1
+    g.reset(run=False)  # nobody went on after this stop: the next turn is the user's /goal resume
+    assert g.wander_stops == 0 and step() is Verdict.RECOVER

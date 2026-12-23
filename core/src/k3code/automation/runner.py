@@ -5,11 +5,22 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from k3code.automation.precheck import Precheck
 
 LOOP_COMPLETE = "LOOP_COMPLETE"
+_LOOP_COMPLETE_LINE_RE = re.compile(rf"[*_`]*{LOOP_COMPLETE}[*_`]*\.?[*_`]*")
 PACING_MIN_S = 60.0
 PACING_MAX_S = 3600.0
+
+
+def signals_complete(text: str) -> bool:
+    """The reply ends with ``LOOP_COMPLETE`` alone on its last non-empty line (markdown emphasis, backticks and a
+    trailing period allowed). A mention anywhere else ("I am not ending with LOOP_COMPLETE") is not the signal."""
+    lines = text.strip().splitlines()
+    return bool(lines) and _LOOP_COMPLETE_LINE_RE.fullmatch(lines[-1].strip()) is not None
 
 
 def clamp_pacing(seconds: float) -> float:
@@ -31,7 +42,7 @@ class TickContext:
 
 @dataclass
 class RunResult:
-    status: str  # completed | failed | needs_input | interrupted
+    status: str  # completed | failed | needs_input | interrupted | standby (a job's precheck found nothing to do)
     text: str = ""
     api_calls: int = 0
     error: str = ""
@@ -58,6 +69,8 @@ class Runner(Protocol):
         deny_rules: list[str] | None = None,
         yolo_ok: bool = False,
         busy_wait_s: float | None = None,
+        cycle_timeout_s: float | None = None,
+        precheck: Precheck | None = None,
     ) -> RunResult: ...
 
     async def judge(self, system: str, user: str, kind: str = "goal_judge") -> str:

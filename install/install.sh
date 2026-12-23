@@ -1049,7 +1049,8 @@ acquire_source() {
     else
       git -c init.defaultBranch=main init -q "$SRC_ROOT"
       fetched=0
-      if git -C "$SRC_ROOT" fetch -q --depth 1 "$GIT_URL" "$REF" 2>"$GIT_ERR"; then
+      # no auto-maintenance: its worktree prune deletes files through a linked .git/worktrees
+      if git -c maintenance.auto=false -c gc.auto=0 -C "$SRC_ROOT" fetch -q --depth 1 "$GIT_URL" "$REF" 2>"$GIT_ERR"; then
         git -C "$SRC_ROOT" checkout -q FETCH_HEAD
         SHA=$(git -C "$SRC_ROOT" rev-parse --short HEAD)
         COMMIT_TIME=$(git -C "$SRC_ROOT" log -1 --format=%ct HEAD 2>/dev/null || true)

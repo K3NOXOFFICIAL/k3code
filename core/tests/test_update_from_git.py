@@ -296,6 +296,16 @@ def test_a_staging_clone_names_its_owner_while_the_installer_runs(remote, data, 
     assert pid == str(os.getpid()) and start.strip() == upd._process_start(os.getpid())
 
 
+def test_the_fetch_of_an_update_starts_no_auto_maintenance(remote, data, monkeypatch, tmp_path):
+    """Its worktree prune deletes files through a linked ``.git/worktrees``."""
+    trace = tmp_path / "git-trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    assert upd.update_from_git(remote["url"], "main") == STAGED
+    log = trace.read_text()
+    assert " fetch " in log
+    assert "maintenance run" not in log and "gc --auto" not in log
+
+
 @pytest.mark.parametrize("uid", [0, 1000])
 def test_the_installer_is_told_to_allow_root_only_when_updating_as_root(remote, data, monkeypatch, uid):
     monkeypatch.delenv("K3_ALLOW_ROOT", raising=False)

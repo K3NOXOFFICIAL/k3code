@@ -125,7 +125,7 @@ async def test_a_success_resets_the_error_streak(tmp_path, monkeypatch):
 
 async def test_held_result_is_a_hold_not_a_failure(tmp_path, monkeypatch):
     held = RunResult(status="failed", error="background work is paused", failure_kind="other", extra={"held": True})
-    runner = CountingRunner([held, held, RunResult("completed", f"ok {LOOP_COMPLETE}")])
+    runner = CountingRunner([held, held, RunResult("completed", f"ok\n{LOOP_COMPLETE}")])
     c, db, r, m = mk(tmp_path, monkeypatch, runner)
     row = m.create(session_id="s", prompt="p", forever=True)
     await settle()
@@ -163,7 +163,7 @@ async def test_loop_guard_pauses_after_three_identical_ticks(tmp_path, monkeypat
 
 async def test_loop_guard_counts_tool_calls_as_progress(tmp_path, monkeypatch):
     replies = [RunResult("completed", "same", extra={"tool_calls": [f"edit {i}"]}) for i in range(5)]
-    replies.append(RunResult("completed", f"same {LOOP_COMPLETE}"))
+    replies.append(RunResult("completed", f"same\n{LOOP_COMPLETE}"))
     c, db, r, m = mk(tmp_path, monkeypatch, CountingRunner(replies))
     row = m.create(session_id="s", prompt="p", forever=True)
     await settle()
@@ -224,12 +224,24 @@ async def test_daily_budget_restarts_at_midnight(tmp_path, monkeypatch, utc):
 
 
 async def test_loop_complete_marks_done(tmp_path, monkeypatch):
-    runner = CountingRunner([RunResult("completed", "working"), RunResult("completed", f"all done {LOOP_COMPLETE}")])
+    runner = CountingRunner([RunResult("completed", "working"), RunResult("completed", f"all done\n{LOOP_COMPLETE}")])
     c, db, r, m = mk(tmp_path, monkeypatch, runner)
     row = m.create(session_id="s", prompt="p", forever=True)
     await settle()
     job = db.get_agent_job(row["id"])
     assert len(r.prompts) == 2 and job["state"] == "done" and LOOP_COMPLETE in job["stop_reason"]
+    await m.close()
+
+
+async def test_a_mention_of_the_sentinel_keeps_the_job_and_a_bare_last_line_ends_it(tmp_path, monkeypatch):
+    negated = RunResult("completed", f"Two tests still fail, so I am not ending with {LOOP_COMPLETE}")
+    runner = CountingRunner([negated, RunResult("completed", f"all green\n{LOOP_COMPLETE}")])
+    c, db, r, m = mk(tmp_path, monkeypatch, runner)
+    row = m.create(session_id="s", prompt="p", interval="5m", forever=True)
+    await settle()
+    assert len(r.prompts) == 1 and db.get_agent_job(row["id"])["state"] == "active"
+    await c.advance(301)
+    assert len(r.prompts) == 2 and db.get_agent_job(row["id"])["state"] == "done"
     await m.close()
 
 

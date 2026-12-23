@@ -1,3 +1,4 @@
+import { noUi } from "../config/env.js";
 import { parseCommandDispatch, parseSlashCommand } from "@k3code/shared/slash";
 
 import type { SlashExecResponse } from "../gatewayTypes.js";
@@ -234,9 +235,16 @@ export function createSlashHandler(
       command: cmd.slice(1),
       session_id: sid,
       ...(bgCwd ? { cwd: bgCwd } : {}),
+      // A bare command may open its menu (the gateway knows which have one); with an argument it runs at once.
+      ...(!parsed.arg.trim() && !noUi() ? { menu: true } : {}),
     })
       .then((r) => {
         if (stale()) {
+          return;
+        }
+
+        // The menu runs on the gateway, asks through `clarify` and ends in a `command.run` request.
+        if (r?.type === "menu") {
           return;
         }
 

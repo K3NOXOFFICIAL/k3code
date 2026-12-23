@@ -8,7 +8,7 @@ from k3code.agent.loop import AgentLoop
 from k3code.automation.server_runner import ServerRunner
 from k3code.errors import AllProvidersUnreachable, ChainExhausted
 from k3code.gateway.sessions import SessionStore
-from k3code.goals import GoalManager, GoalState
+from k3code.goals import GoalManager, GoalState, make_judge
 from k3code.reliability import BudgetExceeded
 from k3code.reliability.persistent_retry import TurnCancelled
 from m1cmd_helpers import git_repo, make_server, new_session
@@ -252,8 +252,8 @@ async def test_the_judge_receives_the_turns_evidence_digest(tmp_path, monkeypatc
     await server.close()
 
 
-async def test_an_unparseable_judge_reply_ends_an_implicit_goal_at_once_but_a_goal_fails_open_three_times():
-    """Auto-continue failed open on a reply that was not a verdict and ran up to 3 more unattended turns; a /goal keeps
+async def test_an_unparseable_judge_reply_ends_an_implicit_goal_at_once_but_a_goal_fails_open_20_times():
+    """Auto-continue failed open on a reply that was not a verdict and ran more unattended turns; a /goal keeps
     that behaviour (the user set it), an implicit goal now ends on the first one, with a notice."""
     from k3code.goals import MAX_CONSECUTIVE_PARSE_FAILURES
 
@@ -267,6 +267,7 @@ async def test_an_unparseable_judge_reply_ends_an_implicit_goal_at_once_but_a_go
     assert implicit.state is None and decision.status == "cleared"
     assert decision.message.startswith("↻ Auto-continue stopped: the completion judge's reply was not a verdict")
 
+    assert MAX_CONSECUTIVE_PARSE_FAILURES == 20  # it was 3: a judge that cannot answer says nothing about the work
     explicit = _mem_manager()
     explicit.set("fix the parser")
     for _ in range(MAX_CONSECUTIVE_PARSE_FAILURES - 1):
@@ -278,6 +279,70 @@ async def test_an_unparseable_judge_reply_ends_an_implicit_goal_at_once_but_a_go
         explicit.state.paused_reason
         == f"judge returned unparseable output {MAX_CONSECUTIVE_PARSE_FAILURES} turns in a row"
     )
+
+
+def _replying_judge(reply: str):
+    """The real judge over a model that always gives ``reply``: the verdict goes through the parser."""
+
+    async def complete(system: str, user: str) -> str:
+        return reply
+
+    return make_judge(complete)
+
+
+async def test_a_goal_judged_unachievable_goes_on_with_a_prompt_to_try_another_way():
+    judge = _replying_judge('{"verdict": "unachievable", "reason": "the API has no such endpoint"}')
+    mgr = _mem_manager()
+    mgr.set("export the data")
+    for _ in range(1, 31):  # not terminal, however often it is judged so
+        decision = await mgr.evaluate_after_turn("this cannot be done", judge)
+        assert decision.should_continue and decision.verdict == "unachievable" and mgr.state.status == "active"
+    assert decision.message == (
+        "↻ Goal judged out of reach, trying another way (turn 30): the API has no such endpoint"
+    )
+    assert "\n```text\nexport the data\n```" in decision.prompt and "the API has no such endpoint" in decision.prompt
+    for told in ("different approach", "smaller sub-problems", "other tools", "Record briefly what you tried"):
+        assert told in decision.prompt
+    assert "do not bypass permissions, safety refusals or denied tool calls" in decision.prompt
+    assert "destructive action" in decision.prompt
+
+
+async def test_an_unachievable_verdict_still_spends_the_turn_budget_and_ends_an_implicit_goal():
+    judge = scripted_judge(["unachievable"])
+    mgr = _mem_manager()
+    mgr.set("bounded", max_turns=2)
+    assert (await mgr.evaluate_after_turn("no way", judge)).should_continue
+    assert not (await mgr.evaluate_after_turn("no way", judge)).should_continue
+    assert mgr.state.paused_reason == "turn budget exhausted (2/2)"
+
+    implicit = _mem_manager()  # an ordinary prompt: the reply that it cannot be done is its answer
+    implicit.set("is it possible?", implicit=True, max_turns=8)
+    decision = await implicit.evaluate_after_turn("no", judge)
+    assert not decision.should_continue and decision.message == "" and implicit.state is None
+
+
+async def test_a_goal_that_needs_the_user_pauses_and_says_what_for():
+    mgr = _mem_manager()
+    mgr.set("deploy it")
+    judge = _replying_judge('{"verdict": "blocked", "reason": "the deploy needs your approval"}')
+    decision = await mgr.evaluate_after_turn("may I deploy?", judge)
+    assert not decision.should_continue and decision.prompt is None and mgr.state.status == "paused"
+    assert mgr.state.paused_reason == "needs your input: the deploy needs your approval"
+    assert "unachievable" not in decision.message
+
+
+async def test_a_failed_check_does_not_tell_the_agent_to_give_up_or_to_weaken_it(monkeypatch):
+    import k3code.goals as goals
+
+    async def failing_gate(gate, *, cwd=None):
+        return False, 1, "nope"
+
+    monkeypatch.setattr(goals, "run_gate", failing_gate)
+    mgr = _mem_manager()
+    mgr.set("ship", check="exit 1")
+    prompt = (await mgr.evaluate_after_turn("done!", scripted_judge(["done"]))).prompt
+    assert "and stop" not in prompt and "try another way" in prompt
+    assert "never weaken, skip or edit the check" in prompt
 
 
 FOREVER = {"retry_forever": True}

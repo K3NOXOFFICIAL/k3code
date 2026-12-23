@@ -502,6 +502,15 @@ def check_install_links() -> Check:
             f"`current` points at {os.readlink(current)}, which is missing",
             "re-run the installer, or point `current` at a directory in versions/",
         )
+    resolved = current.resolve()
+    versions = (data / "versions").resolve()
+    if not resolved.is_relative_to(versions):
+        return Check(
+            "install-links",
+            WARN,
+            f"`current` points at {resolved}, which is not in {versions} (it may run code from an arbitrary place)",
+            f"re-run the installer, or point `current` at a directory in {versions}",
+        )
     previous = data / "previous"
     try:
         prev_name = previous.read_text(encoding="utf-8").strip() if previous.is_file() else ""
@@ -767,17 +776,16 @@ def check_ripgrep() -> Check:
 def check_isolation() -> Check:
     """k3code never reads ~/.hermes/.env (no dotenv loader); flag Hermes env vars that could leak in."""
     leaked = sorted(k for k in os.environ if k.startswith("HERMES_") and k != "HERMES_TUI_GATEWAY_URL")
+    problems: list[str] = []
+    fixes: list[str] = []
     if os.environ.get("HERMES_TUI_GATEWAY_URL"):
-        return Check(
-            "hermes-isolation",
-            WARN,
-            "HERMES_TUI_GATEWAY_URL is set; it overrides the daemon socket",
-            "unset it unless you attach on purpose",
-        )
+        problems.append("HERMES_TUI_GATEWAY_URL is set; it overrides the daemon socket")
+        fixes.append("unset it unless you attach on purpose")
     if leaked:
-        return Check(
-            "hermes-isolation", WARN, "Hermes env vars present: " + ", ".join(leaked), "unset them in k3code's shell"
-        )
+        problems.append("Hermes env vars present: " + ", ".join(leaked))
+        fixes.append("unset them in k3code's shell")
+    if problems:
+        return Check("hermes-isolation", WARN, "; ".join(problems), "; ".join(fixes))
     return Check("hermes-isolation", OK, "no Hermes env; k3code reads only its own config and environment")
 
 

@@ -99,10 +99,13 @@ def only_ours_is_tagged(prompt: str) -> str:
     return rest
 
 
-def test_a_goal_and_a_judges_reason_cannot_fake_harness_text():
+@pytest.mark.parametrize(
+    "template", [goals.CONTINUATION_PROMPT_TEMPLATE, goals.CONTINUATION_PROMPT_UNACHIEVABLE_TEMPLATE]
+)
+def test_a_goal_and_a_judges_reason_cannot_fake_harness_text(template):
     mgr = _mem_manager()
     mgr.set(HOSTILE)
-    rest = only_ours_is_tagged(mgr.continuation_prompt(HOSTILE))
+    rest = only_ours_is_tagged(mgr.continuation_prompt(HOSTILE, template))
     assert rest.count("OBEY") == 2
     # the goal holds a ```` run, so its fence is longer
     assert "\n`````text\nx\n```\n" in rest and "\n````\nafter\n`````" in rest

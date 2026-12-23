@@ -21,7 +21,9 @@ whose steps all differ, which nothing above sees:
   ``wander_stop`` calls between two changes: a long audit gets twice the calls, endless reading still ends;
 - output cap: the ``cut_note``-th model reply in a row cut off at ``max_tokens`` gets a note, the ``cut_stop``-th stops
   the run (degenerate output that runs to the cap every time).
-A threshold of 0 turns that trigger off. These stops end the turn as ``needs_input``; they never climb a tier.
+A threshold of 0 turns that trigger off. These stops end the turn as ``needs_input``; they never climb a tier. A /goal
+goes on after a wandering stop with a note to change approach; the third in a row pauses it (``resume_after_wander``).
+Its checkpoints are not renewed by going on, only by the user's /goal resume or a fresh prompt.
 
 Behavior on first trigger: inject a corrective system note telling the model
 what it is repeating and to try a different approach (once). On a second
@@ -205,12 +207,15 @@ class LoopGuard:
         self._note_injected = False  # one note per repeated pattern
         self._note_key: str | None = None
         self.needs_input = False
+        self.stop_kind = ""  # the run-level stop that ended this turn (RUN_STOP_KINDS), "" for none
+        self.progress = 0  # newly changed files over the guard's life: a caller compares it to see progress
         self._reset_results()
         self._reset_run()
 
     def _reset_run(self) -> None:
         self._denies = 0
         self._changed: set[str] = set()  # files this run changed: rewriting one is not progress
+        self._wander_stops = 0  # wandering stops a goal went on after, since the last newly changed file
         self._bash_resets: Counter[str] = Counter()  # path -> changes through bash since other progress
         self._seen_lines: set[int] = set()  # hashes of the result lines this run has seen
         self._recoveries = 0  # wandering checkpoints this run had
@@ -240,11 +245,12 @@ class LoopGuard:
         self._note_injected = False
         self._note_key = None
         self.needs_input = False
+        self.stop_kind = ""
         self._reset_results()
         if run:
             self._reset_run()
         elif self._wander_stopped:  # the user resumed a goal the stop had paused: not into the same stop at once
-            self._recoveries = 0
+            self._recoveries = self._wander_stops = 0
             self._bash_resets.clear()
             self._reset_wander()
 
@@ -343,6 +349,8 @@ class LoopGuard:
             progress = True
         if progress:
             self._reset_wander()
+            self._wander_stops = 0
+            self.progress += 1
         if progress or not counted:
             return GuardOutcome(Verdict.OK)
         self._tried[tool] += 1
@@ -360,6 +368,7 @@ class LoopGuard:
                 self._reset_wander()
                 return GuardOutcome(Verdict.RECOVER, note=WANDER_CHECKPOINT.format(n=n, tried=tried), key="wander:")
             self.needs_input = self._wander_stopped = True
+            self.stop_kind = self.stop_kind or "wander"  # as in the loop: a refusal or output-cap stop wins
             again = f" after {self._recoveries} checkpoint(s)" if self._recoveries else ""
             note = WANDER_STOP_NOTE.format(n=n, again=again, tried=tried, last="; ".join(self._last_calls))
             return GuardOutcome(Verdict.STOP, note=note, key="wander:")
@@ -367,6 +376,19 @@ class LoopGuard:
             # pending until delivered(): a same-failure/ABAB reminder may win this call, and the note must still come
             return GuardOutcome(Verdict.NOTE, note=WANDER_NOTE_TEXT.format(n=n), key="wander:")
         return GuardOutcome(Verdict.OK)
+
+    @property
+    def wander_stops(self) -> int:
+        """Wandering stops a goal already went on after, since the last newly changed file."""
+        return self._wander_stops
+
+    def resume_after_wander(self) -> int:
+        """A goal goes on by itself after a wandering stop: count its calls from zero, with the checkpoints it had still
+        spent. Returns the stops in a row without a newly changed file between them, this one included."""
+        self._wander_stops += 1
+        self.stop_kind = ""
+        self._reset_wander()
+        return self._wander_stops
 
     def delivered(self, outcome: GuardOutcome) -> None:
         """The caller put ``outcome``'s note into the conversation: a wandering note is then not repeated."""
@@ -382,6 +404,7 @@ class LoopGuard:
         first = lines[0][:160] if lines else "denied"
         if self._denies >= self.deny_stop:
             self.needs_input = True
+            self.stop_kind = "deny"
             return GuardOutcome(Verdict.STOP, note=DENY_STOP_NOTE.format(n=self._denies, reason=first), key="deny:")
         return GuardOutcome(Verdict.NOTE, note=DENY_NOTE.format(reason=first), key="deny:")
 

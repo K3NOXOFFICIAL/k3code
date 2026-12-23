@@ -1866,7 +1866,10 @@ class AgentLoop:
             return {"error": "exit_plan needs a non-empty plan"}
         if self.plan_callback is None:
             return {"error": "Plan not approved: no interactive approver (headless)"}
-        target = await self.plan_callback(plan)
+        try:
+            target = await self.plan_callback(plan)
+        except RuntimeError as e:  # nobody answered: not a rejection to revise and ask again
+            return {"error": f"Plan not approved: {e}"}
         if target is None:
             return {"error": "User rejected the plan; revise it and call exit_plan again."}
         self.permissions.mode = PermissionMode(target)

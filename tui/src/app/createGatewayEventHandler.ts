@@ -13,7 +13,7 @@ import type {
   Usage,
 } from "@k3code/shared/gateway-events";
 
-import { STARTUP_IMAGE, STARTUP_QUERY } from "../config/env.js";
+import { startupMenuOf, STARTUP_IMAGE, STARTUP_QUERY } from "../config/env.js";
 import { STREAM_BATCH_MS, streamBatchMs } from "../config/timing.js";
 import {
   buildSetupRequiredSections,
@@ -545,7 +545,8 @@ export function createGatewayEventHandler(
   const { bellOnComplete, stdout, sys } = ctx.system;
 
   const { appendMessage, panel, setHistoryItems } = ctx.transcript;
-  const { submitLiteralRef } = ctx.submission;
+  const { submitLiteralRef, submitRef } = ctx.submission;
+  const startupMenu = startupMenuOf(STARTUP_VIEW);
 
   let pendingThinkingStatus = "";
   let thinkingStatusTimer: null | ReturnType<typeof setTimeout> = null;
@@ -778,7 +779,10 @@ export function createGatewayEventHandler(
   };
 
   const scheduleStartupPrompt = () => {
-    if (startupPromptSubmitted || (!STARTUP_QUERY && !STARTUP_IMAGE)) {
+    if (
+      startupPromptSubmitted ||
+      (!STARTUP_QUERY && !STARTUP_IMAGE && !startupMenu)
+    ) {
       return;
     }
 
@@ -793,6 +797,11 @@ export function createGatewayEventHandler(
 
       if (!sid) {
         return sys("startup query skipped: no active session");
+      }
+
+      // `k3code task`: the bare slash command opens the menu.
+      if (startupMenu) {
+        return submitRef.current(`/${startupMenu}`);
       }
 
       if (STARTUP_IMAGE) {
@@ -943,11 +952,13 @@ export function createGatewayEventHandler(
         // auto-resume: resuming closes the agent view it just opened.
         const startInAgentsView =
           !!cfg?.config?.display?.tui_start_agents_view &&
-          STARTUP_VIEW !== "agents";
+          STARTUP_VIEW !== "agents" &&
+          !startupMenu;
 
         if (
           !cfg?.config?.display?.tui_auto_resume_recent ||
           STARTUP_VIEW === "agents" ||
+          startupMenu ||
           startInAgentsView
         ) {
           // The setting mirrors `k3code agents`, whose env read opened the

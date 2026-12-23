@@ -1,8 +1,10 @@
 import asyncio
 
+import pytest
+
 from auto_helpers import FakeRunner, clock, make_db
 from k3code.automation.loops import LoopManager
-from k3code.automation.runner import LOOP_COMPLETE, RunResult, clamp_pacing
+from k3code.automation.runner import LOOP_COMPLETE, RunResult, clamp_pacing, signals_complete
 
 
 def mk(tmp_path, runner=None, **kw):
@@ -43,7 +45,7 @@ async def test_interval_ticks_and_times(tmp_path):
 
 
 async def test_sentinel_ends_loop(tmp_path):
-    r = FakeRunner([RunResult("completed", "working"), RunResult("completed", f"all done {LOOP_COMPLETE}")])
+    r = FakeRunner([RunResult("completed", "working"), RunResult("completed", f"all done\n{LOOP_COMPLETE}")])
     c, db, r, m = mk(tmp_path, r)
     row = m.create(session_id="s", prompt="p", interval="1m")
     await settle()
@@ -51,6 +53,32 @@ async def test_sentinel_ends_loop(tmp_path):
     assert db.get("loops", row["id"])["state"] == "done"
     assert any("LOOP_COMPLETE" in n[0] for n in r.notes)
     await m.close()
+
+
+NEGATED = f"Two tests still fail, so I am not ending with {LOOP_COMPLETE}"
+
+
+async def test_a_mention_of_the_sentinel_keeps_the_loop_and_a_bare_last_line_ends_it(tmp_path):
+    r = FakeRunner([RunResult("completed", NEGATED), RunResult("completed", f"all green\n\n**{LOOP_COMPLETE}**\n")])
+    c, db, r, m = mk(tmp_path, r)
+    row = m.create(session_id="s", prompt="p", interval="1m")
+    await settle()
+    assert len(r.prompts) == 1 and db.get("loops", row["id"])["state"] == "active"
+    await c.advance(60)
+    assert len(r.prompts) == 2 and db.get("loops", row["id"])["state"] == "done"
+    await m.close()
+
+
+@pytest.mark.parametrize("last", ["{}", "{}.", "**{}**", "`{}`", "**{}.**", "**`{}`**.", "  {}  \n\n"])
+def test_the_sentinel_counts_alone_on_the_last_line(last):
+    assert signals_complete("done\n" + last.format(LOOP_COMPLETE)) and signals_complete(last.format(LOOP_COMPLETE))
+
+
+@pytest.mark.parametrize(
+    "text", ["", "\n", NEGATED, f"all done {LOOP_COMPLETE}", f"{LOOP_COMPLETE}\nnot yet", f"NOT_{LOOP_COMPLETE}"]
+)
+def test_the_sentinel_does_not_count_anywhere_else(text):
+    assert not signals_complete(text)
 
 
 async def test_max_ticks_backstop(tmp_path):
