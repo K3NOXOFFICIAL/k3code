@@ -1,4 +1,5 @@
-"""/k3jobs [list | status <job> | pause <job|all> | resume <job>] and /pause <job|all>: control the 24/7 k3jobs engine.
+"""/k3jobs [list | status <job> | pause <job|all> | resume <job>], /pause <job|all> and /unpause <job|all>: control the
+24/7 k3jobs engine.
 
 (``/jobs`` is the daemon's own background jobs, ``k3code.commands.jobs``.)
 
@@ -16,12 +17,15 @@ import os
 import re
 import shlex
 import signal
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, split_args
+from k3code.commands.jobs_menu import _job, _jobs
+from k3code.commands.menu import NO_UI_FLAG, Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.reliability.sandbox import child_env
 
 #: k3jobs job names (``new`` enforces the same grammar); fullmatch so a trailing newline is rejected too.
@@ -33,7 +37,7 @@ PASS_THROUGH = ("SSH_AUTH_SOCK", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", 
 
 USAGE = (
     "/k3jobs [list] | /k3jobs status <job> | /k3jobs pause <job|all> | /k3jobs resume <job>\n"
-    "/pause <job|all>  (same as /k3jobs pause)"
+    "/pause <job|all>  (same as /k3jobs pause) | /unpause <job|all>"
 )
 
 
@@ -241,30 +245,41 @@ async def do_pause(cfg: Any, name: str) -> str:
 
 
 async def do_pause_all(cfg: Any) -> str:
+    return await _do_all(cfg, "pause")
+
+
+async def do_resume_all(cfg: Any) -> str:
+    return await _do_all(cfg, "resume")
+
+
+async def _do_all(cfg: Any, verb: str) -> str:
+    """Pause every running job, or resume every paused one."""
+    pausing = verb == "pause"
+    command, done, before = ("/pause", "paused", "running") if pausing else ("/unpause", "resumed", "paused")
     c = await call(cfg, ["list"])
     if c.code != 0:
-        return explain(c, cfg, "/pause all")
+        return explain(c, cfg, f"{command} all")
     if _bad_list(c):
-        return Failure(f"/pause all: {BAD_LIST} Nothing was paused.")
-    todo = [str(j["name"]) for j in _jobs_of(c) if isinstance(j.get("name"), str) and not j.get("paused")]
+        return Failure(f"{command} all: {BAD_LIST} Nothing was {done}.")
+    todo = [str(j["name"]) for j in _jobs_of(c) if j["paused"] is not pausing]
     if not todo:
-        return "Nothing to pause: every job is already paused."
+        return f"Nothing to {verb}: " + ("every job is already paused." if pausing else "no job is paused.")
     lines: list[str] = []
-    paused = 0
+    changed = 0
     for name in todo:
         if not valid_name(name):
             lines.append(f"  {name}: skipped (unexpected job name)")
             continue
-        r = await call(cfg, ["pause", name])
+        r = await call(cfg, [verb, name])
         if _acked(r):
-            paused += 1
-            lines.append(f"  {name}: paused")
+            changed += 1
+            lines.append(f"  {name}: {done}")
         elif r.code == 0:
             lines.append(f"  {name}: {NOT_ACKED}")
         else:
             lines.append("  " + explain(r, cfg, name))
-    text = "\n".join([f"Paused {paused} of {len(todo)} running jobs.", *lines])[:MAX_SHOWN]
-    return text if paused == len(todo) else Failure(text)  # a partial pause must not exit 0 from a script
+    text = "\n".join([f"{done.capitalize()} {changed} of {len(todo)} {before} jobs.", *lines])[:MAX_SHOWN]
+    return text if changed == len(todo) else Failure(text)  # a partial change must not exit 0 from a script
 
 
 async def do_resume(cfg: Any, name: str) -> str:
@@ -318,8 +333,12 @@ class K3jobsCommand(CommandDef):
 
 
 PAUSE_HELP = (
-    "/pause <job|all>: pause a 24/7 job (resume with /k3jobs resume <job>); "
+    "/pause <job|all>: pause a 24/7 job (resume with /unpause <job>); "
     "/pause alone in a k3task session pauses the k3task (continue with /unpause)"
+)
+
+UNPAUSE_HELP = (
+    "/unpause: continue the k3task paused in this session (see /pause); /unpause <job|all>: resume a paused 24/7 job"
 )
 
 
@@ -339,6 +358,93 @@ def pause_reply(ctx: Any, live: Any) -> dict[str, Any]:
     return reply(f"{when} /unpause continues it, /stop ends it.")
 
 
+# ── the menus of /pause and /unpause ─────────────────────────────────
+
+NAMED_MAX = 5  # jobs the question about all of them names before "+N more"
+
+
+async def _engine_jobs(state: MenuState, *, paused: bool) -> list[dict[str, Any]]:
+    """The 24/7 jobs that are paused, or those that are not; without one the menu ends and says why."""
+    cfg = state.ctx.config.jobs
+    c = await call(cfg, ["list"])
+    if c.code != 0:
+        raise NothingToChoose(explain(c, cfg, "24/7 jobs"))
+    if _bad_list(c):
+        raise NothingToChoose(f"24/7 jobs: {BAD_LIST}")
+    found = [j for j in _jobs_of(c) if j["paused"] is paused and valid_name(j["name"])]
+    if not found:
+        raise NothingToChoose(f"No 24/7 job is {'paused' if paused else 'running'}.")
+    return found
+
+
+def _engine_job(question: str, *, paused: bool) -> tuple[Step, ...]:
+    async def choices(state: MenuState) -> Sequence[Choice]:
+        rows = await _engine_jobs(state, paused=paused)
+        return [
+            Choice(j["name"], (j["name"],), f"{j.get('status') or '-'}, liveness {j.get('liveness') or '-'}")
+            for j in rows
+        ]
+
+    return (Step("Job", question, choices),)
+
+
+def _confirm_all(verb: str, *, paused: bool) -> Callable[[MenuState], Awaitable[str]]:
+    async def text(state: MenuState) -> str:
+        names = [j["name"] for j in await _engine_jobs(state, paused=paused)]
+        more = f", +{len(names) - NAMED_MAX} more" if len(names) > NAMED_MAX else ""
+        where = f" on {state.ctx.config.jobs.ssh_host}" if state.ctx.config.jobs.ssh_host else ""
+        return f"{verb} all {len(names)} 24/7 jobs{where}?\n{', '.join(names[:NAMED_MAX])}{more}"
+
+    return text
+
+
+def _this_k3task(*, paused: bool) -> Callable[[MenuState], Awaitable[str]]:
+    """No extra question, but the menu ends when this session is no k3task in that state."""
+
+    async def check(state: MenuState) -> str:
+        live = k3task_session(state.ctx, state.session_id)
+        if live is None:
+            raise NothingToChoose("This session is not a k3task.")
+        if bool(live.task_paused) is not paused:
+            raise NothingToChoose(f"This k3task is {'not' if paused else 'already'} paused.")
+        return ""
+
+    return check
+
+
+PAUSE_MENU = Menu(
+    "What do you want to pause?",
+    (
+        Action("This k3task", (NO_UI_FLAG,), "the k3task of this session", confirm=_this_k3task(paused=False)),
+        Action(
+            "Background job or task",
+            ("pause",),
+            "one of the daemon's running jobs and tasks",
+            (_job("Pause which job or task?", _jobs("active")),),
+            "jobs",
+        ),
+        Action("24/7 job", (), "one running k3jobs job", (_engine_job("Pause which 24/7 job?", paused=False),)),
+        Action("All 24/7 jobs", ("all",), "every running k3jobs job", confirm=_confirm_all("Pause", paused=False)),
+    ),
+)
+
+UNPAUSE_MENU = Menu(
+    "What do you want to continue?",
+    (
+        Action("This k3task", (NO_UI_FLAG,), "the k3task of this session", confirm=_this_k3task(paused=True)),
+        Action(
+            "Background job or task",
+            ("resume",),
+            "one of the daemon's paused jobs and tasks",
+            (_job("Continue which job or task?", _jobs("paused")),),
+            "jobs",
+        ),
+        Action("24/7 job", (), "one paused k3jobs job", (_engine_job("Continue which 24/7 job?", paused=True),)),
+        Action("All 24/7 jobs", ("all",), "every paused k3jobs job", confirm=_confirm_all("Continue", paused=True)),
+    ),
+)
+
+
 class PauseCommand(CommandDef):
     """``/pause`` is its own command, not an alias: dispatch does not tell a handler which name was typed.
 
@@ -346,6 +452,7 @@ class PauseCommand(CommandDef):
 
     headless = True
     needs_server = False
+    menu = PAUSE_MENU
 
     def __init__(self) -> None:
         super().__init__(name="pause", help=PAUSE_HELP)
@@ -363,12 +470,20 @@ class PauseCommand(CommandDef):
 
 
 class UnpauseCommand(CommandDef):
-    """Not ``/resume``: that opens a stored session."""
+    """Not ``/resume``: that opens a stored session. With a job name it resumes that 24/7 job, like ``/pause <job>``."""
+
+    menu = UNPAUSE_MENU
 
     def __init__(self) -> None:
-        super().__init__(name="unpause", help="/unpause: continue the k3task paused in this session (see /pause)")
+        super().__init__(name="unpause", help=UNPAUSE_HELP)
 
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
+        args = split_args(arg)
+        if len(args) > 1:
+            return reply("Usage: /unpause [<job|all>]")
+        if args:
+            cfg = ctx.config.jobs
+            return outcome(await (do_resume_all(cfg) if args[0] == "all" else do_resume(cfg, args[0])))
         live = ctx.sessions.get(session_id) if session_id else None
         if live is None:
             return reply("No active session.")

@@ -81,6 +81,10 @@ Esc closes the menu.
   Cancel; it shows the source, the target and the public link, and says when it replaces a file.
 - `/memory` Edit prints the path and starts no editor. Search mem0 sends the query to the server in `mem0.url`; without
   one the menu ends and says so. In `/memory add [--user] -- <text>` and `/memory mem0 -- <query>` all after `--` is text.
+- `/pause` and `/unpause` offer this session's k3task, one of the daemon's jobs or tasks, one 24/7 job of k3jobs, and all
+  24/7 jobs; "all" starts on Cancel and names them. It does not touch the daemon's jobs.
+- `/optimizer` Rollback starts on Cancel, and so does Run while the optimizer is on. `/skills` Run sends a prompt that has
+  the agent follow the skill, like `/skills run <name> [-- <task>]`.
 - In a typed `/loop`, `--` before the prompt ends the interval and the flags: `/loop 5m -- stop` sends "stop".
 - With any argument or flag the command runs at once and prints text. `/jobs --no-ui` prints the list.
 - There is never a menu with `--no-ui`, with `K3CODE_NO_UI=1` or without a terminal; the shell commands then print
