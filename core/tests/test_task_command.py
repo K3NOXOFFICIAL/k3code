@@ -205,6 +205,8 @@ async def test_create_list_and_stop(tmp_path, monkeypatch):
     job = m.create(session_id="other", prompt="p", name="plain", forever=True)
     listed = (await run("list"))["message"]
     assert "keep the tests green" in listed and "plain" not in listed
+    modes = {line.split()[0]: line.split()[2] for line in listed.splitlines() if " active " in line}
+    assert (modes[row["name"]], modes[once["name"]]) == ("continuous", "once")
     assert "is empty" in (await run("stop ''"))["message"]
     assert "not a task" in (await run("stop plain"))["message"]
     assert m.get(row["id"])["state"] == m.get(once["id"])["state"] == "active"

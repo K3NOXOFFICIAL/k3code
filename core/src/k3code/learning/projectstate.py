@@ -27,15 +27,15 @@ def project_root(cwd: str | Path) -> Path:
     return root_of(cwd)
 
 
-def state_dir(cwd: str | Path) -> Path:
+def state_dir(cwd: str | Path, home: Path | None = None) -> Path:
     from k3code.memory import identity_root
     from k3code.paths import project_state_dir
 
-    return project_state_dir(identity_root(cwd))
+    return project_state_dir(identity_root(cwd), home)
 
 
-def state_path(cwd: str | Path) -> Path:
-    return state_dir(cwd) / STATE_FILE
+def state_path(cwd: str | Path, home: Path | None = None) -> Path:
+    return state_dir(cwd, home) / STATE_FILE
 
 
 def rules_path(cwd: str | Path) -> Path:
@@ -59,12 +59,12 @@ def _read_json(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def load(cwd: str | Path) -> dict[str, Any]:
-    return _read_json(state_path(cwd))
+def load(cwd: str | Path, home: Path | None = None) -> dict[str, Any]:
+    return _read_json(state_path(cwd, home))
 
 
-def save(cwd: str | Path, state: dict[str, Any]) -> Path:
-    path = state_path(cwd)
+def save(cwd: str | Path, state: dict[str, Any], home: Path | None = None) -> Path:
+    path = state_path(cwd, home)
     ensure_private_dir(path.parent)
     tmp = private_file(path.with_name(path.name + ".tmp"))
     tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")

@@ -97,6 +97,7 @@ def git_repo(path: Path) -> Path:
     run("init", "-q", "-b", "main")
     run("config", "user.email", "t@example.com")
     run("config", "user.name", "T")
+    run("config", "maintenance.auto", "false")  # no detached git process that outlives the test's own commits
     (path / "a.py").write_text("x = 1\n")
     run("add", "-A")
     run("commit", "-qm", "init")
