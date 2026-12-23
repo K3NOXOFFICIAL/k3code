@@ -432,6 +432,15 @@ def check_env_file() -> Check:
             f"(line {', '.join(map(str, exported[:5]))})"
         )
         fixes.append(f"remove the leading 'export ' in {path}")
+    # systemd EnvironmentFile is KEY=value per line: a line that is not a comment, not blank and holds no "=" is
+    # not a variable it can read, so the daemon silently misses it (a stray word, a half-pasted line).
+    malformed = [n for n, ln in enumerate(lines, 1) if ln.strip() and not ln.lstrip().startswith("#") and "=" not in ln]
+    if malformed:
+        problems.append(
+            f"systemd EnvironmentFile needs KEY=value on every line; {len(malformed)} line(s) hold no '=' and the "
+            f"daemon cannot read them (line {', '.join(map(str, malformed[:5]))})"
+        )
+        fixes.append(f"fix or remove the lines without '=' in {path}")
     if problems:
         return Check("env-file", WARN, f"{path}: " + "; ".join(problems), "; ".join(fixes))
     return Check("env-file", OK, f"{path} mode 0600")
