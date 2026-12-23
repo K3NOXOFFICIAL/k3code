@@ -2128,13 +2128,8 @@ class GatewayServer:
                 result = await self._run_turn_locked(session, text)
                 # A prompt typed mid-turn used to be answered "queued" and then dropped. Run those now, in order.
                 # halted: keep the queued prompts for after /daemon resume
-                while (
-                    drain
-                    and (pending := self._pending_prompts(session))
-                    and result[0] not in ("interrupted", "halted")
-                    and not (result[0] == "paused" and session.task_paused)
-                ):
-                    result = await self._run_turn_locked(session, pending.pop(0))
+                while drain and (queued := self._next_prompt(session, result[0])) is not None:
+                    result = await self._run_turn_locked(session, queued)
                 status = result[0]
                 return result
             finally:
@@ -2147,6 +2142,20 @@ class GatewayServer:
         if session.steer_queue:
             session.pending_prompts[:0] = _take_all(session.steer_queue)
         return session.pending_prompts
+
+    def _next_prompt(self, session: LiveSession, status: str) -> str | None:
+        """The queued prompt to run after a turn that ended with ``status``; None when none may run now. A paused
+        k3task runs only what the user typed: anything queued for it by its keeper or the harness stays queued."""
+        pending = self._pending_prompts(session)
+        if not pending or status in ("interrupted", "halted") or (status == "paused" and session.task_paused):
+            return None
+        if not session.task_paused:
+            return pending.pop(0)
+        for i, text in enumerate(pending):
+            if isinstance(text, TypedPrompt):
+                session.pausing = False
+                return pending.pop(i)
+        return None
 
     async def _run_turn_locked(self, session: LiveSession, text: str) -> tuple[str, str]:
         _ctx_session.set(session)  # this task's events belong to the session, not to the requesting client
@@ -3926,8 +3935,8 @@ class GatewayServer:
         async def runner() -> None:
             status, _ = await self._run_job(session, label, make_coro)
             # prompts typed while the job ran were queued: run them now, like _run_turn does after a turn
-            if status != "interrupted" and (pending := self._pending_prompts(session)):
-                await self._run_turn(session, pending.pop(0))
+            if (queued := self._next_prompt(session, status)) is not None:
+                await self._run_turn(session, queued)
 
         session.turn_task = asyncio.get_running_loop().create_task(runner())
 

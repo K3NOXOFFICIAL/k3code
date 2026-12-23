@@ -7,11 +7,15 @@ import asyncio
 import pytest
 
 import m1cmd_helpers as m1
-from k3code.gateway.server import TASK_RESUME_PROMPT, LiveSession, transcript_rows
+from k3code import daemon
+from k3code.automation.server_runner import ServerRunner
+from k3code.gateway.server import TASK_RESUME_PROMPT, LiveSession, TypedPrompt, transcript_rows
+from k3code.gateway.sessions import SessionStore
 from k3code.providers.types import RESUME_META
 from test_agent_view_stop import KEEP_GOING, row_of, running
 from test_auto_continue import scripted_judge
 from test_autonomy_gateway import make
+from test_daemon import _write_fake_config
 
 
 async def k3task(server, tmp_path) -> LiveSession:
@@ -121,9 +125,7 @@ async def test_unpause_after_the_paused_turn_ended_still_resumes_it(tmp_path, mo
 async def test_a_paused_k3task_stays_paused_over_a_daemon_restart(tmp_path, monkeypatch):
     server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
     live = await k3task(server, tmp_path)
-    server.goal_manager(live).set("tidy up")
-    await m1.rpc(server, "session.pause", {"session_id": live.session_id})
-    server.store.save(live.stored)
+    await m1.rpc(server, "session.pause", {"session_id": live.session_id})  # no goal: its saves would hide ours
 
     server.live.clear()  # what a new daemon starts with
     server.load_paused_tasks()
@@ -208,3 +210,43 @@ async def test_a_normal_session_keeps_stop_and_pause_as_they_were(tmp_path, monk
     assert (await slash(server, live, "pause")).startswith("Usage: /pause <job|all>")
     refused = await m1.rpc(server, "session.pause", {"session_id": live.session_id})
     assert "only a k3task session can be paused" in refused["error"]["message"]
+
+
+async def test_a_paused_k3task_runs_only_what_the_user_typed(tmp_path, monkeypatch):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    live = await k3task(server, tmp_path)
+    await m1.rpc(server, "session.pause", {"session_id": live.session_id})
+    live.pending_prompts += ["Continue.", TypedPrompt("and this")]  # the keeper's was queued before the pause
+    await asyncio.wait_for(server._run_turn(live, TypedPrompt("status?")), 10)
+    assert texts(live, "user") == ["status?", "and this"]
+    assert live.pending_prompts == ["Continue."]
+
+
+async def test_an_automated_run_is_held_while_the_k3task_is_paused(tmp_path, monkeypatch):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    live = await k3task(server, tmp_path)
+    await m1.rpc(server, "session.pause", {"session_id": live.session_id})
+    result = await ServerRunner(server).run_prompt("tick", session_id=live.session_id)
+    assert result.extra.get("held") and texts(live, "user") == []
+
+
+async def test_a_starting_daemon_loads_a_paused_k3task(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _write_fake_config(home, [{"type": "text", "text": "x"}])
+    monkeypatch.setenv("K3CODE_HOME", str(home))
+    monkeypatch.setenv("K3CODE_FAKE_PROVIDER", str(home / "fake.json"))
+    monkeypatch.setenv("FAKE_KEY", "x")
+    store = SessionStore(home / "sessions.db")
+    stored = store.create(title="task", model="m", cwd=str(tmp_path))
+    stored.meta.update({"task_paused": True, "no_subagents": True, "background": True})
+    store.save(stored)
+    ready, holder = asyncio.Event(), []
+    task = asyncio.create_task(
+        daemon.run_daemon(home=home, install_signals=False, ready_event=ready, server_out=holder, watchdog_interval=5)
+    )
+    await asyncio.wait_for(ready.wait(), 20)
+    try:
+        assert holder[0].live[stored.session_id].task_paused
+    finally:
+        holder[0].request_stop()
+        await asyncio.wait_for(task, 20)

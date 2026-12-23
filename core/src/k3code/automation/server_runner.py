@@ -23,6 +23,7 @@ _STATUS = {
     "error": "failed",
     "needs_input": "blocked",  # waiting for a human: never reported as completed or silently stopped
     "interrupted": "interrupted",
+    "paused": "interrupted",  # the user paused the k3task mid-run: not a failure
     "halted": "interrupted",  # /daemon pause stopped the run: it is not a failure
 }
 KEEP_FINISHED_RUNS = 20  # finished unattended sessions kept live (visible in the strip)
@@ -149,6 +150,14 @@ class ServerRunner:
                     )
                 await asyncio.sleep(BUSY_POLL_S)
                 waited += BUSY_POLL_S
+            if live.task_paused:  # the user paused this k3task: held, not failed
+                return RunResult(
+                    status="failed",
+                    error="this k3task session is paused",
+                    failure_kind="other",
+                    session_id=live.session_id,
+                    extra={"held": True},
+                )
             apply_unattended(live, perm_mode, perm_rules)
             prev_background = live.background
             live.background = True
@@ -183,11 +192,9 @@ class ServerRunner:
                 live.task_kind = ""
                 if not existing:
                     await self._release(live)
-                elif status not in ("interrupted", "halted") and srv._pending_prompts(live) and not live.turn_in_flight:
+                elif not live.turn_in_flight and (queued := srv._next_prompt(live, status)) is not None:
                     # the user queued prompts behind this run: they start now as their own, attended turn
-                    live.turn_task = asyncio.get_running_loop().create_task(
-                        srv._run_turn(live, live.pending_prompts.pop(0))
-                    )
+                    live.turn_task = asyncio.get_running_loop().create_task(srv._run_turn(live, queued))
                 srv.broadcast_active_list()
         result = RunResult(
             status=_STATUS.get(status, "failed"),

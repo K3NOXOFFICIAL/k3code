@@ -434,9 +434,9 @@ export interface SessionActiveItem {
   last_tick_at?: number;
   message_count?: number;
   model?: string;
-  /** "subagent" for fan-out / task() children (they also arrive through the in-turn roster), else who started it ("job" = a session moved to the background as a job). */
   /** A k3task session (its keeper runs outside the daemon): `session.pause` works on it. */
   k3task?: boolean;
+  /** "subagent" for fan-out / task() children (they also arrive through the in-turn roster), else who started it ("job" = a session moved to the background as a job). */
   origin?: string;
   preview?: string;
   session_key?: string;
