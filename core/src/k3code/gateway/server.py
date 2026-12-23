@@ -2598,7 +2598,8 @@ class GatewayServer:
         elif status == "stopped":
             job = self.task_job(session) or {}
             reason = "task stopped"
-            text = f"Goal paused: its task is {job.get('state')}. /jobs bg {job.get('id')}, then /goal resume."
+            text = f"Goal paused: its task is {job.get('state')}. /jobs bg {job.get('id')}"
+            text += " continues both." if self.goal_task(session) else ", then /goal resume."
         elif status == "halted":
             reason, text = "halted", "Goal paused: the daemon is halted (/daemon pause). /goal resume after resume."
         elif status == "error" and isinstance(session.last_exc, (ChainExhausted, AllProvidersUnreachable)):
@@ -2630,6 +2631,8 @@ class GatewayServer:
             return
         mgr.pause(reason)
         self.emit_goal(session)
+        if reason in RETRY_PAUSES and (job := self.goal_task(session)) is not None and job["state"] == "active":
+            return  # the job's next tick retries it: nothing waits for the user
         self.notify_blocker(
             session.session_id, text, level="warning", kind="goal", key=f"k3.goal.blocked.{session.session_id}"
         )
@@ -4473,11 +4476,27 @@ class GatewayServer:
             resume = True
             mgr.resume()
             self.emit_goal(session)
+        self._renew_task_goal(session, again=False)
         # an empty transcript has nothing to continue: the next tick sends the task itself
         if resume and session.stored.messages:
             session.stored.meta["task_resume"] = True
             self.store.save_meta(session.session_id, session.stored.meta)  # before the job may tick
         jobs.resume(job["id"])
+
+    def _renew_task_goal(self, session: LiveSession, again: bool) -> None:
+        """The user continues an until-done task: its goal goes on too, or the next tick would only pause the job.
+        A cleared goal is set to the task anew; a done one only with ``again``, a new run of the task."""
+        if (job := self.goal_task(session)) is None:
+            return
+        mgr = self.goal_manager(session)
+        state = mgr.state
+        if state is None or state.status == "cleared" or (again and state.status == "done"):
+            mgr.set(job["task"])
+        elif state.status == "paused":
+            mgr.resume()  # a refused plan is asked for again
+        else:
+            return
+        self.emit_goal(session)
 
     def take_task_resume(self, session: LiveSession) -> str | None:
         """The prompt of the first tick after an unpause; None for every other tick."""
@@ -4535,6 +4554,7 @@ class GatewayServer:
         session.stored.meta.pop("held", None)
         session.stored.meta.pop("task_paused", None)
         session.user_stopped = False
+        self._renew_task_goal(session, again=True)
         self.store.save_meta(session.session_id, session.stored.meta)
         self.active_list_changed()
 

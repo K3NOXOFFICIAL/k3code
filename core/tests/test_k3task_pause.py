@@ -771,4 +771,120 @@ async def test_until_done_names_its_mode_and_excludes_once(tmp_path, monkeypatch
     assert "not both" in await slash(server, origin, "task create --once --until-done tidy up")
     assert m.list() == []
     assert "started: until done, " in await slash(server, origin, "task create --until-done tidy up")
+    detail = await slash(server, origin, f"jobs status {m.list()[0]['id']}")
+    assert "\n  until done\n" in detail and "max 1 turns" not in detail
+    await m.close()
+
+
+async def ended_job(server, m, tmp_path, monkeypatch, act) -> tuple[LiveSession, str]:
+    """An until-done task whose first turn is over, and its job with it, after ``act(live)`` during its first step."""
+    at_first_step(server, monkeypatch, act)
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    await until(lambda: m.get(job)["state"] != "active" and not live.turn_in_flight)
+    return live, job
+
+
+@pytest.mark.parametrize("how", ["task stop", "jobs stop"])
+async def test_jobs_bg_alone_continues_a_stopped_until_done_task(tmp_path, monkeypatch, how):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["done"])
+    told = []
+    monkeypatch.setattr(server, "notify_blocker", lambda _sid, text, **_kw: told.append(text))
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    await stop_task(server, m, live, job, how)
+    server._block_goal_for(live, "stopped")
+    assert server.goal_manager(live).state.paused_reason == "task stopped"
+    assert told == [f"Goal paused: its task is stopped. /jobs bg {job} continues both."]
+    await slash(server, live, f"jobs bg {job}")
+    await until(lambda: m.get(job)["state"] != "active")
+    assert (m.get(job)["state"], m.get(job)["stop_reason"]) == ("done", "the goal is done")
+    await m.close()
+
+
+async def test_jobs_bg_runs_a_done_until_done_task_again(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["done", "done"])
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    await until(lambda: m.get(job)["state"] == "done")
+    await slash(server, live, f"jobs bg {job}")
+    await until(lambda: m.get(job)["state"] == "done")
+    assert len(server.goal_judge.calls) == 2 and len(texts(live, "user")) == 2
+    await m.close()
+
+
+@pytest.mark.parametrize(
+    ("reason", "command"), [("user-paused", "unpause"), (None, "unpause"), ("user-paused", "goal resume")]
+)
+async def test_continuing_a_paused_until_done_task_continues_its_goal(tmp_path, monkeypatch, reason, command):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["done"])
+
+    def act(live):
+        mgr = server.goal_manager(live)
+        mgr.pause(reason) if reason else mgr.clear()
+
+    live, job = await ended_job(server, m, tmp_path, monkeypatch, act)
+    assert m.get(job)["state"] == "paused"
+    await slash(server, live, command)
+    assert server.goal_manager(live).is_active() and m.get(job)["state"] == "active"
+    await until(lambda: m.get(job)["state"] != "active")
+    assert (m.get(job)["state"], server.goal_manager(live).state.goal) == ("done", "tidy up")
+    assert len(texts(live, "user")) == 2
+    await m.close()
+
+
+async def test_an_unpause_does_not_restart_a_done_goal(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    server.pause_task(live)
+    mgr = server.goal_manager(live)
+    state = mgr.state
+    state.status = "done"
+    mgr._save(state)
+    server.unpause_task(live)
+    await until(lambda: m.get(job)["state"] == "done")
+    assert mgr.state.status == "done" and texts(live, "user") == []
+    await m.close()
+
+
+async def test_jobs_bg_asks_again_for_the_refused_plan_of_an_until_done_task(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    mgr = server.goal_manager(live)
+    mgr.pause("plan not approved")
+    await stop_task(server, m, live, job, "task stop")
+    await slash(server, live, f"jobs bg {job}")
+    assert mgr.is_active() and mgr.state.regate
+    await until(lambda: server.has_open_request(live.session_id))
+    await m.close()
+
+
+async def test_a_pause_the_next_tick_retries_does_not_notify(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    told = []
+    monkeypatch.setattr(server, "notify_blocker", lambda _sid, text, **_kw: told.append(text))
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    mgr = server.goal_manager(live)
+    server._block_goal_for(live, "error")
+    assert mgr.state.paused_reason == "turn failed" and told == []
+    mgr.resume()
+    server._block_goal_for(live, "needs_input")  # this one waits for the user
+    assert len(told) == 1
+    mgr.resume()
+    m.pause(job)
+    server._block_goal_for(live, "error")  # no tick comes to retry it
+    assert len(told) == 2
+    await m.close()
+
+
+async def test_the_boot_leaves_an_until_done_goal_to_its_job(tmp_path, monkeypatch):
+    server, m = job_server(tmp_path, monkeypatch)
+    server.goal_judge = scripted_judge(["done"])
+    live, job = await new_task(server, m, tmp_path, UNTIL_DONE)
+    mgr = server.goal_manager(live)
+    mgr.pause("daemon restart")
+    assert await server.resume_goals() == 0  # no turn of its own
+    assert mgr.is_active() and live.turn_task is None
+    await until(lambda: m.get(job)["state"] != "active")
+    assert m.get(job)["state"] == "done" and len(texts(live, "user")) == 1
     await m.close()

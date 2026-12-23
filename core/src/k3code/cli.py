@@ -2451,9 +2451,10 @@ def jobs_create(ctx: click.Context, args: tuple[str, ...]) -> None:
 def task_cmd(ctx: click.Context, args: tuple[str, ...]) -> None:
     """Give the daemon a task and let it work: `k3code task "text"` keeps going until `k3code task stop`.
 
-    `--once` runs one turn. `k3code task list` and `k3code task stop [id]` manage the tasks. `k3code task` alone opens a
-    menu; `--no-ui` or K3CODE_NO_UI=1 prevents it. Other flags (before the text): --provider, --model, --effort, --mode,
-    --name, --cwd, --budget-usd, --max-tokens, --budget-per, --allow, --deny, --yolo.
+    `--once` runs one turn; `--until-done` goes on until a judge says the task is done. `k3code task list` and
+    `k3code task stop [id]` manage the tasks. `k3code task` alone opens a menu; `--no-ui` or K3CODE_NO_UI=1 prevents it.
+    Other flags (before the text): --provider, --model, --effort, --mode, --name, --cwd, --budget-usd, --max-tokens,
+    --budget-per, --allow, --deny, --yolo.
     """
     import asyncio
 

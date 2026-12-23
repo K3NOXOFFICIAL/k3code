@@ -322,7 +322,8 @@ def test_cli_fails_when_the_task_was_refused_or_no_text_was_given(monkeypatch):
     assert result.exit_code == 2 and "give the task" in result.output and sent == []
 
 
-def test_guided_prompt_asks_only_what_the_flags_leave_open(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("length", "flags"), [("yes", []), ("until done", ["--until-done"]), ("no", ["--once"])])
+def test_guided_prompt_asks_only_what_the_flags_leave_open(monkeypatch, tmp_path, length, flags):
     monkeypatch.setenv("K3CODE_HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     asked = []
@@ -331,11 +332,7 @@ def test_guided_prompt_asks_only_what_the_flags_leave_open(monkeypatch, tmp_path
         def select(self, key, message, choices, default=None):
             asked.append(key)
             assert "yolo" not in choices
-            return {"effort": "high"}.get(key, default)
-
-        def confirm(self, key, message, default=True):
-            asked.append(key)
-            return False
+            return {"effort": "high", "continuous": length}.get(key, default)
 
         def text(self, key, message, default="", secret=False):
             asked.append(key)
@@ -343,10 +340,12 @@ def test_guided_prompt_asks_only_what_the_flags_leave_open(monkeypatch, tmp_path
 
     values, switches, text = task_mod.guided(Fake(), {"--model": ["m"]}, set())
     assert asked == ["provider", "effort", "mode", "continuous", "task"]
-    assert (switches, text) == ({"--once"}, "do it")
+    assert (switches, text) == (set(flags), "do it")
     assert values == {"--model": ["m"], "--effort": ["high"], "--mode": ["auto"]}
     command = shlex.split(task_mod.cli_command([], "/w", interactive=True, prompter=Fake()))
-    assert command == ["task", "create", "--cwd=/w", "--effort=high", "--mode=auto", "--once", "--", "do it"]
+    assert command == ["task", "create", "--cwd=/w", "--effort=high", "--mode=auto", *flags, "--", "do it"]
+    asked.clear()
+    assert task_mod.guided(Fake(), {}, {"--until-done"})[1] == {"--until-done"} and "continuous" not in asked
 
 
 @pytest.mark.parametrize(

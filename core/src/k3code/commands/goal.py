@@ -32,6 +32,12 @@ class GoalCommand(CommandDef):
             ctx.emit_goal(live)
             return reply("Goal cleared.")
         if sub == "resume":
+            if live.task_paused and mgr.snapshot() and ctx.goal_task(live) is not None:
+                try:
+                    ctx.unpause_task(live)  # the task's job runs the goal: resumed alone, nothing would
+                except ValueError as e:
+                    return reply(f"/goal resume: {e}")
+                return reply("Goal resumed: its task continues.")
             if (resumed := mgr.resume()) is None:
                 return reply("No goal to resume.")
             ctx.emit_goal(live)

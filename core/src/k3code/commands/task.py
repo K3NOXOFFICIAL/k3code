@@ -49,6 +49,7 @@ USAGE = (
 PLACEHOLDER = "__TASK__"
 DEFAULT_CHOICE = "default"  # guided prompt: send no flag, so the daemon's default applies
 GUIDED_MODES = (DEFAULT_MODE, "accept-edits")  # yolo needs the --yolo flag
+GUIDED_LENGTHS = {"yes": set[str](), "until done": {"--until-done"}, "no": {"--once"}}
 _PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "task.md"
 _VALUE_FLAGS = (
     *("--provider", "--model", "--effort", "--mode", "--name", "--cwd"),
@@ -140,8 +141,9 @@ def guided(
     ask("--effort", "Effort", [DEFAULT_CHOICE, *(e for e in EFFORT_WORDS if e != DEFAULT_CHOICE)], DEFAULT_CHOICE)
     if "--yolo" not in on:
         ask("--mode", "Mode", list(GUIDED_MODES), DEFAULT_MODE)
-    if "--once" not in on and not prompter.confirm("continuous", "Keep going until you stop it?", True):
-        on.add("--once")
+    if not on & {"--once", "--until-done"}:
+        answer = prompter.select("continuous", "Keep going until you stop it?", list(GUIDED_LENGTHS), "yes")
+        on |= GUIDED_LENGTHS[answer]
     text = prompter.text("task", "Task").strip()
     if not text:
         raise JobsUsageError("no task given: nothing was created")
@@ -203,7 +205,11 @@ _NEW = (
         Step(
             "Continuous",
             "Keep going until you stop it?",
-            (Choice("Yes", help="until /task stop"), Choice("No", ("--once",), "one turn")),
+            (
+                Choice("Yes", help="until /task stop"),
+                Choice("Until done", ("--until-done",), "until a judge says it is done"),
+                Choice("No", ("--once",), "one turn"),
+            ),
         ),
     ),
     (Step("Task", "What should it work on?", text=("--",)),),

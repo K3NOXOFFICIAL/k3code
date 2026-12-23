@@ -17,6 +17,7 @@ from k3code.automation.jobs import (
     GUARD_TICKS,
     MAX_ERROR_STREAK,
     guards_refusal,
+    is_until_done,
 )
 from k3code.automation.jobs_import import guard_lines
 from k3code.automation.unattended_perms import YOLO_WARNING, mode_badge
@@ -259,6 +260,8 @@ def _table(rows: list[dict[str, Any]], now: float) -> str:
 def _detail(row: dict[str, Any], now: float, log: str) -> str:
     caps, budget = row["caps"], row["budget"]
     limits = "no tick/turn cap (--forever)" if row["forever"] else f"max {caps.get('max_turns', '?')} turns"
+    if is_until_done(row):
+        limits = "until done"
     if budget:
         parts = [f"${budget['usd']:g}" for _ in [0] if "usd" in budget] + (
             [f"{budget['tokens']} tokens"] if "tokens" in budget else []
