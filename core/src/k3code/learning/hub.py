@@ -621,9 +621,7 @@ class LearningHub:
                 session_id=session.session_id if session else "",
             )
             done["preferences"] = len(prefs)
-            r = curator.curate(
-                self.store, now=now, root=self.home / "skills", stale_days=int(self.cfg["stale_days"])
-            )
+            r = curator.curate(self.store, now=now, root=self.home / "skills", stale_days=int(self.cfg["stale_days"]))
             done["curated"] = len(r["proposals"])
             if session is not None:
                 self.emit(session, r["proposals"])

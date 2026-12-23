@@ -411,8 +411,8 @@ class LiveSession:
         #: The turn in flight was ended by its job's cycle timeout (``time_out_turn``), which is not a stop: its goal
         #: stays active. A user's stop meanwhile clears it.
         self.timed_out = False
-        #: The job precheck that runs before a turn (no turn_task yet), and whether it was stopped (``stop_precheck``): then no turn
-        #: follows.
+        #: The job precheck that runs before a turn (no turn_task yet), and whether it was stopped
+        #: (``stop_precheck``): then no turn follows.
         self.precheck_task: asyncio.Task[Any] | None = None
         self.precheck_stopped = False
         #: ``pause_task`` while a turn runs: the turn ends before its next model call.
