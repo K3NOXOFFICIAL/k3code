@@ -686,6 +686,18 @@ def test_register_source_dedupes_the_same_page_under_different_spellings():
     assert other.id == "S2" and len(state.sources) == 2
 
 
+@pytest.mark.parametrize("base", ["https://example.com/item", "example.com/item"], ids=["scheme", "no-scheme"])
+def test_register_source_keeps_pages_that_differ_only_in_the_query_apart(base):
+    """``?id=1`` and ``?id=2`` are two pages: merging them would cite the second page's facts to the first one."""
+    from k3code.research.state import ResearchState
+
+    state = ResearchState(question="q")
+    assert state.register_source(f"{base}?id=1", "one").id == "S1"
+    assert state.register_source(f"{base}?id=2", "two").id == "S2"
+    assert state.register_source(base, "none").id == "S3"
+    assert state.register_source(f"{base}/?id=1", "one").id == "S1"  # a trailing slash is still the same page
+
+
 def test_research_counts_are_clamped_to_at_least_one():
     """sources_per_topic 0 made every hit spill, so a run with hits raised "the searches returned no results"."""
     from k3code.research.flow import research_cfg

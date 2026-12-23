@@ -36,13 +36,15 @@ class SubTopic:
 
 def _norm_url(url: str) -> str:
     """A URL for dedupe only: the scheme and host lower-cased and a trailing slash dropped, so the same page reached
-    under different spellings is one source. The stored :attr:`Source.url` keeps the URL as it was found."""
+    under different spellings is one source. The query stays: it often names the page (``?id=1``). The stored
+    :attr:`Source.url` keeps the URL as it was found."""
     from urllib.parse import urlsplit
 
     parts = urlsplit(url.strip())
     host = parts.netloc.lower()
     path = parts.path.rstrip("/") or "/"
-    return f"{parts.scheme.lower()}://{host}{path}" if parts.scheme else f"{host}{path}"
+    query = f"?{parts.query}" if parts.query else ""
+    return f"{parts.scheme.lower()}://{host}{path}{query}" if parts.scheme else f"{host}{path}{query}"
 
 
 @dataclass
