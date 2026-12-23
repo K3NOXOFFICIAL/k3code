@@ -74,6 +74,10 @@ _HINTS = {
 }
 
 
+class _NotSent(Exception):
+    """The session expired before this call left the queue: the server never saw it."""
+
+
 @dataclass
 class McpToolInfo:
     server: str
@@ -136,6 +140,8 @@ class _Runner:
             self.state.auth = describe(cfg.bearer_secret)
         self.ready = asyncio.Event()
         self.dead = asyncio.Event()  # set when the server connection broke
+        self.expired = False  # dead only because an HTTP server forgot our session (_is_session_expired)
+        self.unproven = False  # opened after an expiry, no call answered yet: expiring again waits for the back-off
         self.queue: asyncio.Queue[tuple[str, dict[str, Any], asyncio.Future[Any]] | None] = asyncio.Queue()
         self.task: asyncio.Task[None] | None = None
         self.started_at = 0.0  # clock time of the last start
@@ -162,6 +168,7 @@ class _Runner:
         resolving it raises InvalidStateError, which used to kill the runner for EVERY session."""
         try:
             res = await asyncio.wait_for(session.call_tool(tool, args), CALL_TIMEOUT)
+            self.unproven = False
             if not fut.done():
                 fut.set_result(res)
         except asyncio.CancelledError:  # the runner shut down (reload, config change, transport error)
@@ -171,7 +178,9 @@ class _Runner:
         except Exception as e:  # noqa: BLE001
             if not fut.done():
                 fut.set_exception(e)
-            if _is_transport_error(e):
+            expired = bool(self.cfg.url) and _is_session_expired(e)
+            if expired or _is_transport_error(e):
+                self.expired = self.expired or expired
                 self._failed(e)  # the server is gone: stop advertising it as connected
                 self.dead.set()
 
@@ -235,6 +244,13 @@ class _Runner:
                         dead.cancel()
                         if get_next not in done:  # the connection broke while idle
                             get_next.cancel()
+                            if self.expired:
+                                self._refuse_queued()
+                                # The calls already sent get their own answer: the same 404 (then they did not run and
+                                # are retried), or the result of a call the server took before it forgot the session.
+                                # Cancelling them here would leave unknown which of the two it was.
+                                if inflight:
+                                    await asyncio.wait(inflight)
                             raise RuntimeError(self.state.error or "mcp connection lost")
                         req = get_next.result()
                         if req is None:
@@ -260,11 +276,15 @@ class _Runner:
                 raise
         finally:
             self.ready.set()
-            # fail anything still queued
-            while not self.queue.empty():
-                req = self.queue.get_nowait()
-                if req is not None and not req[2].done():
-                    req[2].set_exception(RuntimeError(f"mcp server {self.name} is not running"))
+            self._refuse_queued()
+
+    def _refuse_queued(self) -> None:
+        """Fail anything still queued."""
+        msg = f"mcp server {self.name} is not running"
+        while not self.queue.empty():
+            req = self.queue.get_nowait()
+            if req is not None and not req[2].done():
+                req[2].set_exception(_NotSent(msg) if self.expired else RuntimeError(msg))
 
     def start(self) -> None:
         self.task = asyncio.get_running_loop().create_task(self._run(), name=f"mcp-{self.name}")
@@ -337,6 +357,18 @@ def _annotations(wire: dict[str, Any] | None) -> dict[str, bool | None]:
     return out
 
 
+def _is_session_expired(e: BaseException) -> bool:
+    """A streamable-HTTP server no longer knows our session (its 404): the request was refused, so it did not run.
+    The SDK says "Session terminated", or passes on the server's own JSON-RPC error from the 404 body."""
+    if isinstance(e, BaseExceptionGroup):
+        return any(_is_session_expired(x) for x in e.exceptions)
+    # only the SDK's protocol error: a tool's own failure comes back as a result, not as an exception
+    text = str(e).lower()
+    return type(e).__name__ in ("MCPError", "McpError") and (
+        text.startswith(("session terminated", "session not found", "unknown mcp session"))
+    )
+
+
 def _is_transport_error(e: BaseException) -> bool:
     """The connection to the server is gone (as opposed to the tool failing)."""
     if isinstance(e, BaseExceptionGroup):
@@ -382,6 +414,7 @@ class McpManager:
         self.clock = clock  # the restart back-off's clock (tests pass a fake one)
         self._runners: dict[str, _Runner] = {}
         self._retiring: set[asyncio.Task[None]] = set()  # replaced runners still shutting down
+        self._draining: set[_Runner] = set()  # replaced after an expiry: they end once their last calls are answered
         self._started = False
         self._stale = False
         self._lock = asyncio.Lock()  # ensure_started runs on every turn of every session: single-flight
@@ -463,8 +496,16 @@ class McpManager:
             if now < retry_at:
                 continue
             logger.info("restarting mcp server %s (%s)", name, r.state.error or r.state.status)
-            self._retire(r)
+            if r.expired and r.task is not None and not r.task.done():
+                self._drain(r)  # not _retire: that would cut the calls still waiting for their answer
+            else:
+                self._retire(r)
             self._runners[name] = self._launch(name, r.cfg, r.failures)
+
+    def _drain(self, r: _Runner) -> None:
+        """Keep a replaced, expired runner until its last calls are answered; ``close`` stops it."""
+        self._draining.add(r)
+        r.task.add_done_callback(lambda _t: self._draining.discard(r))
 
     def _retire(self, r: _Runner) -> None:
         """Stop a replaced runner without holding up the turn; ``close`` waits for it."""
@@ -486,7 +527,8 @@ class McpManager:
             await self._close()
 
     async def _close(self) -> None:
-        await asyncio.gather(*(r.stop() for r in self._runners.values()), *list(self._retiring), return_exceptions=True)
+        runners = [*self._runners.values(), *self._draining]
+        await asyncio.gather(*(r.stop() for r in runners), *list(self._retiring), return_exceptions=True)
         self._runners.clear()
         self._started = False
 
@@ -526,18 +568,55 @@ class McpManager:
         if info is None:
             return {"error": self.miss(qualified)}
         runner = self._runners[info.server]
+        if runner.expired and not runner.unproven:  # another call met the expiry; this one is not sent yet
+            runner = await self._reconnect(runner) or runner
+        if runner.state.status == "pending":  # it has tools, so it is reconnecting: wait for that
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(runner.ready.wait(), CONNECT_TIMEOUT)
         if runner.state.status != "connected":
             return {"error": f"MCP server {info.server} is {runner.state.status}: {runner.state.error}"}
-        fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-        runner.queue.put_nowait((info.name, args, fut))
         try:
-            res = await asyncio.wait_for(fut, CALL_TIMEOUT + 5)  # never hang a turn on a lost runner
+            try:
+                res = await self._send(runner, info.name, args)
+            except Exception as e:  # noqa: BLE001
+                # only a call the server refused or never saw: any other may have run, and is not sent twice
+                if not isinstance(e, _NotSent) and not (runner.cfg.url and _is_session_expired(e)):
+                    raise
+                # a fresh session that already refuses: opening one more for each call would never end. A late refusal
+                # from a runner that was replaced meanwhile still moves to the replacement
+                if runner.unproven and self._runners.get(info.server) is runner:
+                    raise
+                fresh = await self._reconnect(runner)
+                if fresh is None or fresh.state.status != "connected":
+                    raise
+                res = await self._send(fresh, info.name, args)  # once: a second expiry is the caller's error
         except TimeoutError:
             return {"error": f"MCP call timed out: {info.server} did not answer"}
         except Exception as e:  # noqa: BLE001
             return {"error": f"MCP call failed: {_describe(e)}"}
         text = "\n".join(getattr(c, "text", None) or f"[{getattr(c, 'type', 'content')}]" for c in res.content)
         return {"error": text or "MCP tool error"} if _attr(res, "is_error", "isError") else {"content": text}
+
+    async def _send(self, runner: _Runner, tool: str, args: dict[str, Any]) -> Any:
+        fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        runner.queue.put_nowait((tool, args, fut))
+        return await asyncio.wait_for(fut, CALL_TIMEOUT + 5)  # never hang a turn on a lost runner
+
+    async def _reconnect(self, old: _Runner) -> _Runner | None:
+        """Replace a runner whose session expired, now (no back-off), and wait for the new one. Calls that hit the
+        same expiry share one replacement. None when the server was removed or the manager closed meanwhile."""
+        async with self._lock:
+            runner = self._runners.get(old.name)
+            if runner is old:
+                old.notice_due = False
+                if old.task is not None:  # not _retire: that would cut the calls still waiting for their answer
+                    self._drain(old)
+                runner = self._runners[old.name] = self._launch(old.name, old.cfg)
+                runner.unproven = True
+                runner.state.tools = old.state.tools  # stay callable (callers wait) until the new listing arrives
+        if runner is not None:
+            await self._await_ready([runner], CONNECT_TIMEOUT)
+        return runner
 
     def miss(self, qualified: str) -> str:
         """Why ``qualified`` is not callable: its server's state when that server is known but has no such tool (a

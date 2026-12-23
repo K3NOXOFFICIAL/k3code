@@ -2043,6 +2043,23 @@ describe("createGatewayEventHandler", () => {
     ).toEqual(["alpha beta gamma delta\n\n*[interrupted]*"]);
   });
 
+  it("a paused k3task turn leaves a note and no empty reply", () => {
+    const history: Msg[] = [];
+    const ctx = buildCtx(history);
+    const onEvent = createGatewayEventHandler(ctx);
+
+    onEvent({ payload: {}, type: "message.start" } as any);
+    onEvent({
+      payload: { status: "paused", text: "" },
+      type: "message.complete",
+    } as any);
+
+    expect(history.filter((m) => m.role === "assistant")).toEqual([]);
+    expect(ctx.system.sys).toHaveBeenCalledWith(
+      "k3task paused · /unpause continues it",
+    );
+  });
+
   it("an interrupted reply whose every delta landed after Ctrl+C still shows the persisted partial", () => {
     expect(interruptedTranscript([], ["alpha", " beta"], "alpha beta")).toEqual(
       ["alpha beta\n\n*[interrupted]*"],

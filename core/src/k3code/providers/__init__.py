@@ -46,6 +46,8 @@ def make_providers(entries: list[ProviderEntry]) -> list[Provider]:
                     reasoning_effort=entry.reasoning_effort,
                     tool_profile=entry.tool_profile,
                     repair_text_calls=entry.repair_text_calls,
+                    first_event_timeout=entry.stall_first_seconds,
+                    idle_timeout=entry.stall_idle_seconds,
                 )
             )
         elif entry.kind == "anthropic":
@@ -57,6 +59,10 @@ def make_providers(entries: list[ProviderEntry]) -> list[Provider]:
                     keyless=not entry.api_key_env,
                     prompt_cache=entry.prompt_cache,
                     prompt_cache_ttl=entry.prompt_cache_ttl,
+                    tool_profile=entry.tool_profile,
+                    repair_text_calls=entry.repair_text_calls,
+                    first_event_timeout=entry.stall_first_seconds,
+                    idle_timeout=entry.stall_idle_seconds,
                 )
             )
         elif entry.kind == "claude-cli":

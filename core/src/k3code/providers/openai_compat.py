@@ -17,8 +17,8 @@ from k3code.providers.base import (
     to_provider_error,
 )
 from k3code.providers.effort import NO_THINKING, openai_effort
-from k3code.providers.stall import StreamWatchdog
-from k3code.providers.textcalls import parse_text_tool_calls
+from k3code.providers.stall import StreamWatchdog, client_timeout
+from k3code.providers.textcalls import repair_calls
 from k3code.providers.types import (
     Message,
     StreamEvent,
@@ -74,7 +74,7 @@ class OpenAICompatProvider(Provider):
         )
         self.api_key = api_key
         self.keyless = keyless  # api_key_env "": the endpoint takes no key (Ollama), send no key header
-        self._client = client or httpx.AsyncClient(timeout=_TIMEOUT)
+        self._client = client or httpx.AsyncClient(timeout=client_timeout(_TIMEOUT, first_event_timeout, idle_timeout))
         self._owns_client = client is None
 
     def __repr__(self) -> str:  # never leak the key
@@ -272,13 +272,8 @@ class OpenAICompatProvider(Provider):
                     ToolCall(id=slot["id"] or f"call_{idx}", name=slot["name"], arguments=arguments, raw_arguments=raw)
                 )
             if self._repair_text_calls and not final_calls:
-                text = "".join(content_parts)
-                for n, (name, args, start) in enumerate(parse_text_tool_calls(text, {t.name for t in tools})):
-                    final_calls.append(
-                        ToolCall(id=f"repair_{n}", name=name, arguments=args, raw_arguments=json.dumps(args))
-                    )
-                    if n == 0:
-                        content_parts[:] = [text[:start].rstrip()]  # keep the prose before the call
+                text, final_calls = repair_calls("".join(content_parts), {t.name for t in tools})
+                content_parts[:] = [text]
                 if final_calls and finish_reason in (None, "stop"):
                     finish_reason = "tool_calls"
             final = Message(

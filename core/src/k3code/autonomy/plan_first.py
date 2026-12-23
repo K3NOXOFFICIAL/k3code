@@ -19,7 +19,7 @@ from k3code.autonomy.scope import ScopeLog, ScopeVerdict
 from k3code.context_budget import router_window, tool_output_chars
 from k3code.permissions import PermissionMode
 from k3code.permissions.state import PermissionState
-from k3code.prompting import build_system_prompt
+from k3code.prompting import build_system_prompt, plan_base
 from k3code.routing.tiers import TaskKind, Tier
 
 logger = logging.getLogger(__name__)
@@ -290,7 +290,7 @@ class PlanFirst:
         # the plan follows the rules the execution turn runs under. No skills index, MCP names or advisor note: this
         # loop has none of those tools.
         base = build_system_prompt(
-            session.system_prompt,
+            plan_base(session.system_prompt),
             cwd=session.perms.cwd,
             config=server.config,
             session_meta=session.stored.meta,

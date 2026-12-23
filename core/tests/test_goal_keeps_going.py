@@ -8,10 +8,10 @@ import asyncio
 import pytest
 
 from k3code.autonomy.plan_first import GateResult
-from k3code.gateway.server import MAX_UNANSWERED, MAX_WANDER_STOPS, ApprovalTimeout
+from k3code.gateway.server import MAX_UNANSWERED, MAX_WANDER_STOPS, TASK_RESUME_PROMPT, ApprovalTimeout, TypedPrompt
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
 from k3code.router import Router, build_chain
-from m1cmd_helpers import make_server
+from m1cmd_helpers import cmd, make_server, rpc
 
 
 class _Scripted:
@@ -197,7 +197,8 @@ async def test_an_unanswered_exit_plan_is_not_a_rejection_to_revise(tmp_path, mo
 
 # ── wandering ──
 
-LIMITS = {"loop_limits": {"wander_note": 0, "wander_stop": 4}}
+#: no checkpoint: these tests are about the stops that come after it
+LIMITS = {"loop_limits": {"wander_note": 0, "wander_stop": 4, "wander_recoveries": 0}}
 
 
 async def test_a_wandering_stop_keeps_the_goal_and_the_next_turn_is_told_to_change(tmp_path, monkeypatch):
@@ -206,7 +207,7 @@ async def test_a_wandering_stop_keeps_the_goal_and_the_next_turn_is_told_to_chan
     status, _ = await server._run_turn(live, "go")
     assert status == "done" and provider.n == 6 and statuses == ["active"]
     prompt = [m.content for m in provider.seen[4] if m.role == "user"][-1]
-    assert prompt.startswith("[loop guard] Your last turn was stopped") and "ship it" in prompt
+    assert prompt.startswith("<system-reminder>\n[loop guard] Your last turn was stopped") and "ship it" in prompt
     assert server.goal_manager(live).state.turns_used == 2  # the stopped turn spends the turn budget too
     await server.close()
 
@@ -243,7 +244,7 @@ async def test_wandering_without_a_goal_still_waits_for_the_user(tmp_path, monke
 async def test_a_refusal_stop_in_the_same_step_as_a_wandering_one_still_pauses_the_goal(tmp_path, monkeypatch):
     from k3code.reliability.loopguard import LoopGuard
 
-    guard = LoopGuard(wander_stop=1, deny_stop=1)
+    guard = LoopGuard(wander_stop=1, wander_recoveries=0, deny_stop=1)
     guard.observe_tool_result("glob", {}, None)
     assert guard.stop_kind == "wander"
     guard.observe_denial("deny rule")
@@ -255,6 +256,100 @@ async def test_a_refusal_stop_in_the_same_step_as_a_wandering_one_still_pauses_t
     live.reliability = type("R", (), {"loop_guard": guard})()
     assert server._goal_after_wander(live) is None
     live.reliability = None
+    await server.close()
+
+
+async def test_the_checkpoint_comes_before_the_stops_and_goal_resume_renews_both(tmp_path, monkeypatch):
+    limits = {"loop_limits": {"wander_note": 0, "wander_stop": 4}}  # wander_recoveries: the default
+    server, live, provider, _ = _setup(tmp_path, monkeypatch, [], _search, reliability=limits)
+
+    def checkpoints() -> int:
+        return sum("Checkpoint: answer this message" in str(seen[-1].content) for seen in provider.seen)
+
+    await server._run_turn(live, "go")
+    state = server.goal_manager(live).state
+    one_run = 4 + 1 + 4 * MAX_WANDER_STOPS  # the calls before the checkpoint, its answer, then the stops
+    assert provider.n == one_run and checkpoints() == 1  # going on by itself did not renew it
+    assert state.status == "paused" and state.paused_reason == "needs_input"
+    server.session = live
+    resumed = await cmd(server, "/goal resume", live.session_id)
+    submitted = await rpc(server, "prompt.submit", {"session_id": live.session_id, "text": resumed["message"]})
+    assert "error" not in submitted
+    await asyncio.wait_for(live.turn_task, 20)
+    assert provider.n == 2 * one_run and checkpoints() == 2
+    assert server.goal_manager(live).state.status == "paused"
+    await server.close()
+
+
+# ── a k3task ──
+
+
+def _k3task(server, live) -> None:
+    live.background = True
+    live.stored.meta |= {"no_subagents": True, "background": True}
+    server.store.save(live.stored)
+
+
+def _prompts(live) -> list[str]:
+    return [str(m["content"]) for m in live.stored.messages if m["role"] == "user"]
+
+
+@pytest.mark.parametrize("during", [True, False])
+async def test_a_wandering_stop_does_not_drive_a_paused_k3task_on(tmp_path, monkeypatch, during):
+    def pause_and_search(n):  # the user pauses during the step that ends in the stop
+        if during:
+            server.pause_task(live)
+        return _search(n)
+
+    server, live, provider, statuses = _setup(
+        tmp_path, monkeypatch, [_search] * 3 + [pause_and_search], reliability=LIMITS
+    )
+    _k3task(server, live)
+    if not during:  # paused before: only what the user types runs
+        server.pause_task(live)
+    status, _ = await server._run_turn(live, TypedPrompt("go"))
+    assert status == "paused" and provider.n == 4 and statuses == [] and _prompts(live) == ["go"]
+    assert live.task_paused and server.goal_manager(live).state.status == "active"
+    server.unpause_task(live)
+    await asyncio.wait_for(live.turn_task, 20)
+    assert provider.n == 5 and statuses == ["active"] and _prompts(live)[-1] == TASK_RESUME_PROMPT
+    await server.close()
+
+
+async def test_an_unpause_during_a_wandering_turn_does_not_run_the_goal_twice(tmp_path, monkeypatch):
+    def unpause_and_search(n):
+        server.unpause_task(live)
+        assert TASK_RESUME_PROMPT in live.pending_prompts
+        return _search(n)
+
+    server, live, provider, _ = _setup(
+        tmp_path, monkeypatch, [_search, unpause_and_search], _search, reliability=LIMITS
+    )
+    _k3task(server, live)
+    server.pause_task(live)
+    await server._run_turn(live, TypedPrompt("how far are you?"))
+    assert provider.n == 4 * MAX_WANDER_STOPS and server.goal_manager(live).state.status == "paused"
+    assert TASK_RESUME_PROMPT not in _prompts(live) and live.pending_prompts == []
+    await server.close()
+
+
+async def test_a_refused_plan_of_a_paused_k3task_is_asked_again_for_the_goal(tmp_path, monkeypatch):
+    server, live, _, _ = _setup(tmp_path, monkeypatch, [])
+    _k3task(server, live)
+    mgr = server.goal_manager(live)
+    mgr.set_regate(True)  # the plan was refused while the k3task was pausing
+    server.pause_task(live)
+    gated: list[tuple[str, bool]] = []
+
+    async def passing(session, text):
+        gated.append((text, session.regate))
+        return GateResult(prompt=text)
+
+    monkeypatch.setattr(server.autonomy, "prepare", passing)
+    expected = mgr.continuation_prompt()
+    server.unpause_task(live)
+    await asyncio.wait_for(live.turn_task, 20)
+    assert "ship it" in expected and gated == [(expected, True)] and not mgr.state.regate
     await server.close()
 
 

@@ -132,6 +132,58 @@ describe("AgentViewView", () => {
     expect(out).not.toContain(AGENT_VIEW_INPUT_HINT);
   });
 
+  it("reads stopped, not completed, for a session the user stopped", () => {
+    const rows = buildViewRows({
+      currentSid: null,
+      nowMs: Date.now(),
+      past: [],
+      sessions: [
+        {
+          id: "k3task",
+          message_count: 4,
+          status: "completed",
+          stopped: true,
+          title: "endless task",
+        },
+      ],
+      subagents: [],
+    });
+
+    expect(dump(rows)).toMatch(/endless task\s+stopped/);
+  });
+
+  it.each([
+    ["completed", "paused", null],
+    ["working", "pausing", 1_999_999_990],
+  ] as const)(
+    "a k3task the user paused with status %s reads %s",
+    (status, text, turn_started_at) => {
+      const rows = buildViewRows({
+        currentSid: null,
+        nowMs: 2_000_000_000_000,
+        past: [],
+        sessions: [
+          {
+            id: "k3task",
+            k3task: true,
+            message_count: 4,
+            status,
+            stopped: true,
+            task_paused: true,
+            title: "endless task",
+            turn_started_at,
+          },
+        ],
+        subagents: [],
+      });
+      const out = dump(rows, { cols: 79 });
+
+      expect(out).toMatch(new RegExp(`endless task\\s+${text}(\\s|$)`, "m"));
+      // The longest hint of a k3task row still fits a default 80-column terminal, whole.
+      expect(out).toContain("x stop · p resume · tab compose · esc back");
+    },
+  );
+
   it("shows a session with no turn yet as idle (○) inside Completed, not as completed (✓)", () => {
     const out = dump([
       row(1, { title: "busy" }),
@@ -495,6 +547,7 @@ describe("AgentViewPane", () => {
         onActivate={onActivate}
         onClose={onClose}
         onNewPrompt={() => {}}
+        onPause={() => {}}
         onStop={() => {}}
       />,
       {
@@ -575,6 +628,7 @@ describe("AgentViewPane", () => {
         onActivate={onActivate}
         onClose={() => {}}
         onNewPrompt={() => {}}
+        onPause={() => {}}
         onStop={() => {}}
       />,
       {
@@ -657,6 +711,7 @@ describe("AgentViewPane", () => {
         onActivate={() => {}}
         onClose={() => {}}
         onNewPrompt={() => {}}
+        onPause={() => {}}
         onStop={() => {}}
       />,
       {
@@ -763,6 +818,7 @@ describe("AgentViewPane", () => {
         onClose={() => {}}
         onCommand={() => {}}
         onNewPrompt={() => {}}
+        onPause={() => {}}
         onStop={() => {}}
         {...over}
       />
@@ -1193,6 +1249,7 @@ describe("AgentViewPane", () => {
         onActivate={() => {}}
         onClose={() => {}}
         onNewPrompt={onNewPrompt}
+        onPause={() => {}}
         onStop={onStop}
       />,
       {
@@ -1304,6 +1361,7 @@ describe("AgentViewPane", () => {
         onActivate={() => {}}
         onClose={onClose}
         onNewPrompt={onNewPrompt}
+        onPause={() => {}}
         onStop={() => {}}
       />,
       {
@@ -1385,6 +1443,7 @@ describe("AgentViewPane", () => {
         onActivate={onActivate}
         onClose={() => {}}
         onNewPrompt={() => {}}
+        onPause={() => {}}
         onStop={() => {}}
       />,
       {
@@ -1456,6 +1515,7 @@ describe("AgentViewPane", () => {
         onActivate={() => {}}
         onClose={() => {}}
         onNewPrompt={() => {}}
+        onPause={() => {}}
         onStop={() => {}}
       />,
       {
@@ -1559,6 +1619,7 @@ describe("AgentViewPane", () => {
           onActivate={() => {}}
           onClose={() => {}}
           onNewPrompt={() => {}}
+          onPause={() => {}}
           onStop={() => {}}
         />,
         {

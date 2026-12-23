@@ -53,7 +53,16 @@ from typing import Any
 from k3code.paths import GATEWAY_ENV_VARS
 from k3code.providers import effort
 from k3code.providers.base import Provider, ProviderDeadline, ProviderError
-from k3code.providers.types import INVALID_TOOL_CALL, Message, StreamEvent, ToolCall, ToolSpec, Usage
+from k3code.providers.types import (
+    INVALID_TOOL_CALL,
+    Message,
+    StreamEvent,
+    ToolCall,
+    ToolSpec,
+    Usage,
+    is_late_result,
+    late_result_tool,
+)
 
 DEFAULT_COMMAND = "claude"
 _SYSTEM_FALLBACK = "You are the model behind a coding agent."
@@ -95,6 +104,11 @@ _FOOTER_DELTA_TOOLS = (
 _ARGS_CLIP = 200
 
 
+def _user_part(m: Message) -> str:
+    label = f"late tool result: {late_result_tool(m)}" if is_late_result(m) else "user"
+    return f"[{label}]\n{m.content or ''}"
+
+
 def render_prompt(messages: list[Message], tools: list[ToolSpec]) -> tuple[str, str]:
     """Return ``(system, prompt)``: the system text and the transcript the CLI gets on stdin.
 
@@ -117,7 +131,7 @@ def render_prompt(messages: list[Message], tools: list[ToolSpec]) -> tuple[str, 
                 parts.append(f"<system-reminder>\n{m.content}\n</system-reminder>")
             continue
         if m.role == "user":
-            parts.append(f"[user]\n{m.content or ''}")
+            parts.append(_user_part(m))
         elif m.role == "assistant":
             block = f"[assistant]\n{m.content or ''}".rstrip()
             for tc in m.tool_calls:
@@ -151,7 +165,7 @@ def render_delta(new: list[Message], last_calls: list[ToolCall], tools: list[Too
             if m.content:
                 parts.append(f"<system-reminder>\n{m.content}\n</system-reminder>")
         elif m.role == "user":
-            parts.append(f"[user]\n{m.content or ''}")
+            parts.append(_user_part(m))
         elif m.role == "tool":
             hit = by_id.get(m.tool_call_id or "")
             if hit:

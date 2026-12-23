@@ -24,9 +24,11 @@ const NATIVE_MUTATING_COMMANDS = new Set([
   "compact",
   "effort",
   "exit",
+  "pause",
   "rename",
   "resume",
   "stop",
+  "unpause",
 ]);
 
 const MUTATING_COMMANDS = [
@@ -36,9 +38,11 @@ const MUTATING_COMMANDS = [
   "exit",
   "help",
   "model",
+  "pause",
   "rename",
   "resume",
   "stop",
+  "unpause",
 ] as const;
 
 const loadCommandRegistryNames = (): CommandRegistryLoad => {

@@ -15,6 +15,7 @@ from k3code.automation.store import AutomationDB
 from k3code.cli import cli
 from k3code.commands import task as task_mod
 from k3code.commands.jobs import JobsUsageError
+from m1cmd_helpers import rpc
 from test_auto_jobs import CountingRunner, failed, mk, settle
 from test_autonomy_gateway import make, start
 from test_cmd_jobs import NO_GATE, BlockedRunner
@@ -290,3 +291,14 @@ def test_a_database_without_the_task_column_is_migrated(tmp_path):
     again = AutomationDB(db.path)
     row = again.create_agent_job(id="a", name="a", session_id="s", prompt="p", created_at=1.0)
     assert row["task"] == ""
+
+
+async def test_a_k3task_session_cannot_create_a_task(tmp_path, monkeypatch):
+    server, m, _ = await gateway(tmp_path, monkeypatch)
+    session = next(iter(server.live.values()))
+    session.stored.meta["no_subagents"] = True
+    before = set(server.live)
+    res = await rpc(server, "slash.exec", {"session_id": session.session_id, "command": "task create do it"})
+    assert "may not start sub-agents or background sessions" in str(res)
+    assert m.list() == [] and set(server.live) == before
+    await m.close()

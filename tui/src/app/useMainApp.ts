@@ -76,7 +76,7 @@ import type {
   SlashCatalog,
 } from "../types.js";
 
-import { setStripHandlers } from "../k3/agentStripStore.js";
+import { setStripHandlers, type StripRow } from "../k3/agentStripStore.js";
 import { clearProposals, setProposalHandlers } from "../k3/proposalsStore.js";
 
 import { applyAgentSnapshot } from "./agentRoster.js";
@@ -182,6 +182,28 @@ export function applyProposalAccept(
     sys(note);
   }
 }
+
+/**
+ * The request behind the agent view's `x`. `hold` keeps a session stopped that
+ * something would otherwise send on (a k3task keeper, a job): an interrupt
+ * alone ended one turn and the next started right after.
+ */
+export const stopRowRequest = (
+  row: Pick<StripRow, "id" | "kind">,
+  sid: null | string,
+): [string, Record<string, unknown>] =>
+  row.kind === "agent"
+    ? ["subagent.interrupt", { session_id: sid, subagent_id: row.id }]
+    : ["session.interrupt", { hold: true, session_id: row.id }];
+
+/** The request behind the agent view's `p`: pause a k3task, or resume the paused one. */
+export const pauseRowRequest = (row: {
+  id: string;
+  taskPaused?: boolean;
+}): [string, Record<string, unknown>] => [
+  "session.pause",
+  { paused: !row.taskPaused, session_id: row.id },
+];
 
 /**
  * Answer the open clarify with `answer` ("" is Esc / Ctrl+C cancel). Ctrl+C
@@ -901,24 +923,18 @@ export function useMainApp(gw: GatewayClient) {
           });
         }
       },
+      pause: (row) => {
+        gw.request(...pauseRowRequest(row)).catch((e: unknown) =>
+          sys(`k3task: ${rpcErrorMessage(e)}`),
+        );
+      },
       stop: (row) => {
-        const sid = getUiState().sid;
-
-        if (row.kind === "agent") {
-          gw.request("subagent.interrupt", {
-            session_id: sid,
-            subagent_id: row.id,
-          }).catch(() => {});
-        } else {
-          gw.request("session.interrupt", { session_id: row.id }).catch(
-            () => {},
-          );
-        }
+        gw.request(...stopRowRequest(row, getUiState().sid)).catch(() => {});
       },
     });
 
     return () => setStripHandlers(null);
-  }, [gw, activateLiveSession]);
+  }, [gw, activateLiveSession, sys]);
 
   // Proposal cards: both verbs go to the gateway, which owns the outcome. Only a proposal whose action is a prompt
   // (`type: send`) is submitted here; the learned kinds (permission rule, preference, skill, optimizer) are applied by

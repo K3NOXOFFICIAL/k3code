@@ -300,7 +300,7 @@ async def test_a_goal_judged_unachievable_goes_on_with_a_prompt_to_try_another_w
     assert decision.message == (
         "↻ Goal judged out of reach, trying another way (turn 30): the API has no such endpoint"
     )
-    assert "Goal: export the data" in decision.prompt and "the API has no such endpoint" in decision.prompt
+    assert "\n```text\nexport the data\n```" in decision.prompt and "the API has no such endpoint" in decision.prompt
     for told in ("different approach", "smaller sub-problems", "other tools", "Record briefly what you tried"):
         assert told in decision.prompt
     assert "do not bypass permissions, safety refusals or denied tool calls" in decision.prompt

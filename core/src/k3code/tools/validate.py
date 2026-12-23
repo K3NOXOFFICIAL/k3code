@@ -295,6 +295,9 @@ def normalize_arguments(tool: str, schema: dict[str, Any] | None, args: Any) -> 
                 out[name] = new
                 changes.append(f"'{name}' {shown(value)} as {shown(new)}")
     required = set(schema.get("required") or [])
+    if tool == "task" and out.get("agent_type") == "":
+        del out["agent_type"]  # empty has always meant the default (worker); the enum would refuse it
+        changes.append("dropped empty 'agent_type'")
     for name, value in list(out.items()):
         if value is None and name not in required and _rejects_null(props.get(name)):
             del out[name]  # a provider quirk: "offset": null for "not given"

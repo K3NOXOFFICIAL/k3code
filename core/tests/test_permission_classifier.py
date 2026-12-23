@@ -853,6 +853,34 @@ async def test_a_raising_permission_check_denies_and_the_turn_goes_on(tmp_path, 
     assert "Permission check failed: RuntimeError" in tools[-1] and said[-1] == "ok"
 
 
+# ── the log line of an unreadable reply ──
+
+
+@pytest.mark.parametrize(
+    ("reply", "shape"),
+    [
+        ("", "empty"),
+        ("<think>SECRET</think>", "only a think block"),
+        ("<think>SECRET", "unclosed think block"),
+        ("Sure, SECRET is fine", "prose"),
+        ('Sure: {"verdict": "SECRET"}', "prose with a brace"),
+        ('{"verdict": "SECRET', "broken JSON object"),
+        ('{"SECRET": 1}', "JSON object with 1 keys"),
+        ('["SECRET"]', "JSON list"),
+        ('```json\n{"SECRET": 1}\n```', "JSON object with 1 keys in a code fence"),
+    ],
+)
+async def test_an_unreadable_reply_logs_its_length_and_shape_but_no_content(reply, shape, tmp_path, caplog) -> None:
+    from k3code.permissions.classifier import classify
+
+    with caplog.at_level("DEBUG", logger="k3code"):
+        v = await classify(FakeCaller(reply), _bash("rm -rf SECRET-dir"), _history(), cwd=tmp_path)
+    assert v.failed
+    said = [r.getMessage() for r in caplog.records if "unreadable reply (" in r.getMessage()]
+    assert said == [f"permission classifier: unreadable reply ({len(reply)} chars, {shape})"]
+    assert "SECRET" not in caplog.text
+
+
 # ── the evaluation corpus ──
 
 

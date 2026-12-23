@@ -146,6 +146,8 @@ describe("createSlashHandler", () => {
     ["/update"],
     ["/update now"],
     ["/stop"],
+    ["/pause"],
+    ["/unpause"],
     ["/bg --pane write the tests"],
     ["/bg"],
   ])("hands %s to the gateway instead of handling it locally", (command) => {

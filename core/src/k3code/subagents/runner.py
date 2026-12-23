@@ -191,6 +191,10 @@ class SubagentManager:
             self._types_key = key
         return self._types
 
+    def reload_types(self) -> None:
+        """Read the agent files again at the next use."""
+        self._types = None
+
     def resolve_type(self, name: str | None, cwd: str | Path) -> AgentType:
         types = self.agent_types(cwd)
         name = name or "worker"
@@ -234,6 +238,8 @@ class SubagentManager:
             raise RuntimeError("daemon is halted (/daemon pause): sub-agents are not started")
         if self.paused:
             raise RuntimeError("spawning is paused (/agents resume): sub-agents are not started")
+        if getattr(parent, "no_subagents", False):  # the backstop: /ultracode and the like come here without the tool
+            raise RuntimeError("this session may not start sub-agents")
         if depth > MAX_DEPTH:
             raise DepthLimit(f"sub-agent depth limit ({MAX_DEPTH}) reached")
         if isolation not in ("none", "worktree"):
@@ -550,7 +556,14 @@ class SubagentManager:
         if h.depth < MAX_DEPTH and (not atype.tools or "task" in atype.tools):
             from k3code.subagents.tools import register_task_tools
 
-            register_task_tools(loop.tools, server, parent, depth=h.depth + 1, parent_child_id=h.id)
+            register_task_tools(
+                loop.tools,
+                server,
+                parent,
+                depth=h.depth + 1,
+                parent_child_id=h.id,
+                frozen=parent.prompt_frozen,
+            )
         if atype.tools:
             allowed = set(atype.tools) | ({"task_result"} if "task" in atype.tools else set())
             for name in list(loop.tools.names()):

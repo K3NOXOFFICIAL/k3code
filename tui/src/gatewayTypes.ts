@@ -434,6 +434,8 @@ export interface SessionActiveItem {
   last_tick_at?: number;
   message_count?: number;
   model?: string;
+  /** A k3task session (its keeper runs outside the daemon): `session.pause` works on it. */
+  k3task?: boolean;
   /** "subagent" for fan-out / task() children (they also arrive through the in-turn roster), else who started it ("job" = a session moved to the background as a job). */
   origin?: string;
   preview?: string;
@@ -441,6 +443,10 @@ export interface SessionActiveItem {
   /** When the stored session was created (epoch s): its age, not how long it has been working. */
   started_at?: number;
   status: LiveSessionStatus;
+  /** The user stopped its last turn (x here, /stop, Esc) and no turn has started since. */
+  stopped?: boolean;
+  /** The user paused this k3task; with a turn in flight it is still finishing its step. */
+  task_paused?: boolean;
   title?: string;
   /** Start of the turn in flight (epoch s); null between turns, when no elapsed time is shown. */
   turn_started_at?: null | number;

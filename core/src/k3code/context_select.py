@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from k3code.context_budget import ELIDE_AT_RATIO
-from k3code.providers.types import Message
+from k3code.providers.types import Message, is_harness_text, is_late_result, late_result_tool, result_id
 from k3code.routing.tiers import TaskKind
 
 logger = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ def _clip(text: str, limit: int) -> str:
 def _task(messages: Sequence[Message]) -> str:
     """The latest user message: the prompt of this turn (a reused loop's history holds older ones first)."""
     for m in reversed(messages):
-        if m.role == "user" and m.content:
+        if m.role == "user" and m.content and not is_harness_text(m):
             return m.content
     return ""
 
@@ -120,17 +120,18 @@ def build_prompt(messages: Sequence[Message], candidates: Sequence[Message], max
         tc = calls.get(m.tool_call_id or "")
         args = json.dumps(tc.arguments, ensure_ascii=False)[:300] if tc else ""
         content = m.content or ""
-        parts.append(f"### [{n}] {m.name or 'tool'} {args} ({len(content)} chars)\n{_clip(content, per)}")
+        name = late_result_tool(m) if is_late_result(m) else m.name or "tool"
+        parts.append(f"### [{n}] {name} {args} ({len(content)} chars)\n{_clip(content, per)}")
     return "\n\n".join(parts)
 
 
 def parse_decision(text: str, candidates: Sequence[Message]) -> dict[str, str]:
-    """{tool call id: "keep" | note} from the model's JSON; candidates it does not name are dropped without a note."""
+    """{result id: "keep" | note} from the model's JSON; candidates it does not name are dropped without a note."""
     match = re.search(r"\{.*\}", text or "", re.S)
     if not match:
         raise ValueError("no JSON object in the decision")
     data = json.loads(match.group(0))
-    ids = {n: m.tool_call_id or "" for n, m in enumerate(candidates, 1)}
+    ids = {n: result_id(m) for n, m in enumerate(candidates, 1)}
     out: dict[str, str] = {}
     for key, note in (data.get("notes") or {}).items():
         n = int(key)
@@ -151,7 +152,7 @@ async def decide(
     session_id: str = "",
     router: Any = None,
 ) -> dict[str, str]:
-    """Ask the decision model about ``candidates``; {tool call id: "keep" | note}. Raises on any failure."""
+    """Ask the decision model about ``candidates``; {result id: "keep" | note}. Raises on any failure."""
     res = await caller.complete(
         TaskKind.CONTEXT_SELECT,
         [

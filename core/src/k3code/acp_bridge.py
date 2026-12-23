@@ -154,6 +154,8 @@ def enabled_agents(config: Any) -> dict[str, Any]:
 
 def register_agent_tools(reg: Any, server: Any, parent: Any) -> None:
     """Register ``agent_run`` on ``reg`` when at least one ACP agent is configured; side_effect, so each call asks."""
+    if getattr(parent, "no_subagents", False):
+        return
     agents = enabled_agents(server.config)
     if not agents:
         return

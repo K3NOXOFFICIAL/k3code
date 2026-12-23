@@ -27,6 +27,13 @@ REASONING_TIMEOUT = 300.0
 T = TypeVar("T")
 
 
+def client_timeout(base: httpx.Timeout, *limits: float | None) -> httpx.Timeout:
+    """``base`` with a read timeout no shorter than a configured stall limit: a server that sends no byte while it
+    reads a long prompt would otherwise hit the read timeout before the limit."""
+    read = max([base.read or 0.0, *(x for x in limits if x is not None)])
+    return httpx.Timeout(connect=base.connect, read=read, write=base.write, pool=base.pool)
+
+
 class StreamStalled(httpx.ReadTimeout):
     """The upstream took the request but the reply stopped making progress. Classified as ``timeout``."""
 
@@ -59,8 +66,8 @@ class StreamWatchdog:
         """The limits for one request; an explicit value wins.
 
         A chat-completions reply to a reasoning model (o-series, gpt-5) carries nothing until the reasoning is done,
-        so its first event gets the long limit. An Anthropic stream starts at once, but a long think can show
-        nothing but pings, so there the idle limit is the long one.
+        so its first event gets the long limit. An Anthropic stream opens its thinking block at once, but a long
+        think can show nothing but pings, so there the idle limit is the long one. ``message_start`` is no output.
         """
         reasons = bool(takes_effort(model, kind))
         if first_event is None:

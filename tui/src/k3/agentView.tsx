@@ -29,6 +29,7 @@ import {
   buildViewRows,
   IDLE_VIEW_NAV,
   isArchivable,
+  isPausable,
   type PastSessionRow,
   reduceViewKey,
   selectedHeader,
@@ -45,11 +46,14 @@ import {
 /**
  * What each list hint names for the selection: x stops a live row, a archives an earlier session, u restores an
  * archived one. One slot rather than all three keeps the full hint short; the two longer actions also write ⏎
- * without its → alias, so every full hint fits the 79 columns an 80-column terminal leaves.
+ * without its → alias, so every full hint fits the 79 columns an 80-column terminal leaves. A k3task row names p too; there the
+ * full hint needs a wider terminal and the short one fits the 79.
  */
 const ROW_ACTIONS = {
   archive: { label: "a archive", open: "⏎" },
+  pause: { label: "x stop · p pause", open: "⏎/→" },
   restore: { label: "u restore", open: "⏎" },
+  resume: { label: "x stop · p resume", open: "⏎/→" },
   stop: { label: "x stop", open: "⏎/→" },
 } as const;
 type RowAction = keyof typeof ROW_ACTIONS;
@@ -132,9 +136,15 @@ const MODEL_MAX = 24;
 const baseStateText = (row: ViewRow) =>
   row.kind === "past"
     ? relativeSessionAge(row.lastActive ?? undefined) || "earlier"
-    : row.elapsedSeconds == null
-      ? LABEL[row.state]
-      : `${LABEL[row.state]} ${fmtDuration(row.elapsedSeconds)}`;
+    : row.taskPaused
+      ? row.state === "working" || row.state === "input"
+        ? "pausing"
+        : "paused"
+      : row.elapsedSeconds == null
+        ? row.stopped
+          ? "stopped"
+          : LABEL[row.state]
+        : `${LABEL[row.state]} ${fmtDuration(row.elapsedSeconds)}`;
 
 /** A job row reads "active · tick 2m 5s ago": its own state, then how long since the last tick. */
 const stateText = (row: ViewRow) =>
@@ -311,7 +321,11 @@ export function AgentViewView({
       ? "restore"
       : selRow && isArchivable(selRow)
         ? "archive"
-        : "stop";
+        : selRow && isPausable(selRow)
+          ? selRow.taskPaused
+            ? "resume"
+            : "pause"
+          : "stop";
   const hint =
     cols >= listHint(action).length ? listHint(action) : listHintShort(action);
 
@@ -445,6 +459,8 @@ export interface AgentViewPaneProps {
   onClose: () => void;
   /** A plain prompt typed in the composer: starts a session for it; the view stays open. */
   onNewPrompt: (text: string) => void;
+  /** Pause a running k3task, or resume the paused one. */
+  onPause: (row: ViewRow) => void;
   onStop: (row: ViewRow) => void;
   /** Inline (primary-buffer) rendering: the view is not pinned to the bottom and stays a row short of the terminal. */
   inline?: boolean;
@@ -457,6 +473,7 @@ export function AgentViewPane({
   onClose,
   onNewPrompt,
   onCommand,
+  onPause,
   onStop,
   inline = INLINE_MODE,
 }: AgentViewPaneProps) {
@@ -752,7 +769,10 @@ export function AgentViewPane({
     // rows between the key and this line, and pinning by index would then open another session than the highlighted
     // one. The other effects (x, a, u) move the cursor off the row they act on, so they keep the reducer's index.
     const acted =
-      r.effect && (r.effect.type === "activate" || r.effect.type === "stop")
+      r.effect &&
+      (r.effect.type === "activate" ||
+        r.effect.type === "pause" ||
+        r.effect.type === "stop")
         ? r.effect.row
         : undefined;
 
@@ -769,6 +789,8 @@ export function AgentViewPane({
         return onActivate(r.effect.row);
       case "stop":
         return onStop(r.effect.row);
+      case "pause":
+        return onPause(r.effect.row);
       case "archive":
         return setArchived(r.effect.row, true);
       case "unarchive":
