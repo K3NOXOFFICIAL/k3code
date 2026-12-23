@@ -267,7 +267,7 @@ An unknown guard is refused too. The job loop enforces these guards, for a job t
   cycle is a completed tick that called no tool except `read`, `grep` and `glob`. The wait doubles after every `dwell`
   idle cycles in a row, up to `max_factor` intervals. A completed cycle that used another tool ends the streak; failed,
   held and interrupted ticks neither count nor end it. `/jobs bg <job>` ends the wait. A continuous job has no interval,
-  so it never waits. An invalid setting is off, and `/jobs status` and the job's log say so.
+  so it never waits. `false` is off. Any other setting refuses the job, with the reason.
 - `cycle_timeout_s`: a whole number of seconds from 30 to 86400 (24 hours); any other value refuses the job. A cycle whose
   turn runs longer ends there, also while it waits for an approval. Its run is recorded as failed with "cycle timed out
   after N s", and the job waits as after any other error, so a job that only times out fails after the usual number of
@@ -279,11 +279,12 @@ An unknown guard is refused too. The job loop enforces these guards, for a job t
   other status, or more than 300 seconds (`cycle_timeout_s` if that is shorter), is a failed run with the reason in the
   job's log and `/jobs status`, and the job waits as after any other error.
   - It runs only when a turn could run: not while the daemon is halted or the session is stopped, paused or its plan
-    refused. The same checks and the KILL file are looked at again after it.
+    refused. The KILL file and a halt are looked at directly before it, and all these checks again after it. `/stop`
+    ends a running precheck, and no turn starts in that cycle.
   - It runs as a guarded job's bash does (see above): hardline rules, bwrap, a scrubbed environment, no network, the
     clone `<jobs.work_root>/<job>/work` as the only writable directory. A session with its own containment uses that.
-    Nothing is asked. Without a usable sandbox, or when the clone is missing or a link, the run fails with that reason.
-    k3code does not create the clone yet. The turn itself still runs in the job's own directory.
+    Nothing is asked. The run fails with the reason when there is no usable sandbox, when the clone is missing or a
+    link, when its `.git` is not a real directory, or when the session's containment is another job's. k3code does not create the clone yet. The turn itself still runs in the job's own directory.
 - `host_exec`: only `false`. `true` refuses the job.
 
 Settings and prerequisites:

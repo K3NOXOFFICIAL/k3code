@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from k3code.automation import job_limits
 from k3code.automation.jobs import STANDBY_RETRY_S
 from k3code.automation.precheck import TIMEOUT_S
+from k3code.automation.server_runner import ServerRunner
+from k3code.permissions.containment import JobContainment
 from k3code.reliability import sandbox
 from test_k3task_pause import job_server, new_task, runs, until
 
@@ -34,7 +38,7 @@ async def checked(tmp_path, monkeypatch, command, *, clone=True, before=None, **
 
     monkeypatch.setattr(m, "create", guarded)
     if clone:
-        work.mkdir(parents=True)
+        (work / ".git").mkdir(parents=True)
     live, job = await new_task(server, m, tmp_path, "--once")
     if before is not None:
         before(server, m, live, job)
@@ -164,6 +168,94 @@ async def test_what_cannot_be_contained_is_refused(tmp_path, monkeypatch, why):
     assert run["status"] == "failed" and run["error"].startswith("precheck refused: ") and error in run["error"]
     assert prompts == [] and not (tmp_path / "ran").exists()
     await m.close()
+
+
+@pytest.mark.parametrize("link", [False, True])
+async def test_a_git_that_is_no_real_directory_refuses_every_cycle(tmp_path, monkeypatch, link):
+    """The sandbox follows a ``.git`` file: one that a precheck wrote would bind its target in the next cycle."""
+    work = tmp_path / "jobs" / "checked" / "work"
+    work.mkdir(parents=True)
+    command = 'echo "gitdir: {tmp}/other" > .git; exit 10'
+    _, m, _, job, prompts, _ = await checked(tmp_path, monkeypatch, command, clone=False)
+    assert "not a real directory" in m.ticks(job)[-1]["error"] and not (work / ".git").exists()
+    (tmp_path / "other").mkdir()
+    if link:
+        (work / ".git").symlink_to(tmp_path / "other")
+    else:
+        (work / ".git").write_text(f"gitdir: {tmp_path / 'other'}\n")
+    await until(lambda: m.get(job)["error_streak"] >= 1)
+    await m.clock.advance(6)
+    await until(lambda: len(runs(m, job)) >= 2 and "running" not in runs(m, job))
+    assert set(runs(m, job)) == {"failed"} and prompts == []
+    assert all("not a real directory" in t["error"] for t in m.ticks(job))
+    await m.close()
+
+
+async def test_a_session_contained_for_another_job_is_refused(tmp_path, monkeypatch):
+    root = tmp_path / "jobs"
+    (root / "other" / "work" / ".git").mkdir(parents=True)
+
+    def contain(server, m, live, job):
+        live.perms.containment = JobContainment(job="other", work_root=str(root))
+
+    _, m, _, job, prompts, _ = await checked(tmp_path, monkeypatch, "touch ran", before=contain)
+    assert "contained for the job 'other', not 'checked'" in m.ticks(job)[-1]["error"] and prompts == []
+    assert not (root / "other" / "work" / "ran").exists()
+    await m.close()
+
+
+@bwrap
+@pytest.mark.parametrize("held_by", ["kill", "halt"])
+async def test_a_kill_or_a_halt_while_the_tick_waits_for_a_turn_runs_no_precheck(tmp_path, monkeypatch, held_by):
+    from k3code.automation import server_runner
+    from k3code.gateway.server import GatewayServer
+
+    monkeypatch.setattr(GatewayServer, "halted", GatewayServer.halted)  # restored after the test
+    monkeypatch.setattr(server_runner, "BUSY_POLL_S", 0.01)
+    user_turn = asyncio.get_running_loop().create_task(asyncio.sleep(60))
+    waits, real = asyncio.Event(), ServerRunner._not_now
+
+    async def not_now(self, live, *args):
+        if live.turn_in_flight:
+            waits.set()
+        return await real(self, live, *args)
+
+    monkeypatch.setattr(ServerRunner, "_not_now", not_now)
+    ends = []
+
+    def user_types(server, m, live, job):
+        live.turn_task = user_turn
+
+        async def end():
+            await waits.wait()
+            m.kill_path(job).touch() if held_by == "kill" else _halt(server, m, live, job)
+            user_turn.cancel()
+
+        ends.append(asyncio.get_running_loop().create_task(end()))
+
+    _, m, _, job, prompts, work = await checked(tmp_path, monkeypatch, "touch ran", before=user_types)
+    assert waits.is_set() and prompts == [] and not (work / "ran").exists()
+    assert runs(m, job)[0] == "held"
+    await m.close()
+
+
+@bwrap
+async def test_a_stop_ends_the_running_precheck_and_starts_no_turn(tmp_path, monkeypatch):
+    stops = []
+
+    def stop(server, m, live, job):
+        async def when_it_runs():
+            await until((tmp_path / "jobs" / "checked" / "work" / "started").exists)
+            stops.append(await server.interrupt_turn(live.session_id))
+
+        stops.append(asyncio.get_running_loop().create_task(when_it_runs()))
+
+    command = "touch started; sleep 3; touch ended"
+    _, m, live, job, prompts, work = await checked(tmp_path, monkeypatch, command, before=stop)
+    assert stops[1] is True and m.ticks(job)[0]["status"] == "interrupted" and prompts == []
+    assert not (work / "ended").exists()
+    await m.close()
+    assert live.precheck_task is None
 
 
 def test_the_guards_a_precheck_brings():

@@ -423,8 +423,6 @@ class JobManager:
             fields["ticks"] = 0
         self.db.update_agent_job(row["id"], **fields)
         self._log(row["id"], f"started (was {row['state']})")
-        if why := job_limits.idle_backoff(row["guards"])[1]:
-            self._log(row["id"], f"idle backoff is off, its setting is invalid: {why}")
         self._spawn(row["id"])
         self.on_change()
         return self.db.get_agent_job(row["id"]) or row

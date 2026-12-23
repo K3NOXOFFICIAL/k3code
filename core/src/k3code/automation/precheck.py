@@ -32,13 +32,18 @@ class Precheck:
 
 
 def _containment(live: Any, job: str, configured_root: str) -> JobContainment:
-    """The session's containment, else one from the job's name. ValueError: none is possible, or its clone is not a
-    directory at its own place."""
+    """The session's containment, else one from the job's name. ValueError: none is possible, it is another job's, or
+    its clone is not a directory at its own place with a ``.git`` directory of its own."""
     policy = live.perms.containment or JobContainment(job=job, work_root=str(work_root(configured_root)))
+    if policy.job != job:
+        raise ValueError(f"the session is contained for the job {policy.job!r}, not {job!r}")
     if not os.path.isdir(policy.clone):
         raise ValueError(f"the job's clone {policy.clone} does not exist")
     if os.path.realpath(policy.clone) != os.path.join(os.path.realpath(policy.work_root), policy.job, "work"):
         raise ValueError(f"the job's clone {policy.clone} is a link to another place")
+    git = os.path.join(policy.clone, ".git")
+    if os.path.islink(git) or not os.path.isdir(git):  # the sandbox follows it, and a command may have written it
+        raise ValueError(f"{git} is not a real directory (it is missing, a file or a link)")
     return policy
 
 

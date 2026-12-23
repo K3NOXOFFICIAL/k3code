@@ -133,14 +133,13 @@ async def test_a_resume_ends_the_idle_wait_and_no_setting_means_no_wait(tmp_path
 
 
 @pytest.mark.parametrize("raw", ["yes", 1, {"dwell": 0}, {"max_factor": 65}, {"max_factor": True}, {"factor": 2}])
-async def test_an_invalid_idle_backoff_is_off_and_says_so(tmp_path, monkeypatch, raw):
-    c, db, _, m = mk(tmp_path, monkeypatch, CountingRunner(extra=IDLE))
+async def test_an_invalid_idle_backoff_refuses_the_job_and_says_why(tmp_path, monkeypatch, raw):
+    _, db, r, m = mk(tmp_path, monkeypatch)
     job = add(m, {"idle_backoff": raw})
-    m.start(job)
+    with pytest.raises(ValueError, match=r"guard enforcement is not available.*idle_backoff \("):
+        m.start(job)
+    db.update_agent_job(job, state="active")  # made active by another path
+    m.resume_all()
     await settle()
-    for _ in range(3):
-        assert db.get_agent_job(job)["next_run_at"] - c.now() == 300
-        await c.advance(300)
-    assert "idle backoff is off, its setting is invalid" in m.log_path(job).read_text()
-    assert "idle backoff off (" in _detail(m.get(job), c.now(), "log")
+    assert r.prompts == [] and db.get_agent_job(job)["state"] == "paused"
     await m.close()

@@ -140,16 +140,18 @@ class ServerRunner:
             if (stop := await self._not_now(live, kind, busy_wait_s)) is not None:
                 return stop
             if precheck is not None:
-                skipped = await run_precheck(live, precheck, srv.config.jobs.work_root, cycle_timeout_s)
-                if precheck.killed():
-                    return self._held("the job's KILL file waits", live.session_id, killed=True)
-                if skipped is not None:
-                    return skipped
+                # it may have waited for the lock and for a user's turn
+                if (stop := self._killed(live, precheck) or self._daemon_held()) is not None:
+                    return stop
+                skipped = await self._precheck(live, precheck, cycle_timeout_s)
+                if (stop := self._killed(live, precheck) or skipped) is not None:
+                    return stop
                 # it may have run for minutes: the daemon, the user or another turn can have changed everything
                 if (stop := self._daemon_held() or await self._not_now(live, kind, busy_wait_s)) is not None:
                     return stop
-                if precheck.killed():  # it may have waited for a user's turn again
-                    return self._held("the job's KILL file waits", live.session_id, killed=True)
+                # it may have waited for a user's turn again
+                if (stop := self._killed(live, precheck) or self._daemon_held()) is not None:
+                    return stop
             if kind == "job_tick":
                 prompt = srv.take_task_resume(live) or srv.goal_tick_prompt(live) or prompt
             apply_unattended(live, perm_mode, perm_rules)
@@ -231,6 +233,25 @@ class ServerRunner:
         return RunResult(
             status="failed", error=why, failure_kind="other", session_id=session_id, extra={"held": True, **extra}
         )
+
+    def _killed(self, live: Any, precheck: Precheck) -> RunResult | None:
+        return self._held("the job's KILL file waits", live.session_id, killed=True) if precheck.killed() else None
+
+    async def _precheck(self, live: Any, precheck: Precheck, cycle_timeout_s: float | None) -> RunResult | None:
+        """Run the precheck as a task that ``/stop`` can end (``interrupt_turn``): the cycle is then interrupted."""
+        root = self.server.config.jobs.work_root
+        task = asyncio.get_running_loop().create_task(run_precheck(live, precheck, root, cycle_timeout_s))
+        live.precheck_task, live.precheck_stopped = task, False
+        result = None
+        try:
+            result = await task
+        except asyncio.CancelledError:
+            me = asyncio.current_task()
+            if not live.precheck_stopped or (me is not None and me.cancelling()):
+                raise  # this caller is cancelled, not only the precheck
+        finally:
+            live.precheck_task = None
+        return RunResult(status="interrupted", session_id=live.session_id) if live.precheck_stopped else result
 
     def _daemon_held(self) -> RunResult | None:
         """Why the daemon starts nothing unattended now, or None."""

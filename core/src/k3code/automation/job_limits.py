@@ -26,12 +26,14 @@ def _is_int(value: Any) -> bool:
 
 
 def refused_guards(guards: dict[str, Any]) -> list[str]:
-    """The guards a job may not run with: every key not in :data:`ENFORCED`, whatever its value, an invalid cap, cycle
-    timeout or precheck, and host execution."""
+    """The guards a job may not run with: every key not in :data:`ENFORCED`, whatever its value, an invalid cap, idle
+    backoff, cycle timeout or precheck, and host execution."""
     refused = sorted(set(guards) - ENFORCED)
     cap = guards.get("max_cycles_per_day")
     if cap is not None and (not _is_int(cap) or cap < 1):
         refused.append("max_cycles_per_day (not a positive whole number)")
+    if why := idle_backoff(guards)[1]:
+        refused.append(f"idle_backoff ({why})")
     timeout, (low, high) = guards.get("cycle_timeout_s"), CYCLE_TIMEOUT_RANGE_S
     if timeout is not None and (not _is_int(timeout) or not low <= timeout <= high):
         refused.append(f"cycle_timeout_s (not a whole number of seconds from {low} to {high})")
@@ -44,7 +46,7 @@ def refused_guards(guards: dict[str, Any]) -> list[str]:
 
 
 def idle_backoff(guards: dict[str, Any]) -> tuple[dict[str, int] | None, str]:
-    """The idle backoff in force (None: off) and why an invalid setting is off ("" when it is valid)."""
+    """The idle backoff in force (None: off) and why an invalid setting refuses the job ("" when it is valid)."""
     raw = guards.get("idle_backoff")
     if raw is None or raw is False:
         return None, ""
@@ -89,9 +91,9 @@ def limit_lines(guards: dict[str, Any]) -> list[str]:
     if not guards:
         return []
     cap = guards.get("max_cycles_per_day")
-    idle, why = idle_backoff(guards)
+    idle, _ = idle_backoff(guards)
     text = f"up to {idle['max_factor']}x after {idle['dwell']} idle cycles" if idle else "off"
     timeout = f"cycle timeout {t} s; " if (t := guards.get("cycle_timeout_s")) else ""
     line = f"  limits: max {cap or 'any number of'} cycles/day; {timeout}idle backoff {text}"
     check = [f"  precheck: {' '.join(c.split())}"] if (c := guards.get("precheck")) else []
-    return [line + (f" ({why})" if why else ""), *check]
+    return [line, *check]

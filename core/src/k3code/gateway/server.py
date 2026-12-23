@@ -411,6 +411,10 @@ class LiveSession:
         #: The turn in flight was ended by its job's cycle timeout (``time_out_turn``), which is not a stop: its goal
         #: stays active. A user's stop meanwhile clears it.
         self.timed_out = False
+        #: The job precheck that runs before a turn (no turn_task yet), and whether the user stopped it: then no turn
+        #: follows.
+        self.precheck_task: asyncio.Task[Any] | None = None
+        self.precheck_stopped = False
         #: ``pause_task`` while a turn runs: the turn ends before its next model call.
         self.pausing = False
         #: The turn in flight already ended as "paused": no step of it will go on.
@@ -4393,16 +4397,22 @@ class GatewayServer:
         task.add_done_callback(done)
 
     async def interrupt_turn(self, session_id: str | None = None) -> bool:
-        """Interrupt the running turn (session.interrupt, /stop)."""
+        """Interrupt the running turn, or the precheck that decides on one (session.interrupt, /stop)."""
         session = self._session_for(session_id)
         if session is None:
             return False
         session.timed_out = False  # the user's stop wins over a cycle timeout whose turn is still ending
-        if session.turn_task is None or session.turn_task.done():
+        in_turn = session.turn_task is not None and not session.turn_task.done()
+        if not in_turn and session.precheck_task is None:
             return False
         session.pending_prompts.clear()  # /stop means stop: what was queued behind the turn does not run either
         session.steer_queue.clear()
         session.user_stopped = True  # the turn's outcome: stopped by the user (issue #140)
+        if session.precheck_task is not None:
+            session.precheck_stopped = True  # also when it just ended: its turn has not started
+            session.precheck_task.cancel()
+        if not in_turn:
+            return True
         self.learning.record("interrupt", session, subject=_running_tool(session), choice="stop")
         self._cancel_turn(session, session.turn_task)
         return True
