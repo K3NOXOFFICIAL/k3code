@@ -26,12 +26,12 @@ if TYPE_CHECKING:
 
 NO_UI_FLAG = "--no-ui"
 #: Shell commands whose bare form opens the menu of the slash command of the same name (cli.py: ``_bare_menu``).
-SHELL_MENUS = frozenset({"task"})
+SHELL_MENUS = frozenset({"jobs", "schedule", "task"})
 RUN, CANCEL = "Run", "Cancel"
 
 
 class NothingToChoose(Exception):
-    """Raised by a choices function: there is nothing to pick from; the text is shown and the menu ends."""
+    """Raised by a choices, check or confirm function: the menu cannot go on; the text is shown and the menu ends."""
 
 
 @dataclass(frozen=True)
@@ -57,25 +57,30 @@ Choices = Sequence[Choice] | Callable[[MenuState], Awaitable[Sequence[Choice]]]
 
 @dataclass(frozen=True)
 class Step:
-    """One question. ``text``: a typed answer is allowed too and goes after these words, e.g. ``("--name",)``."""
+    """One question. ``text``: a typed answer is allowed too and goes after these words, e.g. ``("--name",)``; a last
+    word that ends in ``=`` takes the answer into itself (``--times=3``). ``check`` sees a typed answer first and
+    refuses it with NothingToChoose."""
 
     header: str
     question: str
     choices: Choices = ()
     text: tuple[str, ...] | None = None
+    check: Callable[[str], None] | None = None
 
 
 @dataclass(frozen=True)
 class Action:
     """One entry of the menu. The steps of a page are asked together; a later page sees the answers of the earlier ones.
 
-    ``command`` names another slash command when that is the one which does the work."""
+    ``command`` names another slash command when that is the one which does the work. ``confirm`` is for what cannot be
+    undone: the last question asks this instead, with Cancel as its first choice; a function can name what is meant."""
 
     label: str
     args: tuple[str, ...] = ()
     help: str = ""
     pages: tuple[tuple[Step, ...], ...] = ()
     command: str = ""
+    confirm: str | Callable[[MenuState], Awaitable[str]] = ""
 
 
 @dataclass(frozen=True)
@@ -84,7 +89,7 @@ class Menu:
     actions: tuple[Action, ...]
 
 
-#: Asks the questions of one page; the answers by qid, or None when the user cancelled.
+#: Asks the questions of one page; the answers by qid (none when all were left open), or None when the user cancelled.
 Ask = Callable[[list[dict[str, Any]]], Awaitable[Mapping[str, str] | None]]
 
 
@@ -124,12 +129,16 @@ async def _page(steps: Sequence[Step], ask: Ask, state: MenuState) -> tuple[str,
         answer = answers.get(f"q{n}", "").strip()
         picked = next((c for c in choices if c.label == answer), None)
         if picked is None and answer and step.text is not None:
-            words += [*step.text, answer]
+            if step.check is not None:
+                step.check(answer)
+            joined = bool(step.text) and step.text[-1].endswith("=")
+            words += [*step.text[:-1], step.text[-1] + answer] if joined else [*step.text, answer]
         elif picked is not None:
             words += picked.args
-        elif answer or not choices:  # an answer that is no option, or a text that was left empty
+        elif answer or not choices or (len(steps) == 1 and choices[0].args):
+            # no option, a text that was left empty, or a lone question without a default (which job?) left open
             return None
-        # else: left open among the questions of a page, so the default (the first choice, no words) applies
+        # else: left open, so the default (the first choice, no words) applies
     return tuple(words)
 
 
@@ -146,7 +155,9 @@ async def build(menu: Menu, name: str, ctx: Any, session_id: str, ask: Ask) -> s
             return None
         words += more
     line = f"/{shlex.join([action.command or name, *words])}"
-    agreed = await _pick(ask, "Run", f"Run this command?\n{line}", (Choice(RUN), Choice(CANCEL)))
+    confirm = await action.confirm(MenuState(ctx, session_id, words)) if callable(action.confirm) else action.confirm
+    options = (Choice(CANCEL), Choice(RUN)) if confirm else (Choice(RUN), Choice(CANCEL))
+    agreed = await _pick(ask, "Run", f"{confirm or 'Run this command?'}\n{line}", options)
     return line if agreed == RUN else None
 
 
@@ -187,7 +198,7 @@ async def _run(server: Any, cmd: CommandDef, session_id: str, client: Any) -> No
         params = {"question": questions[0]["question"], "questions": questions}
         result = await server._ask_client("clarify", params, session_id, only=client)
         answers = result.get("answers") if isinstance(result, dict) and result.get("chat") is not True else None
-        return answers if isinstance(answers, dict) and answers else None
+        return answers if isinstance(answers, dict) else None  # {} is a page submitted with nothing answered
 
     line, notice = None, ""
     try:

@@ -23,13 +23,11 @@ from k3code.commands.jobs import (
     _table,
 )
 from k3code.commands.menu import Action, Choice, Menu, MenuState, NothingToChoose, Step
+from k3code.commands.menu_choices import DEFAULT_CHOICE, MODE, flag_choices, model_choices, models, providers
 from k3code.commands.tune import (
     EFFORT_WORDS,
     TuneError,
     TuneRequest,
-    _model_rows,
-    _provider_rows,
-    active_provider,
     apply_tune,
     normalize_effort,
 )
@@ -47,7 +45,6 @@ USAGE = (
     "/task stop [id]: stop one task (id, name or unique prefix), without an id all of them"
 )
 PLACEHOLDER = "__TASK__"
-DEFAULT_CHOICE = "default"  # guided prompt: send no flag, so the daemon's default applies
 GUIDED_MODES = (DEFAULT_MODE, "accept-edits")  # yolo needs the --yolo flag
 GUIDED_LENGTHS = {"yes": set[str](), "until done": {"--until-done"}, "no": {"--once"}}
 _PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "task.md"
@@ -109,16 +106,6 @@ def cli_command(args: list[str], cwd: str, *, interactive: bool, prompter: Promp
     return shlex.join(["task", "create", f"--cwd={where}", *flags, *sorted(switches), "--", text])
 
 
-def _providers(config: Any) -> list[str]:
-    return [r["name"] for r in _provider_rows(config, active_provider(config, "")) if r["authenticated"]]
-
-
-def _models(config: Any, provider: str) -> list[str]:
-    """The model keys ``provider`` defines (all of them without one), except the one named like the default choice."""
-    rows = _model_rows(config, config.default_model, provider)
-    return [r["key"] for r in rows if (not provider or provider in r["defined_by"]) and r["key"] != DEFAULT_CHOICE]
-
-
 def guided(
     prompter: Prompter, values: dict[str, list[str]], switches: set[str]
 ) -> tuple[dict[str, list[str]], set[str], str]:
@@ -135,9 +122,9 @@ def guided(
         if answer != DEFAULT_CHOICE:
             chosen[flag] = [answer]
 
-    ask("--provider", "Provider", [DEFAULT_CHOICE, *_providers(config)], DEFAULT_CHOICE)
+    ask("--provider", "Provider", [DEFAULT_CHOICE, *providers(config)], DEFAULT_CHOICE)
     provider = chosen.get("--provider", [""])[-1]
-    ask("--model", "Model", [DEFAULT_CHOICE, *_models(config, provider)], DEFAULT_CHOICE)
+    ask("--model", "Model", [DEFAULT_CHOICE, *models(config, provider)], DEFAULT_CHOICE)
     ask("--effort", "Effort", [DEFAULT_CHOICE, *(e for e in EFFORT_WORDS if e != DEFAULT_CHOICE)], DEFAULT_CHOICE)
     if "--yolo" not in on:
         ask("--mode", "Mode", list(GUIDED_MODES), DEFAULT_MODE)
@@ -153,17 +140,8 @@ def guided(
 # ── the menu ─────────────────────────────────────────────────────────
 
 
-def _flag_choices(flag: str, values: list[str]) -> list[Choice]:
-    return [Choice(DEFAULT_CHOICE, help="as configured"), *(Choice(v, (f"{flag}={v}",)) for v in values)]
-
-
 async def _provider_choices(state: MenuState) -> list[Choice]:
-    return _flag_choices("--provider", _providers(state.ctx.config))
-
-
-async def _model_choices(state: MenuState) -> list[Choice]:
-    provider = next((a.partition("=")[2] for a in state.args if a.startswith("--provider=")), "")
-    return _flag_choices("--model", _models(state.ctx.config, provider))
+    return flag_choices("--provider", providers(state.ctx.config))
 
 
 async def _pickable(state: MenuState, *states: str) -> list[Choice]:
@@ -192,16 +170,9 @@ async def _stoppable(state: MenuState) -> list[Choice]:
 _NEW = (
     (Step("Provider", "Which provider?", _provider_choices),),
     (
-        Step("Model", "Which model?", _model_choices),
-        Step("Effort", "How much effort?", _flag_choices("--effort", [e for e in EFFORT_WORDS if e != DEFAULT_CHOICE])),
-        Step(
-            "Mode",
-            "Which permissions?",
-            (
-                Choice(DEFAULT_MODE, (f"--mode={DEFAULT_MODE}",), "a safety check decides on each action"),
-                Choice("accept-edits", ("--mode=accept-edits",), "file edits are allowed, the rest is asked"),
-            ),
-        ),
+        Step("Model", "Which model?", model_choices),
+        Step("Effort", "How much effort?", flag_choices("--effort", [e for e in EFFORT_WORDS if e != DEFAULT_CHOICE])),
+        MODE,
         Step(
             "Continuous",
             "Keep going until you stop it?",
