@@ -68,6 +68,16 @@ async def test_a_stopped_session_refuses_its_keeper_and_takes_the_users_prompt(t
     assert "error" in await m1.rpc(server, "prompt.submit", {**KEEP_GOING, "session_id": sid})
 
 
+async def test_a_stop_between_two_turns_drops_what_was_queued(tmp_path, monkeypatch):
+    server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
+    sid = await m1.new_session(server, tmp_path)
+    live = server.live[sid]
+    live.pending_prompts.append("Continue.")
+    live.steer_queue.append("and push it")
+    await m1.rpc(server, "session.interrupt", {"session_id": sid, "hold": True})
+    assert not live.pending_prompts and not live.steer_queue
+
+
 async def test_a_stop_between_two_turns_holds_as_well(tmp_path, monkeypatch):
     server, _ = m1.make_server(tmp_path, monkeypatch, ["done"])
     sid = await m1.new_session(server, tmp_path)

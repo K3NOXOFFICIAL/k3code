@@ -4350,6 +4350,8 @@ class GatewayServer:
             for job in jobs.db.rows("agent_jobs", "session_id=?", (session.session_id,)):
                 jobs.stop(job["id"])
         interrupted = await self.interrupt_turn(session.session_id)
+        session.pending_prompts.clear()  # between two turns the interrupt drops nothing: what was queued never runs
+        session.steer_queue.clear()
         # also with a turn running: one interrupted while the goal's judge is asked does not block the goal itself
         self._block_goal_for(session, "interrupted")
         session.user_stopped = True  # also between two turns, when there was nothing to interrupt
