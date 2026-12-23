@@ -770,7 +770,7 @@ export function QuestionPicker({
             value={view.draft}
           />
         </Box>
-      ) : (
+      ) : rows.some((row) => row.kind === "type") ? (
         rowLine(
           typeIdx,
           q.multiSelect
@@ -780,10 +780,14 @@ export function QuestionPicker({
               : "Type something",
           typedAnswer ? " ✓" : "",
         )
-      )}
+      ) : null}
 
-      <Text color={t.color.border}>{"─".repeat(width)}</Text>
-      {rowLine(typeIdx + 1, "Chat about this")}
+      {rows.some((row) => row.kind === "chat") ? (
+        <>
+          <Text color={t.color.border}>{"─".repeat(width)}</Text>
+          {rowLine(typeIdx + 1, "Chat about this")}
+        </>
+      ) : null}
 
       {hint(
         view.typing

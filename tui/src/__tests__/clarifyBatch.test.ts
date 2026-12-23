@@ -12,7 +12,7 @@ import {
 } from "../app/serverRequestStore.js";
 import { turnController } from "../app/turnController.js";
 import { resetTurnState } from "../app/turnStore.js";
-import { resetUiState } from "../app/uiStore.js";
+import { getUiState, patchUiState, resetUiState } from "../app/uiStore.js";
 import { answerClarifyRequest } from "../app/useMainApp.js";
 import type { ClarifyReq, Msg } from "../types.js";
 
@@ -108,6 +108,27 @@ describe("answerClarifyBatchRequest", () => {
     expect(appended[0]?.text).toMatch(/^ask \(3 questions\)/);
     expect(appended[0]?.text).toContain("(cancelled)");
     expect(getOverlayState().clarify).toBeNull();
+  });
+
+  it.each([
+    ["cancel", null],
+    ["answer", { answers: { q2: "a" } }],
+  ])("leaves the status idle after %s with no turn behind it", (_, result) => {
+    open();
+    patchUiState({ busy: false, status: "waiting for input…" });
+
+    answerClarifyBatchRequest(REQ, result, () => {});
+
+    expect(getUiState().status).toBe("ready");
+  });
+
+  it("shows running again when a turn waits behind the question", () => {
+    open();
+    patchUiState({ busy: true, status: "waiting for input…" });
+
+    answerClarifyBatchRequest(REQ, null, () => {});
+
+    expect(getUiState().status).toBe("running…");
   });
 
   it("drops the live clarify / ask_user_question trail lines", () => {

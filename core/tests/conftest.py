@@ -139,18 +139,35 @@ def pytest_sessionfinish(session, exitstatus):
         )
 
 
+@pytest.fixture
+def isolation():
+    """The MonkeyPatch the autouse isolation below uses. It is not the test's ``monkeypatch``: a test that calls
+    ``monkeypatch.undo()`` would undo the isolation with it, while a background task of the test still runs. One did,
+    and the task then deleted skill drafts in the real home."""
+    with pytest.MonkeyPatch.context() as mp:
+        yield mp
+
+
+@pytest.fixture
+def monkeypatch(isolation):
+    """pytest's ``monkeypatch``, set up after ``isolation`` and so undone before it: whatever a test changes goes back
+    to the isolated value, never past it."""
+    with pytest.MonkeyPatch.context() as mp:
+        yield mp
+
+
 @pytest.fixture(autouse=True)
-def _isolated_home(tmp_path, monkeypatch):
+def _isolated_home(tmp_path, isolation):
     """HOME and the XDG base dirs get a per-test temp dir of their own, so a write to ``~`` never reaches the real home.
 
     The dir sits beside ``tmp_path``, not inside it: the bash sandbox refuses a project dir that contains $HOME
     (the same reason ``k3home()`` in the tests sits beside the project dir).
     """
     base = tmp_path.parent / f"{tmp_path.name}-home"
-    monkeypatch.setenv("HOME", str(base))
+    isolation.setenv("HOME", str(base))
     for var in _XDG_VARS:
-        monkeypatch.setenv(var, str(base / "xdg" / var.lower()))
-    monkeypatch.setenv("UV_CACHE_DIR", _REAL_UV_CACHE)
+        isolation.setenv(var, str(base / "xdg" / var.lower()))
+    isolation.setenv("UV_CACHE_DIR", _REAL_UV_CACHE)
 
 
 #: Programs that reach the real systemd user manager (or the login manager): no test may run the real ones.
@@ -175,11 +192,11 @@ def systemd_stub_dir(tmp_path_factory) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _no_real_systemd(request, monkeypatch, systemd_stub_dir):
+def _no_real_systemd(request, isolation, systemd_stub_dir):
     """The stubs come first on PATH for every test (and every script it runs), so nothing reaches the real systemd
     user manager. A test that really needs the host's programs opts out with ``@pytest.mark.real_systemd``."""
     if request.node.get_closest_marker("real_systemd") is None:
-        monkeypatch.setenv("PATH", f"{systemd_stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+        isolation.setenv("PATH", f"{systemd_stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
 
 @pytest.fixture
@@ -196,22 +213,22 @@ def httpx_mock():
 
 
 @pytest.fixture(autouse=True)
-def _no_host_cargo(monkeypatch):
+def _no_host_cargo(isolation):
     """The host's cargo (on PATH in CI's Rust job) is never seen: with it a git install without bin/k3d runs its
     installer again (`update.k3d_retry_due`). A test about cargo sets ``update.has_cargo`` itself."""
     from k3code import update
 
-    monkeypatch.setattr(update, "has_cargo", lambda: False)
+    isolation.setattr(update, "has_cargo", lambda: False)
 
 
 @pytest.fixture(autouse=True)
-def _isolated_k3code_home(tmp_path_factory, monkeypatch):
+def _isolated_k3code_home(tmp_path_factory, isolation):
     """Never let tests write decisions/sessions into the real ~/.k3code."""
-    monkeypatch.setenv("K3CODE_HOME", str(tmp_path_factory.mktemp("k3home")))
+    isolation.setenv("K3CODE_HOME", str(tmp_path_factory.mktemp("k3home")))
 
 
 @pytest.fixture(autouse=True)
-def _close_sqlite_connections(monkeypatch):
+def _close_sqlite_connections(isolation):
     """Close every SQLite connection a test left open (K3NOX-563).
 
     The gateway tests build a ``GatewayServer`` and never close it, so each one kept the sessions, blockers, usage,
@@ -228,7 +245,7 @@ def _close_sqlite_connections(monkeypatch):
         opened.append(db)
         return db
 
-    monkeypatch.setattr(sqlite3, "connect", connect)
+    isolation.setattr(sqlite3, "connect", connect)
     yield
     for db in opened:
         with contextlib.suppress(sqlite3.Error):
@@ -236,7 +253,7 @@ def _close_sqlite_connections(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_real_dns(monkeypatch):
+def _no_real_dns(isolation):
     """The SSRF guard resolves hostnames: tests never touch DNS. Names resolve to a public address; IP literals
     (decimal, octal and hex forms included) still go through the real, offline parser."""
     import socket
@@ -250,41 +267,41 @@ def _no_real_dns(monkeypatch):
             return ["93.184.215.14"]
         return [str(i[4][0]) for i in infos]
 
-    monkeypatch.setattr(net_guard, "_resolve", resolve)
+    isolation.setattr(net_guard, "_resolve", resolve)
 
 
 @pytest.fixture(autouse=True)
-def _no_host_secrets(monkeypatch):
+def _no_host_secrets(isolation):
     """No test sees the host's secret-named variables (``*_TOKEN``, ``*_KEY``, ...): ``secret_values()`` reads them,
     and a failing assertion on its result would print them to the terminal and the CI log (K3NOX-496). A test that
     needs one sets a fake value of its own."""
     from k3code.debugdump import _SECRET_NAME
 
     for name in [n for n in os.environ if _SECRET_NAME.search(n)]:
-        monkeypatch.delenv(name)
+        isolation.delenv(name)
     # git's environment config is one set: GIT_CONFIG_COUNT=N and GIT_CONFIG_KEY_i/VALUE_i for i < N. The loop above
     # drops the KEY_i variables (they match *_KEY*) and left COUNT, so every `git` a test ran failed with "missing
     # config key GIT_CONFIG_KEY_0" on a host that sets them (a proxied cloud workspace does). Tests get none of it.
     for name in [n for n in os.environ if n.startswith("GIT_CONFIG_") or n == "GIT_CONFIG_PARAMETERS"]:
-        monkeypatch.delenv(name)
+        isolation.delenv(name)
 
 
 @pytest.fixture(autouse=True)
-def _no_real_tuios(monkeypatch):
+def _no_real_tuios(isolation):
     """Tests run inside k3 panes must not report to the real tuios daemon."""
     for var in ("TUIOS_SOCKET", "TUIOS_PANE_ID", "TUIOS_PANE_TOKEN", "TUIOS_SESSION"):
-        monkeypatch.delenv(var, raising=False)
+        isolation.delenv(var, raising=False)
 
 
 @pytest.fixture(autouse=True)
-def _no_real_nmcli(monkeypatch):
+def _no_real_nmcli(isolation):
     """Netwatch must not spawn nmcli from tests (a cancel mid-spawn wedges loop teardown)."""
     from k3code.reliability import netwatch
 
     async def _none(timeout: float = 2.0) -> str | None:
         return None
 
-    monkeypatch.setattr(netwatch, "nmcli_state", _none)
+    isolation.setattr(netwatch, "nmcli_state", _none)
 
 
 def _descendants(root: int) -> list[int]:
@@ -315,14 +332,14 @@ def _descendants(root: int) -> list[int]:
 
 
 @pytest.fixture(autouse=True)
-def _no_real_claude_login(monkeypatch):
+def _no_real_claude_login(isolation):
     """Setup and doctor must not run the developer's own `claude auth status` from tests: the login is unknown.
 
     Returns the real probe, for the tests that run it against the `fake_claude` shim."""
     from k3code.providers import claude_cli
 
     real = claude_cli.login_status
-    monkeypatch.setattr(claude_cli, "login_status", lambda *args, **kwargs: None)
+    isolation.setattr(claude_cli, "login_status", lambda *args, **kwargs: None)
     return real
 
 

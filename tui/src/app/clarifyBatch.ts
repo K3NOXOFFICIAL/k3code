@@ -11,7 +11,7 @@ import { patchOverlayState } from "./overlayStore.js";
 import { respondToServerRequest } from "./serverRequestStore.js";
 import { turnController } from "./turnController.js";
 import { patchTurnState } from "./turnStore.js";
-import { patchUiState } from "./uiStore.js";
+import { getUiState, patchUiState } from "./uiStore.js";
 
 /** Model tools that open the clarify overlay: the legacy `clarify` and the batch `ask_user_question`. */
 export const CLARIFY_TOOL_NAMES: readonly string[] = [
@@ -98,8 +98,9 @@ export const answerClarifyBatchRequest = (
         ...("chat" in result ? ["(chat about this)"] : []),
       ].join("\n"),
     });
-    patchUiState({ status: "running…" });
   }
 
+  // A command menu has no turn behind it, so it goes back to idle, not to "running…".
+  patchUiState({ status: getUiState().busy ? "running…" : "ready" });
   patchOverlayState({ clarify: null });
 };

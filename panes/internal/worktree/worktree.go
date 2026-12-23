@@ -282,6 +282,15 @@ func Log(path, base string) (string, error) {
 	return run(path, "log", "--oneline", base+"..HEAD")
 }
 
+// GitArgs is args with git's automatic maintenance (gc --auto before git 2.29)
+// off. Git starts it after a commit, a merge or a fetch, also the fetch of a
+// missing object in a partial clone. It prunes worktrees, and where
+// .git/worktrees is a symlink it deletes what is in the folder the link points
+// to.
+func GitArgs(args ...string) []string {
+	return append([]string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)
+}
+
 // run executes git in dir and returns its stdout. A failure carries git's own
 // stderr, which is the message a person needs.
 func run(dir string, args ...string) (string, error) {
@@ -290,7 +299,7 @@ func run(dir string, args ...string) (string, error) {
 
 // runEnv is run with extra environment entries.
 func runEnv(dir string, env []string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command("git", GitArgs(args...)...)
 	cmd.Dir = dir
 	// Nothing here is interactive, and a git that waits on a terminal for a
 	// credential or an editor would hang the daemon.

@@ -256,7 +256,7 @@ func markUntracked(ctx context.Context, dir string, files []File, spec []string)
 func streamUnified(ctx context.Context, dir string, args []string, files []File, lim Limits) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", worktree.GitArgs(args...)...)
 	cmd.Dir = dir
 	cmd.Env = gitEnv(nil)
 	var stderr bytes.Buffer
@@ -432,7 +432,7 @@ func gitEnv(extra []string) []string {
 // git runs one git command in dir, bounded by ctx, and returns its stdout. A
 // failure carries git's own message.
 func git(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", worktree.GitArgs(args...)...)
 	cmd.Dir = dir
 	cmd.Env = gitEnv(extra)
 	var stdout, stderr bytes.Buffer

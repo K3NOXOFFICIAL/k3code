@@ -59,7 +59,7 @@ from k3code.autonomy.proposals import Proposal, ProposalStore, dedup_key
 from k3code.learning import learning_cfg
 from k3code.learning.decisions import DecisionLog
 from k3code.learning.updateconfig import PatchRejected, check_patch, merge_patch
-from k3code.paths import ensure_private_dir, home, private_file, user_config_path
+from k3code.paths import ensure_private_dir, home, private_file
 
 log = logging.getLogger(__name__)
 
@@ -803,7 +803,7 @@ class Experiments:
         if design == "before_after":  # the week before is the control arm
             exp["control"] = per_session
         if "patch" in overlay:
-            path = config_path or user_config_path()
+            path = config_path or self.home / "config.yaml"
             with confio.locked(path):
                 cur = confio.read_yaml(path)
                 check_patch(overlay["patch"], cur)
@@ -842,7 +842,7 @@ class Experiments:
         if exp is None or exp["status"] not in ("active", "kept"):
             return None
         if exp["kind"] == "config" and "prev" in exp:  # written to the config (before/after, or a kept concurrent one)
-            path = config_path or user_config_path()
+            path = config_path or self.home / "config.yaml"
             with confio.locked(path):
                 cur = confio.read_yaml(path)
                 _hand_over(items, exp, cur)
@@ -966,7 +966,7 @@ class Experiments:
             exp = next((x for x in items if x["id"] == xid), None)
             if exp is None or exp["status"] != "kept" or "prev" in exp:
                 return ""  # gone, decided otherwise, or already adopted: a second adopt would lose the true old value
-            path = config_path or user_config_path()
+            path = config_path or self.home / "config.yaml"
             try:
                 with confio.locked(path):
                     cur = confio.read_yaml(path)

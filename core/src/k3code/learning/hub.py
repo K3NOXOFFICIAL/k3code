@@ -322,7 +322,7 @@ class LearningHub:
                     self.server.refresh_prompts("mcp")  # like /mcp reload: every session names the new set
             return msg
         if p.kind == "permission_rule":
-            msg = permrules.apply(payload, cwd=cwd)
+            msg = permrules.apply(payload, cwd=cwd, home=self.home)
             if payload.get("auto_do") and payload.get("project"):
                 live = self.server.config.autonomy
                 live["auto_do_projects"] = [*(live.get("auto_do_projects") or []), payload["project"]]
@@ -337,17 +337,16 @@ class LearningHub:
                 session.perms.reload()
             return msg
         if p.kind == "skill":
-            return curator.apply(payload)
+            return curator.apply(payload, self.home / "skills")
         if p.kind == "project_gotcha" and payload.get("project") and payload.get("line"):
             path = gotchas.gotchas_path(str(payload["project"]), self.home)
             gotchas.append_gotcha(path, str(payload["line"]))
             gotchas.promote_if_shared(self.home, str(payload["line"]))  # accepted in PROMOTE_PROJECTS projects
             return f"added to the known pitfalls of this project ({path})"
         if p.kind == "preference" and payload.get("text"):
-            from k3code.memory import user_memory_path
-
-            distiller.add_user_line(user_memory_path(), str(payload["text"]))
-            return f"remembered in {user_memory_path()}"
+            user_md = self.home / "memory" / "USER.md"
+            distiller.add_user_line(user_md, str(payload["text"]))
+            return f"remembered in {user_md}"
         if p.kind == "optimizer":
             if "task_tiers" in payload:
                 return self._apply_overlay(
@@ -404,6 +403,7 @@ class LearningHub:
             session_id=session.session_id,
             clock=self.clock,
             skill_roots=list(self.server.config.skills.roots),
+            home=self.home,
         )
         self.emit(session, made)
         return made
@@ -589,6 +589,7 @@ class LearningHub:
                 ranker=self.ranker(project),
                 max_skill_cards=int(self.cfg["skill_cards_per_week"]),
                 gate=self.review_gate(session.session_id),
+                home=self.home,
             )
             self.emit(session, r["proposals"])
         # Once per session and experiment (this ran on every turn), and never for background/cron/loop runs.
