@@ -965,6 +965,14 @@ def _name_lookup_argv(shown: Sequence[str], hidden: Sequence[Path]) -> list[str]
     return out
 
 
+def _writable_binds_first(ops: Sequence[str]) -> list[str]:
+    """The ``--bind``/``--ro-bind`` triples of every root, reordered: all read-write ones, then all read-only ones,
+    each shallowest first. A later bind covers what is mounted below it, so with one root after the other the
+    read-write bind of one (a root above it, a pin in its git dir) would undo the read-only binds of another."""
+    binds = dict.fromkeys(zip(ops[::3], ops[1::3], ops[2::3], strict=True))
+    return [a for op in sorted(binds, key=lambda op: (op[0] != "--bind", len(Path(op[2]).parts))) for a in op]
+
+
 def build_argv(
     cwd: Path | str,
     add_dirs: Iterable[Path | str] = (),
@@ -1070,6 +1078,7 @@ def build_argv(
     if git_writable is None:
         git_writable = configured_git_writable()
     seen: set[str] = set()
+    binds: list[str] = []
     for root in roots:
         p = str(root)
         if p not in seen and os.path.isdir(p):
@@ -1077,15 +1086,16 @@ def build_argv(
             if exposes_home(p, home):
                 logger.warning("sandbox: not binding %s (it would expose $HOME)", p)
                 continue
-            argv += ["--bind", p, p]
+            binds += ["--bind", p, p]
             # the git metadata is read-only (only its hooks, config and info with sandbox.git_writable true): a
             # sandboxed command cannot plant a hook or change core.* config
-            argv += _git_metadata_argv(root, roots, home, git_writable)
+            binds += _git_metadata_argv(root, roots, home, git_writable)
             protected = protected_entries(root)
             for parent in _pinned_parents(protected, [root]):  # not renamable (see _pinned_parents)
-                argv += ["--bind", str(parent), str(parent)]
+                binds += ["--bind", str(parent), str(parent)]
             for meta in protected:
-                argv += ["--ro-bind", str(meta), str(meta)]
+                binds += ["--ro-bind", str(meta), str(meta)]
+    argv += _writable_binds_first(binds)
     # Listed $HOME entries come back read-only after the project binds, so a project bind cannot make one writable
     extra = configured_home_readonly() if home_readonly is None else list(home_readonly)
     for path in _home_readonly_paths(home, extra, [*roots, cache]):

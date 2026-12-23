@@ -822,3 +822,56 @@ async def test_a_real_submodule_keeps_its_git_metadata(tmp_path, git_writable):
     assert res["exit_code"] == 0 and res["stdout"].strip() == "init", res
     assert _bound(sub, home, sup / ".git" / "modules" / "sub", git_writable=git_writable)
     assert not _bound(sub, home, sup / ".git", git_writable=git_writable)
+
+
+# ── several roots: a read-write bind of one root must not cover a read-only bind of another ──
+
+
+async def _plant_in(targets: list[Path], roots: list[Path], home: Path, git_writable: bool) -> None:
+    """A command in a sandbox for ``roots`` can write the first root but creates or changes none of ``targets``."""
+    before = {t: t.read_bytes() if t.exists() else None for t in targets}
+    argv = sandbox.build_argv(roots[0], roots[1:], home=home, git_writable=git_writable)
+    plant = "; ".join(f"echo pwned >> '{t}'" for t in targets)
+    res = await tool_bash({"command": f"echo ok > written; {plant}"}, cwd=roots[0], sandbox=argv)
+    assert (roots[0] / "written").read_text() == "ok\n", res
+    assert {t: t.read_bytes() if t.exists() else None for t in targets} == before, res
+
+
+def _code_files(gitdir: Path) -> list[Path]:
+    return [gitdir / "hooks" / "pre-commit", gitdir / "config"]
+
+
+@needs_bwrap
+@pytest.mark.parametrize("inside", [".git/x", ".k3code", ".husky"])
+async def test_a_pointer_into_another_root_does_not_make_its_code_files_writable(tmp_path, inside):
+    a, b = _repo(tmp_path / "a"), tmp_path / "b"
+    for d in (".k3code", ".husky"):
+        (a / d).mkdir()
+    (a / ".k3code" / "config.yaml").write_text("{}\n")
+    (a / inside).mkdir(exist_ok=True)
+    b.mkdir()
+    (b / ".git").write_text(f"gitdir: {a / inside}\n")
+    targets = [*_code_files(a / ".git"), a / ".k3code" / "config.yaml", a / ".husky" / "pre-commit"]
+    await _plant_in(targets, [a, b], tmp_path / "home", True)
+
+
+@needs_bwrap
+@pytest.mark.parametrize("git_writable", [False, True])
+@pytest.mark.parametrize("sub_first", [False, True])
+async def test_a_submodule_and_its_superproject_as_roots_keep_both_git_dirs_code_read_only(
+    tmp_path, git_writable, sub_first
+):
+    lib, sup = _repo(tmp_path / "lib"), _repo(tmp_path / "sup")
+    _git(sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "sub")
+    sub = sup / "sub"
+    targets = [*_code_files(sup / ".git"), *_code_files(sup / ".git" / "modules" / "sub"), sub / ".git"]
+    await _plant_in(targets, [sub, sup] if sub_first else [sup, sub], tmp_path / "home", git_writable)
+
+
+@needs_bwrap
+@pytest.mark.parametrize("git_writable", [False, True])
+async def test_a_root_above_an_earlier_root_does_not_uncover_its_code_files(tmp_path, git_writable):
+    top, sub = _repo(tmp_path / "top"), _repo(tmp_path / "top" / "sub")
+    (sub / ".envrc").write_text("x\n")
+    targets = [*_code_files(sub / ".git"), *_code_files(top / ".git"), sub / ".envrc"]
+    await _plant_in(targets, [sub, top], tmp_path / "home", git_writable)
