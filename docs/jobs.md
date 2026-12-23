@@ -279,8 +279,8 @@ An unknown guard is refused too. The job loop enforces these guards, for a job t
   other status, or more than 300 seconds (`cycle_timeout_s` if that is shorter), is a failed run with the reason in the
   job's log and `/jobs status`, and the job waits as after any other error.
   - It runs only when a turn could run: not while the daemon is halted or the session is stopped, paused or its plan
-    refused. The KILL file and a halt are looked at directly before it, and all these checks again after it. `/stop`
-    ends a running precheck, and no turn starts in that cycle.
+    refused. The KILL file and a halt are looked at directly before it, and all these checks again after it. `/stop`,
+    `/daemon pause` and deleting the session end a running precheck, and no turn starts in that cycle.
   - It runs as a guarded job's bash does (see above): hardline rules, bwrap, a scrubbed environment, no network, the
     clone `<jobs.work_root>/<job>/work` as the only writable directory. A session with its own containment uses that.
     Nothing is asked. The run fails with the reason when there is no usable sandbox, when the clone is missing or a

@@ -10,6 +10,8 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - **A wandering stop no longer stops a /goal.** The checkpoint comes first (`reliability.loop_limits.wander_recoveries`, one by default). At a wandering stop after it (`wander_stop`), the next turn starts with a note to change approach and produce a result; the goal pauses at the third stop in a row without progress. Going on does not renew the checkpoint; `/goal resume` renews the checkpoint and the count of stops.
 
 ### Fixed
+- **Deleting a session or `/daemon pause` ends its running job precheck.** The precheck ran on, and after a deletion the cycle still started a turn in the deleted session.
+- **The daily learning pass writes only in its own daemon's home.** It looked the home up again after a wait, so a test's leftover task could write `~/.k3code/skills/.curator.json`.
 - **A `--once` job interrupted during a plan approval no longer ends as done.** When the daemon shut down while the approval was open, the run read as completed.
 - **An unattended turn that raises records its error.** The message went into the reply text, and the run's error stayed empty or showed an older one, so the retry backoff classified the wrong failure.
 - **A loop or schedule no longer runs in a session stopped with `x` or `/stop`.** This held a `k3task` session that no job row marks stopped, and a task whose job was already done. Its runs are held until `/jobs bg` starts it again.

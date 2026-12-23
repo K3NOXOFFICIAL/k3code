@@ -411,7 +411,7 @@ class LiveSession:
         #: The turn in flight was ended by its job's cycle timeout (``time_out_turn``), which is not a stop: its goal
         #: stays active. A user's stop meanwhile clears it.
         self.timed_out = False
-        #: The job precheck that runs before a turn (no turn_task yet), and whether the user stopped it: then no turn
+        #: The job precheck that runs before a turn (no turn_task yet), and whether it was stopped (``stop_precheck``): then no turn
         #: follows.
         self.precheck_task: asyncio.Task[Any] | None = None
         self.precheck_stopped = False
@@ -513,6 +513,12 @@ class LiveSession:
         ``/jobs bg`` starts it again. A ``done`` job finished its work and holds nothing back."""
         job = self.server.task_job(self)
         return job is not None and job["state"] in ("stopped", "failed")
+
+    def stop_precheck(self) -> None:
+        """End the job precheck that runs in this session, if any: no turn follows it."""
+        if self.precheck_task is not None:
+            self.precheck_stopped = True  # also when it just ended: its turn has not started
+            self.precheck_task.cancel()
 
     @property
     def turn_in_flight(self) -> bool:
@@ -1354,6 +1360,7 @@ class GatewayServer:
             if mgr.is_active():  # paused first, so the cancelled turn's own handler does not overwrite the reason
                 mgr.pause("halted")
                 self.emit_goal(live)
+            live.stop_precheck()  # not interrupt_turn: the job is held until /daemon resume, not stopped by the user
             if live.turn_task is not None and not live.turn_task.done():
                 await self.interrupt_turn(live.session_id)
                 stopped += 1
@@ -4408,9 +4415,7 @@ class GatewayServer:
         session.pending_prompts.clear()  # /stop means stop: what was queued behind the turn does not run either
         session.steer_queue.clear()
         session.user_stopped = True  # the turn's outcome: stopped by the user (issue #140)
-        if session.precheck_task is not None:
-            session.precheck_stopped = True  # also when it just ended: its turn has not started
-            session.precheck_task.cancel()
+        session.stop_precheck()
         if not in_turn:
             return True
         self.learning.record("interrupt", session, subject=_running_tool(session), choice="stop")
@@ -5148,6 +5153,8 @@ async def _session_delete(server: GatewayServer, params: dict[str, Any]) -> dict
     sid = _require(params, "session_id")
     deleted = server.store.delete(str(sid))
     live = server.live.pop(str(sid), None)
+    if live is not None:
+        live.stop_precheck()
     server.learning.settle_turns(str(sid))
     await tool_jobs.reap(str(sid))  # background bash jobs end with their session
     if live is not None:

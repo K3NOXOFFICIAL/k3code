@@ -610,19 +610,20 @@ class LearningHub:
         st = self._state()
         done: dict[str, Any] = {}
         if force or now - st.get("distilled", 0) > DAY:
-            from k3code.memory import user_memory_path
-
+            # the hub's own home, not the environment's: this task can outlive the turn (and the test) that started it
             prefs = await distiller.distill(
                 self.log,
                 home=self.home,
-                user_md=user_memory_path(),
+                user_md=self.home / "memory" / "USER.md",
                 config=self.server.config,
                 caller=self.server.model_caller,
                 proposals=self.store,
                 session_id=session.session_id if session else "",
             )
             done["preferences"] = len(prefs)
-            r = curator.curate(self.store, now=now, stale_days=int(self.cfg["stale_days"]))
+            r = curator.curate(
+                self.store, now=now, root=self.home / "skills", stale_days=int(self.cfg["stale_days"])
+            )
             done["curated"] = len(r["proposals"])
             if session is not None:
                 self.emit(session, r["proposals"])

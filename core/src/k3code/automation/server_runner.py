@@ -117,12 +117,7 @@ class ServerRunner:
             if live is None:
                 stored = srv.store.get(session_id or "")
                 if stored is None:  # session_gone: a schedule then starts a new session instead
-                    return RunResult(
-                        status="failed",
-                        error=f"session {session_id} no longer exists",
-                        failure_kind="other",
-                        extra={"session_gone": True},
-                    )
+                    return self._session_gone(session_id or "")
                 live = srv.live_for(stored)
         else:
             cwd, err = _default_cwd(cwd)
@@ -141,16 +136,16 @@ class ServerRunner:
                 return stop
             if precheck is not None:
                 # it may have waited for the lock and for a user's turn
-                if (stop := self._killed(live, precheck) or self._daemon_held()) is not None:
+                if (stop := self._called_off(live, precheck)) is not None:
                     return stop
                 skipped = await self._precheck(live, precheck, cycle_timeout_s)
-                if (stop := self._killed(live, precheck) or skipped) is not None:
-                    return stop
                 # it may have run for minutes: the daemon, the user or another turn can have changed everything
-                if (stop := self._daemon_held() or await self._not_now(live, kind, busy_wait_s)) is not None:
+                if (stop := self._called_off(live, precheck) or skipped) is not None:
+                    return stop
+                if (stop := await self._not_now(live, kind, busy_wait_s)) is not None:
                     return stop
                 # it may have waited for a user's turn again
-                if (stop := self._killed(live, precheck) or self._daemon_held()) is not None:
+                if (stop := self._called_off(live, precheck)) is not None:
                     return stop
             if kind == "job_tick":
                 prompt = srv.take_task_resume(live) or srv.goal_tick_prompt(live) or prompt
@@ -234,8 +229,27 @@ class ServerRunner:
             status="failed", error=why, failure_kind="other", session_id=session_id, extra={"held": True, **extra}
         )
 
-    def _killed(self, live: Any, precheck: Precheck) -> RunResult | None:
-        return self._held("the job's KILL file waits", live.session_id, killed=True) if precheck.killed() else None
+    @staticmethod
+    def _session_gone(session_id: str) -> RunResult:
+        return RunResult(
+            status="failed",
+            error=f"session {session_id} no longer exists",
+            failure_kind="other",
+            extra={"session_gone": True},
+        )
+
+    def _called_off(self, live: Any, precheck: Precheck) -> RunResult | None:
+        """What happened around the precheck that ends the cycle without a turn (None: go on): the job's KILL file,
+        a halted daemon, or a session that was deleted or closed."""
+        if precheck.killed():
+            return self._held("the job's KILL file waits", live.session_id, killed=True)
+        if (stop := self._daemon_held()) is not None:
+            return stop
+        if self.server.live.get(live.session_id) is live:
+            return None
+        if self.server.store.get(live.session_id) is None:
+            return self._session_gone(live.session_id)
+        return self._held("the session was closed", live.session_id)  # still stored: the next try opens it again
 
     async def _precheck(self, live: Any, precheck: Precheck, cycle_timeout_s: float | None) -> RunResult | None:
         """Run the precheck as a task that ``/stop`` can end (``interrupt_turn``): the cycle is then interrupted."""

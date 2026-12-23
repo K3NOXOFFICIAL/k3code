@@ -258,6 +258,74 @@ async def test_a_stop_ends_the_running_precheck_and_starts_no_turn(tmp_path, mon
     assert live.precheck_task is None
 
 
+async def _during(tmp_path, monkeypatch, action):
+    """A cycle whose precheck runs for a while, with ``action(server, live)`` awaited in the middle of it."""
+    ends = []
+
+    def begin(server, m, live, job):
+        async def when_it_runs():
+            await until((tmp_path / "jobs" / "checked" / "work" / "started").exists)
+            await action(server, live)
+
+        ends.append(asyncio.get_running_loop().create_task(when_it_runs()))
+
+    out = await checked(tmp_path, monkeypatch, "touch started; sleep 3; touch ended", before=begin)
+    await ends[0]
+    return out
+
+
+@bwrap
+async def test_deleting_the_session_ends_its_running_precheck(tmp_path, monkeypatch):
+    from k3code.gateway.server import _session_delete
+
+    async def delete(server, live):
+        assert (await _session_delete(server, {"session_id": live.session_id}))["deleted"]
+
+    server, m, live, job, prompts, work = await _during(tmp_path, monkeypatch, delete)
+    assert runs(m, job)[0] == "failed" and "no longer exists" in m.ticks(job)[0]["error"]
+    assert prompts == [] and not (work / "ended").exists() and live.precheck_task is None
+    assert server.store.get(live.session_id) is None and live.session_id not in server.live
+    await m.close()
+
+
+@bwrap
+async def test_a_daemon_halt_ends_a_running_precheck_and_holds_the_job(tmp_path, monkeypatch):
+    async def halt(server, live):
+        await server.halt_daemon("test")
+
+    _, m, live, job, prompts, work = await _during(tmp_path, monkeypatch, halt)
+    assert runs(m, job)[0] == "held" and m.get(job)["state"] == "active"  # it goes on after /daemon resume
+    assert prompts == [] and not (work / "ended").exists() and not live.user_stopped
+    await m.close()
+
+
+@bwrap
+@pytest.mark.parametrize(("deleted", "status"), [(True, "failed"), (False, "held")])
+async def test_a_session_that_went_away_during_the_precheck_gets_no_turn(tmp_path, monkeypatch, deleted, status):
+    from k3code import tools
+
+    real, seen = tools.tool_bash, {}
+
+    async def bash(*args, **kw):
+        out = await real(*args, **kw)
+        seen["during"]()
+        return out
+
+    monkeypatch.setattr(tools, "tool_bash", bash)
+
+    def before(server, m, live, job):
+        def gone():
+            server.live.pop(live.session_id)
+            if deleted:
+                server.store.delete(live.session_id)
+
+        seen["during"] = gone
+
+    _, m, _, job, prompts, _ = await checked(tmp_path, monkeypatch, "true", before=before)
+    assert runs(m, job)[0] == status and prompts == []
+    await m.close()
+
+
 def test_the_guards_a_precheck_brings():
     assert job_limits.refused_guards({"precheck": "true", "host_exec": False}) == []
     assert job_limits.refused_guards({"precheck": None}) == []
