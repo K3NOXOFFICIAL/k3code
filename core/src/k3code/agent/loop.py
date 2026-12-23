@@ -1496,6 +1496,8 @@ class AgentLoop:
                 self._learned.add((tc.name, failure.signature))
                 notes.append(Message(role="system", content=tag + learned))
         denied = self._denied.pop(tc.id, None)
+        if self._guard_stop is not None:
+            return failure  # the other results of a parallel batch: the turn is over, one stop is enough
         if denied is not None and (refusal := self.reliability.observe_denial(denied)) is not None:
             if refusal.verdict is Verdict.STOP:
                 self._guard_stop = refusal
@@ -1524,7 +1526,7 @@ class AgentLoop:
         if outcome is not None and outcome.verdict is Verdict.RECOVER:
             self._checkpoint = outcome.note
         if outcome is not None and outcome.verdict is Verdict.STOP:
-            self._guard_stop = self._guard_stop or outcome
+            self._guard_stop = outcome
         # a lesson or a run-level note (refusal, output cap) is not a reminder to change approach: it holds none back
         guarded = any(not (n.content or "").startswith(tag) and n.meta != RUN_NOTE_META for n in notes)
         if outcome is not None and outcome.verdict is Verdict.NOTE and outcome.note and not guarded:

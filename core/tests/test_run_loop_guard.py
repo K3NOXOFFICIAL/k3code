@@ -542,3 +542,15 @@ async def test_the_rest_of_the_step_does_not_stop_the_turn_before_its_checkpoint
     loop, provider = _loop(tmp_path, [step, ([], "Learned X.", None)], limits={"wander_note": 0, "wander_stop": 4})
     await _run(loop)
     assert loop.escalation_reason is None and "Checkpoint: answer" in (provider.seen[1][-1].content or "")
+
+
+async def test_a_stop_in_a_parallel_batch_is_reported_once(tmp_path):
+    for i in range(6):
+        (tmp_path / f"n{i}.txt").write_text(f"{i}")
+    step = ([_call(i, "read", path=f"n{i}.txt") for i in range(6)], None, None)
+    loop, _ = _loop(tmp_path, [step], limits={"wander_note": 0, "wander_stop": 3, "wander_recoveries": 0})
+    kinds = []
+    loop.reliability.events.add(lambda e: kinds.append(e.kind))
+    await _run(loop)
+    assert kinds.count("reliability.loop_detected") == 1 and loop.escalation_reason == "loop_guard:wander"
+    assert _answered(loop.turn_messages)
