@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
-from k3code import trust
+from k3code import confio, trust
 from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
 
 from .containment import JobContainment
@@ -218,21 +218,19 @@ def project_config_path(cwd: str | Path) -> Path:
 def persist_rules(path: Path, rules: list[Rule]) -> None:
     """Merge ``allow`` rules into ``permissions:`` of a config.yaml (created if missing)."""
     ensure_state_dir(path.parent)  # 0700 for the user config's $K3CODE_HOME, the umask's mode in a project
-    data: dict[str, Any] = {}
-    if path.is_file():
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    perms = data.setdefault("permissions", {})
-    for r in rules:
-        entry = perms.get(r.tool)
-        if not isinstance(entry, dict):
-            entry = {} if entry is None else {"*": entry}
-            perms[r.tool] = entry
-        entry[r.pattern] = r.action
-    # Atomic: write a temp file then os.replace, so a crash mid-write never truncates the config the next run reads.
-    tmp = path.with_suffix(".tmp")
-    with trust.keeping_trust(path):
-        tmp.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-        os.replace(tmp, path)
+    with confio.locked(path):  # read-modify-write: two approvals at once must not drop one another's rule
+        data: dict[str, Any] = {}
+        if path.is_file():
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        perms = data.setdefault("permissions", {})
+        for r in rules:
+            entry = perms.get(r.tool)
+            if not isinstance(entry, dict):
+                entry = {} if entry is None else {"*": entry}
+                perms[r.tool] = entry
+            entry[r.pattern] = r.action
+        with trust.keeping_trust(path):
+            confio.atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
 
 
 #: decisions.jsonl is append-only; past this size a 24/7 agent's log grows forever, so the oldest half
