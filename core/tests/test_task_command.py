@@ -43,6 +43,16 @@ def done(text="ok"):
     return RunResult(status="completed", text=text)
 
 
+def test_the_packaged_prompt_holds_the_hard_stops_the_notes_and_the_backup_rule():
+    text = " ".join(task_mod.task_prompt("fix it").split())
+    for stop in ("Delete data", "Spend money", "keys or credentials", "Merge, publish", "Restart", "Send messages"):
+        assert stop in text
+    assert "belongs to other people" in text and "copy each file before you edit it" in text
+    assert "`DONE.md`" in text and "append it once to `ASK.md`" in text and "keep working" in text
+    assert "same error 3 times: try one other approach" in text and "BLOCKED in `ASK.md`" in text
+    assert "start no other agents" in text
+
+
 # ── the job ──
 
 
