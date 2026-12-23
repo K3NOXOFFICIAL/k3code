@@ -55,6 +55,20 @@ def with_cache_breakpoint(content: Any) -> Any:
     return content
 
 
+#: ``Message.meta`` of a user message the harness wrote, not the user: a goal's continuation (implicit or /goal) and
+#: the loop's nudges (a stalled turn, an answer cut off at the output limit). Stored with it as ``"meta"``, never sent
+#: to a provider. /undo, the permission classifier and compaction skip these to reach what the user said.
+CONTINUATION_META: dict[str, Any] = {"continuation": True}
+#: The same for a prompt the harness wrote and the user asked for (``/goal resume``): not the user's words either, but a
+#: new run, so the loop guard's run-level counts start afresh.
+RESUME_META: dict[str, Any] = {**CONTINUATION_META, "resumed": True}
+
+
+def is_continuation(meta: Any) -> bool:
+    """``meta`` (a ``Message.meta``, or a stored message's) marks a user message as the harness's own."""
+    return isinstance(meta, dict) and bool(meta.get("continuation"))
+
+
 @dataclass
 class Message:
     """One conversation message, provider-independent."""
@@ -69,8 +83,35 @@ class Message:
     #: why the model stopped (provider-neutral; "max_tokens" = cut off at the output limit). Not persisted.
     stop_reason: str | None = None
     #: the harness's own notes on the message, stored with it and never sent to a provider: ``{"continuation": True}``
-    #: marks a user message the harness wrote to continue a goal (see GatewayServer._run_turn_locked, session.undo)
+    #: marks a user message the harness wrote (see CONTINUATION_META)
     meta: dict[str, Any] | None = None
+
+
+def is_late_result(m: Message | dict[str, Any]) -> bool:
+    """A user message the harness wrote to hand in the result of a background MCP call (AgentLoop._deliver_late): tool
+    output, never the user's words. ``m``: a message or its stored form."""
+    role, meta = (m.get("role"), m.get("meta")) if isinstance(m, dict) else (m.role, m.meta)
+    return role == "user" and isinstance(meta, dict) and "late_result" in meta
+
+
+def is_harness_text(m: Message | dict[str, Any]) -> bool:
+    """A user message the user did not write: a harness continuation or a background call's late result. Every reader
+    of what the user said skips both. ``m``: a message or its stored form."""
+    return is_continuation(m.get("meta") if isinstance(m, dict) else m.meta) or is_late_result(m)
+
+
+def late_result_tool(m: Message | dict[str, Any]) -> str:
+    """The tool a late result (is_late_result) is of."""
+    meta = m.get("meta") if isinstance(m, dict) else m.meta
+    return str((meta or {}).get("tool") or "unknown tool")
+
+
+def result_id(m: Message) -> str:
+    """What tells a tool result from the others of a conversation, "" for any other message. A late result has an id
+    of its own: its call's id is its placeholder's."""
+    if is_late_result(m):
+        return f"late:{(m.meta or {})['late_result']}"
+    return (m.tool_call_id or "") if m.role == "tool" else ""
 
 
 @dataclass

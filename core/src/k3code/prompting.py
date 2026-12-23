@@ -20,10 +20,18 @@ _BASE_PATH = Path(__file__).parent / "prompts" / "system.md"
 _SLIM_PATH = Path(__file__).parent / "prompts" / "system_slim.md"
 
 
-def prompt_profile(config: Any) -> str:
-    """``context.prompt_profile``: "slim" = the short base prompt for a local model, anything else = full."""
-    ctx = getattr(config, "context", None) or {}
-    return "slim" if str(ctx.get("prompt_profile", "full")).lower() == "slim" else "full"
+def prompt_profile(config: Any, provider: str = "") -> str:
+    """Which base prompt to send: "slim" = the short one for a local model, else "full".
+
+    ``context.prompt_profile`` decides when it is set. Otherwise it follows the ``tool_profile`` of the block the turns
+    try first: ``provider`` (the gateway passes its ``active_provider``), else the first block in config order (what
+    ``-p``, the REPL and ACP start with); a block that skips the main tier (``tiers: {main: []}``) is passed over."""
+    from k3code.routing.tiers import first_main_block
+
+    explicit = (getattr(config, "context", None) or {}).get("prompt_profile")
+    if explicit is not None:
+        return "slim" if str(explicit).lower() == "slim" else "full"
+    return "slim" if getattr(first_main_block(config, provider), "tool_profile", "full") == "slim" else "full"
 
 
 _PROMPT_CACHE: dict[Path, tuple[int, int, str]] = {}
@@ -45,6 +53,19 @@ def base_prompt(profile: str = "full") -> str:
     if path.is_file():
         return _read_prompt(path)
     return "You are a helpful coding assistant."
+
+
+def session_base_prompt(config: Any, provider: str, frozen: dict[str, Any]) -> str:
+    """A session's base prompt, kept in its snapshot ``frozen``: the text changes under a running session only when
+    the profile does (another /provider pick, an edited config), which starts a new cache prefix anyway."""
+    profile = prompt_profile(config, provider)
+    return str(_frozen(frozen, "base", [profile], lambda: base_prompt(profile)))
+
+
+def session_agent_types(frozen: dict[str, Any] | None, cwd: str | Path, names: Callable[[], list[str]]) -> list[str]:
+    """The agent types the ``task`` tool's schema names, kept in a session's snapshot ``frozen``: the tools array is
+    part of the cached prefix, and the agent files on disk may change under a running session."""
+    return list(_frozen(frozen, "agents", [str(Path(cwd).resolve())], names))
 
 
 def effective_style(config: Any, session_meta: dict[str, Any] | None) -> str:
@@ -296,6 +317,40 @@ def tool_use_for(section: str, tools: Collection[str]) -> str:
     return "\n".join(kept).strip() if sum(1 for ln in kept if ln.strip()) > 1 else ""
 
 
+_LIST_ITEM = re.compile(r"(?:- |(\d+)\. )(?:\*\*)?")
+#: Base-prompt items (by how they start) a planning turn goes without: it must stop at the plan and changes nothing
+_PLAN_DROPS = ("Finish the task.", "Execute:")
+#: ... and a sub-agent: nobody watches its plan, its task is one step of the parent's
+_SUBAGENT_DROPS = ("For more than two steps",)
+#: The sentence that asks for the ``Tips:`` footer: a sub-agent's report goes to its parent, which has no use for it
+_TIPS_SENTENCE = re.compile(r" [^.\n]*`Tips:`[^.\n]*\.")
+
+
+def drop_items(text: str, starts: tuple[str, ...]) -> str:
+    """``text`` without the list items that start with one of ``starts``; the numbered steps left count from 1."""
+    out: list[str] = []
+    step = 0
+    for line in text.split("\n"):
+        item = _LIST_ITEM.match(line)
+        if item and line[item.end() :].startswith(starts):
+            continue
+        if item and item.group(1):
+            step += 1
+            line = f"{step}{line[item.end(1) :]}"
+        out.append(line)
+    return "\n".join(out)
+
+
+def plan_base(base: str) -> str:
+    """The base prompt of a planning turn: without the lines that tell the model to change files, name a tool plan mode
+    refuses, or tell it to go on past the plan. Plan mode itself is enforced by the permission engine, not here."""
+    from k3code.tools import build_registry
+
+    head, tool_use = split_tool_use(base)
+    read_only = {s.name for s in build_registry().specs() if not s.side_effect}
+    return drop_items(head, _PLAN_DROPS) + tool_use_for(tool_use, read_only)
+
+
 def subagent_sections(
     base: str,
     *,
@@ -318,7 +373,7 @@ def subagent_sections(
     advisor, so neither's note is in its prompt either."""
     head, tool_use = split_tool_use(base)
     sections = prompt_sections(
-        head,
+        _TIPS_SENTENCE.sub("", drop_items(head, _SUBAGENT_DROPS)),
         cwd=cwd,
         config=config,
         session_meta=session_meta,
@@ -357,13 +412,16 @@ def mode_names(project_dir: str | Path | None = None) -> list[str]:
 def assemble_mode(mode: str, *, cwd: str | Path, config: Any) -> tuple[str, list[tuple[str, str]]]:
     """The prompt a loop of ``mode`` starts with and its sections, composed from what is on disk (no session, no MCP
     connection: an MCP server's tool names join the interactive prompt only in a running daemon)."""
-    base = base_prompt()
+    from k3code.routing.tiers import active_provider
+
+    # a headless run starts with the first block in config order, a session with the active one
+    base = base_prompt(prompt_profile(config, "" if mode == "headless" else active_provider(config)))
     if mode in ("interactive", "headless"):
         sections = prompt_sections(base, cwd=cwd, config=config)
     elif mode == "plan":
         from k3code.autonomy.plan_first import PLAN_ADDENDUM
 
-        sections = prompt_sections(base, cwd=cwd, config=config, skills=False, advisor=False)
+        sections = prompt_sections(plan_base(base), cwd=cwd, config=config, skills=False, advisor=False)
         text = "\n\n".join(t for _, t in sections) + "\n" + PLAN_ADDENDUM  # as plan_first appends it
         return text, [*sections, ("plan-addendum", PLAN_ADDENDUM)]
     elif mode.startswith("subagent:"):
@@ -409,7 +467,9 @@ def prompt_fingerprints(config: Any, cwd: str | Path) -> dict[str, Any]:
 
     ``hash`` is the first 16 hex digits of the SHA-256: a full 64-digit hash is what the bundle's redaction hides as a
     credential."""
-    base_text = base_prompt()
+    from k3code.routing.tiers import active_provider
+
+    base_text = base_prompt(prompt_profile(config, active_provider(config)))
     out: dict[str, Any] = {"base": {"hash": prompt_hash(base_text)[:16], "chars": len(base_text)}}
     for mode in mode_names(cwd):
         try:

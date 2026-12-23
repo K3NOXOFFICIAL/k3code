@@ -11,8 +11,14 @@ whose steps all differ, which nothing above sees:
 - denials: a call the permission policy refused (hardline, deny rule, classifier, unattended approval). The first gets
   a note not to route around it; the ``deny_stop``-th stops the run. Trying the same read through another tool after a
   refusal is the loop;
-- wandering: ``wander_note`` tool calls without a successful write/edit of a file the run had not changed yet get a
-  note, ``wander_stop`` stop the run (hundreds of distinct reads and searches that lead nowhere);
+- wandering: ``wander_note`` tool calls without progress get a note, ``wander_stop`` a checkpoint (``RECOVER``: say
+  what was learned and what comes next, without tools, then go on with the count at zero), and after
+  ``wander_recoveries`` checkpoints in one run a stop (hundreds of distinct reads and searches that lead nowhere).
+  Progress is a file with content the run had not produced yet (write/edit, or bash naming the file). Bash may only
+  have written its output there (``pytest | tee out.log``) or read a log another process writes, so one path counts
+  ``BASH_RESETS`` times until a write/edit or a path new to the run; after that a change of it is information. A
+  result with ``INFO_LINES`` lines the run had not seen is information too. Information is not counted, for at most
+  ``wander_stop`` calls between two changes: a long audit gets twice the calls, endless reading still ends;
 - output cap: the ``cut_note``-th model reply in a row cut off at ``max_tokens`` gets a note, the ``cut_stop``-th stops
   the run (degenerate output that runs to the cap every time).
 A threshold of 0 turns that trigger off. These stops end the turn as ``needs_input``; they never climb a tier.
@@ -29,7 +35,8 @@ encoding so ``30`` and ``30.0`` count as the same.
 from __future__ import annotations
 
 import json
-from collections import deque
+from collections import Counter, deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -48,7 +55,12 @@ FAILURE_REPEATS = 3  # the same failure signature N tool calls in a row (the arg
 ALTERNATION_WINDOW = 6  # ABABAB over the last N calls (call and outcome alike)
 DENY_STOP = 2  # policy refusals in one run before it stops
 WANDER_NOTE = 60  # tool calls without progress (a newly changed file) before a note
-WANDER_STOP = 120  # ... and before the run stops
+WANDER_STOP = 120  # ... and before the checkpoint or the stop
+WANDER_RECOVERIES = 1  # checkpoints one run gets before a wandering stop ends it
+BASH_RESETS = 20  # changes of one path through bash that count as progress before they are only information
+INFO_LINES = 5  # lines the run had not seen before that make a result new information
+_INFO_LINE_CHARS = 8  # shorter lines (braces, counters) say nothing
+_INFO_SCAN = 2000  # lines of one result that are looked at
 CUT_NOTE = 2  # model replies in a row cut off at max_tokens before a note
 CUT_STOP = 4  # ... and before the run stops
 #: run-level stop kinds (escalation reason ``loop_guard:<kind>``): a stronger tier hits the same wall, so the turn
@@ -65,13 +77,19 @@ DENY_STOP_NOTE = (
     "I will not work around a refusal. Please tell me how to proceed, or allow what is needed."
 )
 WANDER_NOTE_TEXT = (
-    "[loop guard] {n} tool calls in this run without changing a new file. Check what you have against the task: if "
-    "you have the answer, give it; if the task has no clear end, say what you found and ask. More calls without "
-    "progress end the turn."
+    "[loop guard] {n} tool calls in this run without changing a new file. Do one of these now: (1) if you have the "
+    "answer, give it; (2) write down in two or three sentences what you found, then make the next concrete change; "
+    "(3) if you cannot go on without a decision, ask the user. More calls without progress end the turn."
+)
+WANDER_CHECKPOINT = (
+    "[loop guard] {n} tool calls without progress ({tried}). Checkpoint: answer this message in plain text, at most "
+    "10 lines; no tool call runs in this step. Say (1) what you learned, (2) what blocks you, (3) the one concrete "
+    "action you take next. You then continue from there."
 )
 WANDER_STOP_NOTE = (
-    "I stopped because I made {n} tool calls without progress (no file changed through write/edit; edits made through "
-    "bash do not count). Please tell me what you need next, or narrow the task. The limit is "
+    "I stopped because I made {n} tool calls without progress{again}: no new file content and too little new "
+    "information. I tried {tried}. Last calls: {last}. Reply to continue from here (the conversation is kept and the "
+    "count starts again); it helps to name the next step or narrow the task. The limit is "
     "reliability.loop_limits.wander_stop (0 turns it off)."
 )
 CUT_NOTE_TEXT = (
@@ -154,6 +172,7 @@ class RepeatBlocker:
 class Verdict(Enum):
     OK = "ok"  # nothing suspicious
     NOTE = "note"  # first trigger: inject a corrective system note
+    RECOVER = "recover"  # wandering: a no-tools checkpoint step (the note asks for it), then go on
     STOP = "stop"  # second trigger: stop the turn, mark needs_input
 
 
@@ -174,6 +193,7 @@ class LoopGuard:
     deny_stop: int = DENY_STOP
     wander_note: int = WANDER_NOTE
     wander_stop: int = WANDER_STOP
+    wander_recoveries: int = WANDER_RECOVERIES
     cut_note: int = CUT_NOTE
     cut_stop: int = CUT_STOP
 
@@ -190,10 +210,20 @@ class LoopGuard:
 
     def _reset_run(self) -> None:
         self._denies = 0
-        self._idle_calls = 0  # tool calls since the last newly changed file
         self._changed: set[str] = set()  # files this run changed: rewriting one is not progress
-        self._wander_noted = False
+        self._bash_resets: Counter[str] = Counter()  # path -> changes through bash since other progress
+        self._seen_lines: set[int] = set()  # hashes of the result lines this run has seen
+        self._recoveries = 0  # wandering checkpoints this run had
+        self._reset_wander()
         self._cut_run = 0
+
+    def _reset_wander(self) -> None:
+        self._idle_calls = 0  # tool calls since the last newly changed file, without those that brought information
+        self._info_calls = 0  # ... and those that did (at most ``wander_stop``)
+        self._wander_noted = False
+        self._wander_stopped = False
+        self._tried: Counter[str] = Counter()  # tool -> calls, and the last calls: what a stop says was tried
+        self._last_calls: deque[str] = deque(maxlen=3)
 
     def _reset_results(self) -> None:
         self._recent: deque[str] = deque(maxlen=ALTERNATION_WINDOW)  # call+outcome keys, newest last
@@ -213,6 +243,10 @@ class LoopGuard:
         self._reset_results()
         if run:
             self._reset_run()
+        elif self._wander_stopped:  # the user resumed a goal the stop had paused: not into the same stop at once
+            self._recoveries = 0
+            self._bash_resets.clear()
+            self._reset_wander()
 
     def observe_tool_call(self, tool: str, args: Any) -> GuardOutcome:
         """Record a tool call; detect same-tool+args runs."""
@@ -230,17 +264,28 @@ class LoopGuard:
         return self._verdict(key, self._tool_run, self.tool_repeats, what=f"tool call `{tool}`")
 
     def observe_tool_result(
-        self, tool: str, args: Any, failure: str | None, call: str = "", *, changed: str | None = None
+        self,
+        tool: str,
+        args: Any,
+        failure: str | None,
+        call: str = "",
+        *,
+        changed: str | None = None,
+        edited: Sequence[str] = (),
+        output: str = "",
+        counted: bool = True,
     ) -> GuardOutcome:
         """Record a tool call's outcome (``failure``: its error signature, None on success); NOTE once per pattern.
 
         Requests alone miss loops whose calls differ: the same failing command with tweaked args, and ABAB
         alternation between two calls. ``call`` names the call in the reminder (``bash `npm test` ``). ``changed``:
-        the file a successful write/edit changed (the wandering check's progress mark). A wandering STOP wins over
-        the reminders; a wandering note comes after them.
+        what a write/edit changed (the wandering check's progress mark). ``edited``: one ``<path>:<content>`` mark per
+        file a bash command changed (it may change a file and then fail). ``output``: the text of a successful result.
+        ``counted=False``: the call was asked for before the checkpoint the guard just requested, so it is not one more
+        call without progress. A wandering STOP or RECOVER wins over the reminders; a wandering note comes after them.
         """
-        wander = self._observe_progress(changed if failure is None else None)
-        if wander.verdict is Verdict.STOP:
+        wander = self._observe_progress(call or tool, tool, changed, edited, output, counted)
+        if wander.verdict in (Verdict.STOP, Verdict.RECOVER):
             return wander
         key = f"{tool}:{normalize_args(args)}->{failure or 'ok'}"
         self._recent.append(key)
@@ -265,17 +310,60 @@ class LoopGuard:
                 return GuardOutcome(Verdict.NOTE, note=ALTERNATION_NOTE.format(n=len(r) // 2), key=f"abab:{pair}")
         return wander if wander.verdict is Verdict.NOTE else GuardOutcome(Verdict.OK, key=key)
 
-    def _observe_progress(self, changed: str | None) -> GuardOutcome:
+    def _is_information(self, output: str) -> bool:
+        """Whether a result has ``INFO_LINES`` lines this run had not seen (an overlapping re-read, a test run that
+        differs in its timing or a one-line answer does not)."""
+        lines = (line.strip() for line in output.splitlines()[:_INFO_SCAN])
+        fresh = {hash(line) for line in lines if len(line) >= _INFO_LINE_CHARS} - self._seen_lines
+        self._seen_lines |= fresh
+        return len(fresh) >= INFO_LINES
+
+    def _bash_progress(self, edited: Sequence[str]) -> tuple[bool, bool]:
+        """Whether the files a bash command changed are progress, and whether any has content new to the run."""
+        fresh = [mark for mark in edited if mark not in self._changed]
+        if not fresh:
+            return False, False
+        known = {mark.rpartition(":")[0] for mark in self._changed}
+        self._changed.update(fresh)
+        paths = {mark.rpartition(":")[0] for mark in fresh}
+        if paths - known:
+            self._bash_resets.clear()
+        progress = any(self._bash_resets[path] < BASH_RESETS for path in paths)
+        self._bash_resets.update(paths)
+        return progress, True
+
+    def _observe_progress(
+        self, call: str, tool: str, changed: str | None, edited: Sequence[str], output: str, counted: bool
+    ) -> GuardOutcome:
+        progress, renewed = self._bash_progress(edited)
+        informed = self._is_information(output) or renewed
         if changed and changed not in self._changed:
             self._changed.add(changed)
-            self._idle_calls, self._wander_noted = 0, False
+            self._bash_resets.clear()
+            progress = True
+        if progress:
+            self._reset_wander()
+        if progress or not counted:
+            return GuardOutcome(Verdict.OK)
+        self._tried[tool] += 1
+        if call not in self._last_calls:
+            self._last_calls.append(call)
+        if informed and self._info_calls < self.wander_stop:
+            self._info_calls += 1
             return GuardOutcome(Verdict.OK)
         self._idle_calls += 1
-        n = self._idle_calls
-        if self.wander_stop and n >= self.wander_stop:
-            self.needs_input = True
-            return GuardOutcome(Verdict.STOP, note=WANDER_STOP_NOTE.format(n=n), key="wander:")
-        if self.wander_note and n >= self.wander_note and not self._wander_noted:
+        n = self._idle_calls + self._info_calls
+        if self.wander_stop and self._idle_calls >= self.wander_stop:
+            tried = ", ".join(f"{count} {name}" for name, count in self._tried.most_common(4))
+            if self._recoveries < self.wander_recoveries:
+                self._recoveries += 1
+                self._reset_wander()
+                return GuardOutcome(Verdict.RECOVER, note=WANDER_CHECKPOINT.format(n=n, tried=tried), key="wander:")
+            self.needs_input = self._wander_stopped = True
+            again = f" after {self._recoveries} checkpoint(s)" if self._recoveries else ""
+            note = WANDER_STOP_NOTE.format(n=n, again=again, tried=tried, last="; ".join(self._last_calls))
+            return GuardOutcome(Verdict.STOP, note=note, key="wander:")
+        if self.wander_note and self._idle_calls >= self.wander_note and not self._wander_noted:
             # pending until delivered(): a same-failure/ABAB reminder may win this call, and the note must still come
             return GuardOutcome(Verdict.NOTE, note=WANDER_NOTE_TEXT.format(n=n), key="wander:")
         return GuardOutcome(Verdict.OK)

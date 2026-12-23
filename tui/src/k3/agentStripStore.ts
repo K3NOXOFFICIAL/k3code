@@ -93,6 +93,8 @@ export function stripBackOnline() {
 /** Row actions the agent view calls (attach a session or open an agent, stop a row); registered by useMainApp. */
 export interface StripHandlers {
   activate: (row: StripRow) => void;
+  /** Pause a k3task session, or resume the paused one. */
+  pause: (row: { id: string; taskPaused?: boolean }) => void;
   stop: (row: StripRow) => void;
 }
 

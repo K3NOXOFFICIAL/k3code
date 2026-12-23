@@ -1034,6 +1034,9 @@ class _Handle:
 class _Subagents:
     handles: dict[str, Any] = {}
 
+    def agent_types(self, cwd: Any) -> dict[str, Any]:
+        return {"worker": None}
+
     def spawn(self, parent: Any, **kw: Any) -> _Handle:
         return _Handle(kw["prompt"])
 
@@ -1084,7 +1087,8 @@ def _loop(proj: Path, monkeypatch: pytest.MonkeyPatch, mode: str = "yolo", **kw:
         fetcher=WebFetcher(client=client, respect_robots=False),
     )
     register_skill_tool(loop.tools, proj, [])
-    register_task_tools(loop.tools, SimpleNamespace(subagents=_Subagents()), SimpleNamespace(session_id="s"))
+    parent = SimpleNamespace(session_id="s", perms=SimpleNamespace(cwd=proj))
+    register_task_tools(loop.tools, SimpleNamespace(subagents=_Subagents()), parent)
     for name in [*FILES, "bin.dat", "big.log"]:
         loop.file_stamps.record(proj / name)
     return loop

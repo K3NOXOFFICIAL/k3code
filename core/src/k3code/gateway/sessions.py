@@ -24,6 +24,7 @@ from typing import Any
 
 from k3code import sqlstore
 from k3code.paths import ensure_private_dir
+from k3code.providers.types import is_harness_text
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,7 @@ def dump_messages(messages: list[dict[str, Any]]) -> str:
 def summarize_messages(messages: list[dict[str, Any]]) -> tuple[int, str]:
     """``(message count, preview)``: the preview is the first non-empty user message, cut to ``PREVIEW_CHARS``."""
     for m in messages:
-        if m.get("role") == "user" and m.get("content"):
+        if m.get("role") == "user" and m.get("content") and not is_harness_text(m):
             return len(messages), str(m["content"])[:PREVIEW_CHARS]
     return len(messages), ""
 
@@ -225,6 +226,11 @@ class SessionStore:
             f"SELECT session_id FROM sessions WHERE json_extract(meta, '$.goal.status') IN ({marks})",  # noqa: S608
             statuses,
         ).fetchall()
+        return [s for s in (self.get(row[0]) for row in ids) if s is not None]
+
+    def paused_tasks(self) -> list[StoredSession]:
+        """Full k3task sessions the user paused (``GatewayServer.pause_task``)."""
+        ids = self._db.execute("SELECT session_id FROM sessions WHERE json_extract(meta, '$.task_paused')").fetchall()
         return [s for s in (self.get(row[0]) for row in ids) if s is not None]
 
     _SUMMARY_COLUMNS = (

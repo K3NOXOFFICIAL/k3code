@@ -1830,6 +1830,10 @@ export function createGatewayEventHandler(
             payload.status === "error" &&
             !payload.partial &&
             isBareErrorText(finalText, payload.error);
+          // The user paused this k3task: the turn ends on a tool step, often without a reply. No empty bubble then.
+          // k3code's own status, which the generated Hermes contract lacks.
+          const status: null | string | undefined = payload.status;
+          const paused = status === "paused";
 
           // Only the trailing bare-error slot is replaced; interim segments the
           // model streamed before the failure stay in the transcript.
@@ -1845,11 +1849,15 @@ export function createGatewayEventHandler(
                 ),
                 { role: "assistant", text: describeTurnFailure(payload) },
               ]
-            : finalMessages.length
+            : finalMessages.length || paused
               ? finalMessages
               : [{ role: "assistant", text: finalText }];
 
           msgs.forEach(appendMessage);
+
+          if (paused) {
+            sys("k3task paused · /unpause continues it");
+          }
 
           if (bellOnComplete && stdout?.isTTY) {
             stdout.write("\x07");

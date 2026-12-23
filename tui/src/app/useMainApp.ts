@@ -196,6 +196,15 @@ export const stopRowRequest = (
     ? ["subagent.interrupt", { session_id: sid, subagent_id: row.id }]
     : ["session.interrupt", { hold: true, session_id: row.id }];
 
+/** The request behind the agent view's `p`: pause a k3task, or resume the paused one. */
+export const pauseRowRequest = (row: {
+  id: string;
+  taskPaused?: boolean;
+}): [string, Record<string, unknown>] => [
+  "session.pause",
+  { paused: !row.taskPaused, session_id: row.id },
+];
+
 /**
  * Answer the open clarify with `answer` ("" is Esc / Ctrl+C cancel). Ctrl+C
  * reaches here for every clarify: a batch (`questions[]`) only ever cancels.
@@ -914,13 +923,18 @@ export function useMainApp(gw: GatewayClient) {
           });
         }
       },
+      pause: (row) => {
+        gw.request(...pauseRowRequest(row)).catch((e: unknown) =>
+          sys(`k3task: ${rpcErrorMessage(e)}`),
+        );
+      },
       stop: (row) => {
         gw.request(...stopRowRequest(row, getUiState().sid)).catch(() => {});
       },
     });
 
     return () => setStripHandlers(null);
-  }, [gw, activateLiveSession]);
+  }, [gw, activateLiveSession, sys]);
 
   // Proposal cards: both verbs go to the gateway, which owns the outcome. Only a proposal whose action is a prompt
   // (`type: send`) is submitted here; the learned kinds (permission rule, preference, skill, optimizer) are applied by

@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
@@ -18,7 +18,7 @@ from k3code import trust
 from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
 
 from .containment import JobContainment
-from .engine import Decision, PermissionMode, decide
+from .engine import Decision, PermissionMode, decide, parallel_mcp
 from .rules import Rule, from_config
 
 if TYPE_CHECKING:
@@ -157,6 +157,18 @@ def mcp_trusted_servers(section: object) -> frozenset[str]:
         return frozenset()
     if not isinstance(raw, list) or not all(isinstance(n, str) and n.strip() for n in raw):
         _warn_once("permissions", ["mcp_trusted_servers: must be a list of MCP server names; ignored"])
+        return frozenset()
+    return frozenset(raw)
+
+
+def mcp_parallel_servers(section: object) -> frozenset[str]:
+    """``parallel_servers`` of the user's own ``mcp:`` section, read as :func:`mcp_trusted_servers` reads its list:
+    the MCP servers whose calls may run beside each other (see engine.parallel_mcp)."""
+    raw = section.get("parallel_servers") if isinstance(section, dict) else None
+    if raw is None:
+        return frozenset()
+    if not isinstance(raw, list) or not all(isinstance(n, str) and n.strip() for n in raw):
+        _warn_once("mcp", ["parallel_servers: must be a list of MCP server names; ignored"])
         return frozenset()
     return frozenset(raw)
 
@@ -330,6 +342,8 @@ class PermissionState:
     #: both set by the gateway per turn. Unset (a sub-agent, `k3code -p`: no MCP tools) every MCP call asks.
     mcp_trusted_servers: frozenset[str] = field(default_factory=frozenset, repr=False)
     mcp_lookup: Callable[[str], McpToolInfo | None] | None = field(default=None, repr=False)
+    #: The user's mcp.parallel_servers, set with them: which calls may overlap (parallel_mcp), never what may run.
+    mcp_parallel_servers: frozenset[str] = field(default_factory=frozenset, repr=False)
     #: A guarded job's containment (permissions.containment): its hardline overlay and path rules deny in every mode.
     #: Never cleared by reload(); sub-agents and the planning turn copy it, the gateway rebuilds it from the session.
     containment: JobContainment | None = None
@@ -380,6 +394,10 @@ class PermissionState:
         if len(kept) > _SESSION_RULES_MAX:
             kept = kept[-_SESSION_RULES_MAX:]
         self.session_rules = kept
+
+    def parallel_mcp(self, tool: str) -> Literal["read", "write"] | None:
+        """Which other calls of the same reply this MCP tool may run beside (engine.parallel_mcp)."""
+        return parallel_mcp(tool, self.mcp_trusted_servers, self.mcp_parallel_servers, self.mcp_lookup)
 
     def decide(self, tool: str, args: dict[str, object], *, headless: bool = False) -> Decision:
         if not self.loaded:

@@ -32,6 +32,8 @@ export interface ViewRow extends Omit<StripRow, "kind"> {
   group: ViewGroup;
   /** Job lifecycle (active, paused, failed) when the gateway row carries it; only on rows in the Jobs group. */
   jobState?: string;
+  /** A k3task session: `p` pauses and resumes it. */
+  k3task?: boolean;
   kind: "agent" | "past" | "session";
   lastActive?: null | number;
   /** Seconds since the job's last tick; null/absent when the row has none. */
@@ -39,6 +41,8 @@ export interface ViewRow extends Omit<StripRow, "kind"> {
   model?: string;
   /** The user stopped its last turn: the row reads "stopped", not "completed". */
   stopped?: boolean;
+  /** The user paused this k3task: "paused", or "pausing" while its last step still runs. */
+  taskPaused?: boolean;
 }
 
 /**
@@ -120,6 +124,8 @@ export function buildViewRows({
       lastActive: s?.last_active ?? null,
       ...(s?.model ? { model: s.model } : {}),
       ...(s?.stopped ? { stopped: true } : {}),
+      ...(s?.k3task ? { k3task: true } : {}),
+      ...(s?.task_paused ? { taskPaused: true } : {}),
     };
   };
 
@@ -240,7 +246,10 @@ export type ViewKey = {
 };
 
 export type ViewEffect =
-  | { row: ViewRow; type: "activate" | "archive" | "stop" | "unarchive" }
+  | {
+      row: ViewRow;
+      type: "activate" | "archive" | "pause" | "stop" | "unarchive";
+    }
   // The archive proposal banner: archive every listed session, or keep them all and stop asking.
   | { type: "archive_suggested" | "close" | "decline_suggested" };
 
@@ -345,13 +354,17 @@ export function toggleGroup(
 export const isStoppable = (row: ViewRow) =>
   row.kind === "agent" || (row.kind === "session" && !row.current);
 
+/** A k3task can be paused, and a paused one resumed; a stopped one is over. */
+export const isPausable = (row: ViewRow) =>
+  !!row.k3task && (!!row.taskPaused || !row.stopped);
+
 /** An earlier session can be archived; one in the Archived group can be restored. Live rows can be neither. */
 export const isArchivable = (row: ViewRow) =>
   row.kind === "past" && row.group !== "archived";
 
 /**
- * Letters the list always acts on while it has the keyboard: c collapse, n new (compose), x stop. a (archive) and u
- * (restore) act only on a row they apply to, so `reduceViewKey` decides those per selection.
+ * Letters the list always acts on while it has the keyboard: c collapse, n new (compose), x stop. a (archive), u
+ * (restore) and p (pause or resume a k3task) act only on a row they apply to, so `reduceViewKey` decides those per selection.
  */
 const LIST_HOTKEYS = ["c", "n", "x"];
 
@@ -439,14 +452,16 @@ export function reduceViewKey(
       ? rows[index].group
       : null);
   const selected = header ? undefined : rows[index];
-  // a and u are list commands only where they apply (an earlier session; an archived one). Anywhere else they are
+  // a, u and p are list commands only where they apply (an earlier session; an archived one; a k3task). Anywhere else they are
   // plain typing, like every letter that is not a list command, so starting a prompt with one loses nothing.
   const isListHotkey = (c: string) =>
     c === "a"
       ? !!selected && isArchivable(selected)
       : c === "u"
         ? selected?.group === "archived"
-        : LIST_HOTKEYS.includes(c);
+        : c === "p"
+          ? !!selected && isPausable(selected)
+          : LIST_HOTKEYS.includes(c);
 
   // Any other typed text is meant for the composer: it takes the keyboard and the text, so no letter is lost. Space on a
   // header is the exception: it collapses or expands the group (below).
@@ -527,6 +542,11 @@ export function reduceViewKey(
 
   if (ch === "x" && isStoppable(row)) {
     return done(null, { confirmKey: row.key });
+  }
+
+  // Reversible, so no confirmation.
+  if (ch === "p" && isPausable(row)) {
+    return done({ row, type: "pause" });
   }
 
   // a and u move the row to the other group once the list is refetched. The cursor steps off it now, so it does not

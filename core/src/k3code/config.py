@@ -6,7 +6,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -85,14 +85,23 @@ class ProviderEntry(BaseModel):
     #: (a model served by Maya/Inkling reads none|low|medium|high|max or a number; "none" skips the thinking block and
     #: answers in about half the time). /effort wins for the turns it sets. None = send nothing (the default).
     reasoning_effort: str | None = None
-    #: openai kind: "slim" sends every tool with a one-sentence description and no per-parameter prose (names, types and
-    #: required fields unchanged). For a local model whose prompt cache is cold on a new session; on Maya/Inkling it
-    #: halved the prompt tokens of an agent run with the same pass rate. "full" (default) sends the schemas as they are.
+    #: openai and anthropic kinds: "slim" sends every tool with a one-sentence description and no per-parameter prose
+    #: (names, types and required fields unchanged). For a local model whose prompt cache is cold on a new session; on
+    #: Maya/Inkling it halved the prompt tokens of an agent run with the same pass rate. "full" (default) sends the
+    #: schemas as they are.
+    #: While this block is the one the turns try first, "slim" also selects the short base prompt, unless
+    #: ``context.prompt_profile`` is set (``prompting.prompt_profile``).
     tool_profile: str = "full"
-    #: openai kind: turn a tool call the model wrote as text (``{"name":"bash","args":{...}}``, or GLM style
-    #: ``<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>``) into a real tool call,
+    #: openai and anthropic kinds: turn a tool call the model wrote as text (``{"name":"bash","args":{...}}``, or GLM
+    #: style ``<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>``) into a real tool call,
     #: for a local model that sometimes ends a turn that way. Only a tool the request advertised counts. Off by default.
     repair_text_calls: bool = False
+    #: openai and anthropic kinds: a reply counts as stalled (a timeout: one retry, then failover) after this many
+    #: seconds without the first output, or between two outputs; keepalives do not count. None = the limits of
+    #: ``providers/stall.py`` (60 s and 120 s; 300 s for the one a reasoning model needs). A local server that reads a
+    #: long prompt for minutes before its first token needs a higher ``stall_first_seconds``.
+    stall_first_seconds: float | None = Field(default=None, gt=0)
+    stall_idle_seconds: float | None = Field(default=None, gt=0)
 
     @field_validator("tool_profile")
     @classmethod
@@ -229,6 +238,14 @@ class McpConfig(BaseModel):
     #: how long a model turn waits for servers that are still connecting (0: not at all; at most 35); the turn then
     #: starts with the tools of the ready ones, and a later server's tools join from a later turn on
     turn_wait_s: float = 2.0
+    #: seconds after which a read-only call of a permissions.mcp_trusted_servers server goes on in the background: the
+    #: model works on and gets the result when it is there (0: off, every call is waited for)
+    background_after_s: float = Field(default=10.0, ge=0)
+    #: servers whose calls may run at the same time when the model sends several in one reply: only those whose calls do
+    #: not depend on each other. They may write, so they overlap neither a read nor any other call.
+    #: Not needed for read-only tools of permissions.mcp_trusted_servers. It grants nothing (a
+    #: call that asks still asks, and runs alone); read from the user's config only (permissions.state)
+    parallel_servers: list[Annotated[str, Field(pattern=r"\S")]] = Field(default_factory=list)
 
 
 class SkillsConfig(BaseModel):
@@ -337,8 +354,8 @@ class Settings(BaseModel):
     #                 session_tokens: 2000000, session_usd: 5.0}
     # retry_forever: never abort on transient/infra errors; park with capped
     # backoff and retry forever (forces max_wait=None).
-    # loop_limits: loop-guard thresholds, e.g. {deny_stop: 2, wander_note: 60, wander_stop: 120, cut_note: 2,
-    # cut_stop: 4}; 0 turns one off (see reliability.loopguard).
+    # loop_limits: loop-guard thresholds, e.g. {deny_stop: 2, wander_note: 60, wander_stop: 120,
+    # wander_recoveries: 1, cut_note: 2, cut_stop: 4}; 0 turns one off (see reliability.loopguard).
     reliability: dict[str, Any] = Field(default_factory=dict)
     # permissions: {<tool>: "allow"|"ask"|"deny" | {<pattern>: action}, hardline: [regex],
     #               classifier: {enabled: bool, timeout_s: 8}, mcp_trusted_servers: [<server>]}
@@ -396,6 +413,7 @@ class Settings(BaseModel):
     # keep_messages: 8}; /autocompact edits the first three. See GatewayServer._maybe_compact and
     # k3code.context_budget. decision_model: {enabled: false, provider: "", model: "",
     # at_ratio: 0.5}: a small model picks which old tool results the main model still needs (k3code.context_select)
+    # prompt_profile: slim | full, the base prompt; unset = slim for a provider with tool_profile: slim, else full
     context: dict[str, Any] = Field(default_factory=dict)
     # Per model id: {<model id>: {context_window: 200000}}; ids without an entry use k3code.context_budget's defaults
     models: dict[str, dict[str, Any]] = Field(default_factory=dict)

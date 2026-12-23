@@ -55,6 +55,7 @@ READONLY_BLOCKED = frozenset(
         "prompt.submit",
         "prompt.background",
         "session.interrupt",
+        "session.pause",
         "session.steer",
         "session.delete",
         "session.title",
