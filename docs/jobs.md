@@ -46,21 +46,22 @@ This page covers the `/jobs` commands and what a job needs from the machine.
 - Jobs inherit the daemon's guards: restart-storm safe mode (more than 5 daemon starts in 10 minutes pauses background
   work), `/daemon pause`, and the halt file.
 
-## Menus: `/jobs` alone
+## Menus: `/jobs` and `/schedule` alone
 
-The command without an argument opens a menu. Its choices build a command line, which is shown and runs after you agree.
+Each of these commands without an argument opens a menu. Its choices build a command line, which is shown and runs after you agree.
 Esc closes the menu.
 
 | Command | Menu |
 |---|---|
 | `/jobs`, `k3code jobs` | New, Status, Logs, Ticks, Pause, Resume, Stop, Remove, Attach |
+| `/schedule`, `k3code schedule` | Add, List, Run, Pause, Resume, Remove |
 
 - Actions on something that exists show a list to pick from; you can type an id or name instead.
-- New asks for the common settings. Yolo and the flags it does not ask for need the typed command.
+- New and Add ask for the common settings. Yolo and the flags they do not ask for need the typed command.
 - Remove cannot be undone, so the last question starts on Cancel.
 - With any argument or flag the command runs at once and prints text. `/jobs --no-ui` prints the list.
-- There is never a menu with `--no-ui`, with `K3CODE_NO_UI=1` or without a terminal; `k3code jobs` then prints its help
-  and exits with 2.
+- There is never a menu with `--no-ui`, with `K3CODE_NO_UI=1` or without a terminal; the shell commands then print
+  their help and exit with 2.
 
 ## `k3code task`: one task, no end
 

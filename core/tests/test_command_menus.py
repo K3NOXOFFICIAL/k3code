@@ -11,11 +11,14 @@ import click
 import pytest
 from click.testing import CliRunner
 
+from auto_helpers import FakeRunner
 from k3code import cli as cli_mod
+from k3code.automation.scheduler import JobScheduler
 from k3code.commands import jobs as jobs_mod
 from k3code.commands import menu as menu_mod
 from k3code.commands import task as task_mod
 from k3code.commands.builtin import build_registry
+from k3code.commands.schedule import parse_add
 from k3code.gateway.server import Client, _ctx_client, _slash_exec
 from k3code.reliability.sandbox import child_env
 from test_task_command import gateway
@@ -68,7 +71,6 @@ PENDING: frozenset[str] = frozenset(
         "rename",
         "resume",
         "review",
-        "schedule",
         "scope",
         "self-improve",
         "session-export",
@@ -190,9 +192,18 @@ async def slash_from(client, server, params):
         _ctx_client.reset(token)
 
 
+def add_engine(server, manager):
+    """Give the server's automation the cron jobs, on the database of its jobs."""
+    eng = server.automation
+    eng.db, eng.clock = manager.db, manager.clock
+    eng.jobs = JobScheduler(eng.db, FakeRunner(), eng.clock)
+    return eng
+
+
 async def open_menu(tmp_path, monkeypatch, answers, *, command="task", menu=True, daemon=True):
     """Send ``command`` like the TUI does, answer each question by header: (reply, questions, final request, jobs)."""
     server, manager, _ = await gateway(tmp_path, monkeypatch, daemon=daemon)
+    add_engine(server, manager)
     sid = next(iter(server.live))
     asked, ended = [], []
 
@@ -355,6 +366,80 @@ async def test_jobs_with_arguments_sends_no_ui_request(tmp_path, monkeypatch, co
     assert result["type"] == "message" and result["output"] and asked == [] and ended == []
 
 
+async def automation(tmp_path, monkeypatch, command):
+    """A server whose engine has cron jobs, and a function that answers the menu of ``command``: line, questions."""
+    server, manager, _ = await gateway(tmp_path, monkeypatch)
+    eng = add_engine(server, manager)
+    cmd, sid = build_registry().get(command), next(iter(server.live))
+
+    async def choose(**answers):
+        asked = []
+        line = await menu_mod.build(cmd.menu, command, server, sid, answering({"Run": "Run", **answers}, asked))
+        return line, asked
+
+    async def run(line):
+        return (await cmd.handle(server, sid, line.partition(" ")[2]))["output"]
+
+    return eng, choose, run
+
+
+async def test_the_new_schedule_menu_builds_an_add_line_that_creates_the_job(tmp_path, monkeypatch):
+    eng, choose, run = await automation(tmp_path, monkeypatch, "schedule")
+    line, asked = await choose(
+        Action="Add", Session="a new one", Name="night", Schedule="every hour", Prompt="--yolo is no flag here"
+    )
+    assert [[q["header"] for q in page] for page in asked] == [
+        *(["Action"], ["Model", "Session", "Name"], ["Schedule"], ["Prompt"], ["Run"]),
+    ]
+    assert line == "/schedule add --fresh --name night -- 1h '--yolo is no flag here'"
+    assert "Scheduled" in await run(line)
+    [job] = eng.db.rows("jobs")
+    assert (job["name"], job["prompt"], job["fresh"], job["mode"]) == ("night", "--yolo is no flag here", 1, "auto")
+    line, _ = await choose(Action="Add", Session="one for all runs", Schedule="*/7 * * * *", Prompt="look")
+    assert parse_add(shlex.split(line)[2:]) == ({}, set(), ["*/7 * * * *", "look"])
+
+
+@pytest.mark.parametrize(
+    ("action", "word", "state", "left"),
+    [
+        ("Run", "run", "active", "active"),
+        ("Pause", "pause", "active", "paused"),
+        ("Resume", "resume", "paused", "active"),
+        ("Remove", "rm", "paused", None),
+    ],
+)
+async def test_each_schedule_action_picks_a_job_and_its_line_runs(tmp_path, monkeypatch, action, word, state, left):
+    eng, choose, run = await automation(tmp_path, monkeypatch, "schedule")
+    with pytest.raises(menu_mod.NothingToChoose):
+        await choose(Action=action)
+    job = eng.jobs.add(prompt="p", schedule="1h", name="fix")
+    if state == "paused":
+        eng.jobs.pause(job["id"])
+    line, asked = await choose(Action=action, Job=f"fix ({job['id']})")
+    assert line == f"/schedule {word} {job['id']}"
+    assert asked[-1][0]["choices"][0] == ("Cancel" if action == "Remove" else "Run")
+    assert job["id"] in await run(line)
+    assert [r["state"] for r in eng.db.rows("jobs")] == ([left] if left else [])
+    assert action != "Run" or eng.db.rows("jobs")[0]["run_requested"] == 1
+
+
+@pytest.mark.parametrize("bare", ["schedule", "cron"])
+async def test_a_bare_schedule_opens_its_menu(tmp_path, monkeypatch, bare):
+    answers = {"Action": "List", "Run": "Run"}
+    result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, answers, command=bare)
+    assert result["type"] == "menu" and len(asked) == 2
+    assert ended == [{"command": "/schedule list", "notice": ""}]
+
+
+@pytest.mark.parametrize(
+    ("args", "text"),
+    [("list", "No scheduled jobs"), ("--no-ui", "No scheduled jobs"), ("add", "Usage"), ("rm x", "No such job")],
+)
+async def test_schedule_with_arguments_sends_no_ui_request(tmp_path, monkeypatch, args, text):
+    result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, {}, command=f"schedule {args}")
+    assert text in result["output"] and asked == [] and ended == []
+
+
 async def test_no_ui_is_the_text_form(tmp_path, monkeypatch):
     result, *_ = await open_menu(tmp_path, monkeypatch, {}, command="task --no-ui")
     assert result["output"] == "No tasks."
@@ -488,6 +573,12 @@ def test_jobs_with_a_subcommand_runs_at_once(shell):
     for no_ui in ([], ["--no-ui"]):
         result, launched, sent = shell("jobs", *no_ui, "create", "--once-more", "fix it")
         assert result.exit_code == 0 and launched == [] and sent.pop().endswith(" --once-more 'fix it'")
+
+
+def test_schedule_with_a_subcommand_runs_at_once(shell):
+    for no_ui in ([], ["--no-ui"]):
+        result, launched, _ = shell("schedule", *no_ui, "list")
+        assert result.exit_code == 0 and launched == [] and "No scheduled jobs" in result.output
 
 
 def test_without_a_tui_the_shell_asks_with_the_arrow_key_prompt(shell, monkeypatch):

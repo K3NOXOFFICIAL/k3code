@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 NO_UI_FLAG = "--no-ui"
 #: Shell commands whose bare form opens the menu of the slash command of the same name (cli.py: ``_bare_menu``).
-SHELL_MENUS = frozenset({"jobs", "task"})
+SHELL_MENUS = frozenset({"jobs", "schedule", "task"})
 RUN, CANCEL = "Run", "Cancel"
 
 

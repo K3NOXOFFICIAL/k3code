@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,8 @@ from k3code.automation.nlcron import nl_to_schedule
 from k3code.automation.unattended_perms import YOLO_WARNING, mode_badge
 from k3code.commands import CommandDef
 from k3code.commands._util import reply, split_args
+from k3code.commands.menu import Action, Choice, Menu, MenuState, Step
+from k3code.commands.menu_choices import Pick, interval_choices, job_choices, model_choices
 from k3code.reliability import sandbox
 
 USAGE = (
@@ -23,7 +26,57 @@ _SWITCHES = ("--yolo", "--fresh")
 _OPTIONS = ("--cwd", "--model", "--name")
 
 
+def _jobs(*states: str) -> Pick:
+    async def choices(state: MenuState) -> Sequence[Choice]:
+        return job_choices((await state.ctx.ensure_automation()).db.rows("jobs"), states)
+
+    return choices
+
+
+def _job(question: str, *states: str) -> tuple[tuple[Step, ...], ...]:
+    return ((Step("Job", question, _jobs(*states), text=()),),)
+
+
+_ADD = (
+    (
+        Step("Model", "Which model?", model_choices),
+        Step(
+            "Session",
+            "Which session does a run use?",
+            (
+                Choice("one for all runs", help="every run continues it"),
+                Choice("a new one", ("--fresh",), "every run starts from nothing"),
+            ),
+        ),
+        Step("Name", "What is it called?", (Choice("like the prompt", help="its first words"),), text=("--name",)),
+    ),
+    (
+        Step(
+            "Schedule",
+            "When does it run? (or type a cron expression or a text like every weekday at 9)",
+            interval_choices(lambda v: ("--", v)),  # after the -- nothing typed counts as a flag
+            text=("--",),
+        ),
+    ),
+    (Step("Prompt", "What should it do?", text=()),),
+)
+
+MENU = Menu(
+    "What do you want to do with scheduled jobs?",
+    (
+        Action("Add", ("add",), "run a prompt on a schedule", _ADD),
+        Action("List", ("list",), "show the jobs and their last runs"),
+        Action("Run", ("run",), "run a job now", _job("Run which job?", "active")),
+        Action("Pause", ("pause",), "hold a job", _job("Pause which job?", "active")),
+        Action("Resume", ("resume",), "continue a paused job", _job("Resume which job?", "paused")),
+        Action("Remove", ("rm",), "delete a job", _job("Remove which job?"), confirm="Remove this job for good?"),
+    ),
+)
+
+
 class ScheduleCommand(CommandDef):
+    menu = MENU
+
     def __init__(self) -> None:
         super().__init__(name="schedule", help=USAGE, aliases=["cron"])
 

@@ -2210,9 +2210,13 @@ def _scheduler_db() -> Any:
     return db, JobScheduler(db, None, SystemClock())  # type: ignore[arg-type]  # CRUD only; the daemon runs jobs
 
 
-@cli.group("schedule")
-def schedule_group() -> None:
-    """Manage cron jobs (the daemon runs them; changes are picked up within seconds)."""
+@cli.group("schedule", invoke_without_command=True)
+@click.option("--no-ui", is_flag=True, help="Never open the menu")
+@click.pass_context
+def schedule_group(ctx: click.Context, no_ui: bool) -> None:
+    """Manage cron jobs (the daemon runs them; changes are picked up within seconds). Alone it opens a menu."""
+    if ctx.invoked_subcommand is None:
+        _bare_menu(ctx, "schedule", no_ui)
 
 
 @schedule_group.command("add")
