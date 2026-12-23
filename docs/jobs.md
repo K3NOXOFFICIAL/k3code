@@ -54,6 +54,20 @@ This page covers the `/jobs` commands and what a job needs from the machine.
   `LOOP_COMPLETE` does not end it. It resumes after a daemon restart.
 - Failed, blocked and identical turns are delayed (5 s up to 15 min). They never pause or fail the task.
 - `--once` runs one turn and ends.
+- `--until-done` sets the task as the session's `/goal` and ends when the goal's judge says it is done. Failed turns are
+  retried. The task pauses when the goal waits for you: you paused or cleared it, its plan was refused, or it needs input.
+  `/unpause`, `/goal resume` or `/jobs bg <id>` continues both; a cleared goal is set to the task again.
+- A budget cap or a KILL file ends an `--until-done` task after the turn in progress. `/goal resume` during a retry delay
+  starts the next tick at once. `/jobs rm` pauses the goal of a task that is not done. After a done task, `/jobs bg <id>`
+  runs it again with its budget; `/goal resume` only says so, and a new `/goal <text>` runs as in any session.
+- A goal has no turn limit by default. With `goal.max_turns` above 0 in the config, an `--until-done` task pauses at that
+  many turns; continuing it starts the count again.
+- A task session gets no sub-agents: no `task` or `agent_run` tool, no fan-out, no ultra modes, no `/bg` or
+  `/jobs create`.
+- `/pause`, `/unpause` and `/stop` work on a task in its session, and `p` and `x` on its row in the agent view. A pause
+  ends the turn after the step in progress; a stop ends the task for good, until `/jobs bg <id>`.
+- A stop pauses the session's active `/goal` as "task stopped"; `/goal resume` continues it, for an `--until-done` task
+  `/jobs bg <id>` alone. Loops and schedules bound to the session of a stopped or failed task are held.
 - `k3code task list` shows the tasks. `k3code task stop` stops all of them, `k3code task stop <id>` stops one.
 - `k3code task` and `/task` alone open a menu: New, List, Stop, Pause, Resume. It builds a command line, shows it and
   runs it after you agree. Esc closes the menu at any step (in a list with

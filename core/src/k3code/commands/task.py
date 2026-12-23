@@ -38,21 +38,24 @@ from k3code.setup.prompter import InteractivePrompter, Prompter
 
 USAGE = (
     "/task create [flags] <text> | list | stop [id]\n"
-    "/task create [--once] [--provider P] [--model M] [--effort E] [--mode auto|accept-edits] [--yolo] [--name N]\n"
-    "             [--cwd P] [--budget-usd X] [--max-tokens N] [--budget-per job|day]\n"
+    "/task create [--once | --until-done] [--provider P] [--model M] [--effort E]\n"
+    "             [--mode auto|accept-edits] [--yolo] [--name N] [--cwd P]\n"
+    "             [--budget-usd X] [--max-tokens N] [--budget-per job|day]\n"
     "             [--allow RULE]... [--deny RULE]...\n"
-    "             works on the task until /task stop; --once: one turn. Flags come before the text (-- ends them).\n"
+    "             works on the task until /task stop; --once: one turn; --until-done: until a judge says it is done.\n"
+    "             Flags come before the text (-- ends them).\n"
     "/task stop [id]: stop one task (id, name or unique prefix), without an id all of them"
 )
 PLACEHOLDER = "__TASK__"
 DEFAULT_CHOICE = "default"  # guided prompt: send no flag, so the daemon's default applies
 GUIDED_MODES = (DEFAULT_MODE, "accept-edits")  # yolo needs the --yolo flag
+GUIDED_LENGTHS = {"yes": set[str](), "until done": {"--until-done"}, "no": {"--once"}}
 _PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "task.md"
 _VALUE_FLAGS = (
     *("--provider", "--model", "--effort", "--mode", "--name", "--cwd"),
     *("--budget-usd", "--max-tokens", "--budget-per", "--allow", "--deny"),
 )
-_BOOL_FLAGS = ("--once", "--yolo")
+_BOOL_FLAGS = ("--once", "--until-done", "--yolo")
 
 
 class MissingText(JobsUsageError):
@@ -79,6 +82,8 @@ def _scan(tokens: list[str]) -> Flags:
     values, switches, words = _scan_flags(tokens, prompt_follows=True, value_flags=_VALUE_FLAGS, bool_flags=_BOOL_FLAGS)
     if values.get("--mode", [""])[-1] == "yolo" and "--yolo" not in switches:
         raise JobsUsageError("a task runs without any approval only with --yolo")
+    if {"--once", "--until-done"} <= switches:
+        raise JobsUsageError("use --once or --until-done, not both")
     return values, switches, words
 
 
@@ -136,8 +141,9 @@ def guided(
     ask("--effort", "Effort", [DEFAULT_CHOICE, *(e for e in EFFORT_WORDS if e != DEFAULT_CHOICE)], DEFAULT_CHOICE)
     if "--yolo" not in on:
         ask("--mode", "Mode", list(GUIDED_MODES), DEFAULT_MODE)
-    if "--once" not in on and not prompter.confirm("continuous", "Keep going until you stop it?", True):
-        on.add("--once")
+    if not on & {"--once", "--until-done"}:
+        answer = prompter.select("continuous", "Keep going until you stop it?", list(GUIDED_LENGTHS), "yes")
+        on |= GUIDED_LENGTHS[answer]
     text = prompter.text("task", "Task").strip()
     if not text:
         raise JobsUsageError("no task given: nothing was created")
@@ -199,7 +205,11 @@ _NEW = (
         Step(
             "Continuous",
             "Keep going until you stop it?",
-            (Choice("Yes", help="until /task stop"), Choice("No", ("--once",), "one turn")),
+            (
+                Choice("Yes", help="until /task stop"),
+                Choice("Until done", ("--until-done",), "until a judge says it is done"),
+                Choice("No", ("--once",), "one turn"),
+            ),
         ),
     ),
     (Step("Task", "What should it work on?", text=("--",)),),
@@ -288,14 +298,15 @@ class TaskCommand(CommandDef):
         if origin is None:
             return reply("/task create: no active session.")
         values, switches, words = parsed
-        task, once = " ".join(words).strip(), "--once" in switches
+        task, once, until_done = " ".join(words).strip(), "--once" in switches, "--until-done" in switches
 
         def last(flag: str) -> str | None:
             return values[flag][-1] if flag in values else None
 
         try:
             spec = _spec({k: v for k, v in values.items() if k != "--model"}, switches, task_prompt(task))
-            spec.forever, spec.max_turns = not once, 1 if once else None
+            bounded = once or until_done
+            spec.forever, spec.max_turns = not bounded, 1 if bounded else None
             effort = last("--effort")
             tune = TuneRequest(
                 provider=last("--provider"),
@@ -306,18 +317,24 @@ class TaskCommand(CommandDef):
             return reply(f"/task create: {e}")
         jobs = (await ctx.ensure_automation()).agent_jobs
         cwd = os.path.realpath(spec.cwd or origin.stored.cwd or ".")
-        live = ctx.create_job_session(origin, prompt=task, cwd=cwd, model=origin.stored.model or "")
+        live = ctx.create_job_session(origin, prompt=task, cwd=cwd, model=origin.stored.model or "", no_subagents=True)
         try:
             if not tune.empty:
                 apply_tune(ctx, live, tune)
             kwargs = _job_kwargs(spec, live.stored.cwd or cwd, live.stored.model or "")
-            row = jobs.create(session_id=live.session_id, task=task, **kwargs)
+            if until_done:  # before the job: its first tick may run at once
+                ctx.goal_manager(live).set(task)
+            row = jobs.create(session_id=live.session_id, task=task, until_done=until_done, **kwargs)
         except (ValueError, ScheduleError) as e:  # TuneError is a ValueError; a rejected task leaves no session behind
+            ctx.goal_manager(live).clear()
             ctx.store.delete(live.session_id)
             ctx.live.pop(live.session_id, None)
             return reply(f"/task create: {e}")
+        if until_done:
+            ctx.emit_goal(live)
+        how = "one turn" if once else "until done" if until_done else "continuous"
         lines = [
-            f"Task {row['name']} ({row['id']}) started: {'one turn' if once else 'continuous'}, "
+            f"Task {row['name']} ({row['id']}) started: {how}, "
             f"permissions {mode_badge(spec.mode)}, session {live.session_id[:8]}.",
             f"Stop it with `k3code task stop {row['id']}`; open it with `k3code attach {live.session_id}`.",
         ]

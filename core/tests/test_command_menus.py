@@ -216,19 +216,20 @@ async def open_menu(tmp_path, monkeypatch, answers, *, command="task", menu=True
     return result, asked, ended, manager
 
 
-async def test_the_new_menu_builds_the_command_line_the_text_handler_runs(tmp_path, monkeypatch):
-    answers = {"Action": "New", "Provider": "default", "Effort": "high", "Continuous": "No"}
+@pytest.mark.parametrize(("length", "flag"), [("No", "--once"), ("Until done", "--until-done")])
+async def test_the_new_menu_builds_the_command_line_the_text_handler_runs(tmp_path, monkeypatch, length, flag):
+    answers = {"Action": "New", "Provider": "default", "Effort": "high", "Continuous": length}
     answers |= {"Task": "fix it's bug", "Run": "Run"}
     result, asked, ended, _ = await open_menu(tmp_path, monkeypatch, answers)
     assert result == {"type": "menu", "output": ""}
-    line = "/" + shlex.join(["task", "create", "--effort=high", "--once", "--", "fix it's bug"])
+    line = "/" + shlex.join(["task", "create", "--effort=high", flag, "--", "fix it's bug"])
     assert ended == [{"command": line, "notice": ""}]
     assert [[q["header"] for q in page] for page in asked] == [
         *(["Action"], ["Provider"], ["Model", "Effort", "Mode", "Continuous"], ["Task"], ["Run"]),
     ]
     assert line in asked[-1][0]["question"]  # shown before it runs
     values, switches, words = task_mod._scan(shlex.split(line)[2:])
-    assert (values, switches, words) == ({"--effort": ["high"]}, {"--once"}, ["fix it's bug"])
+    assert (values, switches, words) == ({"--effort": ["high"]}, {flag}, ["fix it's bug"])
 
 
 @pytest.mark.parametrize("answers", [{}, {"Action": "List", "Run": "Cancel"}, {"Action": "New"}])
