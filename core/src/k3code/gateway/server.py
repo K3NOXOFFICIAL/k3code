@@ -282,6 +282,11 @@ class HarnessPrompt(str):
     a prefix of the text. Like :class:`TypedPrompt`, the type travels with the text through ``pending_prompts``."""
 
 
+class UnattendedPrompt(str):
+    """A prompt a keeper outside the daemon sent (``prompt.submit`` with ``automated`` and ``background``): nobody
+    asked for it now, unlike the TUI's own ``automated`` text. The type travels through ``pending_prompts``."""
+
+
 @dataclass
 class _Route:
     """Where a typed prompt goes instead of a normal turn: the job (or the immediate reply) and what to announce."""
@@ -2190,14 +2195,19 @@ class GatewayServer:
 
     def _next_prompt(self, session: LiveSession, status: str) -> str | None:
         """The queued prompt to run after a turn that ended with ``status``; None when none may run now. A paused
-        k3task runs only what the user typed: anything queued for it by its keeper or the harness stays queued."""
+        k3task runs only what the user typed: anything queued for it by its keeper or the harness stays queued. So do
+        a keeper's and a /goal resume's prompts while the goal's plan is refused: they would run its task ungated."""
         pending = self._pending_prompts(session)
         if not pending or status in ("interrupted", "halted") or (status == "paused" and session.task_paused):
             return None
-        if not session.task_paused:
-            return pending.pop(0)
+        refused = self.goal_manager(session).plan_refused
         for i, text in enumerate(pending):
-            if isinstance(text, TypedPrompt):
+            if session.task_paused:
+                runs = isinstance(text, TypedPrompt)
+            else:  # the unpause prompt asks for a refused plan again (see _run_turn_locked)
+                held = isinstance(text, (UnattendedPrompt, HarnessPrompt)) and text != TASK_RESUME_PROMPT
+                runs = not (refused and held)
+            if runs:
                 session.pausing = False
                 return pending.pop(i)
         return None
@@ -5038,11 +5048,18 @@ async def _prompt_submit(server: GatewayServer, params: dict[str, Any]) -> dict[
         raise _InvalidParams("the user stopped this session: it takes no more unattended prompts")
     if session.task_paused and params.get("automated") is True and params.get("background"):
         raise _InvalidParams("this k3task is paused: it takes no unattended prompts until /unpause")
+    unattended = params.get("automated") is True and bool(params.get("background"))
+    if unattended and server.goal_manager(session).plan_refused:  # a paused goal is not gated: its task would just run
+        raise _InvalidParams(
+            "the goal's plan was not approved: no unattended prompts until /goal resume or /goal clear"
+        )
     server.last_user_activity = time.time()
     spans.mark("key_enter", session=session.session_id, chars=len(str(text)))
     # `automated`: text the TUI generated (a /skill expansion, the /go send, an accepted proposal), not typed by the
     # user. Only typed text is checked for wake words and the ultracode mode, now or when it drains from the queue.
     prompt = str(text) if params.get("automated") is True else TypedPrompt(text, _paste_spans(params, text))
+    if unattended:
+        prompt = UnattendedPrompt(text)
     if session.resume_prompt and str(text) == session.resume_prompt:
         prompt = HarnessPrompt(text)
     if session.turn_in_flight:

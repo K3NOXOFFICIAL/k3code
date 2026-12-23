@@ -7,11 +7,13 @@ import asyncio
 
 import pytest
 
+from k3code.automation.server_runner import ServerRunner
 from k3code.autonomy.plan_first import GateResult
 from k3code.gateway.server import MAX_UNANSWERED, MAX_WANDER_STOPS, TASK_RESUME_PROMPT, ApprovalTimeout, TypedPrompt
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
 from k3code.router import Router, build_chain
 from m1cmd_helpers import cmd, make_server, rpc
+from test_agent_view_stop import KEEP_GOING
 
 
 class _Scripted:
@@ -405,6 +407,72 @@ async def test_an_unpaused_k3task_asks_again_for_the_plan_that_was_refused(tmp_p
     server.unpause_task(live)
     await asyncio.wait_for(live.turn_task, 20)
     assert len(asked) == 3 and (tmp_path / "a.txt").exists() and not mgr.state.regate
+    await server.close()
+
+
+async def _refused_k3task(tmp_path, monkeypatch, *, while_asked=None):
+    """A k3task whose goal's plan the user just denied. ``while_asked`` runs once, while the plan is shown."""
+    hooks = [while_asked] if while_asked else []
+    write = [_call(9, "write", path="a.txt", content="x")]
+    gate = {"gate_unattended": True}  # else a background session is never gated in the first place
+    server, live, provider, _ = _setup(tmp_path, monkeypatch, ["## Goal\nwrite a.txt", write], autonomy=gate)
+    _k3task(server, live)
+    server.session = live
+
+    async def deny(*a, **k):
+        while hooks:
+            await hooks.pop()(server, live)
+        return {"choice": "deny"}
+
+    monkeypatch.setattr(server, "_ask_client", deny)
+    _gated(live)
+    live.turn_task = asyncio.create_task(server._run_turn(live, server.goal_manager(live).kick_prompt()))
+    await asyncio.wait_for(live.turn_task, 20)
+    assert server.goal_manager(live).plan_refused
+    return server, live, provider
+
+
+async def test_a_keeper_does_not_run_a_goal_whose_plan_was_refused(tmp_path, monkeypatch):
+    server, live, provider = await _refused_k3task(tmp_path, monkeypatch)
+    before = _prompts(live)
+    sent = await rpc(server, "prompt.submit", {**KEEP_GOING, "session_id": live.session_id})
+    await asyncio.wait_for(live.turn_task, 20)
+    assert provider.n == 1 and _prompts(live) == before  # the planner's call only
+    assert "plan was not approved" in sent["error"]["message"]
+    assert "the user stopped this session" not in sent["error"]["message"]  # the keeper would exit on that
+
+    assert "error" not in await rpc(server, "prompt.submit", {"session_id": live.session_id, "text": "what happened?"})
+    await asyncio.wait_for(live.turn_task, 20)
+    assert provider.n > 1 and "what happened?" in _prompts(live)  # the user's own prompt runs as before
+
+    server.goal_manager(live).clear()  # the refused task is gone: the keeper goes on
+    assert "error" not in await rpc(server, "prompt.submit", {**KEEP_GOING, "session_id": live.session_id})
+    await asyncio.wait_for(live.turn_task, 20)
+    await server.close()
+
+
+async def test_a_job_tick_is_held_while_its_sessions_goal_plan_is_refused(tmp_path, monkeypatch):
+    server, live, provider = await _refused_k3task(tmp_path, monkeypatch)
+    before = _prompts(live)
+    result = await ServerRunner(server).run_prompt("tick", session_id=live.session_id)
+    assert provider.n == 1 and _prompts(live) == before
+    assert result.extra.get("held")  # a job looks again later, and counts no failure
+    other = await ServerRunner(server).run_prompt("tick", cwd=str(tmp_path))  # a job with its own session
+    assert not other.extra.get("held") and provider.n > 1
+    await server.close()
+
+
+async def test_prompts_queued_behind_a_refused_plan_wait_unless_the_user_sent_them(tmp_path, monkeypatch):
+    async def queue(server, live):
+        live.resume_prompt = "the prompt of an earlier /goal resume"
+        for params in (KEEP_GOING, {"text": live.resume_prompt}, {"text": "SKILL BODY", "automated": True}):
+            sent = await rpc(server, "prompt.submit", {**params, "session_id": live.session_id})
+            assert sent["result"]["status"] == "queued"
+
+    server, live, _ = await _refused_k3task(tmp_path, monkeypatch, while_asked=queue)
+    assert _prompts(live)[-1] == "SKILL BODY"  # a command the user typed: the TUI sends its expansion as automated
+    assert KEEP_GOING["text"] not in _prompts(live) and live.resume_prompt not in _prompts(live)
+    assert live.pending_prompts == [KEEP_GOING["text"], live.resume_prompt]
     await server.close()
 
 

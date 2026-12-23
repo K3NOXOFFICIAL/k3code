@@ -150,10 +150,11 @@ class ServerRunner:
                     )
                 await asyncio.sleep(BUSY_POLL_S)
                 waited += BUSY_POLL_S
-            if live.task_paused:  # the user paused this k3task: held, not failed
+            refused = srv.goal_manager(live).plan_refused  # a paused goal is not gated: the tick would run its task
+            if live.task_paused or refused:  # held, not failed: a job looks again later
                 return RunResult(
                     status="failed",
-                    error="this k3task session is paused",
+                    error="the goal's plan was not approved" if refused else "this k3task session is paused",
                     failure_kind="other",
                     session_id=live.session_id,
                     extra={"held": True},
