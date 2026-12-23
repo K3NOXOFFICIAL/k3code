@@ -100,7 +100,7 @@ function mount(request: ClarifyReq, cols = 100) {
   const stdout = new PassThrough();
   let output = "";
 
-  Object.assign(stdout, { columns: 100, isTTY: false, rows: 30 });
+  Object.assign(stdout, { columns: cols, isTTY: false, rows: 30 });
   stdout.on("data", (chunk) => {
     output += String(chunk);
   });
@@ -527,6 +527,104 @@ describe("QuestionPicker in a short terminal", () => {
       [4, 5, 6],
       [4, 5, 6],
     ]);
+  });
+
+  // What a command menu asks before it runs something (`Action.confirm` in commands/menu.py).
+  const LAST = "/learned edit g1 -- the-end";
+  const confirm = (lines: number): ClarifyBatchQuestion => ({
+    choices: ["Cancel", "Run"],
+    header: "Run",
+    menu: true,
+    qid: "q1",
+    question: [
+      ...Array.from(
+        { length: lines },
+        (_, i) => `<${i + 1}> what this action will change`,
+      ),
+      LAST,
+    ].join("\n"),
+  });
+
+  it.each([
+    [24, 100],
+    [24, 40],
+    [15, 100],
+    [15, 40],
+    [15, 30],
+  ])(
+    "scrolls a long confirm question to its last line at %i rows, %i columns",
+    async (rows, cols) => {
+      Object.defineProperty(process.stdout, "rows", {
+        configurable: true,
+        value: rows,
+        writable: true,
+      });
+
+      const view = open(req([confirm(30)]), cols);
+
+      await waitFor(() => expect(view.frame()).toContain("[ / ] scroll"));
+      await settle(60);
+
+      let page = view.frame();
+      let all = "";
+
+      // Every page fits, keeps both options with the cursor on Cancel, and says where it is.
+      for (let n = 0; n < 60; n++) {
+        const lines = page.replace(/\n+$/, "").split("\n");
+
+        expect(lines.length).toBeLessThanOrEqual(rows - 5);
+        expect(page).toContain("▸ 1. Cancel");
+        expect(page).toContain("  2. Run");
+        expect(page).toMatch(/\[ \/ \] scroll · lines \d+-\d+/);
+        all += page;
+
+        if (page.includes("the-end")) {
+          break;
+        }
+
+        const at = view.mark();
+
+        await view.press("]");
+        await waitFor(() => expect(view.since(at)).toContain("scroll"));
+        page = view.since(at);
+      }
+
+      for (let i = 1; i <= 30; i++) {
+        expect(all).toContain(`<${i}>`);
+      }
+
+      expect(page).toContain("the-end");
+      expect(view.onClarifyBatch).not.toHaveBeenCalled();
+
+      const at = view.mark();
+
+      await view.press("[");
+      await waitFor(() => expect(view.since(at)).toContain("scroll"));
+      expect(view.since(at)).not.toContain("the-end");
+
+      // Scrolling moved no option: Enter still cancels.
+      await view.press(ENTER);
+      await waitFor(() =>
+        expect(view.onClarifyBatch).toHaveBeenCalledWith({
+          answers: { q1: "Cancel" },
+        }),
+      );
+    },
+  );
+
+  it("offers no scrolling when the question fits", async () => {
+    Object.defineProperty(process.stdout, "rows", {
+      configurable: true,
+      value: 24,
+      writable: true,
+    });
+
+    const view = open(req([confirm(11)]));
+
+    await waitFor(() => expect(view.frame()).toContain("Esc cancel"));
+    expect(view.frame()).toContain("<1>");
+    expect(view.frame()).toContain(LAST);
+    expect(view.frame()).not.toContain("scroll");
   });
 });
 
