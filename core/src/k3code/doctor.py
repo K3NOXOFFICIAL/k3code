@@ -471,10 +471,20 @@ def check_daemon_version(running: str | None) -> Check:
     """A daemon started before an update keeps running the old code until it is restarted."""
     from k3code.paths import data_dir
 
-    link = data_dir() / "current"
+    data = data_dir()
+    link = data / "current"
     if not running or not link.is_symlink():
         return Check("daemon-version", OK, "not comparable (daemon not running or no installed `current`)")
-    name = link.resolve().name
+    resolved = link.resolve()
+    versions = (data / "versions").resolve()
+    if not resolved.is_relative_to(versions):
+        return Check(
+            "daemon-version",
+            WARN,
+            f"`current` points at {resolved}, which is not in {versions} (it may run code from an arbitrary place)",
+            f"re-run the installer, or point `current` at a directory in {versions}",
+        )
+    name = resolved.name
     # a version dir is "<version>" or "<version>-src.<sha>"
     if name == running or name.startswith(f"{running}-"):
         return Check("daemon-version", OK, f"daemon runs {running}")

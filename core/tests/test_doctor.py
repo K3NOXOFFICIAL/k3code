@@ -353,6 +353,22 @@ def test_daemon_version_check_compares_with_the_current_symlink(monkeypatch, tmp
     assert doctor.check_daemon_version("1.2.3").status == doctor.OK  # "<version>-src.<sha>" dirs match
 
 
+def test_daemon_version_check_warns_when_current_points_outside_versions(monkeypatch, tmp_path):
+    """A ``current`` symlink that resolves outside ``versions/`` runs code from an arbitrary place: the check says so
+    instead of comparing the version name."""
+    from k3code import doctor
+
+    data = tmp_path / "data"
+    (data / "versions").mkdir(parents=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    monkeypatch.setenv("K3CODE_DATA", str(data))
+    (data / "current").symlink_to(outside)
+    chk = doctor.check_daemon_version("1.2.3")
+    assert chk.status == doctor.WARN
+    assert "not in" in chk.detail and "arbitrary place" in chk.detail
+
+
 def test_install_links_check_flags_a_dangling_current_and_a_missing_previous(monkeypatch, tmp_path):
     from k3code import doctor
 
