@@ -717,7 +717,7 @@ class AgentLoop:
     # only the latter vouches for may write, so it batches with its own kind alone, never with a read.
     # The stop checks (max_tool_errors, the loop guard, an interrupt) act between batches, so the rest of a batch has
     # run when one of its calls trips a limit. That overshoot (up to MAX_PARALLEL_CALLS - 1 calls) is accepted for
-    # reads; a batch of calls that may write is kept too short to pass max_tool_errors (_batch_cap).
+    # reads; a batch of calls that may write (sub-agents can too) is kept too short to pass max_tool_errors (_batch_cap).
     def _batch_kind(self, tc: ToolCall) -> str | None:
         """Which calls ``tc`` may run beside: those of the same kind; None: it runs alone."""
         if tc.name in ("bash", EXIT_PLAN_TOOL) or tc.name == INVALID_TOOL_CALL:
@@ -733,7 +733,7 @@ class AgentLoop:
 
     def _batch_cap(self, kind: str | None) -> int:
         """The most calls of ``kind`` in the next batch."""
-        if kind != "write" or not self.max_tool_errors:
+        if kind not in ("write", "task") or not self.max_tool_errors:
             return MAX_PARALLEL_CALLS
         return max(1, min(MAX_PARALLEL_CALLS, self.max_tool_errors - self._tool_errors))
 
