@@ -52,7 +52,6 @@ PENDING: frozenset[str] = frozenset(
         "import",
         "k3jobs",
         "learn",
-        "learned",
         "mcp",
         "memory",
         "model",
@@ -1257,3 +1256,73 @@ async def test_autocompact_limits_past_the_window_are_labelled_and_asked_about(t
     assert asked[-1][0]["choices"][0] == "Cancel" and "never compact" in asked[-1][0]["question"]
     _, asked = await choose(Action="Set", Limit="60%")
     assert asked[-1][0]["choices"][0] == "Run"
+
+
+async def test_learned_menu(tmp_path, monkeypatch):
+    from k3code.commands import learned_cmd
+    from k3code.learning import distiller, gotchas
+    from k3code.memory import learned_notes_path
+    from k3code.paths import home
+
+    await only_bare_opens(tmp_path, monkeypatch, "learned", "list")
+    server, choose, run = await session_menu(tmp_path, monkeypatch, "learned")
+    assert (await choose(Action="List"))[0] == "/learned --no-ui"
+    with pytest.raises(menu_mod.NothingToChoose):
+        await choose(Action="Forget")
+    cwd = learned_cmd.session_cwd(server, next(iter(server.live)))
+    notes = learned_notes_path(cwd)
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("- build with make\n- keep this\n- build with make\n")
+    prefs = [distiller.Preference(text=t, confidence=0.9, evidence=3, updated=1.0) for t in ("likes tabs", "terse")]
+    distiller.write_preferences_json(home(), prefs)
+    ids = {i.text: i.id for i in learned_cmd.collect(cwd)}
+
+    forget = {"Action": "Forget", "Item": f"build with make ({ids['build with make']})"}
+    line, asked = await choose(**forget)
+    assert line == f"/learned forget {ids['build with make']}" and len(asked[1][0]["choices"]) == 4
+    question = asked[-1][0]
+    assert question["choices"][0] == "Cancel" and "2 identical lines" in question["question"]
+    assert "build with make" in question["question"] and str(notes) in question["question"]
+    assert (await choose(**forget, Run=""))[0] is None and (await choose(Action="Forget"))[0] is None
+    await run(line)
+    assert notes.read_text() == "- keep this\n"
+
+    pick = f"likes tabs ({ids['likes tabs']})"
+    for typed in ("--all", "-y", "it's -- fine"):  # never a flag
+        line, asked = await choose(Action="Edit", Item=pick, Text=typed)
+        assert shlex.split(line)[1:] == ["edit", ids[pick.rpartition(" (")[0]], "--", typed]
+        assert asked[-1][0]["choices"][0] == "Cancel" and f"new: {typed}" in asked[-1][0]["question"]
+        assert "Edited" in await run(line)
+        ids = {i.text: i.id for i in learned_cmd.collect(cwd)}
+        pick = f"{typed} ({ids[typed]})"
+    assert len(asked[1][0]["choices"]) == 2  # only preferences
+    assert "Usage" in await run(f"/learned edit {ids['terse']} --")
+    assert "Edited" in await run(f"/learned edit {ids['terse']} very terse")
+
+    gotchas.append_gotcha(gotchas.gotchas_path(learned_cmd.project_id(cwd), home()), "accepted")
+    line, asked = await choose(Action="Purge this project")
+    assert line == "/learned purge --yes" and asked[-1][0]["choices"][0] == "Cancel"
+    assert f"- {notes}" in asked[-1][0]["question"] and "very terse" not in asked[-1][0]["question"]
+    assert (await choose(Action="Purge this project", Run=""))[0] is None and notes.is_file()
+    assert "Purged 1 file(s)" in await run(line)
+    line, asked = await choose(Action="Purge everything")
+    assert line == "/learned purge --all --yes" and "very terse" in asked[-1][0]["question"]
+    assert "2 learned preference(s)" in await run(line)
+    assert [i.text for i in learned_cmd.collect(cwd)] == ["accepted"]
+
+
+async def test_forgetting_an_overlay_says_what_happens_to_it(tmp_path, monkeypatch):
+    from k3code.commands import learned_cmd
+    from k3code.paths import home
+
+    _, choose, _ = await session_menu(tmp_path, monkeypatch, "learned")
+    (home() / "overlays").mkdir(parents=True, exist_ok=True)
+    (home() / "overlays" / "x1-terse.md").write_text("answer tersely")
+    item = next(i for i in learned_cmd.collect(tmp_path) if i.kind == "overlay")
+    _, asked = await choose(Action="Forget", Item=f"answer tersely ({item.id})")
+    assert "The file is deleted." in asked[-1][0]["question"]
+    monkeypatch.setattr(learned_cmd, "_active_overlay_ids", lambda exps: {"x1"})
+    _, asked = await choose(Action="Forget", Item=f"answer tersely ({item.id})")
+    assert "experiment is rolled back" in asked[-1][0]["question"]
+    _, asked = await choose(Action="Purge this project")
+    assert "No such file exists now." in asked[-1][0]["question"]

@@ -63,6 +63,7 @@ Esc closes the menu.
 | `/maxagents` (no shell command) | Per run, At once (each saved or for this session), Reset this session, Status |
 | `/advisor` (no shell command) | Set, Set for this session, Ask, Accept, Show |
 | `/review` (no shell command) | All changes, Staged, Unstaged, Since a base, Path |
+| `/learned` (the shell has `k3code learned list` and `forget`) | List, Forget, Edit, Purge this project, Purge everything |
 | `/scope` (no shell command) | trivial, small, medium, large, huge, auto, Show |
 | `/autocompact` (no shell command) | Set, Set for this session, Reset this session, Show |
 
@@ -73,6 +74,7 @@ Esc closes the menu.
   automations Add wizard cancel on an unanswered page.
 - Remove, Clear and Dismiss cannot be undone, and Test really fires the automation, so there the last question starts
   on Cancel; Remove names the job.
+- `/learned` Forget, Edit and both purges start on Cancel too, and show the text or the files they change.
 - In a typed `/loop`, `--` before the prompt ends the interval and the flags: `/loop 5m -- stop` sends "stop".
 - With any argument or flag the command runs at once and prints text. `/jobs --no-ui` prints the list.
 - There is never a menu with `--no-ui`, with `K3CODE_NO_UI=1` or without a terminal; the shell commands then print

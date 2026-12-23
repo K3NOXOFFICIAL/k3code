@@ -17,6 +17,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - **`/maxagents` alone opens a menu too.** It sets the sub-agents per run or at once, saved or for this session, and offers Reset and Status. `/maxagents status` prints the limits as before.
 - **`/advisor` alone opens a menu too.** It offers Set (saved or for this session), Ask and Accept. `/advisor --no-ui` prints the advisor as before. In `/advisor ask -- <question>` all after `--` is the question.
 - **`/review` alone opens a menu too.** It offers all changes, staged, unstaged, since a branch or range, and a path. `/review all` and `/review --no-ui` review all changes at once, as a bare `/review` did before.
+- **`/learned` alone opens a menu too.** It offers List, Forget, Edit (preferences only), Purge this project and Purge everything. Forget, Edit and both purges ask with Cancel as the first choice; the question shows the stored text, or the files and preferences that go. `/learned list` and `/learned --no-ui` print the list as before. In `/learned edit <id> -- <text>` all after `--` is the text.
 - **The questions of `/automations add` reject idle minutes that are not a positive number** with a message. Before, such text ended in an error.
 - **An unanswered question of `/automations add` cancels it** ("Cancelled.", nothing stored); the idle minutes no longer fall back to 30.
 - **`/goal` Set asks first when it would replace a live goal.** The question names that goal and starts on Cancel; with no goal, Run stays first.
