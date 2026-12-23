@@ -326,7 +326,8 @@ def log_decision(*, session: str, tool: str, pattern: str, choice: str, cwd: str
     try:
         if path.is_file() and path.stat().st_size > _DECISIONS_MAX_BYTES:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            path.write_text("\n".join(lines[len(lines) // 2 :]) + "\n", encoding="utf-8")
+            # Atomic: a temp file then os.replace, so a crash mid-trim never truncates the log the next run reads.
+            confio.atomic_write_text(path, "\n".join(lines[len(lines) // 2 :]) + "\n")
     except OSError:
         pass
     row = {"session": session, "tool": tool, "pattern": pattern, "choice": choice, "cwd": cwd, "ts": time.time()}
@@ -373,7 +374,8 @@ def log_audit(
         ensure_private_dir(path.parent)
         if path.is_file() and path.stat().st_size > _DECISIONS_MAX_BYTES:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            path.write_text("\n".join(lines[len(lines) // 2 :]) + "\n", encoding="utf-8")
+            # Atomic: a temp file then os.replace, so a crash mid-trim never truncates the audit log.
+            confio.atomic_write_text(path, "\n".join(lines[len(lines) // 2 :]) + "\n")
         row = {
             "ts": time.time(),
             "session": session,

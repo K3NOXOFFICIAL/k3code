@@ -625,3 +625,77 @@ def test_persist_rules_keeps_a_deny_for_a_rule_skipped_as_already_listed(tmp_pat
 
     rules = from_config(yaml.safe_load(path.read_text())["permissions"], [])
     assert Rule("mcp__fs__*", "*", "deny") in rules  # the skipped rule wrote nothing: the deny must survive
+
+
+def test_log_decision_trim_is_atomic_and_leaves_no_tmp(tmp_path, monkeypatch):
+    """log_decision's trim writes a temp file then os.replace, so a crash mid-trim never truncates decisions.jsonl
+    and no .tmp lingers: the log is written atomically and the temp file is gone afterwards."""
+    from k3code.permissions.state import log_decision
+
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    path = home / "decisions.jsonl"
+    # force the trim: write over the size cap, then log one more decision
+    path.write_text("\n".join(f'{{"i":{i}}}' for i in range(50)) + "\n", encoding="utf-8")
+    monkeypatch.setattr("k3code.permissions.state._DECISIONS_MAX_BYTES", 10)
+    log_decision(session="s", tool="bash", pattern="ls", choice="allow", cwd=str(tmp_path), home=home)
+    assert [p.name for p in home.iterdir()] == [path.name]  # the temp file was replaced, not left behind
+    text = path.read_text(encoding="utf-8")
+    assert '"i":49' in text  # the newest half survived the trim
+
+    # the trim goes through a temp file then os.replace (atomic)
+    replaced: list[tuple[str, str]] = []
+    real_replace = os.replace
+
+    def record_replace(src, dst):
+        replaced.append((str(src), str(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", record_replace)
+    log_decision(session="s", tool="bash", pattern="ls", choice="allow", cwd=str(tmp_path), home=home)
+    assert [(".tmp-" in src, dst) for src, dst in replaced] == [(True, str(path))]  # not a direct write
+
+
+def test_log_audit_trim_is_atomic_and_keeps_the_mode(tmp_path, monkeypatch):
+    """The audit log keeps its newest half and its 0600 mode through a trim, and a failed trim leaves it whole."""
+    from k3code.permissions.state import log_audit
+
+    path = tmp_path / "permission_audit.jsonl"
+    rows = "\n".join(f'{{"i":{i}}}' for i in range(50)) + "\n"
+    path.write_text(rows, encoding="utf-8")
+    path.chmod(0o600)
+    monkeypatch.setattr("k3code.permissions.state._DECISIONS_MAX_BYTES", 10)
+    replaced: list[tuple[str, int]] = []
+    real_replace = os.replace
+
+    def record_replace(src, dst):
+        replaced.append((str(src), os.stat(src).st_mode & 0o777))
+        return real_replace(src, dst)
+
+    def log() -> None:
+        log_audit(
+            session="s",
+            tool="bash",
+            mode="default",
+            action="allow",
+            source="rule",
+            reason="",
+            args={"command": "ls"},
+            home=tmp_path,
+        )
+
+    monkeypatch.setattr(os, "replace", record_replace)
+    log()
+    assert [(".tmp-" in src, mode) for src, mode in replaced] == [(True, 0o600)]
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert lines[:25] == rows.splitlines()[25:] and len(lines) == 26  # the newest half, then the new row
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]
+
+    def boom_replace(src, dst):
+        raise OSError("disk full")
+
+    before = path.read_text(encoding="utf-8")
+    monkeypatch.setattr(os, "replace", boom_replace)
+    log()
+    assert path.read_text(encoding="utf-8") == before
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]  # the failed trim removed its temp file

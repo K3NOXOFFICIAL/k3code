@@ -6375,6 +6375,8 @@ async def _config_set(server: GatewayServer, params: dict[str, Any]) -> dict[str
     except ValidationError as e:
         raise _InvalidParams(f"{key}: {e.errors()[0].get('msg', 'invalid value')}") from None
     setattr(section_obj, field_name, value)
+    if section == "display":  # a display preference must survive a restart; a failed write keeps the live change
+        tui_display._persist(key, value)
     return {"ok": True, "key": key, "value": value}
 
 

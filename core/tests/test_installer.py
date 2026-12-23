@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import gzip
+import io
 import os
 import re
 import select
@@ -7,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 
@@ -799,6 +802,249 @@ def test_a_fetched_go_is_staged_in_the_install_root_and_checked_by_running_it(tm
         assert not (data / "go" / f"go{gv}").exists()
         assert "the downloaded Go does not run here" in r.stderr
         assert "did not match the sha256" not in r.stderr
+
+
+def _tar_extract_fn(script: Path = INSTALL) -> str:
+    """The tar_extract function as the script defines it, so a test runs the very code the installer runs."""
+    m = re.search(r"^tar_extract\(\) \{.*?^\}", script.read_text(), re.DOTALL | re.MULTILINE)
+    assert m is not None
+    return m.group(0)
+
+
+def _tar_that_cannot_extract(root: Path) -> Path:
+    """A tar whose whole-extract fails (as openat2 ENOSYS does) but lists and prints members: forces the fallback."""
+    real = shutil.which("tar")
+    assert real is not None
+    d = root / "fakebin"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "tar"
+    p.write_text(
+        "#!/bin/sh\n"
+        f"real={real}\n"
+        'for a in "$@"; do\n'
+        '  case "$a" in -xf | -xzf | -x) exit 2 ;; esac\n'
+        "done\n"
+        'exec "$real" "$@"\n'
+    )
+    p.chmod(0o755)
+    return d
+
+
+@pytest.mark.parametrize("gz", [True, False], ids=["gz", "plain"])
+def test_tar_extract_unpacks_with_modes_and_optional_strip(tmp_path: Path, gz: bool) -> None:
+    # tar's own mkdir can fail (openat2 ENOSYS) on some kernels and sandboxes; tar_extract then copies member by
+    # member. The fake tar forces that path everywhere: directories, file contents, the executable bit, a symlink,
+    # a unicode name, and STRIP.
+    pkg = tmp_path / "pkg"
+    (pkg / "top" / "sub").mkdir(parents=True)
+    (pkg / "top" / "sub" / "exe.sh").write_text("#!/bin/sh\n")
+    (pkg / "top" / "sub" / "exe.sh").chmod(0o755)
+    (pkg / "top" / "sub" / "note.txt").write_text("note")
+    (pkg / "top" / "sub" / "note.txt").chmod(0o644)
+    (pkg / "top" / "sub" / "link").symlink_to("note.txt")  # a symlink the fallback must recreate, not copy
+    (pkg / "top" / "sub" / "ünïcode.txt").write_text("u")  # a non-ASCII name tar lists escaped as octal
+    arc = tmp_path / ("a.tar.gz" if gz else "a.tar")
+    cmd = ["tar", "-czf" if gz else "-cf", str(arc), "-C", str(pkg), "top"]
+    subprocess.run(cmd, check=True)
+    out = tmp_path / "out"
+    out.mkdir()
+    fake = _tar_that_cannot_extract(tmp_path)
+    r = subprocess.run(
+        ["sh", "-c", _tar_extract_fn() + '\ntar_extract "$1" "$2" "${3:-0}"', "x", str(arc), str(out), "0"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": f"{fake}:{os.environ['PATH']}"},
+    )
+    assert r.returncode == 0, r.stderr
+    exe = out / "top" / "sub" / "exe.sh"
+    note = out / "top" / "sub" / "note.txt"
+    link = out / "top" / "sub" / "link"
+    uni = out / "top" / "sub" / "ünïcode.txt"
+    assert exe.is_file() and note.is_file()
+    assert exe.read_text() == "#!/bin/sh\n" and note.read_text() == "note"
+    assert exe.stat().st_mode & 0o777 == 0o755  # the executable bit survives the member-wise copy
+    assert note.stat().st_mode & 0o777 == 0o644
+    assert link.is_symlink() and os.readlink(link) == "note.txt"  # the symlink stays a symlink
+    assert uni.is_file() and uni.read_text() == "u"  # the name is unescaped, not the octal tar listed
+
+
+def test_tar_extract_strip_drops_the_leading_components(tmp_path: Path) -> None:
+    # A GitHub source archive names every member under one top directory; --strip-components=1 drops it. The
+    # member-wise fallback must drop it too, or the tree lands one level too deep. The fake tar forces the fallback.
+    pkg = tmp_path / "pkg"
+    (pkg / "repo-1" / "src").mkdir(parents=True)
+    (pkg / "repo-1" / "src" / "main.py").write_text("x")
+    (pkg / "repo-1" / "src" / "main.py").chmod(0o644)
+    arc = tmp_path / "a.tar.gz"
+    subprocess.run(["tar", "-czf", str(arc), "-C", str(pkg), "repo-1"], check=True)
+    out = tmp_path / "out"
+    out.mkdir()
+    fake = _tar_that_cannot_extract(tmp_path)
+    r = subprocess.run(
+        ["sh", "-c", _tar_extract_fn() + '\ntar_extract "$1" "$2" "${3:-0}"', "x", str(arc), str(out), "1"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": f"{fake}:{os.environ['PATH']}"},
+    )
+    assert r.returncode == 0, r.stderr
+    assert (out / "src" / "main.py").is_file()  # repo-1/ dropped, src/ kept
+    assert not (out / "repo-1").exists()
+
+
+def test_tar_extract_falls_back_to_tmp_when_tmpdir_does_not_exist(tmp_path: Path) -> None:
+    # The fallback stages its member list in TMPDIR; a TMPDIR that does not exist would fail mktemp and lose the whole
+    # extraction. It falls back to /tmp, so the archive still unpacks.
+    pkg = tmp_path / "pkg"
+    (pkg / "t").mkdir(parents=True)
+    (pkg / "t" / "f.txt").write_text("x")
+    arc = tmp_path / "a.tar.gz"
+    subprocess.run(["tar", "-czf", str(arc), "-C", str(pkg), "t"], check=True)
+    out = tmp_path / "out"
+    out.mkdir()
+    fake = _tar_that_cannot_extract(tmp_path)
+    r = subprocess.run(
+        ["sh", "-c", _tar_extract_fn() + '\ntar_extract "$1" "$2" "${3:-0}"', "x", str(arc), str(out), "0"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": f"{fake}:{os.environ['PATH']}", "TMPDIR": str(tmp_path / "does-not-exist")},
+    )
+    assert r.returncode == 0, r.stderr
+    assert (out / "t" / "f.txt").is_file()
+
+
+def _run_tar_extract(
+    tmp_path: Path, arc: Path, *, fake: bool, strip: int = 0
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run tar_extract into a new directory, with the real tar or with the one whose whole-extract fails."""
+    out = tmp_path / "out"
+    out.mkdir()
+    path = f"{_tar_that_cannot_extract(tmp_path)}:{os.environ['PATH']}" if fake else os.environ["PATH"]
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    r = subprocess.run(
+        ["sh", "-c", _tar_extract_fn() + '\ntar_extract "$1" "$2" "$3"', "x", str(arc), str(out), str(strip)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": path, "TMPDIR": str(scratch)},
+    )
+    assert not list(scratch.iterdir())  # the member list is removed on every way out
+    return r, out
+
+
+def _tar_of(arc: Path, *members: tuple[str, str | bytes]) -> Path:
+    """An archive with these members in this order: bytes are a file's content, a str is a symlink's target."""
+    with tarfile.open(arc, "w") as tf:
+        for name, what in members:
+            info = tarfile.TarInfo(name)
+            if isinstance(what, str):
+                info.type, info.linkname = tarfile.SYMTYPE, what
+                tf.addfile(info)
+            else:
+                info.size = len(what)
+                tf.addfile(info, io.BytesIO(what))
+    return arc
+
+
+def test_the_release_script_holds_the_same_tar_extract() -> None:
+    assert _tar_extract_fn(REPO / "scripts" / "release" / "build_release.sh") == _tar_extract_fn()
+
+
+@pytest.mark.parametrize("fake", [False, True], ids=["real-tar", "fake-tar"])
+@pytest.mark.parametrize("kind", ["garbage", "truncated", "truncated-early", "zero-bytes"])
+def test_tar_extract_fails_on_a_damaged_archive(tmp_path: Path, kind: str, fake: bool) -> None:
+    # the member list came through a pipe, which hid tar's exit status: a damaged download passed as unpacked
+    arc = tmp_path / "a.tar.gz"
+    if kind == "garbage":
+        arc.write_bytes(b"this is not an archive\n" * 100)
+    elif kind == "zero-bytes":
+        arc.write_bytes(b"")
+    else:
+        whole = _tar_of(tmp_path / "a.tar", ("one", os.urandom(20_000)), ("two", os.urandom(20_000))).read_bytes()
+        packed = gzip.compress(whole)
+        arc.write_bytes(packed[: len(packed) // 2 if kind == "truncated" else 5])  # 5: no member can be listed
+    r, _ = _run_tar_extract(tmp_path, arc, fake=fake)
+    assert r.returncode != 0
+
+
+def test_tar_extract_fallback_fails_on_an_archive_without_members(tmp_path: Path) -> None:
+    r, _ = _run_tar_extract(tmp_path, _tar_of(tmp_path / "a.tar"), fake=True)
+    assert r.returncode != 0
+
+
+@pytest.mark.parametrize("fake", [False, True], ids=["real-tar", "fake-tar"])
+@pytest.mark.parametrize(("name", "strip"), [("../evil", 0), ("top/../../evil", 0), ("../evil", 1)])
+def test_tar_extract_refuses_a_member_that_leaves_the_directory(
+    tmp_path: Path, name: str, strip: int, fake: bool
+) -> None:
+    r, out = _run_tar_extract(tmp_path, _tar_of(tmp_path / "a.tar", (name, b"x")), fake=fake, strip=strip)
+    assert r.returncode != 0
+    assert not (tmp_path / "evil").exists() and not (out / "evil").exists()
+
+
+@pytest.mark.parametrize("fake", [False, True], ids=["real-tar", "fake-tar"])
+def test_tar_extract_never_writes_through_a_link_from_the_archive(tmp_path: Path, fake: bool) -> None:
+    # a link to a directory outside, then a file below it. The real tar refuses the file but still leaves the link, so
+    # the member-wise copy starts with that link in place.
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    arc = _tar_of(tmp_path / "a.tar", ("link", str(victim)), ("link/evil", b"x"))
+    r, _ = _run_tar_extract(tmp_path, arc, fake=fake)
+    assert r.returncode != 0  # two members want the same path
+    assert not list(victim.iterdir())
+
+
+@pytest.mark.parametrize("fake", [False, True], ids=["real-tar", "fake-tar"])
+def test_tar_extract_does_not_follow_a_link_with_the_name_of_a_later_file(tmp_path: Path, fake: bool) -> None:
+    victim = tmp_path / "victim"
+    victim.write_text("mine")
+    arc = _tar_of(tmp_path / "a.tar", ("f", str(victim)), ("f", b"x"), ("../bad", b"x"))
+    r, _ = _run_tar_extract(tmp_path, arc, fake=fake)  # ../bad makes the real tar fail too
+    assert r.returncode != 0
+    assert victim.read_text() == "mine"
+
+
+def test_tar_extract_fallback_replaces_a_link_the_failed_tar_left(tmp_path: Path) -> None:
+    # tar can put a link in place and then fail: the file of that name must replace it, not go through it
+    victim = tmp_path / "victim"
+    victim.write_text("mine")
+    fake = _tar_that_cannot_extract(tmp_path) / "tar"
+    fake.write_text(fake.read_text().replace("exit 2", f"ln -s '{victim}' '{tmp_path}/out/f'; exit 2"))
+    arc = _tar_of(tmp_path / "a.tar", ("f", b"x"))
+    out = tmp_path / "out"
+    out.mkdir()
+    r = subprocess.run(
+        ["sh", "-c", _tar_extract_fn() + '\ntar_extract "$1" "$2"', "x", str(arc), str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": f"{fake.parent}:{os.environ['PATH']}"},
+    )
+    assert r.returncode == 0, r.stderr
+    assert victim.read_text() == "mine"
+    assert not (out / "f").is_symlink() and (out / "f").read_text() == "x"
+
+
+def test_tar_extract_fallback_makes_the_parent_of_a_link(tmp_path: Path) -> None:
+    # the archive lists the link before anything else in its directory, and has no entry for the directory itself
+    r, out = _run_tar_extract(tmp_path, _tar_of(tmp_path / "a.tar", ("bin/npm", "../lib/npm.js")), fake=True)
+    assert r.returncode == 0, r.stderr
+    assert os.readlink(out / "bin" / "npm") == "../lib/npm.js"
+
+
+def test_tar_extract_fallback_keeps_an_owner_only_program_executable(tmp_path: Path) -> None:
+    exe = tmp_path / "pkg" / "exe"
+    exe.parent.mkdir()
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o700)  # listed as -rwx------: no "-x" in it
+    arc = tmp_path / "a.tar"
+    subprocess.run(["tar", "-cf", str(arc), "-C", str(exe.parent), "exe"], check=True)
+    r, out = _run_tar_extract(tmp_path, arc, fake=True)
+    assert r.returncode == 0, r.stderr
+    assert (out / "exe").stat().st_mode & 0o100
 
 
 def test_a_stale_lock_takes_the_stage_dir_the_killed_install_left(tmp_path: Path) -> None:

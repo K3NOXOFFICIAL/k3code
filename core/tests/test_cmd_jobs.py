@@ -167,6 +167,37 @@ async def test_create_makes_a_job_session_and_stop_pause_resume_rm_follow(tmp_pa
     await m.close()
 
 
+async def test_resume_of_a_stopped_task_job_starts_it_again(tmp_path, monkeypatch):
+    """A stopped task job must be started again by /jobs resume, as the agent view's restart does: jobs.resume only
+    restarts a paused job and leaves a stopped one stopped."""
+    server, m, c = await gateway(tmp_path, monkeypatch, daemon=True)
+    origin = server.session
+    live = server.create_job_session(origin, prompt="keep going", cwd=str(tmp_path))
+    job = m.create(
+        session_id=live.session_id,
+        prompt="keep going",
+        name="taskjob",
+        task="keep going",
+        forever=True,
+        mode="continuous",
+        permission_mode="auto",
+        cwd=str(tmp_path),
+    )
+    assert job["task"]  # a task job
+    await jobs(server, "stop taskjob")
+    assert m.get("taskjob")["state"] == "stopped"
+    kill = m.kill_path(job["id"])
+    kill.parent.mkdir(parents=True, exist_ok=True)
+    kill.touch()  # it would stop the job again on its first tick
+    out = await jobs(server, "resume taskjob")
+    assert "stays stopped: its KILL file is still there" in out and m.get("taskjob")["state"] == "stopped"
+    assert live.task_over  # still stopped, so its session takes no unattended work
+    kill.unlink()
+    out = await jobs(server, "resume taskjob")
+    assert "active" in out and m.get("taskjob")["state"] == "active"
+    await m.close()
+
+
 async def test_forever_prints_the_guards_and_a_deny_list_is_stored(tmp_path, monkeypatch):
     server, m, _ = await gateway(tmp_path, monkeypatch, daemon=True)
     out = await jobs(server, "create --forever --budget-usd 2 --budget-per day --deny 'Bash(rm *)' work all night")

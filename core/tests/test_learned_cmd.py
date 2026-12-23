@@ -281,6 +281,12 @@ def test_learned_edit_rewrites_preference_text(tmp_path, monkeypatch):
     assert "Only preferences" in run(f"edit {next(i for i in collect(cwd) if i.kind == 'note').id} x")
 
 
+def test_learned_edit_without_an_id_shows_the_usage(tmp_path, monkeypatch):
+    _, _, run, _ = _setup(tmp_path, monkeypatch)
+    assert run("edit -y -- foo").startswith("Usage:")
+    assert "edit <id> [--] <new text>" in run("edit")
+
+
 def test_cli_learned_list_and_forget(tmp_path, monkeypatch):
     from click.testing import CliRunner
 

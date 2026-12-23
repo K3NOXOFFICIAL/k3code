@@ -216,11 +216,16 @@ async def test_a_timeout_drops_every_ticket_because_the_shell_never_reached_its_
 
 
 def test_sudo_is_found_only_when_root_owned_and_setuid(tmp_path, monkeypatch) -> None:
-    """A `sudo` the model could have written (not root-owned, not setuid) never receives the password."""
+    """A `sudo` the model could have written (not root-owned) never receives the password, even with the setuid bit."""
     planted = tmp_path / "bin"
     planted.mkdir()
     (planted / "sudo").write_text("#!/bin/sh\n")
-    (planted / "sudo").chmod(0o4755)
+    try:
+        (planted / "sudo").chmod(0o4755)  # setuid + 755: the bit is set, but the owner is the test user, not root
+    except PermissionError:
+        # A sandbox seccomp filter can refuse the setuid bit (EPERM). The rule under test is ownership, not the bit:
+        # a non-root-owned sudo is refused either way, so the assertion still holds without the bit.
+        (planted / "sudo").chmod(0o755)
     monkeypatch.setattr("k3code.sudo_run.SUDO_DIRS", (str(planted),))
     assert sudo_run.find_sudo() is None  # owned by the test user, not root
 
