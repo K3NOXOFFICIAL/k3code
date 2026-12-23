@@ -96,9 +96,11 @@ class ServerRunner:
         deny_rules: list[str] | None = None,
         yolo_ok: bool = False,
         busy_wait_s: float | None = None,
+        cycle_timeout_s: float | None = None,
     ) -> RunResult:
         """``busy_wait_s``: how long to wait for a turn that already runs in ``session_id`` (None: as long as it takes);
-        past it the result is a failure marked ``extra["busy"]`` and nothing ran."""
+        past it the result is a failure marked ``extra["busy"]`` and nothing ran.
+        ``cycle_timeout_s``: how long the turn may run (None: no limit); past it the turn ends and the run failed."""
         # a per-job permission request is validated before any session is created or changed (ValueError)
         perm_mode, perm_rules = resolve_unattended(permission_mode, allow_rules, yolo_ok, deny_rules)
         srv = self.server
@@ -191,6 +193,10 @@ class ServerRunner:
                 srv._run_turn(live, prompt, drain=not existing), name=f"auto-{live.session_id}"
             )
             live.turn_task = task
+            live.timed_out = False
+            timer = None
+            if cycle_timeout_s is not None:
+                timer = asyncio.get_running_loop().call_later(cycle_timeout_s, srv.time_out_turn, live)
             srv.broadcast_active_list()
             status, text = "interrupted", ""  # unless the turn returns; read by the finally below
             error, exc = "", None  # what an exception out of the turn said
@@ -212,6 +218,13 @@ class ServerRunner:
             except Exception as e:  # noqa: BLE001
                 status, error, exc = "error", str(e) or type(e).__name__, e
             finally:
+                if timer is not None:
+                    timer.cancel()
+                if timed_out := live.timed_out:  # however the turn ended: a user's stop meanwhile cleared the flag
+                    live.timed_out = False
+                    status, error = "error", f"cycle timed out after {cycle_timeout_s} s"
+                    live.run_result = "failed"
+                    live.emit("error", {"message": error})
                 live.background = prev_background if existing else True
                 live.extra_tools = []
                 live.task_kind = ""
@@ -234,7 +247,9 @@ class ServerRunner:
             result.extra.update(srv.goal_outcome(live))
             if (state := srv.goal_manager(live).state) and state.turns_used > turns_before:
                 result.extra["progress"] = True  # the tick's goal loop had good turns, also when its last one failed
-        if result.status == "failed":
+        if timed_out:  # its text would read as a network failure
+            result.failure_kind = "other"
+        elif result.status == "failed":
             result.failure_kind, result.retry_after = classify_failure(result.error or text, exc or live.last_exc)
         return result
 

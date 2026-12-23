@@ -577,6 +577,7 @@ class JobManager:
                 allow_rules=row["allow"],
                 deny_rules=row["deny"],
                 yolo_ok=bool(row["yolo_ok"]),
+                cycle_timeout_s=row["guards"].get("cycle_timeout_s"),
             )
         except asyncio.CancelledError:
             self.db.update("job_runs", run_id, status="interrupted", finished_at=self.clock.now())

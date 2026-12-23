@@ -66,6 +66,7 @@ class Runner(Protocol):
         deny_rules: list[str] | None = None,
         yolo_ok: bool = False,
         busy_wait_s: float | None = None,
+        cycle_timeout_s: float | None = None,
     ) -> RunResult: ...
 
     async def judge(self, system: str, user: str, kind: str = "goal_judge") -> str:

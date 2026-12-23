@@ -257,8 +257,8 @@ guards and the fidelity summary.
 
 **Imported engine jobs do not run in this build.** `/jobs resume`, `/jobs bg <job>` and the daemon refuse to start a job
 that carries a guard k3code does not enforce, with the reply "guard enforcement is not available in this build yet" and
-the names of these guards. An engine job always carries some (its gate, `workdir`, `allowed_paths`, precheck and cycle
-timeout). An unknown guard is refused too. The job loop enforces two guards, for a job that carries no others:
+the names of these guards. An engine job always carries some (its gate, `workdir`, `allowed_paths` and precheck).
+An unknown guard is refused too. The job loop enforces three guards, for a job that carries no others:
 
 - `max_cycles_per_day`: after that many cycles in one local day the job stays active and waits until midnight. Cycles
   count when they start and are stored, so a daemon restart does not reset the count. A held tick does not count.
@@ -267,6 +267,11 @@ timeout). An unknown guard is refused too. The job loop enforces two guards, for
   idle cycles in a row, up to `max_factor` intervals. A completed cycle that used another tool ends the streak; failed,
   held and interrupted ticks neither count nor end it. `/jobs bg <job>` ends the wait. A continuous job has no interval,
   so it never waits. An invalid setting is off, and `/jobs status` and the job's log say so.
+- `cycle_timeout_s`: a whole number of seconds from 30 to 86400 (24 hours); any other value refuses the job. A cycle whose
+  turn runs longer ends there, also while it waits for an approval. Its run is recorded as failed with "cycle timed out
+  after N s", and the job waits as after any other error, so a job that only times out fails after the usual number of
+  errors in a row. It is not a stop: the session, its goal and its queued prompts go on, and `/stop` during the cycle
+  works as always. Waiting for another turn in the session does not count. Without the guard there is no timeout.
 
 Settings and prerequisites:
 

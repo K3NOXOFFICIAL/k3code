@@ -1,4 +1,4 @@
-"""The guards the job loop enforces (daily cap, idle backoff); a row with any other guard never runs."""
+"""The guards the job loop enforces (cap, idle backoff, cycle timeout); a row with any other guard never runs."""
 
 from __future__ import annotations
 
@@ -28,7 +28,12 @@ def done(*tools):
     [
         {"max_cycles_per_day": 5, "gate": "true"},
         {"idle_backoff": True, "precheck": "true"},
-        {"cycle_timeout_s": 60},
+        {"cycle_timeout_s": 60, "gate": "true"},
+        {"cycle_timeout_s": 29},
+        {"cycle_timeout_s": 86401},
+        {"cycle_timeout_s": 60.0},
+        {"cycle_timeout_s": "60"},
+        {"cycle_timeout_s": True},
         {"host_exec": False},
         {"made_up": None},
         {"max_cycles_per_day": 0},
@@ -44,6 +49,17 @@ async def test_a_guard_that_is_not_enforced_refuses_the_job(tmp_path, monkeypatc
     m.resume_all()
     await settle()
     assert r.prompts == [] and db.get_agent_job(job)["state"] == "paused"
+    await m.close()
+
+
+@pytest.mark.parametrize("guards", [{"cycle_timeout_s": 30}, {"cycle_timeout_s": 86400}, {"cycle_timeout_s": None}, {}])
+async def test_the_cycle_timeout_reaches_the_runner(tmp_path, monkeypatch, guards):
+    c, _, r, m = mk(tmp_path, monkeypatch)
+    job, seconds = add(m, guards), guards.get("cycle_timeout_s")
+    m.start(job)
+    await settle()
+    assert [p["cycle_timeout_s"] for p in r.prompts] == [seconds]
+    assert (f"cycle timeout {seconds} s" in _detail(m.get(job), c.now(), "log")) is (seconds is not None)
     await m.close()
 
 
