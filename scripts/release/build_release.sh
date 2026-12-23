@@ -118,7 +118,26 @@ git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" >/dev/null || die "not
 
 stage="$work/src"
 mkdir "$stage"
-git -C "$repo" archive --format=tar "$ref" | tar -x -C "$stage"
+# git archive through a file, not a pipe: tar's own mkdir can fail (openat2 ENOSYS) on some kernels and sandboxes,
+# so fall back to a member-wise copy (mkdir for directories, tar -xO for each file's content).
+git -C "$repo" archive --format=tar "$ref" >"$work/src.tar"
+if ! tar -xf "$work/src.tar" -C "$stage" 2>/dev/null; then
+  _br_list="$work/tarlist"
+  tar -tf "$work/src.tar" >"$_br_list" || die "could not list the source archive"
+  while IFS= read -r _br_m; do
+    [ -n "$_br_m" ] || continue
+    case "$_br_m" in
+      */) mkdir -p "$stage/$_br_m" ;;
+      *)
+        _br_mode=$(tar -tvf "$work/src.tar" "$_br_m" 2>/dev/null | awk 'NR==1 { print $1 }')
+        case "$_br_m" in */*) mkdir -p "$stage/${_br_m%/*}" ;; esac
+        tar -xOf "$work/src.tar" "$_br_m" >"$stage/$_br_m" || die "could not extract $_br_m"
+        case "$_br_mode" in *-x*) chmod 755 "$stage/$_br_m" ;; *) chmod 644 "$stage/$_br_m" ;; esac
+        ;;
+    esac
+  done <"$_br_list"
+fi
+rm -f "$work/src.tar"
 [ -f "$stage/VERSION" ] || die "no VERSION file at $ref"
 version=$(tr -d ' \t\r\n' < "$stage/VERSION")
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$' ||

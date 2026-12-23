@@ -789,6 +789,88 @@ def test_a_fetched_go_is_staged_in_the_install_root_and_checked_by_running_it(tm
         assert "did not match the sha256" not in r.stderr
 
 
+def _tar_extract_fn() -> str:
+    """The tar_extract function as install.sh defines it, so a test runs the very code the installer runs."""
+    m = re.search(r"^tar_extract\(\) \{.*?^\}", INSTALL.read_text(), re.DOTALL | re.MULTILINE)
+    assert m is not None
+    return m.group(0)
+
+
+def _tar_that_cannot_extract(root: Path) -> Path:
+    """A tar whose whole-extract fails (as openat2 ENOSYS does) but lists and prints members: forces the fallback."""
+    real = shutil.which("tar")
+    assert real is not None
+    d = root / "fakebin"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "tar"
+    p.write_text(
+        "#!/bin/sh\n"
+        f"real={real}\n"
+        'for a in "$@"; do\n'
+        '  case "$a" in -xf | -xzf | -x) exit 2 ;; esac\n'
+        "done\n"
+        'exec "$real" "$@"\n'
+    )
+    p.chmod(0o755)
+    return d
+
+
+@pytest.mark.parametrize("gz", [True, False], ids=["gz", "plain"])
+def test_tar_extract_unpacks_with_modes_and_optional_strip(tmp_path: Path, gz: bool) -> None:
+    # tar's own mkdir can fail (openat2 ENOSYS) on some kernels and sandboxes; tar_extract then copies member by
+    # member. The fake tar forces that path everywhere: directories, file contents, the executable bit, and STRIP.
+    pkg = tmp_path / "pkg"
+    (pkg / "top" / "sub").mkdir(parents=True)
+    (pkg / "top" / "sub" / "exe.sh").write_text("#!/bin/sh\n")
+    (pkg / "top" / "sub" / "exe.sh").chmod(0o755)
+    (pkg / "top" / "sub" / "note.txt").write_text("note")
+    (pkg / "top" / "sub" / "note.txt").chmod(0o644)
+    arc = tmp_path / ("a.tar.gz" if gz else "a.tar")
+    cmd = ["tar", "-czf" if gz else "-cf", str(arc), "-C", str(pkg), "top"]
+    subprocess.run(cmd, check=True)
+    out = tmp_path / "out"
+    out.mkdir()
+    fake = _tar_that_cannot_extract(tmp_path)
+    r = subprocess.run(
+        ["sh", "-c", _tar_extract_fn() + '\ntar_extract "$1" "$2" "${3:-0}"', "x", str(arc), str(out), "0"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": f"{fake}:{os.environ['PATH']}"},
+    )
+    assert r.returncode == 0, r.stderr
+    exe = out / "top" / "sub" / "exe.sh"
+    note = out / "top" / "sub" / "note.txt"
+    assert exe.is_file() and note.is_file()
+    assert exe.read_text() == "#!/bin/sh\n" and note.read_text() == "note"
+    assert exe.stat().st_mode & 0o777 == 0o755  # the executable bit survives the member-wise copy
+    assert note.stat().st_mode & 0o777 == 0o644
+
+
+def test_tar_extract_strip_drops_the_leading_components(tmp_path: Path) -> None:
+    # A GitHub source archive names every member under one top directory; --strip-components=1 drops it. The
+    # member-wise fallback must drop it too, or the tree lands one level too deep. The fake tar forces the fallback.
+    pkg = tmp_path / "pkg"
+    (pkg / "repo-1" / "src").mkdir(parents=True)
+    (pkg / "repo-1" / "src" / "main.py").write_text("x")
+    (pkg / "repo-1" / "src" / "main.py").chmod(0o644)
+    arc = tmp_path / "a.tar.gz"
+    subprocess.run(["tar", "-czf", str(arc), "-C", str(pkg), "repo-1"], check=True)
+    out = tmp_path / "out"
+    out.mkdir()
+    fake = _tar_that_cannot_extract(tmp_path)
+    r = subprocess.run(
+        ["sh", "-c", _tar_extract_fn() + '\ntar_extract "$1" "$2" "${3:-0}"', "x", str(arc), str(out), "1"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": f"{fake}:{os.environ['PATH']}"},
+    )
+    assert r.returncode == 0, r.stderr
+    assert (out / "src" / "main.py").is_file()  # repo-1/ dropped, src/ kept
+    assert not (out / "repo-1").exists()
+
+
 def test_a_stale_lock_takes_the_stage_dir_the_killed_install_left(tmp_path: Path) -> None:
     # SIGKILL skips the trap: a from-git checkout or a Go unpacked in DATA/tmp stays until the next run takes the lock
     lock = _stale_lock(tmp_path)
