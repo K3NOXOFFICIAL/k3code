@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from k3code.automation.cronexpr import ScheduleError
+from k3code.automation.job_limits import limit_lines
 from k3code.automation.jobs import (
     BUDGET_PERIODS,
     DEFAULT_TICK_LIST,
@@ -280,7 +281,7 @@ def _detail(row: dict[str, Any], now: float, log: str) -> str:
     ]
     if row.get("description"):
         lines.insert(1, f"  {row['description']}")
-    lines += guard_lines(row)
+    lines += limit_lines(row["guards"]) if guards_refusal(row) is None else guard_lines(row)
     if row["stop_reason"]:
         lines.append(f"  reason: {row['stop_reason']}")
     if row["last_result"]:

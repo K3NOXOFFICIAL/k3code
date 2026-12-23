@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from k3code.automation import job_limits
 from k3code.automation.clock import Clock
 from k3code.automation.cronexpr import Schedule, parse_schedule
 from k3code.automation.runner import LOOP_COMPLETE, Runner, RunResult, WaitOnline, signals_complete
@@ -42,7 +43,7 @@ DEFAULT_PERMISSION_MODE = "auto"  # a job created without a mode runs like /jobs
 BUDGET_PERIODS = ("job", "day")
 IMPORTED_REASON = "imported"  # stop_reason of a job made by `k3code jobs import --apply`
 SESSION_POLICIES = ("continue", "fresh")
-# A job with guards (an imported engine spec) is stored and shown, never run: nothing here enforces them yet.
+# A job with a guard the loop does not enforce (see job_limits.ENFORCED) is stored and shown, never run.
 GUARDS_UNAVAILABLE = "guard enforcement is not available in this build yet"
 
 _FOOTER_CONTINUOUS = (
@@ -94,10 +95,10 @@ class RequestKeyConflict(ValueError):
 
 
 def guards_refusal(row: dict[str, Any]) -> str | None:
-    """Why a job may not start or tick: set when it carries guards (they are stored, not enforced, in this build).
+    """Why a job may not start or tick: set when it carries a guard the loop does not enforce, known or not.
     The one place every start path asks, so none of them runs a guarded job unguarded."""
-    if row.get("guards"):
-        return f"job {row['name']} carries guards: {GUARDS_UNAVAILABLE} (it stays {row['state']})"
+    if refused := job_limits.refused_guards(row.get("guards") or {}):
+        return f"job {row['name']} carries guards: {GUARDS_UNAVAILABLE} (it stays {row['state']}): {', '.join(refused)}"
     return None
 
 
@@ -262,7 +263,7 @@ class JobManager:
         ``last_result`` and its log, so nothing the importer could not map is lost.
 
         ``guards`` (an engine spec's guards, see ``jobs_import``) is stored with the row in the same write and only
-        for an imported job: such a job is never started (``guards_refusal``).
+        for an imported job; one the loop does not enforce keeps it from starting (``guards_refusal``).
 
         ``task`` (the text of a `k3code task`) makes it a task job; with ``forever`` it never ends by itself
         (``is_continuous_task``), with ``until_done`` the goal of its session ends it (``is_until_done``)."""
@@ -420,6 +421,8 @@ class JobManager:
             fields["ticks"] = 0
         self.db.update_agent_job(row["id"], **fields)
         self._log(row["id"], f"started (was {row['state']})")
+        if why := job_limits.idle_backoff(row["guards"])[1]:
+            self._log(row["id"], f"idle backoff is off, its setting is invalid: {why}")
         self._spawn(row["id"])
         self.on_change()
         return self.db.get_agent_job(row["id"]) or row
@@ -510,6 +513,8 @@ class JobManager:
                         return
                 if self._killed(job_id) or self._over_budget(row, self.clock.now()):
                     return
+                if self._day_is_full(row, self.clock.now()):
+                    continue
                 await self._tick(row)
         except asyncio.CancelledError:
             raise
@@ -532,6 +537,21 @@ class JobManager:
         if why is not None:
             self._finish(row["id"], "paused", f"budget: {why}")
         return why is not None
+
+    def _day_is_full(self, row: dict[str, Any], now: float) -> bool:
+        """Put a job that used up its cycles of the local day off until midnight; it stays active. Its runs are
+        counted from the store, where a tick is recorded when it starts, so a restart does not reset the count."""
+        cap = row["guards"].get("max_cycles_per_day")
+        if cap is None:
+            return False
+        midnight, next_midnight = job_limits.day_bounds(now)
+        where = "owner=? AND started_at>=? AND status!='held'"  # a held tick ran nothing
+        if len(self.db.rows("job_runs", where, (row["id"], midnight), limit=cap)) < cap:
+            return False
+        self._log(row["id"], f"daily cap: {cap} cycles today, next one after midnight")
+        self.db.update_agent_job(row["id"], next_run_at=next_midnight)
+        self.on_change()
+        return True
 
     def budget_reached(self, row: dict[str, Any], extra: dict[str, Any]) -> str | None:
         """Why the running tick must end: with what it spent so far (``extra``) the job is at its budget cap."""
@@ -576,6 +596,7 @@ class JobManager:
             api_calls=result.api_calls,
             summary=scrub_text(result.text[-LAST_RESULT_CHARS:]),
             session_id=result.session_id,
+            note=job_limits.NOOP if job_limits.is_noop(result.status, result.extra) else "",
         )
         current = self.db.get_agent_job(job_id)
         if current is None:
@@ -662,7 +683,7 @@ class JobManager:
         elif row["guard_count"] >= GUARD_TICKS:
             self._finish(job_id, "paused", f"loop_guard: {GUARD_TICKS} identical ticks in a row")
         else:
-            self.db.update_agent_job(job_id, next_run_at=self._next_run(row, now))
+            self.db.update_agent_job(job_id, next_run_at=self._idle_next_run(row, now))
 
     def _backoff(self, row: dict[str, Any], result: RunResult, now: float) -> None:
         streak = row["error_streak"]
@@ -677,6 +698,22 @@ class JobManager:
             row["id"], f"backoff {delay:.0f}s after failure {streak}" + ("" if endless else f"/{MAX_ERROR_STREAK}")
         )
         self.db.update_agent_job(row["id"], next_run_at=now + delay)
+
+    def _idle_next_run(self, row: dict[str, Any], now: float) -> float:
+        """``_next_run``, or that many intervals later while the newest cycles did no work. Stored as next_run_at, so
+        it survives a restart and a resume or ``tick_now`` ends the wait. A continuous job has no interval."""
+        due = self._next_run(row, now)
+        idle, _ = job_limits.idle_backoff(row["guards"])
+        if idle is None or row["mode"] != "interval":
+            return due
+        done = "owner=? AND status='completed'"  # failed, held and interrupted ticks neither count nor reset
+        runs = self.db.rows("job_runs", done, (row["id"],), order="id DESC", limit=job_limits.MAX_IDLE_ROWS)
+        factor = job_limits.idle_factor(idle, runs)
+        for _ in range(factor - 1):
+            due = self._next_run(row, due)
+        if factor > 1:
+            self._log(row["id"], f"idle backoff: {factor} intervals until the next cycle")
+        return due
 
     def _next_run(self, row: dict[str, Any], now: float) -> float:
         # From *now*: a missed or deferred tick never triggers catch-up ticks. Continuous: straight away.
