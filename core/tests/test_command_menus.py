@@ -1111,7 +1111,7 @@ async def test_review_menu(tmp_path, monkeypatch):
     for action, word in (("All changes", "all"), ("Staged", "staged"), ("Unstaged", "unstaged")):
         assert (await choose(Action=action))[0] == f"/review {word}"
     line, asked = await choose(Action="Since a base", Base="main")
-    assert line == "/review main..HEAD" and asked[1][0]["choices"] == ["main"]
+    assert line == "/review main...HEAD" and asked[1][0]["choices"] == ["main"]
     assert (await choose(Action="Since a base", Base="v1..v2"))[0] == "/review v1..v2"
     assert (await choose(Action="Path", Path="../my notes.md"))[0] == "/review '../my notes.md'"
     assert (await choose(Action="Path"))[0] is None and (await choose(Action="Since a base"))[0] is None
@@ -1182,3 +1182,78 @@ async def test_accepting_a_long_skill_body_is_cut_with_a_pointer(tmp_path, monke
     p = server.autonomy.proposals.add("skill", "t", "a", payload={"op": "save", "name": "n", "body": "x" * 5000})
     _, asked = await choose(Action="Accept", Proposal=f"{p.id} [skill]")
     assert f"… see /proposals show {p.id}" in asked[-1][0]["question"]
+
+
+def _git_repo(path, *steps):
+    """A real repo at ``path``; each step is a git argument list run in it (no GIT_* from the caller)."""
+    import os
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env |= {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    path.mkdir(parents=True, exist_ok=True)
+    for i, step in enumerate(steps):
+        e = env | {
+            "GIT_COMMITTER_DATE": f"2020-01-01T00:{i % 60:02d}:00",
+            "GIT_AUTHOR_DATE": f"2020-01-01T00:{i % 60:02d}:00",
+        }
+        subprocess.run(["git", *step], cwd=path, env=e, check=True, capture_output=True)
+
+
+async def test_review_since_a_base_ignores_what_the_base_gained(tmp_path):
+    from k3code.commands.review import collect_target
+
+    repo = tmp_path / "repo"
+    _git_repo(
+        repo,
+        ["init", "-q", "-b", "main"],
+        ["commit", "-q", "--allow-empty", "-m", "root"],
+        ["checkout", "-q", "-b", "work"],
+        ["commit", "-q", "--allow-empty", "-m", "mine"],
+        ["checkout", "-q", "main"],
+    )
+    (repo / "on_main.txt").write_text("main only\n")
+    _git_repo(repo, ["add", "on_main.txt"], ["commit", "-q", "-m", "main moved"], ["checkout", "-q", "work"])
+    (repo / "mine.txt").write_text("mine\n")
+    _git_repo(repo, ["add", "mine.txt"], ["commit", "-q", "-m", "mine too"])
+    _, text = await collect_target(repo, "main...HEAD")
+    assert "mine.txt" in text and "on_main.txt" not in text
+
+
+async def test_review_base_picker_lists_the_default_branch_first_even_when_old(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    steps = [["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "root"]]
+    for n in range(25):
+        steps += [["checkout", "-q", "-b", f"b{n:02d}", "main"], ["commit", "-q", "--allow-empty", "-m", f"c{n}"]]
+    _git_repo(repo, *steps)
+    monkeypatch.setattr("k3code.commands.review.session_cwd", lambda ctx, sid: repo)
+    from k3code.commands.review import _bases
+
+    choices = await _bases(menu_mod.MenuState(None, "", ()))
+    assert choices[0].label == "main" and choices[0].args == ("main...HEAD",) and len(choices) == 21
+
+
+async def test_hand_typed_advisor_question_keeps_its_quotes_and_backslashes(tmp_path, monkeypatch):
+    _, _, run = await session_menu(tmp_path, monkeypatch, "advisor")
+    seen = []
+
+    async def advise(caller, context, question, **kw):
+        seen.append(question)
+        return "ok"
+
+    monkeypatch.setattr("k3code.autonomy.advisor.advise", advise)
+    typed = r'why does "a b" fail in C:\tmp\x?'
+    await run(f"/advisor ask -- {typed}")
+    await run(f"/advisor ask -- {shlex.quote(typed)}")  # a menu-built line round-trips
+    assert seen == [typed, typed]
+
+
+async def test_autocompact_limits_past_the_window_are_labelled_and_asked_about(tmp_path, monkeypatch):
+    _, choose, _ = await session_menu(tmp_path, monkeypatch, "autocompact")
+    line, asked = await choose(Action="Set", Limit="auto")
+    helps = dict(zip(asked[1][0]["choices"], asked[1][0]["descriptions"], strict=True))
+    assert "never compacts" not in helps["60%"]
+    _, asked = await choose(Action="Set", Limit="900k")
+    assert asked[-1][0]["choices"][0] == "Cancel" and "never compact" in asked[-1][0]["question"]
+    _, asked = await choose(Action="Set", Limit="60%")
+    assert asked[-1][0]["choices"][0] == "Run"

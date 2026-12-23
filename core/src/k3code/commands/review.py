@@ -1,4 +1,4 @@
-"""/review [staged|unstaged|<base>..HEAD|<path>]: model-driven review of a diff or file as a sub-turn."""
+"""/review [all|staged|unstaged|<base>..HEAD|<path>]: model-driven review of a diff or file as a sub-turn."""
 
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ async def collect_target(cwd: Path, target: str) -> tuple[str, str]:
         _, text = await _git(cwd, "diff", "HEAD", "--", str(path))
         desc = f"changes under {target}"
     else:
-        raise ValueError(f"Not a review target: {target!r} (staged | unstaged | <base>..HEAD | <path>)")
+        raise ValueError(f"Not a review target: {target!r} (all | staged | unstaged | <base>..HEAD | <path>)")
     if not text.strip():
         raise ValueError(f"Nothing to review: no {desc}.")
     return desc, text
@@ -134,15 +134,25 @@ def render_findings(result: dict[str, Any], desc: str) -> str:
     return "\n".join(lines)
 
 
+async def _default_branch(cwd: Path, names: list[str]) -> str | None:
+    """origin's default branch when it exists locally, else ``main`` or ``master``."""
+    rc, out = await _git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    guess = out.strip().removeprefix("origin/") if rc == 0 else ""
+    return next((n for n in (guess, "main", "master") if n in names), None)
+
+
 async def _bases(state: MenuState) -> list[Choice]:
-    """The other local branches, the last used first."""
+    """The default branch first, then the other local branches, the last used first."""
     cwd = session_cwd(state.ctx, state.session_id)
     fmt = "--format=%(HEAD)%(refname:short)"
-    rc, out = await _git(cwd, "for-each-ref", "--sort=-committerdate", "--count=20", fmt, "refs/heads")
+    rc, out = await _git(cwd, "for-each-ref", "--sort=-committerdate", fmt, "refs/heads")
     if rc != 0:
         raise NothingToChoose("Not a git repository.")
     names = [line[1:] for line in out.splitlines() if line.startswith(" ")]  # "*" marks the current branch
-    return [Choice(n, (f"{n}..HEAD",)) for n in names]
+    default = await _default_branch(cwd, names)
+    names = ([default] if default else []) + [n for n in names[:20] if n != default]
+    # three dots: what this branch added since it left the base, not a tip-to-tip diff
+    return [Choice(n, (f"{n}...HEAD",)) for n in names]
 
 
 def _check_range(text: str) -> None:
@@ -192,7 +202,7 @@ class ReviewCommand(CommandDef):
     def __init__(self) -> None:
         super().__init__(
             name="review",
-            help="Review changes with the main model: /review [staged|unstaged|<base>..HEAD|<path>]",
+            help="Review changes with the main model: /review [all|staged|unstaged|<base>..HEAD|<path>]",
         )
 
     async def prepare(self, ctx: Any, live: Any, arg: str, *, context: str = "") -> JobSpec | dict[str, Any]:

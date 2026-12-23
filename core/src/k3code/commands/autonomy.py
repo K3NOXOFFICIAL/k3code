@@ -389,7 +389,7 @@ class AdvisorCommand(CommandDef):
     menu = Menu(
         "What do you want to do with the advisor?",
         (
-            Action("Set", (), "for this session and new ones", _ADVISOR),
+            Action("Set", (), "save it in your config, for new sessions too", _ADVISOR),
             Action("Set for this session", ("--session",), "not saved", _ADVISOR),
             Action("Ask", ("ask",), "one critique, not part of the conversation", ((_QUESTION,),)),
             Action("Accept", ("accept",), "add the last critique to the conversation"),
@@ -407,8 +407,13 @@ class AdvisorCommand(CommandDef):
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
         live = _live(ctx, session_id)
         words = arg.split()
-        if words[:2] == ["ask", "--"]:  # the menu's form: all after -- is the question, quoted like in a shell
-            return await self._ask(ctx, live, " ".join(split_args(arg)[2:]))
+        if words[:2] == ["ask", "--"]:  # the menu's form: the question is one shell word; typed text is taken as is
+            rest = arg.split(None, 2)[2] if len(words) > 2 else ""
+            try:
+                parsed = shlex.split(rest)
+            except ValueError:
+                parsed = []
+            return await self._ask(ctx, live, parsed[0] if len(parsed) == 1 else rest)
         session_only = "--session" in words
         words = [w for w in words if w not in ("--default", "--session")]  # --default: the old spelling, a no-op
         head = words[0] if words else ""
