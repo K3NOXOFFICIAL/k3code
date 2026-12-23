@@ -259,17 +259,18 @@ def to_proposals(cands: list[Candidate], store: ProposalStore, session: str = ""
     return out
 
 
-def apply(payload: dict[str, Any], *, cwd: str = "") -> str:
-    """Write the accepted rule to project or user config; returns where it went."""
+def apply(payload: dict[str, Any], *, cwd: str = "", home: Path | None = None) -> str:
+    """Write the accepted rule to project or user config (of the k3code ``home``); returns where it went."""
     from k3code.confio import locked, read_yaml, write_yaml
     from k3code.paths import user_config_path
 
+    user_config = home / "config.yaml" if home else user_config_path()
     if payload.get("auto_do"):
         # per project, in the user's config: never a repo file, and never every project at once
         project = str(payload.get("project") or "")
         if not project:
             return "not applied: the proposal names no project"
-        path = user_config_path()
+        path = user_config
         with locked(path):
             data = read_yaml(path)
             autonomy = data.setdefault("autonomy", {})
@@ -279,7 +280,7 @@ def apply(payload: dict[str, Any], *, cwd: str = "") -> str:
         return f"auto mode will now approve high-risk plans without asking in {project} ({path})"
     rule = Rule(tool=payload["tool"], pattern=payload["pattern"], action=payload["action"])
     if payload.get("scope") == "user":
-        path = user_config_path()
+        path = user_config
     else:
         base = payload.get("cwd") or cwd or "."
         path = project_config_path(Path(base))
