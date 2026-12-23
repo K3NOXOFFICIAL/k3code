@@ -406,6 +406,20 @@ def test_searxng_check_reads_the_research_setting(monkeypatch, tmp_path):
     assert "search.example.invalid" in doctor.check_searxng().detail
 
 
+def test_searxng_check_warns_on_a_url_without_a_host(monkeypatch, tmp_path):
+    """A ``searxng_url`` with no host (``https://``, ``not a url``, ``://x``) is not a working search endpoint: the
+    check says so instead of reporting it configured."""
+    from k3code import doctor
+
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    for bad in ("https://", "not a url", "://x", "ftp://x"):
+        (tmp_path / "home" / "config.yaml").write_text(f"research:\n  searxng_url: {bad}\n")
+        chk = doctor.check_searxng()
+        assert chk.status == doctor.WARN, f"{bad!r} should warn, got {chk.status}: {chk.detail}"
+        assert "not an http(s) URL" in chk.detail
+
+
 def test_doctor_install_flag_exits_zero_with_no_providers(monkeypatch):
     from click.testing import CliRunner
 
