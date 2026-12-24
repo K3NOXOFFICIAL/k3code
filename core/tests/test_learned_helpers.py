@@ -147,14 +147,15 @@ def test_items_builds_one_step_with_the_question():
 @pytest.mark.parametrize("copies", [1, 2])
 def test_chosen_returns_the_item_and_its_copy_count(copies):
     state = MagicMock(args=["forget", "abc"])
-    with patch(f"{MOD}.collect", return_value=[_item()] * copies), patch(f"{MOD}.session_cwd", return_value="/tmp"):
+    found = [_item("other", text="not me"), *([_item()] * copies)]
+    with patch(f"{MOD}.collect", return_value=found), patch(f"{MOD}.session_cwd", return_value="/tmp"):
         assert learned_cmd._chosen(state) == (_item(), copies)
 
 
 def test_chosen_unknown_id():
     state = MagicMock(args=["forget", "xyz"])
     with (
-        patch(f"{MOD}.collect", return_value=[]),
+        patch(f"{MOD}.collect", return_value=[_item("other")]),
         patch(f"{MOD}.session_cwd", return_value="/tmp"),
         pytest.raises(NothingToChoose, match="xyz"),
     ):
@@ -190,18 +191,22 @@ def test_purge_decisions_uses_the_log(tmp_path, everything, method):
     ctx = MagicMock()
     getattr(ctx.learning.log, method).return_value = 5
     assert learned_cmd._purge_decisions(ctx, tmp_path, everything=everything) == 5
-    getattr(ctx.learning.log, method).assert_called_once()
+    getattr(ctx.learning.log, method).assert_called_once_with(*(() if everything else (tmp_path,)))
 
 
-def test_purge_files(tmp_path):
-    ctx = MagicMock(learning=None)
+def test_purge_files_names_auto_gotchas_and_inactive_overlays_only(tmp_path):
+    ctx = MagicMock()
+    ctx.learning.experiments.active.return_value = [{"id": "x1"}]
     home, project = _project(tmp_path)
     with home, project:
         assert learned_cmd._purge_files(ctx, tmp_path) == []
         auto = tmp_path / "projects" / gotchas.project_dir_name("test") / "gotchas.auto.md"
-        auto.parent.mkdir(parents=True, exist_ok=True)
-        auto.write_text("- gotcha\n")
-        assert learned_cmd._purge_files(ctx, tmp_path) == [auto]
+        active = tmp_path / "overlays" / "x1-active.md"
+        inactive = tmp_path / "overlays" / "x2-old.md"
+        for path in (auto, active, inactive):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("- gotcha\n")
+        assert learned_cmd._purge_files(ctx, tmp_path) == [auto, inactive]
 
 
 def test_purge_deletes_the_named_files_and_reports_counts(tmp_path):
@@ -231,14 +236,19 @@ def test_list_text_lists_each_item():
 
 
 def test_forget_text_unknown_id():
-    with patch(f"{MOD}.collect", return_value=[]):
+    with patch(f"{MOD}.collect", return_value=[_item("other")]):
         result = learned_cmd.forget_text(Path("/tmp"), "abc", MagicMock())
     assert "No learned item abc" in result and "See /learned" in result
 
 
 def test_forget_text_forgets_the_found_item():
-    with patch(f"{MOD}.collect", return_value=[_item()]), patch(f"{MOD}._forget", return_value="Forgot abc."):
-        assert learned_cmd.forget_text(Path("/tmp"), "abc", MagicMock()) == "Forgot abc."
+    exps = MagicMock()
+    with (
+        patch(f"{MOD}.collect", return_value=[_item("other", text="not me"), _item()]),
+        patch(f"{MOD}._forget", return_value="Forgot abc.") as forget,
+    ):
+        assert learned_cmd.forget_text(Path("/tmp"), "abc", exps) == "Forgot abc."
+    forget.assert_called_once_with(_item(), exps)
 
 
 def test_edit_refuses_a_non_preference():
@@ -249,11 +259,13 @@ def test_edit_refuses_a_non_preference():
 def test_edit_rewrites_a_preference(tmp_path):
     item = Item(id="abc", kind="preference", path=Path("/tmp/prefs.json"), text="old text", line="old text")
     pref = Preference(text="old text", confidence=0.8, evidence=1, updated=1.0)
+    other = Preference(text="keep me", confidence=0.8, evidence=1, updated=1.0)
     with (
         patch(f"{MOD}.home", return_value=tmp_path),
-        patch(f"{MOD}.distiller.load_preferences", return_value=[pref]),
+        patch(f"{MOD}.distiller.load_preferences", return_value=[pref, other]),
         patch(f"{MOD}.distiller.write_preferences_json") as write_json,
         patch(f"{MOD}.distiller.write_auto_section"),
     ):
         assert learned_cmd._edit(item, "new text") == "Edited abc (preference)."
-    write_json.assert_called_once()
+    saved = write_json.call_args.args[1]
+    assert [p.text for p in saved] == ["new text", "keep me"]
