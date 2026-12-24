@@ -5,6 +5,7 @@ newline-delimited JSON-RPC 2.0 on its stdin/stdout:
 
     initialize                  client to agent: protocol version and capabilities
     session/new                 client to agent: opens a conversation in ``cwd``; answers with a sessionId
+    session/set_config_option   client to agent: changes one setting of the session (see k3code.acp_settings)
     session/prompt              client to agent: one turn; answers with a stopReason once the turn ends
     session/cancel              client to agent, notification: stops the running turn ("cancelled")
     session/update              agent to client, notification: message chunks, tool calls and their results
@@ -25,7 +26,10 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from k3code.acp_settings import SessionSettings
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +109,8 @@ class Session:
     pending: set[asyncio.Future[Any]] = field(default_factory=set)
     #: set by session/cancel: the running turn ends with stopReason "cancelled", however its runner returns
     cancelled: bool = False
+    #: what the client can change with session/set_config_option; None: the server was given no settings
+    settings: SessionSettings | None = None
 
 
 class JsonRpcPeer:
@@ -185,11 +191,19 @@ class JsonRpcPeer:
 
 
 class AcpServer(JsonRpcPeer):
-    """One ACP connection. ``write`` sends one encoded line; ``runner`` runs one turn (see :func:`run_turn`)."""
+    """One ACP connection. ``write`` sends one encoded line; ``runner`` runs one turn (see :func:`run_turn`).
 
-    def __init__(self, write: Callable[[bytes], None], runner: Callable[..., Any]) -> None:
+    ``settings`` makes the settings of a new session; without it a session offers no config options."""
+
+    def __init__(
+        self,
+        write: Callable[[bytes], None],
+        runner: Callable[..., Any],
+        settings: Callable[[], SessionSettings] | None = None,
+    ) -> None:
         super().__init__(write)
         self._runner = runner
+        self._settings = settings
         self.sessions: dict[str, Session] = {}
 
     def update(self, session_id: str, update: dict[str, Any]) -> None:
@@ -226,8 +240,20 @@ class AcpServer(JsonRpcPeer):
         if not cwd.is_dir():
             raise RpcError(-32602, f"cwd is not a directory: {cwd}")
         sid = f"acp-{uuid.uuid4().hex[:12]}"
-        self.sessions[sid] = Session(id=sid, cwd=cwd.resolve())
-        return {"sessionId": sid}
+        settings = self._settings() if self._settings else None
+        self.sessions[sid] = Session(id=sid, cwd=cwd.resolve(), settings=settings)
+        return {"sessionId": sid, **({"configOptions": settings.options()} if settings else {})}
+
+    async def on_session_set_config_option(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Change one setting of one session: a running turn keeps what it started with, the next one uses it."""
+        session = self._session(params)
+        if session.settings is None:
+            raise RpcError(-32602, "this session has no config options")
+        try:
+            session.settings.set(str(params.get("configId", "")), params.get("value"))
+        except ValueError as e:
+            raise RpcError(-32602, str(e)) from None
+        return {"configOptions": session.settings.options()}
 
     def _session(self, params: dict[str, Any]) -> Session:
         session = self.sessions.get(str(params.get("sessionId", "")))
@@ -306,6 +332,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
 
     async def run_turn(server: AcpServer, session: Session, text: str) -> str:
         from k3code import userhooks
+        from k3code.acp_settings import SessionSettings
         from k3code.agent.loop import AgentLoop, ApprovalResult
         from k3code.cli import (
             _build_reliability,
@@ -320,6 +347,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         from k3code.permissions.state import PermissionState
         from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
         from k3code.providers import make_providers
+        from k3code.providers.effort import REASONING_EFFORT
         from k3code.providers.types import normalize_tool_pairs
         from k3code.router import CooldownStore, Router, build_chain
         from k3code.routing.tiers import router_options
@@ -328,10 +356,13 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         if model and (err := _use_model_key(config, model)):
             server.update(sid, _chunk(f"k3code: {err}"))
             return "refusal"
-        providers = make_providers(config.providers)
-        chain = build_chain(providers, _resolve_model_specs(config))
-        router = Router(chain, cooldowns=CooldownStore(path=_cooldown_path()), **router_options(config))
-        reliability = _build_reliability(config, session=sid)
+        settings = session.settings or SessionSettings.launch(config, permission_mode, model)
+        cfg = settings.turn_config()
+        REASONING_EFFORT.set(settings.effort)  # this turn's task only; read by the providers
+        providers = make_providers(cfg.providers)
+        chain = build_chain(providers, _resolve_model_specs(cfg))
+        router = Router(chain, cooldowns=CooldownStore(path=_cooldown_path()), **router_options(cfg))
+        reliability = _build_reliability(cfg, session=sid)
         reliability.register_providers(chain)
         sent: set[str] = set()
         by_args: dict[str, str] = {}  # json of (tool, args) -> the call id the client knows it by
@@ -363,20 +394,20 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         loop = AgentLoop(
             router,
             system_prompt=build_system_prompt(
-                base_prompt(prompt_profile(config)), cwd=session.cwd, config=config, session_id=sid
+                base_prompt(prompt_profile(cfg)), cwd=session.cwd, config=cfg, session_id=sid
             ),
-            max_turns=config.max_turns,
-            nudge_stalled=config.nudge_stalled_turns,
-            permissions=PermissionState(mode=permission_mode, cwd=session.cwd, project_dir=session.cwd),
+            max_turns=cfg.max_turns,
+            nudge_stalled=cfg.nudge_stalled_turns,
+            permissions=PermissionState(mode=settings.mode, cwd=session.cwd, project_dir=session.cwd),
             headless=False,  # a person answers in the client: "ask" goes to approval_callback, not to a refusal
             approval_callback=approve,
             cwd=session.cwd,
             reliability=reliability,
             session=sid,
-            tool_output_chars=tool_output_chars(config),
-            context_window=router_window(config, router, config.default_model),
+            tool_output_chars=tool_output_chars(cfg),
+            context_window=router_window(cfg, router, cfg.default_model),
         )
-        register_skill_tool(loop.tools, session.cwd, list(config.skills.roots))
+        register_skill_tool(loop.tools, session.cwd, list(cfg.skills.roots))
         loop.hooks = userhooks.load(session.cwd, sid)
 
         async def on_text(delta: str) -> None:
@@ -388,8 +419,8 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
             async for event in loop.run(
                 text,
                 model=None,
-                max_tokens=config.max_tokens,
-                temperature=config.temperature,
+                max_tokens=cfg.max_tokens,
+                temperature=cfg.temperature,
                 history=session.history or None,
             ):
                 if event.type == "tool_call" and event.tool_call:
@@ -433,7 +464,7 @@ def _chunk(text: str) -> dict[str, Any]:
     return {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
 
 
-async def _amain(runner: Callable[..., Any]) -> None:
+async def _amain(runner: Callable[..., Any], settings: Callable[[], SessionSettings]) -> None:
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=1 << 24)
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
@@ -443,12 +474,15 @@ async def _amain(runner: Callable[..., Any]) -> None:
         out.write(data)
         out.flush()
 
-    await AcpServer(write, runner).serve(reader)
+    await AcpServer(write, runner, settings).serve(reader)
 
 
 def run_stdio(config: Any, permission_mode: Any, model: str | None) -> None:
     """Serve ACP on stdin/stdout until the client closes stdin."""
+    from k3code.acp_settings import SessionSettings
+
     sys.stdout = sys.stderr  # stray prints must not corrupt the protocol stream
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(_amain(make_runner(config, permission_mode, model)))
+        runner = make_runner(config, permission_mode, model)
+        asyncio.run(_amain(runner, lambda: SessionSettings.launch(config, permission_mode, model)))

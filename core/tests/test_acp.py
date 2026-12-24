@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+import respx
 
 from k3code.acp import AcpServer, Session, make_runner, prompt_text, tool_kind, tool_title
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
@@ -16,11 +19,11 @@ from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
 class Client:
     """The client end: feeds lines to the server, collects what it sends, answers permission requests."""
 
-    def __init__(self, runner: Any, answer: str | None = "allow_once") -> None:
+    def __init__(self, runner: Any, answer: str | None = "allow_once", settings: Any = None) -> None:
         self.sent: list[dict[str, Any]] = []
         self.answer = answer  # optionId to select; None = leave the request unanswered
         self.asked: list[dict[str, Any]] = []
-        self.server = AcpServer(self._recv, runner)
+        self.server = AcpServer(self._recv, runner, *([settings] if settings else []))
         self._next = 0
         self._waiting: dict[int, asyncio.Future[Any]] = {}
 
@@ -200,3 +203,166 @@ async def test_real_turn_asks_the_client_before_a_write(tmp_path: Path, monkeypa
     assert final and final[-1]["status"] == ("completed" if written else "failed")
     assert any(u["sessionUpdate"] == "agent_message_chunk" and u["content"]["text"] == "done" for u in ups)
     assert c.server.sessions[sid].history  # the next prompt continues this conversation
+
+
+# -- session config options ------------------------------------------------------------------------------------------
+
+
+def _config(tmp_path: Path, extra: str = "") -> Any:
+    from k3code.config import load_config
+
+    home = Path(os.environ["K3CODE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        "providers:\n  - name: acptest\n    kind: openai\n    base_url: https://api.acp.test/v1\n"
+        "    api_key_env: K3CODE_ACPTEST_API_KEY\n"
+        "    models: {default: gpt-5-big, cheap: gpt-5-small}\n"
+        "models:\n  gpt-5-big: {context_window: 400000}\n  gpt-5-small: {context_window: 90000}\n" + extra
+    )
+    return load_config(project_dir=tmp_path)
+
+
+def _settings_client(config: Any, mode: str = "default", runner: Any = None, **kw: Any) -> Client:
+    from k3code.acp_settings import SessionSettings
+
+    runner = runner or make_runner(config, mode, None)
+    return Client(runner, settings=lambda: SessionSettings.launch(config, mode, None), **kw)
+
+
+async def _new(c: Client, cwd: Path) -> tuple[str, dict[str, Any]]:
+    res = (await c.request("session/new", {"cwd": str(cwd), "mcpServers": []}))["result"]
+    return res["sessionId"], {o["id"]: o for o in res["configOptions"]}
+
+
+async def _set(c: Client, sid: str, config_id: str, value: Any) -> dict[str, Any]:
+    return await c.request("session/set_config_option", {"sessionId": sid, "configId": config_id, "value": value})
+
+
+def _values(res: dict[str, Any]) -> dict[str, str]:
+    return {o["id"]: o["currentValue"] for o in res["result"]["configOptions"]}
+
+
+async def _prompt(c: Client, sid: str) -> dict[str, Any]:
+    return await c.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]})
+
+
+async def test_new_session_advertises_its_config_options(tmp_path: Path):
+    _, opts = await _new(_settings_client(_config(tmp_path), "plan", _echo_runner), tmp_path)
+
+    assert list(opts) == ["mode", "model", "reasoning_effort", "context_window"]
+    assert [o.get("category") for o in opts.values()] == ["mode", "model", "thought_level", None]
+    assert [o["currentValue"] for o in opts.values()] == ["plan", "default", "default", "400000"]
+    values = {k: [v["value"] for v in o["options"]] for k, o in opts.items()}
+    assert values["mode"] == ["default", "accept-edits", "plan", "auto", "yolo"]
+    assert values["model"] == ["cheap", "default"]
+    assert values["reasoning_effort"] == ["default", "low", "medium", "high", "xhigh", "max"]
+    assert values["context_window"] == ["32000", "64000", "128000", "200000", "256000", "400000", "512000", "1000000"]
+    for o in opts.values():
+        assert o["type"] == "select" and o["name"] and o["description"]
+        assert all(v["name"] and v["description"] for v in o["options"])
+
+
+async def test_a_config_without_alternatives_still_shows_the_current_model(tmp_path: Path):
+    config = _config(tmp_path)
+    config.providers[0].models = {"default": "gpt-5-big"}
+    _, opts = await _new(_settings_client(config, runner=_echo_runner), tmp_path)
+    assert [v["value"] for v in opts["model"]["options"]] == ["default"] == [opts["model"]["currentValue"]]
+
+
+async def test_setting_an_option_changes_that_session_only(tmp_path: Path):
+    config = _config(tmp_path)
+    c = _settings_client(config, runner=_echo_runner)
+    (a, before), (b, _) = await _new(c, tmp_path), await _new(c, tmp_path)
+
+    await _set(c, a, "mode", "yolo")
+    await _set(c, a, "reasoning_effort", "high")
+    res = await _set(c, a, "context_window", "512000")
+    assert _values(res) == {
+        "mode": "yolo",
+        "model": "default",
+        "reasoning_effort": "high",
+        "context_window": "512000",
+    }
+    # each model keeps its own window: 512k was chosen for the default model, not for the small one
+    assert _values(await _set(c, a, "model", "cheap"))["context_window"] == "90000"
+    assert _values(await _set(c, a, "model", "default"))["context_window"] == "512000"
+    assert _values(await _set(c, b, "mode", "default")) == {k: o["currentValue"] for k, o in before.items()}
+    assert config.default_model == "default" and not config.context_windows
+
+
+async def test_context_window_takes_any_positive_number_and_lists_it(tmp_path: Path):
+    c = _settings_client(_config(tmp_path), runner=_echo_runner)
+    sid, _ = await _new(c, tmp_path)
+    res = await _set(c, sid, "context_window", "345678")
+    window = next(o for o in res["result"]["configOptions"] if o["id"] == "context_window")
+    assert window["currentValue"] == "345678"
+    assert "345678" in [v["value"] for v in window["options"]]
+
+
+@pytest.mark.parametrize(
+    ("config_id", "value"),
+    [
+        ("mode", "root"),
+        ("model", "nope"),
+        ("reasoning_effort", "ultra"),
+        ("context_window", "0"),
+        ("context_window", "-5"),
+        ("context_window", "64k"),
+        ("context_window", 64000),
+        ("mode", ["yolo"]),
+        ("color", "red"),
+    ],
+)
+async def test_an_invalid_setting_is_refused_and_changes_nothing(tmp_path: Path, config_id: str, value: Any):
+    c = _settings_client(_config(tmp_path), runner=_echo_runner)
+    sid, before = await _new(c, tmp_path)
+    assert (await _set(c, sid, config_id, value))["error"]["code"] == -32602
+    after = _values(await _set(c, sid, "mode", before["mode"]["currentValue"]))
+    assert after == {k: o["currentValue"] for k, o in before.items()}
+
+
+@respx.mock
+async def test_model_effort_and_window_reach_the_request_and_the_loop(tmp_path: Path, monkeypatch):
+    import k3code.agent.loop as loop_mod
+
+    windows: list[int | None] = []
+
+    class SpyLoop(loop_mod.AgentLoop):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            windows.append(self.context_window)
+
+    monkeypatch.setattr(loop_mod, "AgentLoop", SpyLoop)
+    monkeypatch.setenv("K3CODE_ACPTEST_API_KEY", "not-a-key")
+    chunk = {"id": "1", "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]}
+    route = respx.post("https://api.acp.test/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", headers={"content-type": "text/event-stream"}
+        )
+    )
+    c = _settings_client(_config(tmp_path))
+    (a, _), (b, _) = await _new(c, tmp_path), await _new(c, tmp_path)
+    await _set(c, a, "model", "cheap")
+    await _set(c, a, "reasoning_effort", "low")
+    await _set(c, a, "context_window", "64000")
+    assert (await _prompt(c, a))["result"] == {"stopReason": "end_turn"}
+    assert (await _prompt(c, b))["result"] == {"stopReason": "end_turn"}
+
+    sent = [json.loads(call.request.content) for call in route.calls]
+    assert [(p["model"], p.get("reasoning_effort")) for p in sent] == [("gpt-5-small", "low"), ("gpt-5-big", None)]
+    assert windows == [64000, 400000]
+
+
+@pytest.mark.parametrize("denied", [False, True])
+async def test_a_permissive_mode_stops_asking_but_deny_rules_hold(tmp_path: Path, monkeypatch, denied: bool):
+    import k3code.providers
+
+    target = tmp_path / "out.txt"
+    provider = _ScriptedProvider(_write_turns(target))
+    monkeypatch.setattr(k3code.providers, "make_providers", lambda _cfg: [provider])
+    c = _settings_client(_config(tmp_path, "permissions: {edit: deny}\n" if denied else ""), answer="reject_once")
+    sid, _ = await _new(c, tmp_path)
+    await _set(c, sid, "mode", "yolo")
+    await _prompt(c, sid)
+    assert c.asked == []
+    assert target.exists() is not denied
