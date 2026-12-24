@@ -451,6 +451,11 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
                     if msg.role == "assistant":
                         for call in msg.tool_calls:
                             announce(call)
+                        if event.usage and event.usage.prompt_tokens > 0:  # what the next request starts with
+                            used = event.usage.prompt_tokens + event.usage.completion_tokens
+                            server.update(
+                                sid, {"sessionUpdate": "usage_update", "used": used, "size": settings.window()}
+                            )
                     elif msg.role == "tool" and msg.tool_call_id:
                         body = msg.content if isinstance(msg.content, str) else json.dumps(msg.content, default=str)
                         failed = body.lstrip().startswith(("Error: ", "{'error'", '{"error"'))

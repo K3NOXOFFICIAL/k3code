@@ -353,6 +353,21 @@ async def test_model_effort_and_window_reach_the_request_and_the_loop(tmp_path: 
     assert windows == [64000, 400000]
 
 
+@pytest.mark.parametrize(("usage", "sent"), [(Usage(1200, 34), [(1234, 64000)]), (Usage(), [])])
+async def test_known_usage_is_reported_against_the_session_window(
+    tmp_path: Path, monkeypatch, usage: Usage, sent: list
+):
+    import k3code.providers
+
+    done = StreamEvent(type="done", message=Message(role="assistant", content="ok", tool_calls=[]), usage=usage)
+    monkeypatch.setattr(k3code.providers, "make_providers", lambda _cfg: [_ScriptedProvider([[done]])])
+    c = _settings_client(_config(tmp_path))
+    sid, _ = await _new(c, tmp_path)
+    await _set(c, sid, "context_window", "64000")
+    await _prompt(c, sid)
+    assert [(u["used"], u["size"]) for u in c.updates() if u["sessionUpdate"] == "usage_update"] == sent
+
+
 @pytest.mark.parametrize("denied", [False, True])
 async def test_a_permissive_mode_stops_asking_but_deny_rules_hold(tmp_path: Path, monkeypatch, denied: bool):
     import k3code.providers
