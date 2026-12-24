@@ -8,6 +8,8 @@ newline-delimited JSON-RPC 2.0 on its stdin/stdout:
     session/set_config_option   client to agent: changes one setting of the session (see k3code.acp_settings)
     session/prompt              client to agent: one turn; answers with a stopReason once the turn ends
     session/cancel              client to agent, notification: stops the running turn ("cancelled")
+    _session/steering           client to agent, extension: adds a message to the running turn; answered once the turn
+                                has taken it, or with an error when it never did
     session/update              agent to client, notification: message chunks, tool calls and their results, and the
                                 slash commands of a new session (see k3code.acp_commands)
     session/request_permission  agent to client, request: a tool call the permission engine says to ask about
@@ -100,6 +102,31 @@ def prompt_text(blocks: list[dict[str, Any]]) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
+def steering_text(blocks: Any) -> str:
+    """The text of a ``_session/steering`` prompt; anything but text blocks is refused (it belongs in a prompt)."""
+    if not isinstance(blocks, list) or not blocks:
+        raise RpcError(-32602, "steering needs a prompt: a list of text blocks")
+    texts = []
+    for block in blocks:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            raise RpcError(-32602, "steering takes text blocks only; send anything else with session/prompt")
+        text = block.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise RpcError(-32602, "empty steering text")
+        texts.append(text)
+    return "\n".join(texts)
+
+
+@dataclass
+class Steer:
+    """One ``_session/steering`` message. ``settled``: None once a turn took it, else why it was discarded."""
+
+    request_id: str
+    text: str
+    turn_id: str | None  # the client's name for the turn it joined
+    settled: asyncio.Future[str | None]
+
+
 @dataclass
 class Session:
     id: str
@@ -112,6 +139,12 @@ class Session:
     cancelled: bool = False
     #: what the client can change with session/set_config_option; None: the server was given no settings
     settings: SessionSettings | None = None
+    #: the client's name for the latest turn (``_meta.hostTurnId`` of its prompt), when it gave one
+    turn_id: str | None = None
+    #: steering messages the running turn has not taken yet
+    steer_queue: list[Steer] = field(default_factory=list)
+    #: every steering message that waits or was taken, by request id: a repeated request adds nothing
+    steered: dict[str, Steer] = field(default_factory=dict)
 
 
 class JsonRpcPeer:
@@ -231,6 +264,7 @@ class AcpServer(JsonRpcPeer):
                 "promptCapabilities": {"image": False, "audio": False, "embeddedContext": True},
             },
             "authMethods": [],
+            "_meta": {"steering": {"supported": True}},
         }
 
     async def on_authenticate(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -279,6 +313,7 @@ class AcpServer(JsonRpcPeer):
         if not text.strip():
             raise RpcError(-32602, "empty prompt")
         session.cancelled = False
+        session.turn_id = (params.get("_meta") or {}).get("hostTurnId")
         session.task = asyncio.ensure_future(self._turn(session, text))
         try:
             stop = await session.task
@@ -292,25 +327,85 @@ class AcpServer(JsonRpcPeer):
 
     async def _turn(self, session: Session, text: str) -> str:
         """A slash command is answered here (k3code.acp_commands); any other prompt is a turn of the runner."""
-        if session.settings is not None:
-            from k3code.acp_commands import run_command
+        try:
+            if session.settings is not None:
+                from k3code.acp_commands import run_command
 
-            prompt = await run_command(self, session, text)
-            if prompt is None:
-                return "end_turn"
-            text = prompt
-        return await self._runner(self, session, text)
+                prompt = await run_command(self, session, text)
+                if prompt is None:
+                    return "end_turn"
+                text = prompt
+            return await self._runner(self, session, text)
+        finally:
+            self._discard_steer(session, "the turn ended before it took this message; the message was discarded")
 
     async def on_session_cancel(self, params: dict[str, Any]) -> None:
         session = self.sessions.get(str(params.get("sessionId", "")))
         if session is None:
             return
         session.cancelled = True
+        self._discard_steer(session, "the turn was cancelled before it took this message; the message was discarded")
         for fut in list(session.pending):
             if not fut.done():
                 fut.cancel()
         if session.task is not None and not session.task.done():
             session.task.cancel()
+
+    # -- steering ---------------------------------------------------------------------------------------------------
+
+    async def on__session_steering(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Add a message to the running turn; never starts one. The answer waits until the turn has taken the message,
+        so "injected" is only said of text the model gets."""
+        session = self._session(params)
+        meta = params.get("_meta") or {}
+        if (meta.get("steering") or {}).get("idleBehavior") not in (None, "promptRequired"):
+            raise RpcError(-32602, "unsupported steering idleBehavior")
+        text = steering_text(params.get("prompt"))
+        request_id = str(meta.get("requestId") or uuid.uuid4())
+        steer = session.steered.get(request_id)
+        if steer is not None and steer.text != text:
+            raise RpcError(-32602, "this steering requestId was already used for another message")
+        if steer is None:
+            idle = session.task is None or session.task.done() or session.cancelled
+            other_turn = session.turn_id is not None and meta.get("expectedTurnId") not in (None, session.turn_id)
+            if idle or other_turn:  # text meant for an earlier turn must not join this one
+                return {
+                    "outcome": "promptRequired",
+                    "reason": "noRunningTurn",
+                    "sessionId": session.id,
+                    "requestId": request_id,
+                }
+            steer = Steer(request_id, text, session.turn_id, asyncio.get_running_loop().create_future())
+            session.steered[request_id] = steer
+            session.steer_queue.append(steer)
+        discarded = await asyncio.shield(steer.settled)  # a repeated request waits for the same one
+        if discarded is not None:
+            raise RpcError(-32000, discarded)
+        turn = {"turnId": steer.turn_id} if steer.turn_id is not None else {}
+        return {"outcome": "injected", "sessionId": session.id, **turn, "requestId": request_id}
+
+    def take_steer(self, session: Session) -> list[str]:
+        """``AgentLoop.take_steer``: the waiting messages, each shown to the client where it joins the conversation."""
+        taken, session.steer_queue = session.steer_queue, []
+        for steer in taken:
+            self.update(
+                session.id,
+                {
+                    "sessionUpdate": "user_message_chunk",
+                    "messageId": f"{steer.request_id}-user",
+                    "content": {"type": "text", "text": steer.text},
+                    "_meta": {"steering": True, "requestId": steer.request_id},
+                },
+            )
+            steer.settled.set_result(None)
+        return [steer.text for steer in taken]
+
+    def _discard_steer(self, session: Session, why: str) -> None:
+        """Answer the messages no turn took with an error; their request ids may be used again."""
+        dropped, session.steer_queue = session.steer_queue, []
+        for steer in dropped:
+            del session.steered[steer.request_id]
+            steer.settled.set_result(why)
 
     # -- permission -------------------------------------------------------------------------------------------------
 
@@ -435,6 +530,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
             server.update(sid, _chunk(delta))
 
         loop.on_text_delta = on_text
+        loop.take_steer = lambda: server.take_steer(session)
         try:
             await reliability.start()
             async for event in loop.run(

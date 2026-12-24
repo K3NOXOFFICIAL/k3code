@@ -530,3 +530,154 @@ async def test_skills_run_sends_the_agent_a_prompt(tmp_path: Path):
     sid, _ = await _new(c, tmp_path)
     out = await _say(c, sid, "/skills run tidy -- the docs")
     assert 'Load the skill "tidy"' in out and out.endswith("the docs")
+
+
+# -- steering --------------------------------------------------------------------------------------------------------
+
+
+class _SteeredProvider:
+    """Each model call waits for ``go``, then answers with text; ``fail`` makes it raise instead."""
+
+    name, base_url = "fake", "https://fake.test"
+
+    def __init__(self) -> None:
+        self.seen: list[list[str]] = []  # the user messages of each request
+        self.called = asyncio.Event()
+        self.go = asyncio.Event()
+        self.fail = False
+
+    async def stream(self, messages, tools, model, *, max_tokens=8192, temperature=None):
+        self.seen.append([str(m.content) for m in messages if m.role == "user"])
+        self.called.set()
+        await self.go.wait()
+        if self.fail:
+            raise RuntimeError("provider down")
+        text = f"answer {len(self.seen)}"
+        yield StreamEvent(type="text_delta", text=text)
+        yield StreamEvent(type="done", message=Message(role="assistant", content=text, tool_calls=[]), usage=Usage())
+
+    async def aclose(self) -> None:
+        pass
+
+
+async def _steerable(tmp_path: Path, monkeypatch) -> tuple[Client, str, _SteeredProvider, asyncio.Future[Any]]:
+    """A session whose turn is running: its first model call waits for ``provider.go``."""
+    import k3code.cli
+    import k3code.providers
+
+    provider = _SteeredProvider()
+    monkeypatch.setattr(k3code.providers, "make_providers", lambda _cfg: [provider])
+    monkeypatch.setattr(k3code.cli, "_resolve_model_specs", lambda _cfg: [["fake-model"]])
+    c = _settings_client(_config(tmp_path))
+    sid, _ = await _new(c, tmp_path)
+    go = {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}], "_meta": {"hostTurnId": "t1"}}
+    turn = asyncio.ensure_future(c.request("session/prompt", go))
+    await asyncio.wait_for(provider.called.wait(), 10)
+    return c, sid, provider, turn
+
+
+def _steer(c: Client, sid: str, text: str = "use tabs", turn_id: str = "t1") -> asyncio.Future[Any]:
+    meta = {"requestId": "r1", "expectedTurnId": turn_id, "steering": {"idleBehavior": "promptRequired"}}
+    params = {"sessionId": sid, "prompt": [{"type": "text", "text": text}], "_meta": meta}
+    return asyncio.ensure_future(c.request("_session/steering", params))
+
+
+def _echoes(c: Client) -> list[dict[str, Any]]:
+    return [u for u in c.updates() if u["sessionUpdate"] == "user_message_chunk"]
+
+
+async def test_initialize_declares_steering():
+    res = (await Client(_echo_runner).request("initialize", {"protocolVersion": 1}))["result"]
+    assert res["_meta"] == {"steering": {"supported": True}}
+
+
+async def test_steering_joins_the_running_turn_once(tmp_path: Path, monkeypatch):
+    c, sid, provider, turn = await _steerable(tmp_path, monkeypatch)
+    first, repeated = _steer(c, sid), _steer(c, sid)
+    clash = await _steer(c, sid, "use spaces")
+    assert clash["error"]["code"] == -32602
+    assert not first.done() and not _echoes(c)  # nothing is acknowledged before the turn has it
+
+    provider.go.set()
+    assert (await turn)["result"] == {"stopReason": "end_turn"}
+    injected = {"outcome": "injected", "sessionId": sid, "turnId": "t1", "requestId": "r1"}
+    assert (await first)["result"] == (await repeated)["result"] == injected
+    assert provider.seen == [["go"], ["go", "use tabs"]]
+    assert _echoes(c) == [
+        {
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "r1-user",
+            "content": {"type": "text", "text": "use tabs"},
+            "_meta": {"steering": True, "requestId": "r1"},
+        }
+    ]
+    assert "use tabs" in [m.content for m in c.server.sessions[sid].history]
+    # a client that lost the answer asks again after the turn: still injected, nothing added
+    assert (await _steer(c, sid))["result"] == injected
+    assert len(_echoes(c)) == 1 and len(provider.seen) == 2
+
+
+async def test_steering_an_idle_session_starts_no_turn(tmp_path: Path):
+    ran: list[str] = []
+
+    async def runner(server: AcpServer, session: Session, text: str) -> str:
+        ran.append(text)
+        return "end_turn"
+
+    c = Client(runner)
+    sid = (await c.request("session/new", {"cwd": str(tmp_path)}))["result"]["sessionId"]
+    idle = {"outcome": "promptRequired", "reason": "noRunningTurn", "sessionId": sid, "requestId": "r1"}
+    assert (await _steer(c, sid))["result"] == idle
+    await _prompt(c, sid)
+    assert (await _steer(c, sid))["result"] == idle
+    assert ran == ["go"] and not _echoes(c)
+
+
+async def test_steering_for_an_earlier_turn_does_not_join_this_one(tmp_path: Path, monkeypatch):
+    c, sid, provider, turn = await _steerable(tmp_path, monkeypatch)
+    assert (await _steer(c, sid, turn_id="t0"))["result"]["outcome"] == "promptRequired"
+    provider.go.set()
+    await turn
+    assert provider.seen == [["go"]] and not _echoes(c)
+
+
+async def test_steering_the_turn_never_took_is_an_error(tmp_path: Path, monkeypatch):
+    c, sid, provider, turn = await _steerable(tmp_path, monkeypatch)
+    provider.fail = True
+    steer = _steer(c, sid)
+    await asyncio.sleep(0)
+    provider.go.set()
+    await turn
+    error = (await steer)["error"]
+    assert error["code"] == -32000 and "turn ended" in error["message"] and "discarded" in error["message"]
+    assert not _echoes(c)
+
+
+async def test_cancel_discards_untaken_steering_and_says_so(tmp_path: Path, monkeypatch):
+    c, sid, provider, turn = await _steerable(tmp_path, monkeypatch)
+    steer = _steer(c, sid)
+    await asyncio.sleep(0)
+    c.notify("session/cancel", {"sessionId": sid})
+    assert (await turn)["result"] == {"stopReason": "cancelled"}
+    error = (await steer)["error"]
+    assert error["code"] == -32000 and "cancelled" in error["message"] and "discarded" in error["message"]
+    provider.go.set()
+    await _prompt(c, sid)
+    assert not _echoes(c) and not any("use tabs" in seen for seen in provider.seen)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sessionId": "nope"},
+        {"prompt": []},
+        {"prompt": [{"type": "text", "text": "  "}]},
+        {"prompt": [{"type": "resource_link", "uri": "file:///a.py"}]},
+        {"_meta": {"steering": {"idleBehavior": "startTurn"}}},
+    ],
+)
+async def test_malformed_steering_is_refused(tmp_path: Path, change: dict[str, Any]):
+    c = Client(_echo_runner)
+    sid = (await c.request("session/new", {"cwd": str(tmp_path)}))["result"]["sessionId"]
+    params = {"sessionId": sid, "prompt": [{"type": "text", "text": "x"}], **change}
+    assert (await c.request("_session/steering", params))["error"]["code"] == -32602
