@@ -21,6 +21,7 @@ class Client:
 
     def __init__(self, runner: Any, answer: str | None = "allow_once", settings: Any = None) -> None:
         self.sent: list[dict[str, Any]] = []
+        self.timeout = 10.0
         self.answer = answer  # optionId to select; None = leave the request unanswered
         self.asked: list[dict[str, Any]] = []
         self.server = AcpServer(self._recv, runner, *([settings] if settings else []))
@@ -46,7 +47,7 @@ class Client:
         self.server.handle_line(
             json.dumps({"jsonrpc": "2.0", "id": self._next, "method": method, "params": params}).encode()
         )
-        return await asyncio.wait_for(fut, 10)
+        return await asyncio.wait_for(fut, self.timeout)
 
     def notify(self, method: str, params: dict[str, Any]) -> None:
         self.server.handle_line(json.dumps({"jsonrpc": "2.0", "method": method, "params": params}).encode())

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from k3code.acp_mcp import SessionMcp
     from k3code.acp_settings import SessionSettings
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,8 @@ class Session:
     cancelled: bool = False
     #: what the client can change with session/set_config_option; None: the server was given no settings
     settings: SessionSettings | None = None
+    #: the MCP servers the client passed (k3code.acp_mcp); not in the repr, their env and headers are secrets
+    mcp: SessionMcp | None = field(default=None, repr=False)
 
 
 class JsonRpcPeer:
@@ -210,17 +213,21 @@ class AcpServer(JsonRpcPeer):
         self.notify("session/update", {"sessionId": session_id, "update": update})
 
     async def serve(self, reader: asyncio.StreamReader) -> None:
-        while line := await reader.readline():
-            self.handle_line(line)
-        for task in list(self._tasks):
-            task.cancel()
-        with contextlib.suppress(Exception):
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        try:
+            while line := await reader.readline():
+                self.handle_line(line)
+        finally:
+            for task in list(self._tasks):
+                task.cancel()
+            with contextlib.suppress(Exception):
+                await asyncio.gather(*self._tasks, return_exceptions=True)
+            await asyncio.gather(*(s.mcp.close() for s in self.sessions.values() if s.mcp), return_exceptions=True)
 
     # -- methods ----------------------------------------------------------------------------------------------------
 
     async def on_initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         from k3code._version import __version__
+        from k3code.acp_mcp import CAPABILITIES
 
         return {
             "protocolVersion": PROTOCOL_VERSION,
@@ -228,6 +235,7 @@ class AcpServer(JsonRpcPeer):
             "agentCapabilities": {
                 "loadSession": False,
                 "promptCapabilities": {"image": False, "audio": False, "embeddedContext": True},
+                "mcpCapabilities": CAPABILITIES,
             },
             "authMethods": [],
         }
@@ -236,12 +244,18 @@ class AcpServer(JsonRpcPeer):
         return {}  # keys come from the environment (K3CODE_<NAME>_API_KEY), never over the wire
 
     async def on_session_new(self, params: dict[str, Any]) -> dict[str, Any]:
+        from k3code.acp_mcp import SessionMcp
+
         cwd = Path(params.get("cwd") or Path.cwd()).expanduser()
         if not cwd.is_dir():
             raise RpcError(-32602, f"cwd is not a directory: {cwd}")
+        try:
+            mcp = SessionMcp(params.get("mcpServers"), cwd.resolve())
+        except ValueError as e:
+            raise RpcError(-32602, str(e)) from None
         sid = f"acp-{uuid.uuid4().hex[:12]}"
         settings = self._settings() if self._settings else None
-        self.sessions[sid] = Session(id=sid, cwd=cwd.resolve(), settings=settings)
+        self.sessions[sid] = Session(id=sid, cwd=cwd.resolve(), settings=settings, mcp=mcp)
         return {"sessionId": sid, **({"configOptions": settings.options()} if settings else {})}
 
     async def on_session_set_config_option(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -332,6 +346,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
 
     async def run_turn(server: AcpServer, session: Session, text: str) -> str:
         from k3code import userhooks
+        from k3code.acp_mcp import AskMcpPermissions, SessionMcp
         from k3code.acp_settings import SessionSettings
         from k3code.agent.loop import AgentLoop, ApprovalResult
         from k3code.cli import (
@@ -343,8 +358,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
             _use_model_key,
         )
         from k3code.context_budget import router_window, tool_output_chars
-        from k3code.extratools import register_skill_tool
-        from k3code.permissions.state import PermissionState
+        from k3code.extratools import register_mcp_tools, register_skill_tool
         from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
         from k3code.providers import make_providers
         from k3code.providers.effort import REASONING_EFFORT
@@ -359,6 +373,9 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         settings = session.settings or SessionSettings.launch(config, permission_mode, model)
         cfg = settings.turn_config()
         REASONING_EFFORT.set(settings.effort)  # this turn's task only; read by the providers
+        mcp = session.mcp or SessionMcp([], session.cwd)
+        if notice := await mcp.connect():
+            server.update(sid, _chunk(f"{notice}\n\n"))
         providers = make_providers(cfg.providers)
         chain = build_chain(providers, _resolve_model_specs(cfg))
         router = Router(chain, cooldowns=CooldownStore(path=_cooldown_path()), **router_options(cfg))
@@ -394,11 +411,11 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         loop = AgentLoop(
             router,
             system_prompt=build_system_prompt(
-                base_prompt(prompt_profile(cfg)), cwd=session.cwd, config=cfg, session_id=sid
+                base_prompt(prompt_profile(cfg)), cwd=session.cwd, config=cfg, session_id=sid, mcp=mcp.manager
             ),
             max_turns=cfg.max_turns,
             nudge_stalled=cfg.nudge_stalled_turns,
-            permissions=PermissionState(mode=settings.mode, cwd=session.cwd, project_dir=session.cwd),
+            permissions=AskMcpPermissions(mode=settings.mode, cwd=session.cwd, project_dir=session.cwd),
             headless=False,  # a person answers in the client: "ask" goes to approval_callback, not to a refusal
             approval_callback=approve,
             cwd=session.cwd,
@@ -408,6 +425,8 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
             context_window=router_window(cfg, router, cfg.default_model),
         )
         register_skill_tool(loop.tools, session.cwd, list(cfg.skills.roots))
+        loop.tools.keep_activated_in(mcp.activated)
+        register_mcp_tools(loop.tools, mcp.manager)
         loop.hooks = userhooks.load(session.cwd, sid)
 
         async def on_text(delta: str) -> None:
