@@ -8,7 +8,8 @@ newline-delimited JSON-RPC 2.0 on its stdin/stdout:
     session/set_config_option   client to agent: changes one setting of the session (see k3code.acp_settings)
     session/prompt              client to agent: one turn; answers with a stopReason once the turn ends
     session/cancel              client to agent, notification: stops the running turn ("cancelled")
-    session/update              agent to client, notification: message chunks, tool calls and their results
+    session/update              agent to client, notification: message chunks, tool calls and their results, and the
+                                slash commands of a new session (see k3code.acp_commands)
     session/request_permission  agent to client, request: a tool call the permission engine says to ask about
 
 stdout carries the protocol only: anything else the process prints goes to stderr. A call the engine would ask about
@@ -242,7 +243,16 @@ class AcpServer(JsonRpcPeer):
         sid = f"acp-{uuid.uuid4().hex[:12]}"
         settings = self._settings() if self._settings else None
         self.sessions[sid] = Session(id=sid, cwd=cwd.resolve(), settings=settings)
+        if settings:  # runs once this handler's answer is sent: a client knows the session only from then on
+            asyncio.get_running_loop().call_soon(self._advertise_commands, sid)
         return {"sessionId": sid, **({"configOptions": settings.options()} if settings else {})}
+
+    def _advertise_commands(self, session_id: str) -> None:
+        from k3code.acp_commands import available_commands
+
+        self.update(
+            session_id, {"sessionUpdate": "available_commands_update", "availableCommands": available_commands()}
+        )
 
     async def on_session_set_config_option(self, params: dict[str, Any]) -> dict[str, Any]:
         """Change one setting of one session: a running turn keeps what it started with, the next one uses it."""
@@ -269,7 +279,7 @@ class AcpServer(JsonRpcPeer):
         if not text.strip():
             raise RpcError(-32602, "empty prompt")
         session.cancelled = False
-        session.task = asyncio.ensure_future(self._runner(self, session, text))
+        session.task = asyncio.ensure_future(self._turn(session, text))
         try:
             stop = await session.task
         except asyncio.CancelledError:
@@ -279,6 +289,17 @@ class AcpServer(JsonRpcPeer):
         if session.cancelled:
             stop = "cancelled"
         return {"stopReason": stop}
+
+    async def _turn(self, session: Session, text: str) -> str:
+        """A slash command is answered here (k3code.acp_commands); any other prompt is a turn of the runner."""
+        if session.settings is not None:
+            from k3code.acp_commands import run_command
+
+            prompt = await run_command(self, session, text)
+            if prompt is None:
+                return "end_turn"
+            text = prompt
+        return await self._runner(self, session, text)
 
     async def on_session_cancel(self, params: dict[str, Any]) -> None:
         session = self.sessions.get(str(params.get("sessionId", "")))

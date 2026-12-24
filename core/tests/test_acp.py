@@ -39,14 +39,14 @@ class Client:
         elif "id" in msg and msg["id"] in self._waiting and "method" not in msg:
             self._waiting.pop(msg["id"]).set_result(msg)
 
-    async def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def request(self, method: str, params: dict[str, Any], timeout: float = 10) -> dict[str, Any]:
         self._next += 1
         fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._waiting[self._next] = fut
         self.server.handle_line(
             json.dumps({"jsonrpc": "2.0", "id": self._next, "method": method, "params": params}).encode()
         )
-        return await asyncio.wait_for(fut, 10)
+        return await asyncio.wait_for(fut, timeout)
 
     def notify(self, method: str, params: dict[str, Any]) -> None:
         self.server.handle_line(json.dumps({"jsonrpc": "2.0", "method": method, "params": params}).encode())
@@ -366,3 +366,152 @@ async def test_a_permissive_mode_stops_asking_but_deny_rules_hold(tmp_path: Path
     await _prompt(c, sid)
     assert c.asked == []
     assert target.exists() is not denied
+
+
+# -- slash commands --------------------------------------------------------------------------------------------------
+
+COMMANDS = [
+    "clear",
+    "clip",
+    "compact",
+    "effort",
+    "export",
+    "help",
+    "hist",
+    "mode",
+    "model",
+    "project",
+    "skills",
+    "stats",
+    "vibe",
+]
+
+
+async def _say(c: Client, sid: str, text: str) -> str:
+    """Send ``text``; returns the message text the client got for it."""
+    seen = len(c.updates())
+    params = {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}
+    res = await c.request("session/prompt", params, timeout=120)  # some create the home databases: slow on a busy disk
+    assert res["result"] == {"stopReason": "end_turn"}
+    new = c.updates()[seen:]
+    return "".join(u["content"]["text"] for u in new if u["sessionUpdate"] == "agent_message_chunk")
+
+
+async def _never(server: AcpServer, session: Session, text: str) -> str:
+    raise AssertionError(f"the model got {text!r}")
+
+
+async def test_a_new_session_advertises_its_commands_after_the_answer(tmp_path: Path):
+    from k3code.commands.builtin import build_registry
+
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    await asyncio.sleep(0)
+    assert [m.get("method") for m in c.sent] == [None, "session/update"]  # the answer first
+    assert c.sent[1]["params"]["sessionId"] == sid
+    update = c.updates()[0]
+    assert update["sessionUpdate"] == "available_commands_update"
+    assert [a["name"] for a in update["availableCommands"]] == COMMANDS
+    assert all(a["description"] and a.get("input", {"hint": "x"})["hint"] for a in update["availableCommands"])
+    own = {"clear", "compact", "effort", "mode", "model"}
+    assert all(build_registry().get(n).headless for n in set(COMMANDS) - own)
+
+
+async def test_every_advertised_command_answers_without_the_model(tmp_path: Path):
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    for name in COMMANDS:
+        out = await _say(c, sid, f"/{name}")
+        assert out and " failed: " not in out and "interactive session" not in out, (name, out)
+    listed = [ln.split()[0] for ln in (await _say(c, sid, "/help")).splitlines()[1:]]
+    assert listed == [f"/{n}" for n in COMMANDS]
+
+
+@pytest.mark.parametrize("text", ["/nope", "/etc/hosts explain this", "/daemon start", "/unpause all", "say /help"])
+async def test_other_text_goes_to_the_model_unchanged(tmp_path: Path, text: str):
+    c = _settings_client(_config(tmp_path), runner=_echo_runner)
+    sid, _ = await _new(c, tmp_path)
+    assert await _say(c, sid, text) == text
+
+
+async def test_setting_commands_change_the_config_options_and_report_them(tmp_path: Path):
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    for text in ("/model cheap", "/effort high", "/mode plan"):
+        await _say(c, sid, text)
+    ups = [u for u in c.updates() if u["sessionUpdate"] == "config_option_update"]
+    assert len(ups) == 3
+    now = {o["id"]: o["currentValue"] for o in ups[-1]["configOptions"]}
+    assert (now["model"], now["reasoning_effort"], now["mode"]) == ("cheap", "high", "plan")
+    assert "takes one of" in await _say(c, sid, "/mode root")
+    assert len([u for u in c.updates() if u["sessionUpdate"] == "config_option_update"]) == 3
+
+
+async def test_clear_and_export_use_the_sessions_own_conversation(tmp_path: Path, monkeypatch):
+    secret = "plain-" + "value-" * 3 + "42"
+    monkeypatch.setenv("K3CODE_ACPTEST_API_KEY", secret)
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    c.server.sessions[sid].history = [Message(role="user", content=f"remember the walrus {secret}")]
+    out = await _say(c, sid, "/export")
+    assert "remember the walrus" in out and secret not in out
+    await _say(c, sid, "/clear")
+    assert c.server.sessions[sid].history == []
+
+
+async def test_command_output_never_holds_a_provider_key(tmp_path: Path, monkeypatch):
+    from k3code.commands.stats import StatsCommand
+
+    secret = "plain-" + "value-" * 3 + "42"
+    monkeypatch.setenv("K3CODE_ACPTEST_API_KEY", secret)
+
+    async def leak(*_: Any) -> dict[str, Any]:
+        raise RuntimeError(f"401 for {secret}")
+
+    monkeypatch.setattr(StatsCommand, "handle", leak)
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    out = await _say(c, sid, "/stats")
+    assert "401 for" in out and secret not in out
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_compact_folds_the_old_messages_and_keeps_tool_pairs(tmp_path: Path, monkeypatch, fails: bool):
+    from k3code.routing.caller import ModelCaller
+
+    async def complete(self: Any, kind: Any, messages: Any, **kw: Any) -> Any:
+        if fails:
+            raise RuntimeError("rate limited")
+        assert "the walrus" in messages[0].content  # the focus
+        return type("R", (), {"text": "SUMMARY"})()
+
+    monkeypatch.setattr(ModelCaller, "complete", complete)
+    call = ToolCall(id="t1", name="read", arguments={"path": "a.py"})
+    history = [Message(role=r, content=f"{r} {i}") for i in range(12) for r in ("user", "assistant")]
+    history += [
+        Message(role="user", content="read it"),
+        Message(role="assistant", content=None, tool_calls=[call]),
+        Message(role="tool", content="x = 1", tool_call_id="t1", name="read"),
+        Message(role="assistant", content="it sets x"),
+    ]
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    c.server.sessions[sid].history = list(history)
+    out = await _say(c, sid, "/compact the walrus")
+    kept = c.server.sessions[sid].history
+    if fails:
+        assert "Compact failed" in out and kept == history
+        return
+    assert "Compacted" in out and len(kept) < len(history)
+    assert any("SUMMARY" in str(m.content) for m in kept)
+    assert kept[-4:] == history[-4:]
+
+
+async def test_skills_run_sends_the_agent_a_prompt(tmp_path: Path):
+    skill = Path(os.environ["K3CODE_HOME"]) / "skills" / "tidy" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: tidy\ndescription: Tidy up\n---\nTidy.\n")
+    c = _settings_client(_config(tmp_path), runner=_echo_runner)
+    sid, _ = await _new(c, tmp_path)
+    out = await _say(c, sid, "/skills run tidy -- the docs")
+    assert 'Load the skill "tidy"' in out and out.endswith("the docs")
