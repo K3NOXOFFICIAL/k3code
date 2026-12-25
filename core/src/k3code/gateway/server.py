@@ -6730,7 +6730,7 @@ async def _session_usage(server: GatewayServer, params: dict[str, Any]) -> dict[
     session = server._session_for(params.get("session_id"))
     if session is None:
         return {"calls": 0}
-    rows = server.usage.aggregate(by="session", session=session.session_id)
+    rows = await server.usage.aggregate_async(by="session", session=session.session_id)
     row = rows[0] if rows else {}
     t_in, t_out = int(row.get("tokens_in") or 0), int(row.get("tokens_out") or 0)
     reported = session.last_prompt_tokens > 0
