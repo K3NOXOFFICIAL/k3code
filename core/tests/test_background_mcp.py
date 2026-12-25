@@ -30,7 +30,7 @@ from k3code.providers.types import CONTINUATION_META, Message, ToolSpec, is_late
 from k3code.reliability.loopguard import LoopGuard
 from k3code.router import Router, build_chain
 from k3code.session_ai import compact_messages, split_for_compaction, task_anchor
-from k3code.tools.mcpcalls import MAX_BACKGROUND_CALLS, late_message
+from k3code.tools.mcpcalls import MAX_BACKGROUND_CALLS, fence, late_message
 from test_auto_continue import _setup, _undo
 from test_parallel_reads import ScriptedProvider, calls_for, register
 
@@ -212,7 +212,7 @@ async def test_a_call_that_may_write_is_waited_for(tmp_path, names):
     for name in names:
         register(loop, name, log, side_effect=True, delay=0.2)
     await drain(loop)
-    assert [m.content for m in provider.requests[1] if m.role == "tool"] == [f"{n} ok" for n in names]
+    assert [m.content for m in provider.requests[1] if m.role == "tool"] == [fence(f"{n} ok") for n in names]
     assert not late(loop.turn_messages)
 
 

@@ -14,7 +14,7 @@ Merged `w/m1-commands` into the M2-ops branch (`git merge --no-ff`).
 - Auto-merged files (`commands/builtin.py`, `tools/__init__.py`) needed no change; no command, CLI subcommand, config field or test dropped.
 
 ## Other changes
-- `REPORT.md`/`PROGRESS.md` from M1 moved to `docs/reports/m1-commands.md` and `docs/reports/m1-commands-progress.md` (`git mv`).
+- `REPORT.md`/`PROGRESS.md` from M1 moved to `docs/reports/m1-commands.md` and `docs/reports/archive/m1-commands-progress.md` (`git mv`).
 - Security fix: `config.get` with `key=full` now returns `redact(config.model_dump())`; provider `api_key` becomes `"<redacted>"` (`api_key_env` kept). Test: `tests/test_cmd_config.py::test_rpc_config_get_full_redacts_api_keys`.
 - One ruff import-order autofix in `server.py`.
 

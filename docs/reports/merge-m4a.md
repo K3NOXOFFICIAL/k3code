@@ -1,7 +1,7 @@
 # merge-m4a — report
 
 ## What was done
-1. **Merged `w/m4a-autonomy`** (`git merge --no-ff`). M4a's REPORT/PROGRESS moved to `docs/reports/m4a-autonomy.md` and `docs/reports/m4a-autonomy-progress.md`.
+1. **Merged `w/m4a-autonomy`** (`git merge --no-ff`). M4a's REPORT/PROGRESS moved to `docs/reports/m4a-autonomy.md` and `docs/reports/archive/m4a-autonomy-progress.md`.
 2. **Long Retry-After / quota failover** (`router/router.py`, `router/cooldown.py`, `reliability/persistent_retry.py`, `routing/tiers.py`, `config.py`, `gateway/server.py`, `cli.py`, `commands/autonomy.py`).
 3. **Pytest pipe hang** fixed (`reliability/netwatch.py`, `tests/conftest.py`).
 4. **M4a TODOs wired**: goal done-check → `advisor.review_done`; goal judge → `goal_judge` kind; titles and `/compact` → `ModelCaller` (`session_ai.py`).
