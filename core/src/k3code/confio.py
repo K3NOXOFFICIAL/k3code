@@ -205,9 +205,10 @@ def edit_yaml(
 
 
 def set_in_place(path: Path, key: str, value: Any, *, backup: bool = True) -> Path | None:
-    """Set ``key`` (``section.name``) to the scalar ``value`` by changing only that line of ``path`` (or adding it), so
-    the user's comments and layout stay as written; :func:`write_yaml` rewrites the whole file. A layout the line edit
-    does not cover (flow style, a deeper key) is rewritten whole. Validated first; returns the backup."""
+    """Set ``key`` (``section.name`` or ``section.sub.name``) to the scalar ``value`` by changing only that line of
+    ``path`` (or adding it), so the user's comments and layout stay as written; :func:`write_yaml` rewrites the whole
+    file. A layout the line edit does not cover (flow style, a deeper key) is rewritten whole. Validated first;
+    returns the backup."""
     with locked(path):
         data = read_yaml(path)
         set_path(data, key, value)
@@ -227,30 +228,47 @@ def _loads(text: str) -> Any:
 
 
 def _line_edited(text: str, key: str, value: Any) -> str | None:
-    """``text`` with ``section.name``'s line set to ``value`` (a section is appended when missing); None when the key
-    or the file's layout is not one this edit covers."""
-    section, _, name = key.partition(".")
+    """``text`` with the line of ``section.name`` or ``section.sub.name`` set to ``value`` (a missing section is
+    added); None when the key or the file's layout is not one this edit covers."""
+    *parents, name = key.split(".")
     line = yaml.safe_dump({name: value}, allow_unicode=True).rstrip("\n")
-    if not name or "." in name or "\n" in line:
+    if not 1 <= len(parents) <= 2 or not all([*parents, name]) or "\n" in line:
         return None
     lines = text.splitlines(keepends=True)
-    start = next((i for i, s in enumerate(lines) if re.match(rf"{re.escape(section)}:\s*(#.*)?$", s)), None)
-    if start is None:
-        if any(re.match(rf"{re.escape(section)}\s*:", s) for s in lines):  # e.g. ``section: {...}``
-            return None
-        sep = "\n" if text and not text.endswith("\n") else ""
-        return f"{text}{sep}{section}:\n  {line}\n"
-    end = start + 1
-    while end < len(lines) and (not lines[end].strip() or lines[end][0] in " \t#"):
-        end += 1
-    children = [s for s in lines[start + 1 : end] if s.strip() and not s.lstrip().startswith("#")]
-    indent = children[0][: len(children[0]) - len(children[0].lstrip(" "))] if children else "  "
-    for i in range(start + 1, end):
+    start, end, indent = 0, len(lines), ""  # the lines that hold the next key, and its indent
+    for depth, section in enumerate(parents):
+        head = f"{indent}{re.escape(section)}"
+        at = next((i for i in range(start, end) if re.match(rf"{head}:\s*(#.*)?$", lines[i])), None)
+        if at is None:
+            if any(re.match(rf"{head}\s*:", s) for s in lines[start:end]):  # e.g. ``section: {...}``
+                return None
+            missing = [f"{indent}{'  ' * n}{p}:\n" for n, p in enumerate(parents[depth:])]
+            missing.append(f"{indent}{'  ' * len(missing)}{line}\n")
+            if depth:
+                return "".join(lines[:start] + missing + lines[start:])
+            sep = "\n" if text and not text.endswith("\n") else ""
+            return "".join([text, sep, *missing])
+        start = stop = at + 1
+        while stop < end and (_is_blank(lines[stop]) or _indent(lines[stop]) > len(indent)):
+            stop += 1
+        end = stop
+        child = next((s for s in lines[start:end] if not _is_blank(s)), None)
+        indent = " " * _indent(child) if child else f"{indent}  "
+    for i in range(start, end):
         if m := re.match(rf"{indent}{re.escape(name)}:(?:[ \t]+[^#\n]*?)?([ \t]+#.*)?\n?$", lines[i]):
             lines[i] = f"{indent}{line}{m.group(1) or ''}\n"
             return "".join(lines)
-    lines.insert(start + 1, f"{indent}{line}\n")
+    lines.insert(start, f"{indent}{line}\n")
     return "".join(lines)
+
+
+def _is_blank(line: str) -> bool:
+    """An empty line or a comment: it ends no block and sets no indent."""
+    return not line.strip() or line.lstrip().startswith("#")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
 
 
 def validate(data: dict[str, Any]) -> None:

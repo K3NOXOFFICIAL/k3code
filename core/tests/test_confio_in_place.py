@@ -55,3 +55,44 @@ def test_the_previous_file_is_backed_up(tmp_path: Path) -> None:
     cfg.write_text(MINE)
     bak = set_in_place(cfg, "autonomy.advisor", "strong")
     assert bak is not None and bak.read_text() == MINE
+
+
+def _set_section(tmp_path: Path, text: str, value: str = "hidden") -> str:
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(text)
+    set_in_place(cfg, "display.sections.thinking", value)
+    out = cfg.read_text()
+    assert yaml.safe_load(out)["display"]["sections"]["thinking"] == value
+    return out
+
+
+def test_a_nested_value_changes_only_its_line(tmp_path: Path) -> None:
+    block = (
+        "display:\n  compact: true  # small screen\n  sections:  # /details\n    # noisy\n"
+        "    tools: expanded\n    thinking: collapsed  # for now\n  mouse: false\n"
+    )
+    assert _set_section(tmp_path, block + MINE) == block.replace("collapsed", "hidden") + MINE
+
+
+def test_a_missing_nested_key_goes_first_in_its_section(tmp_path: Path) -> None:
+    head, tail = "display:\n    sections:\n", "        tools: expanded  # keep\n    mouse: false\n"
+    assert _set_section(tmp_path, MINE + head + tail) == MINE + head + "        thinking: hidden\n" + tail
+
+
+def test_a_missing_nested_section_is_added(tmp_path: Path) -> None:
+    added = "  sections:\n    thinking: hidden\n"
+    assert _set_section(tmp_path, MINE) == MINE + "display:\n" + added
+    assert _set_section(tmp_path, "display:\n  mouse: false  # mine\n" + MINE) == (
+        "display:\n" + added + "  mouse: false  # mine\n" + MINE
+    )
+
+
+def test_a_same_named_key_of_another_section_is_left_alone(tmp_path: Path) -> None:
+    other = "notes:\n  sections:\n    thinking: mine  # not display\n"
+    block = "display:\n  sections:\n    thinking: collapsed\n"
+    assert _set_section(tmp_path, block + other) == block.replace("collapsed", "hidden") + other
+
+
+def test_a_flow_style_nested_section_is_rewritten_whole(tmp_path: Path) -> None:
+    out = _set_section(tmp_path, "display:\n  sections: {tools: expanded}\n")
+    assert yaml.safe_load(out) == {"display": {"sections": {"tools": "expanded", "thinking": "hidden"}}}
