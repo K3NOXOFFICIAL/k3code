@@ -13,6 +13,9 @@ newline-delimited JSON-RPC 2.0 on its stdin/stdout:
     session/update              agent to client, notification: message chunks, tool calls and their results, and the
                                 slash commands of a new session (see k3code.acp_commands)
     session/request_permission  agent to client, request: a tool call the permission engine says to ask about
+    elicitation/create          agent to client, request: the model's questions as a form (see k3code.acp_ask), only to
+                                a client that declared ``clientCapabilities.elicitation.form``
+    $/cancel_request            agent to client, notification: a form nobody has to answer any more
 
 stdout carries the protocol only: anything else the process prints goes to stderr. A call the engine would ask about
 is put to the client; nothing is approved without its answer, and a turn that is cancelled denies what it was asking.
@@ -40,6 +43,8 @@ logger = logging.getLogger(__name__)
 PROTOCOL_VERSION = 1
 #: tool result text sent to the client in a tool_call_update (the transcript keeps all of it)
 RESULT_CHARS = 4000
+#: how long the model's questions wait for an answer; the gateway's APPROVAL_TIMEOUT_S
+ANSWER_TIMEOUT_S = 1800.0
 
 #: ACP ToolKind of k3code's tools; anything else is "other"
 _KINDS = {
@@ -169,8 +174,9 @@ class JsonRpcPeer:
     def notify(self, method: str, params: dict[str, Any]) -> None:
         self.send({"method": method, "params": params})
 
-    async def call(self, method: str, params: dict[str, Any]) -> Any:
-        """A request to the other end; the answer arrives through :meth:`handle_line`."""
+    async def call(self, method: str, params: dict[str, Any], *, withdraw: bool = False) -> Any:
+        """A request to the other end; the answer arrives through :meth:`handle_line`. ``withdraw``: when the caller
+        stops waiting (cancelled, timed out), tell the other end with ``$/cancel_request``."""
         self._next_id += 1
         rid = self._next_id
         fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
@@ -178,6 +184,10 @@ class JsonRpcPeer:
         try:
             self.send({"id": rid, "method": method, "params": params})
             return await fut
+        except asyncio.CancelledError:
+            if withdraw:
+                self.notify("$/cancel_request", {"requestId": rid})
+            raise
         finally:
             self._calls.pop(rid, None)
 
@@ -242,6 +252,9 @@ class AcpServer(JsonRpcPeer):
         self._runner = runner
         self._settings = settings
         self.sessions: dict[str, Session] = {}
+        #: the client can show a form (``clientCapabilities.elicitation.form``)
+        self.form_elicitation = False
+        self.answer_timeout_s = ANSWER_TIMEOUT_S
 
     def update(self, session_id: str, update: dict[str, Any]) -> None:
         self.notify("session/update", {"sessionId": session_id, "update": update})
@@ -263,6 +276,9 @@ class AcpServer(JsonRpcPeer):
         from k3code._version import __version__
         from k3code.acp_mcp import CAPABILITIES
 
+        elicitation = (params.get("clientCapabilities") or {}).get("elicitation")
+        # {} declares the form mode, null or absent does not
+        self.form_elicitation = isinstance(elicitation, dict) and isinstance(elicitation.get("form"), dict)
         return {
             "protocolVersion": PROTOCOL_VERSION,
             "agentInfo": {"name": "k3code", "title": "k3code", "version": __version__},
@@ -453,6 +469,12 @@ class AcpServer(JsonRpcPeer):
             return "deny"
         return _CHOICE.get(str(outcome.get("optionId")), "deny")
 
+    async def elicit(self, params: dict[str, Any]) -> Any:
+        """Put a form to the client; its response, or RpcError (the client refused) or TimeoutError. The wait belongs
+        to the turn: session/cancel ends both, and the request is withdrawn."""
+        async with asyncio.timeout(self.answer_timeout_s):
+            return await self.call("elicitation/create", params, withdraw=True)
+
 
 # -- the k3code turn --------------------------------------------------------------------------------------------------
 
@@ -461,7 +483,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
     """The runner that drives k3code's AgentLoop for one ACP turn and streams it as session/update notifications."""
 
     async def run_turn(server: AcpServer, session: Session, text: str) -> str:
-        from k3code import userhooks
+        from k3code import acp_ask, userhooks
         from k3code.acp_mcp import AskMcpPermissions, SessionMcp
         from k3code.acp_settings import SessionSettings
         from k3code.agent.loop import AgentLoop, ApprovalResult
@@ -543,6 +565,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         register_skill_tool(loop.tools, session.cwd, list(cfg.skills.roots))
         loop.tools.keep_activated_in(mcp.activated)
         register_mcp_tools(loop.tools, mcp.manager)
+        acp_ask.register(loop.tools, server, session)  # always: whether the client can show a form is decided per call
         loop.hooks = userhooks.load(session.cwd, sid)
 
         async def on_text(delta: str) -> None:

@@ -1,7 +1,8 @@
 """``ask_user_question``: the model asks the user 1-4 multiple-choice questions in the TUI's clarify overlay.
 
-Modeled on Claude Code's AskUserQuestion. Registered on the gateway's main loop only (``GatewayServer._build_loop``),
-never in ``build_registry()``: the headless CLI, the planner and subagents have nobody to ask. An unattended run
+Modeled on Claude Code's AskUserQuestion. Registered on the gateway's main loop (``GatewayServer._build_loop``) and on
+the turns of ``k3code acp`` (``k3code.acp_ask``, which asks with an ACP form instead of the frames below), never in
+``build_registry()``: the headless CLI, the planner and subagents have nobody to ask. An unattended run
 (background, cron, loop, automation, goal continuation) is refused at call time instead of waiting out the approval
 timeout.
 
@@ -217,6 +218,20 @@ def decode_answers(questions: list[dict[str, Any]], result: dict[str, Any]) -> d
     return {"answers": entries, **rest}
 
 
+def timed_out(seconds: float) -> dict[str, Any]:
+    """The tool result when nobody answered in ``seconds``."""
+    return {
+        "error": f"The user did not answer within {int(seconds // 60) or 1} min (the questions timed out). Nothing was "
+        "approved. Do not ask again now: go on with work that needs no answer; where you must choose, pick the "
+        "safest, most reversible option, say which one you chose, and continue."
+    }
+
+
+def not_shown(exc: Exception) -> dict[str, Any]:
+    """The tool result when the client refused the request (one that cannot show questions)."""
+    return {"error": f"The questions could not be shown: {exc}. Continue without asking."}
+
+
 def register(tools: Any, server: Any, session: Any) -> None:
     """Add ``ask_user_question`` to a gateway loop's registry (``tools``), asking ``session``'s clients through
     ``server``. Registered on every loop, attended or not, so the tools array never changes mid-session; whether
@@ -234,14 +249,9 @@ def register(tools: Any, server: Any, session: Any) -> None:
         try:
             result = await server._ask_client("clarify", params, session.session_id)
         except ApprovalTimeout:
-            minutes = int(server.approval_timeout_s // 60) or 1
-            return {
-                "error": f"The user did not answer within {minutes} min (the questions timed out). Nothing was "
-                "approved. Do not ask again now: go on with work that needs no answer; where you must choose, pick the "
-                "safest, most reversible option, say which one you chose, and continue."
-            }
-        except RuntimeError as exc:  # the client refused the request (one that cannot show questions)
-            return {"error": f"The questions could not be shown: {exc}. Continue without asking."}
+            return timed_out(server.approval_timeout_s)
+        except RuntimeError as exc:
+            return not_shown(exc)
         return decode_answers(questions, result if isinstance(result, dict) else {})
 
     tools.register(TOOL_SPEC, handler)
