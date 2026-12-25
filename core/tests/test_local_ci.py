@@ -346,6 +346,83 @@ def test_the_changelog_gate_does_not_count_main_merged_into_the_branch(tmp_path:
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+def _changelog_topic(tmp: Path, base: dict[str, str]) -> tuple[Path, dict[str, str]]:
+    """A ci repository whose origin/Main also holds `base`, on a new branch `topic`; check.sh pointed at it."""
+    env = _env(tmp)
+    repo = _ci_repo(tmp, env)
+    for name, text in base.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    _git(repo, env, "add", "-A")
+    _git(repo, env, "commit", "-q", "-m", "base")
+    _git(repo, env, "update-ref", "refs/remotes/origin/Main", "HEAD")
+    _git(repo, env, "checkout", "-q", "-b", "topic")
+    env.update(PATH=f"{_stub_bin(tmp)}:{env['PATH']}", K3CODE_CI_ROOT=str(repo), K3CODE_CI_LOG_DIR=str(tmp / "logs"))
+    return repo, env
+
+
+def _core_quick(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return _run(["bash", str(CHECK), "--only", "core", "--quick"], REPO, env)
+
+
+def test_the_changelog_gate_sees_a_security_file_renamed_to_an_unlisted_path(tmp_path: Path) -> None:
+    repo, env = _changelog_topic(tmp_path, {SENSITIVE: "x = 1\n" * 20})
+    _git(repo, env, "mv", SENSITIVE, "core/src/k3code/moved_state.py")
+    _git(repo, env, "commit", "-q", "-m", "move")
+    r = _core_quick(env)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert SENSITIVE in (tmp_path / "logs" / "core.log").read_text()
+
+
+@pytest.mark.parametrize("text", ["\n", " \n\t\n"])
+def test_the_changelog_gate_needs_an_added_line_not_just_a_touched_changelog(tmp_path: Path, text: str) -> None:
+    r = _changelog_run(tmp_path, {SENSITIVE: "x = 1\n", "CHANGELOG.md": text})
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "FAILED: changelog line" in r.stderr
+
+
+def test_the_changelog_gate_does_not_count_a_removed_changelog_line(tmp_path: Path) -> None:
+    repo, env = _changelog_topic(tmp_path, {"CHANGELOG.md": "# Changelog\n\n- old\n"})
+    (repo / "CHANGELOG.md").write_text("# Changelog\n\n")
+    (repo / SENSITIVE).parent.mkdir(parents=True)
+    (repo / SENSITIVE).write_text("x = 1\n")
+    _git(repo, env, "add", "-A")
+    _git(repo, env, "commit", "-q", "-m", "change")
+    assert _core_quick(env).returncode == 1
+
+
+@pytest.mark.parametrize("message", ["permissions: x\n\nChangelog: none", "permissions: x\n\nChangelog: none -  "])
+def test_a_changelog_none_commit_without_a_reason_does_not_pass(tmp_path: Path, message: str) -> None:
+    r = _changelog_run(tmp_path, {SENSITIVE: "x = 1\n"}, message)
+    assert r.returncode == 1, r.stdout + r.stderr
+
+
+def test_a_changelog_none_escape_is_found_when_the_commit_messages_are_large(tmp_path: Path) -> None:
+    repo, env = _changelog_topic(tmp_path, {})
+    (repo / SENSITIVE).parent.mkdir(parents=True)
+    (repo / SENSITIVE).write_text("x = 1\n")
+    _git(repo, env, "add", "-A")
+    message = tmp_path / "message.txt"
+    message.write_text("permissions: x\n\nChangelog: none - a rename\n" + "filler line of the body\n" * 200_000)
+    _git(repo, env, "commit", "-q", "-F", str(message))
+    r = _core_quick(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_branch_without_a_merge_base_warns_once_and_keeps_the_exit_code(tmp_path: Path) -> None:
+    repo, env = _changelog_topic(tmp_path, {})
+    _git(repo, env, "checkout", "-q", "--orphan", "unrelated")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "a.md").write_text("x\n")
+    _git(repo, env, "add", "-A")
+    _git(repo, env, "commit", "-q", "-m", "docs")
+    r = _core_quick(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    log = (tmp_path / "logs" / "core.log").read_text()
+    assert log.count("no merge base") == 1
+    assert "shallow" in log
+
+
 def test_a_missing_tool_fails_its_area_with_an_install_hint(tmp_path: Path) -> None:
     env = _env(tmp_path)
     repo = _ci_repo(tmp_path, env)

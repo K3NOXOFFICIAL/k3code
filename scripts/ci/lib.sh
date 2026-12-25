@@ -153,15 +153,15 @@ security_sensitive() {
   return 1
 }
 
-# changelog_gate ESCAPE: read the changed paths on stdin, one per line. Fails, with what to do, when one is
-# security_sensitive and CHANGELOG.md is not among them. ESCAPE is 1 when a commit says `Changelog: none`.
+# changelog_gate ESCAPE ADDED: read the changed paths on stdin, one per line. Fails, with what to do, when one is
+# security_sensitive and the change adds no CHANGELOG.md line. ESCAPE is 1 when a commit says `Changelog: none - <why>`;
+# ADDED is 1 when the diff of CHANGELOG.md has an added line that is not blank.
 changelog_gate() {
-  local escape=$1 f hit="" log=0
+  local escape=$1 added=${2:-0} f hit=""
   while IFS= read -r f; do
-    [ "$f" = CHANGELOG.md ] && log=1
     if security_sensitive "$f"; then hit="$hit  $f"$'\n'; fi
   done
-  if [ -z "$hit" ] || [ "$log" = 1 ]; then return 0; fi
+  if [ -z "$hit" ] || [ "$added" = 1 ]; then return 0; fi
   if [ "$escape" = 1 ]; then
     echo "changelog: security-sensitive code changed; a commit says 'Changelog: none', so no CHANGELOG.md line is required"
     return 0
