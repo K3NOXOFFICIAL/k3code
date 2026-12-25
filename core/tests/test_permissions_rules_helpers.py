@@ -517,9 +517,9 @@ def written(monkeypatch) -> list[str]:
     texts: list[str] = []
     atomic, plain = confio.atomic_write_text, Path.write_text
 
-    def recorded(path, text):
+    def recorded(path, text, **kw):
         texts.append(text)
-        atomic(path, text)
+        atomic(path, text, **kw)
 
     def write_text(self, *args, **kwargs):
         assert self.name != "config.yaml", "a config written in place"
