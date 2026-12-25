@@ -6,6 +6,9 @@ import re
 import subprocess
 import sys
 
+import pytest
+from click.testing import CliRunner
+
 from k3code.cli import cli
 
 
@@ -38,3 +41,37 @@ def test_python_m_entrypoint_lists_every_registered_command() -> None:
     assert result.returncode == 0, result.stderr
     missing = registered - _help_command_names(result.stdout)
     assert not missing, f"missing from `python -m k3code.cli --help`: {sorted(missing)}"
+
+
+_BAD_YAML = 'providers:\n  - name: x\n    api_key: "SNIPPETMARK\n'
+_BAD_VALUE = "providers: 5\nSNIPPETMARK: 1\ndefault_model: SNIPPETMARK\nscope: [SNIPPETMARK]\n"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["memory"],
+        ["prompt", "dump"],
+        ["acp"],
+        ["acp-run", "someagent", "hi"],
+        ["recipe", "run", "recipe.yaml"],
+        ["doctor", "--no-probe"],
+        ["jobs", "import", "--dialect", "engine", "spec.yaml"],
+    ],
+)
+@pytest.mark.parametrize("content", [_BAD_YAML, _BAD_VALUE], ids=["yaml", "value"])
+def test_invalid_config_is_a_clean_error(argv, content, tmp_path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text(content)
+    (tmp_path / "spec.yaml").write_text("name: x\n")
+    (tmp_path / "recipe.yaml").write_text("title: T\ndescription: D\nprompt: P\n")
+    monkeypatch.setenv("K3CODE_HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, argv)
+
+    assert result.exit_code == 78, (argv, result.output, repr(result.exception))
+    assert "Traceback" not in result.output
+    assert "SNIPPETMARK" not in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
