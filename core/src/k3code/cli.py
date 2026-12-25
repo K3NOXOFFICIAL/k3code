@@ -1353,6 +1353,20 @@ def acp(model: str | None, permission: str | None, no_sandbox: bool, config_dir:
     run_stdio(config, mode, model)
 
 
+@cli.command("classify")
+def classify_cmd() -> None:
+    """Judge one tool call with auto mode's permission classifier, for another program.
+
+    Reads one JSON object from stdin: {"tool": str, "arguments": object, "cwd": str, "user_messages": [str]}. Writes
+    one JSON line: {"verdict": "allow"|"block"|"none", "reason": str}; "none" means no verdict (a timeout, an
+    unreadable reply, no usable provider, a call too long to judge). Exit status 2: invalid input. Only your own config
+    is read, not the project's.
+    """
+    from k3code.permissions.classify_cmd import run
+
+    sys.exit(run(_load_config_or_exit))
+
+
 @cli.command("acp-run")
 @click.argument("agent")
 @click.argument("prompt")

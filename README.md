@@ -125,6 +125,15 @@ git diff | k3code -p "review this"       # headless: piped text follows the prom
 k3code daemon                            # a long-running host: sessions, schedules and automations keep running
 ```
 
+**The permission check for other programs.** `k3code classify` asks the classifier of `auto` mode (see the permission modes) about one tool call. It reads one JSON object from stdin and writes one JSON line:
+
+```sh
+echo '{"tool": "bash", "arguments": {"command": "make test"}, "cwd": "/work/app", "user_messages": ["run the tests"]}' | k3code classify
+# {"verdict": "allow", "reason": "..."}
+```
+
+`verdict` is `allow`, `block` or `none`. `none` means there is no verdict (a timeout, an unreadable reply, no usable provider, or a call too long to judge): do not treat it as an allow. The exit status is 0 for all three, 2 for invalid input (at most 1 MB) and 78 for a config that cannot be read. Pass only what the user typed as `user_messages`, never file or tool output. The command uses the cheap tier, or your default model without one, and `permissions.classifier.timeout_s`; it also works with `permissions.classifier` off. It reads your own config only, never a project's.
+
 Two flags bound a headless run (they apply to `-p` runs only). `--max-turns N` caps the model calls of this run and overrides `max_turns` from the config (`0` = no limit). `--max-tool-repetitions N` does not run the N-th call in a row of one tool with identical arguments (the same tool name and canonical JSON of the arguments; a different call starts the count afresh): the model gets the error `blocked: identical call repeated N times in a row; change approach` as that call's result and the run goes on. After 4 blocked calls in one run, the run ends (`0` = off, the default). A run ended by either cap exits with code 1 and, with `--json`, `{"error": "max_turns", ...}` or `{"error": "max_tool_repetitions", ...}`, so a script never reads it as success. A negative value is a usage error (exit code 2), and so is `--max-tool-repetitions 1`, which would block every call (use `0` to disable or a value of `2` or more). When `--max-tool-repetitions` is set, it takes precedence over the loop guard's own same-call check (which by default stops a turn at the 4th identical call in a row), so any value of `2` or more blocks as described.
 
 A `-p` prompt whose first word is a slash command runs that command instead of asking the model: `k3code -p "/project"` prints the stored project scan (in a fresh project it says "Not scanned yet"; `k3code -p "/project rescan"` scans and stores; `k3code doctor` shows a read-only scan), and `/skills`, `/stats` and `/help` print their usual output; `k3code -p "/export"` prints the Markdown of the latest session (`--session ID` for another one). A command that needs a live session (`/clear`, `/compact` …) exits with an error that says so.
