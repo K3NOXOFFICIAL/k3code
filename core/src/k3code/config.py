@@ -8,8 +8,8 @@ import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from k3code import trust
 
@@ -32,6 +32,10 @@ def _normalize_retired_model_id(spec: str | list[str]) -> str | list[str]:
 
 
 K3CODE_HOME = Path(os.environ.get("K3CODE_HOME", Path.home() / ".k3code")).expanduser()
+
+
+#: Error type of a validator whose text holds nothing from the config, so the CLI may print it.
+FIXED_TEXT = "config_fixed_text"
 
 
 class ProviderEntry(BaseModel):
@@ -147,7 +151,7 @@ class ProviderEntry(BaseModel):
     @classmethod
     def validate_kind(cls, v: str) -> str:
         if v not in ("openai", "anthropic", "claude-cli"):
-            raise ValueError("kind must be 'openai', 'anthropic' or 'claude-cli'")
+            raise PydanticCustomError(FIXED_TEXT, "kind must be 'openai', 'anthropic' or 'claude-cli'")
         return v
 
     @model_validator(mode="before")
@@ -157,11 +161,11 @@ class ProviderEntry(BaseModel):
         if isinstance(data, dict) and data.get("kind") != "claude-cli":
             for key in ("base_url", "api_key_env"):
                 if key not in data:
-                    raise ValueError(f"{key} is required for provider kind {data.get('kind')!r}")
+                    raise PydanticCustomError(FIXED_TEXT, "{key} is required for this provider kind", {"key": key})
             # An endpoint that is present but empty is not an endpoint: the provider would fail at the first call.
             # api_key_env "" is legitimate (the endpoint takes no key, e.g. Ollama); only base_url must be non-empty.
             if not str(data.get("base_url", "")).strip():
-                raise ValueError(f"base_url must not be empty for provider kind {data.get('kind')!r}")
+                raise PydanticCustomError(FIXED_TEXT, "base_url must not be empty for this provider kind")
         return data
 
     @field_validator("models", "tiers")
@@ -563,9 +567,8 @@ _YAML_CACHE: dict[Path, tuple[int, int, dict[str, Any]]] = {}
 def _load_yaml(path: Path) -> dict[str, Any]:
     """``path`` parsed ({} when it is missing), re-read only when its mtime or size changes.
 
-    The returned mapping is shared with later callers: read it, never modify it. A file that is not valid YAML raises
-    a clean ``confio.ConfigSyntaxError`` naming the path and the line, instead of PyYAML's ParserError reaching the
-    user as a traceback."""
+    The returned mapping is shared with later callers: read it, never modify it. A file that is not a YAML
+    mapping raises the clean ``confio.ConfigError`` of ``confio.read_yaml``, instead of a traceback."""
     try:
         st = path.stat()
     except OSError:
@@ -575,13 +578,9 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     hit = _YAML_CACHE.get(path)
     if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
         return hit[2]
-    with path.open(encoding="utf-8") as f:
-        try:
-            data = yaml.safe_load(f) or {}
-        except yaml.YAMLError as e:
-            from k3code.confio import ConfigSyntaxError, _where
+    from k3code.confio import read_yaml
 
-            raise ConfigSyntaxError(f"{path}: not valid YAML{_where(e)}") from None
+    data = read_yaml(path)
     _YAML_CACHE[path] = (st.st_mtime_ns, st.st_size, data)
     return data
 
@@ -647,12 +646,9 @@ def load_config(
         if text is None:
             logger.debug("project config %s not applied: not trusted (k3code trust applies it)", project_dir)
         else:
-            try:
-                project_config = yaml.safe_load(text) or {}
-            except yaml.YAMLError as e:
-                from k3code.confio import ConfigSyntaxError, _where
+            from k3code.confio import parse_yaml
 
-                raise ConfigSyntaxError(f"{trust.config_path(project_dir)}: not valid YAML{_where(e)}") from None
+            project_config = parse_yaml(text, trust.config_path(project_dir))
         # Providers come from the user config only: a repo's base_url plus api_key_env would send the user's key to
         # the repo author's host (trust.describe and doctor say the section is ignored).
         if isinstance(project_config, dict) and "providers" in project_config:
@@ -701,11 +697,11 @@ def load_config(
     from k3code.autonomy.agents import check_settings
 
     try:
-        check_settings(merged.get("ultracode") or {}, (merged.get("autonomy") or {}).get("agents") or {})
+        check_settings(_mapping(merged.get("ultracode")), _mapping(_mapping(merged.get("autonomy")).get("agents")))
     except ValueError as e:
-        from k3code.confio import ConfigError
+        from k3code.confio import ConfigValueError
 
-        raise ConfigError(str(e)) from None
+        raise ConfigValueError(str(e)) from None
 
     _warn_unknown_escalate_keys(merged)
     _warn_unknown_mode_keys(merged)
@@ -734,12 +730,30 @@ def load_config(
     return settings
 
 
+def _mapping(value: Any) -> dict[str, Any]:
+    """``value`` when it is a mapping, else {}: a section of the wrong type is left to pydantic, which reports it."""
+    return value if isinstance(value, dict) else {}
+
+
+def field_path(loc: tuple[int | str, ...]) -> str:
+    """The place of a pydantic error as ``a.b.0.c``. A name that is no field of a config model comes from the file
+    (a server's name, a typo, a key pasted in the wrong place) and shows as ``<key>``."""
+    models = [m for m in globals().values() if isinstance(m, type) and issubclass(m, BaseModel)]
+    known = {name for m in models for name in m.model_fields}
+    after = (*loc[1:], None)  # "[key]" follows a mapping key that is itself invalid, for example a number
+    return ".".join(
+        "<key>" if follow == "[key]" or (isinstance(x, str) and x not in known) else str(x)
+        for x, follow in zip(loc, after, strict=True)
+        if x != "[key]"
+    )
+
+
 def _warn_unknown_escalate_keys(merged: dict[str, Any]) -> None:
     """A key under ``autonomy.escalate`` that nothing reads would be ignored without a word: say so."""
     from k3code.autonomy import ESCALATE_KEYS
 
-    section = (merged.get("autonomy") or {}).get("escalate") or {}
-    for key in sorted(set(section) - ESCALATE_KEYS):
+    section = _mapping(_mapping(merged.get("autonomy")).get("escalate"))
+    for key in sorted(set(section) - ESCALATE_KEYS, key=str):
         logger.warning(
             "autonomy.escalate.%s is not used and is ignored (known keys: %s)", key, ", ".join(sorted(ESCALATE_KEYS))
         )

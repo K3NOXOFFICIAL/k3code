@@ -733,21 +733,24 @@ NO_SANDBOX_HELP = (
 
 
 def _load_config_or_exit(project_dir: Path | None = None) -> Any:
-    """`load_config`, but a config that cannot be read ends the command with a clean message and exit 78 (EX_CONFIG)
-    instead of a traceback."""
+    """`load_config`, but a broken config ends the command with a clean message and exit 78 (EX_CONFIG) instead of a
+    traceback. The message never holds text from the file (it can be a key): not a validator's text, which can quote
+    the value, unless the validator marks it as fixed (FIXED_TEXT)."""
     from pydantic import ValidationError
 
     from k3code import confio
-    from k3code.config import load_config
+    from k3code.config import FIXED_TEXT, field_path, load_config
 
     try:
         return load_config(project_dir=project_dir)
-    except confio.ConfigError as e:  # not valid YAML: a clean message, not a traceback
+    except confio.ConfigValueError:
+        click.echo("k3code: error: config: ultracode or autonomy.agents: invalid value", err=True)
+    except confio.ConfigError as e:  # not a YAML mapping
         click.echo(f"k3code: error: {e}", err=True)
     except ValidationError as e:  # a value the settings reject; never str(e), it quotes the provider block
         first = e.errors()[0]
-        loc = ".".join(str(x) for x in first["loc"])
-        click.echo(f"k3code: error: config: {loc}: {first['msg']}", err=True)
+        why = first["msg"] if first["type"] == FIXED_TEXT else f"invalid value ({first['type']})"
+        click.echo(f"k3code: error: config: {field_path(first['loc'])}: {why}", err=True)
     sys.exit(78)  # EX_CONFIG
 
 
@@ -971,10 +974,13 @@ def _run_gateway() -> None:
     import asyncio
 
     _configure_service_logging()
+    from k3code.config import default_project_dir
     from k3code.gateway.server import GatewayServer
 
+    config = _load_config_or_exit(default_project_dir())
+
     async def _serve() -> None:
-        server = GatewayServer()
+        server = GatewayServer(config=config)
         try:
             await server.serve()
         finally:
@@ -1611,9 +1617,11 @@ def daemon_cmd() -> None:
     """Run the long-lived host: sessions keep running while no TUI is attached (systemd: Type=notify)."""
     import asyncio
 
+    from k3code.config import default_project_dir
     from k3code.daemon import DaemonAlreadyRunning, run_daemon
 
     _configure_service_logging()
+    _load_config_or_exit(default_project_dir())  # before the lock and the restart count; run_daemon loads its own
     try:
         with contextlib.suppress(KeyboardInterrupt):
             asyncio.run(run_daemon())
@@ -2381,6 +2389,8 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool, dialect: str, accept: tu
         accepted = parse_accept(accept)
     except ValueError as e:
         raise click.BadParameter(str(e), param_hint="--accept") from e
+    # before the first write: a broken config must not end the import in the middle of the batch
+    jobs_config = None if dialect == "prompt" else _load_config_or_exit().jobs
     manager = None
     taken: set[str] = set()
     if dry_run:
@@ -2397,8 +2407,7 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool, dialect: str, accept: tu
         try:
             kind = dialect if dialect != "auto" else detect_dialect(load_spec_data(path)[0])
             if kind == ENGINE_DIALECT:
-                if work_root is None:
-                    jobs_config = _load_config_or_exit().jobs
+                if work_root is None and jobs_config is not None:
                     configured = jobs_config.work_root
                     work_root = Path(configured).expanduser() if configured else default_work_root()
                     deny_workdirs = [Path(d) for d in jobs_config.deny_workdirs]
