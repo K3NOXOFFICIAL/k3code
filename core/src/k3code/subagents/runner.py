@@ -445,7 +445,7 @@ class SubagentManager:
                 )
             rel = getattr(parent, "reliability", None)
             if rel is not None and rel.governor is not None:  # the parent's session budget includes its children
-                rel.governor.charge(h.tokens_in, h.tokens_out)
+                rel.governor.charge(h.tokens_in, h.tokens_out, model=h.model or None)
             h.loop = None  # the loop holds the child's whole history; the handle keeps only what /agents shows
             h.task = None
             self._prune()

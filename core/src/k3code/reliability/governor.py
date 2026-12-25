@@ -24,7 +24,9 @@ import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
+from k3code.learning.optimizer import call_cost
 from k3code.paths import home as k3code_home
 from k3code.reliability.events import EventEmitter
 
@@ -149,6 +151,9 @@ class GovernorConfig:
     # USD costs: rough default per-token prices (input, output) for budgeting
     # when the router does not report cost directly.
     tokens_per_usd: float = 2_000_000.0  # blended; overridable per-budget
+    # Optional price per model, the shape of learning.optimizer.prices: {model: {"in": USD per 1M input tokens,
+    # "out": ..., "cache_read": ...}}. A model without an entry costs tokens_per_usd. No built-in prices.
+    prices: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -225,9 +230,22 @@ class Governor:
     def add_budget(self, budget: Budget) -> None:
         self._budgets[budget.scope] = budget
 
-    def record_usage(self, prompt_tokens: int, completion_tokens: int, *, usd: float | None = None) -> None:
+    def _cost(self, prompt_tokens: int, completion_tokens: int, usd: float | None, model: str | None) -> float:
+        """USD for one spend: what the provider reported, else the model's configured price, else the flat rate."""
+        if usd is not None:
+            return usd
+        priced = call_cost(
+            {"model": model, "tokens_in": prompt_tokens, "tokens_out": completion_tokens}, self.config.prices
+        )
+        if priced is not None:
+            return priced
+        return (prompt_tokens + completion_tokens) / self.config.tokens_per_usd
+
+    def record_usage(
+        self, prompt_tokens: int, completion_tokens: int, *, usd: float | None = None, model: str | None = None
+    ) -> None:
         """Apply a usage report (from router 'done' messages) to every budget."""
-        cost = usd if usd is not None else (prompt_tokens + completion_tokens) / self.config.tokens_per_usd
+        cost = self._cost(prompt_tokens, completion_tokens, usd, model)
         self.day_ledger.roll(self.today())
         self.day_ledger.tokens += prompt_tokens + completion_tokens
         self.day_ledger.usd += cost
@@ -237,12 +255,14 @@ class Governor:
             b.used_tokens += prompt_tokens + completion_tokens
             b.used_usd += cost
 
-    def charge(self, prompt_tokens: int, completion_tokens: int, *, usd: float | None = None) -> None:
+    def charge(
+        self, prompt_tokens: int, completion_tokens: int, *, usd: float | None = None, model: str | None = None
+    ) -> None:
         """Charge spend that happened elsewhere (a sub-agent's) to this session's own budgets.
 
         The day ledger is not touched: the child's Governor already counted it there.
         """
-        cost = usd if usd is not None else (prompt_tokens + completion_tokens) / self.config.tokens_per_usd
+        cost = self._cost(prompt_tokens, completion_tokens, usd, model)
         for b in self._budgets.values():
             if b.scope != "day":
                 b.used_tokens += prompt_tokens + completion_tokens

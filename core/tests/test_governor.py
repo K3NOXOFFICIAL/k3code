@@ -280,6 +280,39 @@ def test_explicit_usd_cost(psi_dir: Path, tmp_path: Path):
     assert "job" in str(err)
 
 
+PRICES = {"big-model": {"in": 3.0, "out": 15.0}}  # USD per 1M tokens, the optimizer.prices shape
+
+
+def test_priced_model_is_charged_by_its_prices(psi_dir: Path, tmp_path: Path):
+    g = _gov(psi_dir, tmp_path, prices=PRICES)
+    g.add_budget(Budget(scope="job", usd=100.0))
+    g.record_usage(1_000_000, 100_000, model="big-model")  # 3.0 + 1.5
+    assert g.day_ledger.usd == pytest.approx(4.5)
+    assert g._budgets["job"].used_usd == pytest.approx(4.5)
+
+
+def test_unknown_model_is_charged_by_the_flat_rate(psi_dir: Path, tmp_path: Path):
+    g = _gov(psi_dir, tmp_path, prices=PRICES)
+    g.add_budget(Budget(scope="job", usd=100.0))
+    g.record_usage(1_000_000, 1_000_000, model="other-model")  # 2M tokens / 2M per USD
+    g.record_usage(1_000_000, 1_000_000)  # no model: same
+    assert g._budgets["job"].used_usd == pytest.approx(2.0)
+
+
+def test_reported_usd_wins_over_prices(psi_dir: Path, tmp_path: Path):
+    g = _gov(psi_dir, tmp_path, prices=PRICES)
+    g.add_budget(Budget(scope="job", usd=100.0))
+    g.record_usage(1_000_000, 1_000_000, usd=0.25, model="big-model")
+    assert g._budgets["job"].used_usd == pytest.approx(0.25)
+
+
+def test_charge_prices_a_sub_agent_model(psi_dir: Path, tmp_path: Path):
+    g = _gov(psi_dir, tmp_path, prices=PRICES)
+    g.add_budget(Budget(scope="session", usd=100.0))
+    g.charge(1_000_000, 0, model="big-model")
+    assert g._budgets["session"].used_usd == pytest.approx(3.0)
+
+
 def test_budget_boundary_is_strictly_greater(psi_dir: Path, tmp_path: Path):
     b = Budget(scope="session", tokens=10)
     assert b.would_exceed(tokens=10) is None  # equal is fine
@@ -303,6 +336,16 @@ def test_reliability_budget_exceeded_reports_instead_of_raising_typeerror():
     assert err is not None and err.scope == "session" and err.kind == "tokens"
     assert [e.kind for e in seen] == [ev.BUDGET_EXCEEDED]
     assert seen[0].data["budget_kind"] == "tokens"
+
+
+def test_reliability_settings_prices_reach_the_governor():
+    from k3code.reliability import Reliability, ReliabilitySettings
+
+    rel = Reliability.from_settings(ReliabilitySettings(prices=PRICES), session="s")
+    rel.governor.add_budget(Budget(scope="session", usd=100.0))
+    usage = type("U", (), {"prompt_tokens": 1_000_000, "completion_tokens": 0})()
+    rel.record_usage(usage, "big-model")
+    assert rel.governor._budgets["session"].used_usd == pytest.approx(3.0)
 
 
 def test_day_budget_is_shared_across_sessions_and_rolls_over_at_midnight():
