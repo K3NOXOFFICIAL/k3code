@@ -318,13 +318,16 @@ def call_judge(
     *,
     session_id: str,
     cache: dict[tuple[str, str, str, str, str], tuple[str, str]],
+    still_auto: Callable[[], bool] = lambda: True,
 ) -> Callable[..., Awaitable[ClassifierVerdict]]:
-    """``AgentLoop.classify_call`` for one session: :func:`classify` with its caller, timeout and cache."""
+    """``AgentLoop.classify_call`` for one session: :func:`classify` with its caller, timeout and cache.
+
+    ``still_auto``: asked once the verdict is there. An allow does not outlive auto mode: a person decides then."""
 
     async def judge(
         call: ToolCall, history: Sequence[Message], *, cwd: Path | str, interactive: bool
     ) -> ClassifierVerdict:
-        return await classify(
+        verdict = await classify(
             caller,
             call,
             history,
@@ -334,6 +337,9 @@ def call_judge(
             timeout_s=settings.timeout_s,
             cache=cache,
         )
+        if verdict.action == "allow" and not still_auto():
+            return _no_verdict("the permission mode was changed", interactive)
+        return verdict
 
     return judge
 
