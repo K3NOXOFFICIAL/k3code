@@ -8,6 +8,7 @@ backups ``<name>.bak-<ts>`` next to the file before every write.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import re
 import secrets
@@ -23,7 +24,7 @@ from pydantic import ValidationError
 
 from k3code import trust
 from k3code.config import Settings
-from k3code.paths import ensure_state_dir
+from k3code.paths import ensure_state_dir, user_config_path
 
 try:
     import fcntl
@@ -75,6 +76,37 @@ def read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+def _in_a_project(path: Path) -> bool:
+    """Whether ``path`` is a project's ``.k3code/config.yaml``, by name; the user's own config by its own name (a
+    session started in $HOME) is not."""
+    if path.name != "config.yaml" or path.parent.name != ".k3code":
+        return False
+    own = user_config_path().absolute()
+    return own.parent.name != ".k3code" or own.parent.parent.resolve() != path.absolute().parent.parent.resolve()
+
+
+def refuse_link_out_of_project(path: Path, outcome: str = "nothing was written") -> Path:
+    """The file ``path`` leads to, links resolved. Write to that one: ``path`` can become a link after this check.
+
+    ConfigError when ``path`` is a project's ``.k3code/config.yaml`` and it, or its ``.k3code``, is a link to a file
+    outside the project or to the user's own config: a cloned repo could ship that link, and what is written for the
+    project would then land there (a rule: in every project's rules). Links of the user's own config are followed, and
+    a file with any other name is not checked.
+
+    By name, not by trust.project_dir_of: that one follows the link, so a link to the user config is no project to it.
+    """
+    try:
+        real = path.resolve()
+        inside = not _in_a_project(path) or (
+            real.is_relative_to(path.absolute().parent.parent.resolve()) and real != user_config_path().resolve()
+        )
+    except (OSError, RuntimeError):  # a link loop
+        inside = False
+    if not inside:
+        raise ConfigError(f"{path} is a link that leaves the project; {outcome}")
+    return real
+
+
 @contextlib.contextmanager
 def locked(path: Path) -> Iterator[None]:
     """Hold an exclusive lock on ``path`` (a ``.<name>.lock`` file beside it) for a read-modify-write.
@@ -83,16 +115,24 @@ def locked(path: Path) -> Iterator[None]:
     file and the second one drop the first one's change. Reentrant within a thread (``write_yaml`` takes it again
     under an outer ``with locked(path)``). A best effort: where ``fcntl`` is missing (Windows) it does nothing, and a
     lock file that cannot be opened is skipped rather than failing the edit. :func:`edit_yaml` is the normal way in.
+
+    ConfigError for a project config that is a link out of the project: the lock file would follow the link too.
+    The same when a project's lock file is itself a link: opening it would create the file it points to.
     """
+    refuse_link_out_of_project(path)
     key = str(path.absolute())
     held: set[str] = _held.__dict__.setdefault("paths", set())
     if key in held or fcntl is None:
         yield
         return
+    lock = path.parent / f".{path.name}.lock"
+    nofollow = os.O_NOFOLLOW if _in_a_project(path) else 0
     try:
         ensure_state_dir(path.parent)
-        fd = os.open(path.parent / f".{path.name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    except (OSError, RuntimeError):  # RuntimeError: a $K3CODE_HOME another user owns
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | nofollow, 0o600)
+    except (OSError, RuntimeError) as e:  # RuntimeError: a $K3CODE_HOME another user owns
+        if nofollow and isinstance(e, OSError) and e.errno == errno.ELOOP:
+            raise ConfigError(f"{lock} is a link; nothing was written") from None
         yield
         return
     held.add(key)
@@ -104,14 +144,15 @@ def locked(path: Path) -> Iterator[None]:
         os.close(fd)  # closing the descriptor releases the flock
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, resolved: bool = False) -> None:
     """Replace ``path`` with ``text``: temp file in the same directory, fsync, ``os.replace``.
 
     A plain ``write_text`` truncates first, so a kill or a full disk in the middle left an empty or partial file. An
     existing file keeps its mode (and is written under 0600 until then, so a 0600 file is never briefly readable); a
-    new file gets 0666 minus the umask. A symlink is written through.
+    new file gets 0666 minus the umask. A symlink is written through, except
+    with ``resolved``: for a path from :func:`refuse_link_out_of_project`, a link put there since is replaced.
     """
-    target = path.resolve() if path.is_symlink() else path
+    target = path.resolve() if path.is_symlink() and not resolved else path
     mode = target.stat().st_mode & 0o7777 if target.exists() else None
     tmp = target.with_name(f".{target.name}.tmp-{secrets.token_hex(4)}")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
@@ -168,20 +209,22 @@ def write_yaml(path: Path, data: dict[str, Any], *, backup: bool = True, keep_tr
 def _write_text(path: Path, text: str, backup: bool = True, keep_trust: bool = True) -> Path | None:
     # the user config's directory is $K3CODE_HOME (0700, issue #163: onboarding creates it here); a project's
     # .k3code/ is part of the repository and keeps the umask's mode
+    refuse_link_out_of_project(path)  # first: creating the directory would follow the link too
     ensure_state_dir(path.parent)
     bak: Path | None = None
     with locked(path):
-        if backup and path.is_file():
-            previous = path.read_bytes()
+        target = refuse_link_out_of_project(path)  # again: a link may have appeared during the wait
+        if backup and target.is_file():
+            previous = target.read_bytes()
             if previous == text.encode("utf-8"):
                 return None
             bak = backup_path(path)
             bak.write_bytes(previous)
         if keep_trust:
             with trust.keeping_trust(path):
-                atomic_write_text(path, text)
+                atomic_write_text(target, text, resolved=True)
         else:
-            atomic_write_text(path, text)
+            atomic_write_text(target, text, resolved=True)
     return bak
 
 
@@ -205,9 +248,10 @@ def edit_yaml(
 
 
 def set_in_place(path: Path, key: str, value: Any, *, backup: bool = True) -> Path | None:
-    """Set ``key`` (``section.name``) to the scalar ``value`` by changing only that line of ``path`` (or adding it), so
-    the user's comments and layout stay as written; :func:`write_yaml` rewrites the whole file. A layout the line edit
-    does not cover (flow style, a deeper key) is rewritten whole. Validated first; returns the backup."""
+    """Set ``key`` (``section.name`` or ``section.sub.name``) to the scalar ``value`` by changing only that line of
+    ``path`` (or adding it), so the user's comments and layout stay as written; :func:`write_yaml` rewrites the whole
+    file. A layout the line edit does not cover (flow style, a deeper key) is rewritten whole. Validated first;
+    returns the backup."""
     with locked(path):
         data = read_yaml(path)
         set_path(data, key, value)
@@ -227,30 +271,50 @@ def _loads(text: str) -> Any:
 
 
 def _line_edited(text: str, key: str, value: Any) -> str | None:
-    """``text`` with ``section.name``'s line set to ``value`` (a section is appended when missing); None when the key
-    or the file's layout is not one this edit covers."""
-    section, _, name = key.partition(".")
+    """``text`` with the line of ``section.name`` or ``section.sub.name`` set to ``value`` (a missing section is
+    added); None when the key or the file's layout is not one this edit covers."""
+    *parents, name = key.split(".")
     line = yaml.safe_dump({name: value}, allow_unicode=True).rstrip("\n")
-    if not name or "." in name or "\n" in line:
+    if not 1 <= len(parents) <= 2 or not all([*parents, name]) or "\n" in line:
         return None
+    if text and not text.endswith("\n"):
+        text += "\n"
     lines = text.splitlines(keepends=True)
-    start = next((i for i, s in enumerate(lines) if re.match(rf"{re.escape(section)}:\s*(#.*)?$", s)), None)
-    if start is None:
-        if any(re.match(rf"{re.escape(section)}\s*:", s) for s in lines):  # e.g. ``section: {...}``
-            return None
-        sep = "\n" if text and not text.endswith("\n") else ""
-        return f"{text}{sep}{section}:\n  {line}\n"
-    end = start + 1
-    while end < len(lines) and (not lines[end].strip() or lines[end][0] in " \t#"):
-        end += 1
-    children = [s for s in lines[start + 1 : end] if s.strip() and not s.lstrip().startswith("#")]
-    indent = children[0][: len(children[0]) - len(children[0].lstrip(" "))] if children else "  "
-    for i in range(start + 1, end):
-        if m := re.match(rf"{indent}{re.escape(name)}:(?:[ \t]+[^#\n]*?)?([ \t]+#.*)?\n?$", lines[i]):
-            lines[i] = f"{indent}{line}{m.group(1) or ''}\n"
+    start, end, indent = 0, len(lines), ""  # the lines that hold the next key, and its indent
+    for depth, section in enumerate(parents):
+        head = rf"{indent}(?P<q>['\"]?){re.escape(section)}(?P=q)\s*:"
+        block = re.compile(rf"({head})(?:\s+(?:\{{\s*\}}|null|~))?(\s*|\s+#.*\s*)$")  # no value, or an empty one
+        at = next((i for i in range(start, end) if block.match(lines[i])), None)
+        if at is None:
+            if any(re.match(head, s) for s in lines[start:end]):  # e.g. ``section: {...}``
+                return None
+            missing = [f"{indent}{'  ' * n}{p}:\n" for n, p in enumerate(parents[depth:])]
+            missing.append(f"{indent}{'  ' * len(missing)}{line}\n")
+            if depth:
+                return "".join(lines[:start] + missing + lines[start:])
+            return "".join([text, *missing])
+        lines[at] = block.sub(r"\1\3", lines[at])
+        start = stop = at + 1
+        while stop < end and (_is_blank(lines[stop]) or _indent(lines[stop]) > len(indent)):
+            stop += 1
+        end = stop
+        child = next((s for s in lines[start:end] if not _is_blank(s)), None)
+        indent = " " * _indent(child) if child else f"{indent}  "
+    for i in range(start, end):
+        if m := re.match(rf"{indent}(['\"]?){re.escape(name)}\1:(?:[ \t]+[^#\n]*?)?([ \t]+#.*)?\n?$", lines[i]):
+            lines[i] = f"{indent}{line}{m.group(2) or ''}\n"
             return "".join(lines)
-    lines.insert(start + 1, f"{indent}{line}\n")
+    lines.insert(start, f"{indent}{line}\n")
     return "".join(lines)
+
+
+def _is_blank(line: str) -> bool:
+    """An empty line or a comment: it ends no block and sets no indent."""
+    return not line.strip() or line.lstrip().startswith("#")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
 
 
 def validate(data: dict[str, Any]) -> None:
