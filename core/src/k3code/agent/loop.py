@@ -1730,7 +1730,8 @@ class AgentLoop:
 
     def _record_usage(self, event: StreamEvent) -> None:
         msg = event.message
-        self.reliability.record_usage(msg.usage if msg is not None else None)
+        model = (event.route or {}).get("model")
+        self.reliability.record_usage(msg.usage if msg is not None else None, model)
         if msg is not None and msg.usage is not None and self._last_estimate:
             self.calibration.observe(msg.usage.prompt_tokens, self._last_estimate)
 

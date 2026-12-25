@@ -110,9 +110,9 @@ def guided(
     prompter: Prompter, values: dict[str, list[str]], switches: set[str]
 ) -> tuple[dict[str, list[str]], set[str], str]:
     """Ask for what the flags leave open; a flag that was given is not asked again."""
-    from k3code.config import load_config
+    from k3code.cli import _load_config_or_exit
 
-    config = load_config(project_dir=Path.cwd())
+    config = _load_config_or_exit(Path.cwd())
     chosen, on = dict(values), set(switches)
 
     def ask(flag: str, message: str, choices: list[str], default: str) -> None:
