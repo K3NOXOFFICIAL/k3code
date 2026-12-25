@@ -5,6 +5,7 @@ and the k3code backend are out of sync": `!cmd`, /undo, /retry, /usage, /status,
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -123,6 +124,23 @@ async def test_usage_status_and_save_describe_this_session(tmp_path, monkeypatch
     data = json.loads(Path(saved["file"]).read_text())
     assert Path(saved["file"]).parent == Path(server.session.perms.cwd)
     assert any(m.get("content") == "hello" for m in data["messages"])
+
+
+async def test_usage_aggregates_off_the_event_loop(tmp_path, monkeypatch):
+    server = await _server(tmp_path, monkeypatch)
+    await run_turn(server, "hello")
+    expected = await call(server, "session.usage", {"session_id": server.session.session_id})
+    loop_thread = threading.get_ident()
+    real = server.usage.aggregate
+
+    def on_loop_forbidden(*args, **kwargs):
+        assert threading.get_ident() != loop_thread, "usage.aggregate ran on the event loop"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(server.usage, "aggregate", on_loop_forbidden)
+
+    assert await call(server, "session.usage", {"session_id": server.session.session_id}) == expected
+    assert expected["calls"] >= 1
 
 
 async def test_reloads_answer_without_errors(tmp_path, monkeypatch):
