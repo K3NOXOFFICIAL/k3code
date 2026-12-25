@@ -230,3 +230,8 @@ async def test_cancel_ends_the_wait_and_withdraws_the_request(tmp_path: Path, mo
 async def test_invalid_questions_are_refused_before_the_client_is_asked(tmp_path: Path, monkeypatch):
     s = await _session(tmp_path, monkeypatch, [q(labels=("Only",))], _accept(q1="Only"))
     assert "2-4 options" in (await _result(s))["error"] and not s.asked
+
+
+async def test_an_answer_with_a_null_error_is_an_answer(tmp_path: Path, monkeypatch):
+    s = await _session(tmp_path, monkeypatch, [q()], {**_accept(q1="SQLite"), "error": None})
+    assert (await _result(s))["answers"][0]["answer"] == "SQLite"

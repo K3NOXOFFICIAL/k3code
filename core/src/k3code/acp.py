@@ -210,8 +210,8 @@ class JsonRpcPeer:
         if "method" not in msg:  # an answer to one of our calls
             fut = self._calls.get(msg.get("id"))  # type: ignore[arg-type]
             if fut is not None and not fut.done():
-                if "error" in msg:
-                    fut.set_exception(RpcError(msg["error"].get("code", -32000), msg["error"].get("message", "")))
+                if (error := msg.get("error")) is not None:  # some peers send "error": null with a result
+                    fut.set_exception(RpcError(error.get("code", -32000), error.get("message", "")))
                 else:
                     fut.set_result(msg.get("result"))
             return
