@@ -57,7 +57,17 @@ from k3code.tools import (
     clip_tool_results,
     format_tool_result,
 )
-from k3code.tools.mcpcalls import CANCELLED, PLACEHOLDER_META, BackgroundCalls, StillRunning, late_message
+from k3code.tools.mcpcalls import (
+    CANCELLED,
+    PLACEHOLDER_META,
+    UNTRUSTED_META,
+    BackgroundCalls,
+    StillRunning,
+    UntrustedResult,
+    fence_untrusted,
+    is_untrusted_tool,
+    late_message,
+)
 from k3code.tools.safe_open import Guard, file_guard, search_roots, write_beneath
 from k3code.tools.validate import Normalized, invalid_arguments, normalize_arguments
 from k3code.userhooks import HookOutcome, HookRunner
@@ -1052,7 +1062,11 @@ class AgentLoop:
             self._tool_errors, self._failed = 0, []
 
     def _tool_message(self, tc: ToolCall, result: dict[str, Any]) -> Message:
-        meta = {PLACEHOLDER_META: result.call_id} if isinstance(result, StillRunning) else None
+        meta = None
+        if isinstance(result, StillRunning):
+            meta = {PLACEHOLDER_META: result.call_id}
+        elif isinstance(result, UntrustedResult):
+            meta = {UNTRUSTED_META: result.note}
         content = self._stored_result(tc, result)
         return Message(role="tool", content=content, tool_call_id=tc.id, name=tc.name, meta=meta)
 
@@ -1454,11 +1468,12 @@ class AgentLoop:
             "PostToolUse", tool_call.name, {"tool_input": args, "tool_response": format_tool_result(result)}
         )
         feedback = "\n".join(t for t in (post.reason if post.blocked else "", post.context_text()) if t)
-        if feedback:  # the tool already ran: the hook's word joins its result for the model
-            result = {**result, "content": f"{format_tool_result(result)}\n\n[PostToolUse hook] {feedback}"}
+        note = f"\n\n[PostToolUse hook] {feedback}" if feedback else ""
+        if note:  # the tool already ran: the hook's word joins its result for the model
+            result = {**result, "content": f"{format_tool_result(result)}{note}"}
         if checkpoint_note:  # never silent: this change is one /undo cannot take back
             result = {**result, "content": f"{format_tool_result(result)}\n\n[checkpoint] {checkpoint_note}"}
-        return result
+        return UntrustedResult(result, note) if is_untrusted_tool(tool_call.name) else result
 
     def _file_guard(self, tool: str, args: dict[str, Any], decision: Decision) -> Guard | None:
         """What ``read`` and a named ``grep`` check on the file they open, and a guarded job's ``grep`` and ``glob`` on
@@ -1516,7 +1531,7 @@ class AgentLoop:
     async def _request_messages(self, messages: list[Message], specs: list[Any]) -> list[Message]:
         """What the provider is sent: long tool results clipped, and once the request passes ``elide_at_ratio`` of the
         context window, old tool results elided. ``messages`` (transcript, session) keeps every full result."""
-        wire = clip_tool_results(messages, self.tool_output_chars or MAX_TOOL_RESULT_CHARS)
+        wire = fence_untrusted(clip_tool_results(messages, self.tool_output_chars or MAX_TOOL_RESULT_CHARS))
         if not self.context_window:
             return wire
         # Elide in batches, because every elision rewrites the request from that message on (the provider's prompt
