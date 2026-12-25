@@ -178,7 +178,10 @@ class Tui:
         self.pump(0.4)
 
     def boot(self, timeout: float = 40) -> bool:
-        return self.wait(r"k3code|type /|❯|>", timeout)
+        # The banner and the prompt are drawn before session.info arrives, and input sent then can be lost. The status
+        # bar reads "starting k3code…" and then "starting agent…" until session.info arrives; only then does it say
+        # "ready".
+        return self.wait(r"\bready\b", timeout)
 
     def close(self) -> None:
         try:
