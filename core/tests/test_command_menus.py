@@ -124,7 +124,7 @@ update
 """.strip().splitlines()
 )
 #: Never a menu: machine interfaces, and what a terminal's own startup file runs.
-EXCLUDED_SHELL = frozenset({"gateway", "acp", "term run", "term init"})
+EXCLUDED_SHELL = frozenset({"gateway", "acp", "classify", "term run", "term init"})
 
 
 def shell_commands(group: click.Group, prefix: str = "") -> set[str]:

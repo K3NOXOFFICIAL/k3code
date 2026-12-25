@@ -191,7 +191,8 @@ def classifier_messages(call: ToolCall, history: Sequence[Message], cwd: Path | 
     said = "\n\n".join(f"- {strip_tags(t)}" for t in user_messages(history)) or "(none)"
     body = (
         f"{CLASSIFY_LEAD}\n\n<user_messages>\n{said}\n</user_messages>\n\n"
-        f"<pending_call>\ntool: {call.name}\ncwd: {cwd}\narguments:\n{strip_tags(call_text(call))}\n"
+        f"<pending_call>\ntool: {strip_tags(call.name)}\ncwd: {strip_tags(str(cwd))}\n"
+        f"arguments:\n{strip_tags(call_text(call))}\n"
         "</pending_call>\n"
     )
     return [Message(role="system", content=CLASSIFIER_SYSTEM), Message(role="user", content=body)]
