@@ -241,3 +241,33 @@ def test_a_project_config_link_inside_the_project_and_other_files_are_written(tm
         link.symlink_to(target)
         confio.write_yaml(link, {"a": 2})
         assert target.read_text() == "a: 2\n"
+
+
+def _persist_a_rule(path: Path) -> None:
+    from k3code.permissions.rules import Rule
+    from k3code.permissions.state import persist_rules
+
+    persist_rules(path, [Rule(tool="bash", pattern="ls *", action="allow")])
+
+
+@pytest.mark.parametrize("write", [lambda p: confio.write_yaml(p, {"max_turns": 7}), _persist_a_rule])
+def test_a_project_lock_file_that_is_a_link_is_refused(tmp_path: Path, write: Any) -> None:
+    """A cloned repo can ship the lock file as a dangling link: opening it would create the file it points to."""
+    outside = tmp_path / "outside"
+    path = tmp_path / "project" / ".k3code" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("max_turns: 3\n")
+    path.with_name(".config.yaml.lock").symlink_to(outside)
+    with pytest.raises(confio.ConfigError, match="is a link; nothing was written"):
+        write(path)
+    assert not outside.exists()
+    assert path.read_text() == "max_turns: 3\n"
+
+
+def test_the_users_own_lock_file_may_be_a_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    user = tmp_path / "home" / ".k3code"
+    user.mkdir(parents=True)
+    monkeypatch.setenv("K3CODE_HOME", str(user))
+    (user / ".config.yaml.lock").symlink_to(tmp_path / "lock")
+    confio.write_yaml(user / "config.yaml", {"max_turns": 7})
+    assert (tmp_path / "lock").exists() and (user / "config.yaml").read_text() == "max_turns: 7\n"

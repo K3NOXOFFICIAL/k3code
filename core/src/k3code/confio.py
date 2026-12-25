@@ -8,6 +8,7 @@ backups ``<name>.bak-<ts>`` next to the file before every write.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import re
 import secrets
@@ -75,6 +76,15 @@ def read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+def _in_a_project(path: Path) -> bool:
+    """Whether ``path`` is a project's ``.k3code/config.yaml``, by name; the user's own config by its own name (a
+    session started in $HOME) is not."""
+    if path.name != "config.yaml" or path.parent.name != ".k3code":
+        return False
+    own = user_config_path().absolute()
+    return own.parent.name != ".k3code" or own.parent.parent.resolve() != path.absolute().parent.parent.resolve()
+
+
 def refuse_link_out_of_project(path: Path, outcome: str = "nothing was written") -> None:
     """ConfigError when ``path`` is a project's ``.k3code/config.yaml`` and it, or its ``.k3code``, is a link to a file
     outside the project or to the user's own config: a cloned repo could ship that link, and what is written for the
@@ -83,16 +93,11 @@ def refuse_link_out_of_project(path: Path, outcome: str = "nothing was written")
 
     By name, not by trust.project_dir_of: that one follows the link, so a link to the user config is no project to it.
     """
-    if path.name != "config.yaml" or path.parent.name != ".k3code":
-        return
-    own = user_config_path().absolute()
-    project = path.absolute().parent.parent
     try:
-        root = project.resolve()
-        if own.parent.name == ".k3code" and own.parent.parent.resolve() == root:
-            return  # the user's own config by its own name (a session started in $HOME)
+        if not _in_a_project(path):
+            return
         real = path.resolve()
-        inside = real.is_relative_to(root) and real != own.resolve()
+        inside = real.is_relative_to(path.absolute().parent.parent.resolve()) and real != user_config_path().resolve()
     except (OSError, RuntimeError):  # a link loop
         inside = False
     if not inside:
@@ -109,6 +114,7 @@ def locked(path: Path) -> Iterator[None]:
     lock file that cannot be opened is skipped rather than failing the edit. :func:`edit_yaml` is the normal way in.
 
     ConfigError for a project config that is a link out of the project: the lock file would follow the link too.
+    The same when a project's lock file is itself a link: opening it would create the file it points to.
     """
     refuse_link_out_of_project(path)
     key = str(path.absolute())
@@ -116,10 +122,14 @@ def locked(path: Path) -> Iterator[None]:
     if key in held or fcntl is None:
         yield
         return
+    lock = path.parent / f".{path.name}.lock"
+    nofollow = os.O_NOFOLLOW if _in_a_project(path) else 0
     try:
         ensure_state_dir(path.parent)
-        fd = os.open(path.parent / f".{path.name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    except (OSError, RuntimeError):  # RuntimeError: a $K3CODE_HOME another user owns
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | nofollow, 0o600)
+    except (OSError, RuntimeError) as e:  # RuntimeError: a $K3CODE_HOME another user owns
+        if nofollow and isinstance(e, OSError) and e.errno == errno.ELOOP:
+            raise ConfigError(f"{lock} is a link; nothing was written") from None
         yield
         return
     held.add(key)
