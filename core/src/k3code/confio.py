@@ -85,8 +85,10 @@ def _in_a_project(path: Path) -> bool:
     return own.parent.name != ".k3code" or own.parent.parent.resolve() != path.absolute().parent.parent.resolve()
 
 
-def refuse_link_out_of_project(path: Path, outcome: str = "nothing was written") -> None:
-    """ConfigError when ``path`` is a project's ``.k3code/config.yaml`` and it, or its ``.k3code``, is a link to a file
+def refuse_link_out_of_project(path: Path, outcome: str = "nothing was written") -> Path:
+    """The file ``path`` leads to, links resolved. Write to that one: ``path`` can become a link after this check.
+
+    ConfigError when ``path`` is a project's ``.k3code/config.yaml`` and it, or its ``.k3code``, is a link to a file
     outside the project or to the user's own config: a cloned repo could ship that link, and what is written for the
     project would then land there (a rule: in every project's rules). Links of the user's own config are followed, and
     a file with any other name is not checked.
@@ -94,14 +96,15 @@ def refuse_link_out_of_project(path: Path, outcome: str = "nothing was written")
     By name, not by trust.project_dir_of: that one follows the link, so a link to the user config is no project to it.
     """
     try:
-        if not _in_a_project(path):
-            return
         real = path.resolve()
-        inside = real.is_relative_to(path.absolute().parent.parent.resolve()) and real != user_config_path().resolve()
+        inside = not _in_a_project(path) or (
+            real.is_relative_to(path.absolute().parent.parent.resolve()) and real != user_config_path().resolve()
+        )
     except (OSError, RuntimeError):  # a link loop
         inside = False
     if not inside:
         raise ConfigError(f"{path} is a link that leaves the project; {outcome}")
+    return real
 
 
 @contextlib.contextmanager
@@ -141,14 +144,15 @@ def locked(path: Path) -> Iterator[None]:
         os.close(fd)  # closing the descriptor releases the flock
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, resolved: bool = False) -> None:
     """Replace ``path`` with ``text``: temp file in the same directory, fsync, ``os.replace``.
 
     A plain ``write_text`` truncates first, so a kill or a full disk in the middle left an empty or partial file. An
     existing file keeps its mode (and is written under 0600 until then, so a 0600 file is never briefly readable); a
-    new file gets 0666 minus the umask. A symlink is written through.
+    new file gets 0666 minus the umask. A symlink is written through, except
+    with ``resolved``: for a path from :func:`refuse_link_out_of_project`, a link put there since is replaced.
     """
-    target = path.resolve() if path.is_symlink() else path
+    target = path.resolve() if path.is_symlink() and not resolved else path
     mode = target.stat().st_mode & 0o7777 if target.exists() else None
     tmp = target.with_name(f".{target.name}.tmp-{secrets.token_hex(4)}")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
@@ -209,18 +213,18 @@ def _write_text(path: Path, text: str, backup: bool = True, keep_trust: bool = T
     ensure_state_dir(path.parent)
     bak: Path | None = None
     with locked(path):
-        refuse_link_out_of_project(path)  # again: the link may have been put there while this waited for the lock
-        if backup and path.is_file():
-            previous = path.read_bytes()
+        target = refuse_link_out_of_project(path)  # again: a link may have appeared during the wait
+        if backup and target.is_file():
+            previous = target.read_bytes()
             if previous == text.encode("utf-8"):
                 return None
             bak = backup_path(path)
             bak.write_bytes(previous)
         if keep_trust:
             with trust.keeping_trust(path):
-                atomic_write_text(path, text)
+                atomic_write_text(target, text, resolved=True)
         else:
-            atomic_write_text(path, text)
+            atomic_write_text(target, text, resolved=True)
     return bak
 
 

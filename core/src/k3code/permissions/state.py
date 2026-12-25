@@ -227,11 +227,11 @@ def edit_permissions(path: Path, change: Callable[[dict[str, Any]], bool]) -> bo
     ensure_state_dir(path.parent)  # 0700 for the user config's $K3CODE_HOME, the umask's mode in a project
     with confio.locked(path):  # read-modify-write: two approvals at once must not drop one another's rule
         # again: the link may have been put there while this waited for the lock
-        confio.refuse_link_out_of_project(path, _NO_RULE)
+        target = confio.refuse_link_out_of_project(path, _NO_RULE)
         data: dict[str, Any] = {}
-        if path.is_file():
+        if target.is_file():
             try:
-                data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+                data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
             except yaml.YAMLError as e:
                 raise confio.ConfigError(f"{path} is not valid YAML ({type(e).__name__})") from None
         if data.get("permissions") is None:  # missing, or an empty ``permissions:`` key
@@ -239,7 +239,7 @@ def edit_permissions(path: Path, change: Callable[[dict[str, Any]], bool]) -> bo
         if not change(data["permissions"]):
             return False
         with trust.keeping_trust(path):
-            confio.atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
+            confio.atomic_write_text(target, yaml.safe_dump(data, sort_keys=False), resolved=True)
     return True
 
 

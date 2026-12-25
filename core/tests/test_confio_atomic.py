@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 import yaml
 
-from k3code import chain_config, confio
+from k3code import chain_config, confio, trust
 
 
 def _provider(name: str) -> dict[str, Any]:
@@ -271,3 +271,25 @@ def test_the_users_own_lock_file_may_be_a_link(tmp_path: Path, monkeypatch: pyte
     (user / ".config.yaml.lock").symlink_to(tmp_path / "lock")
     confio.write_yaml(user / "config.yaml", {"max_turns": 7})
     assert (tmp_path / "lock").exists() and (user / "config.yaml").read_text() == "max_turns: 7\n"
+
+
+@pytest.mark.parametrize("write", [lambda p: confio.write_yaml(p, {"max_turns": 7}), _persist_a_rule])
+def test_a_link_put_there_after_the_last_check_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write: Any
+) -> None:
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("max_turns: 3\n")
+    path = tmp_path / "project" / ".k3code" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("max_turns: 5\n")
+
+    @contextlib.contextmanager
+    def swapped(_path: Path) -> Iterator[None]:  # entered between the check and the write
+        path.unlink()
+        path.symlink_to(outside)
+        yield
+
+    monkeypatch.setattr(trust, "keeping_trust", swapped)
+    write(path)
+    assert outside.read_text() == "max_turns: 3\n"
+    assert not path.is_symlink() and path.read_text() != "max_turns: 5\n"  # written to the checked place
