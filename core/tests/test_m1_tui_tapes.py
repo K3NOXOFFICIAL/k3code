@@ -53,7 +53,7 @@ def _sim_tui(base: type) -> type:
         def __init__(self, home: Path, cwd: Path, **_kw) -> None:
             self.home, self.cwd = home, cwd
             cwd.mkdir(parents=True, exist_ok=True)
-            self.lines: list[str] = ["⌘ k3code", "❯ "]
+            self.lines: list[str] = ["⌘ k3code", "❯ ", "ready │ m │ default"]
             self.ever, self._seen = [], set()
             self.provider = FakeProvider(steps=json.loads((home / "fake.json").read_text()))
             self.messages: list[Message] = []
