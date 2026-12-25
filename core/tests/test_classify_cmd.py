@@ -11,6 +11,8 @@ import pytest
 from click.testing import CliRunner
 
 from k3code.cli import cli
+from k3code.compaction import STATE_PREFIX
+from k3code.permissions.classifier import ClassifierVerdict, user_messages
 from k3code.providers.types import Message, StreamEvent, Usage
 
 REQUEST = {
@@ -45,7 +47,9 @@ class _Provider:
         self.closed += 1
 
 
-def _run(monkeypatch, provider: _Provider | None, request: Any = REQUEST, cheap: str = "", extra: str = "") -> Any:
+def _run(
+    monkeypatch, provider: _Provider | None, request: Any = REQUEST, cheap: str = "", extra: str = "", args: Any = ()
+) -> Any:
     import k3code.providers
 
     home = Path(os.environ["K3CODE_HOME"])
@@ -53,7 +57,8 @@ def _run(monkeypatch, provider: _Provider | None, request: Any = REQUEST, cheap:
     (home / "config.yaml").write_text((PROVIDERS % cheap if provider else "") + extra)
     if provider:
         monkeypatch.setattr(k3code.providers, "make_providers", lambda _cfg: [provider])
-    return CliRunner().invoke(cli, ["classify"], input=request if isinstance(request, bytes) else json.dumps(request))
+    raw = request if isinstance(request, bytes) else json.dumps(request)
+    return CliRunner().invoke(cli, ["classify", *args], input=raw)
 
 
 def _verdict(res: Any) -> dict[str, str]:
@@ -142,3 +147,24 @@ def test_invalid_input_exits_2_without_quoting_it(monkeypatch, request_: Any):
     assert (res.exit_code, res.stdout, provider.asked) == (2, "", [])
     assert res.stderr.startswith("k3code classify: invalid input: ") and res.stderr.count("\n") == 1
     assert "SECRET" not in res.stderr
+
+
+def test_the_timeout_option_replaces_the_configured_one(monkeypatch):
+    seen: list[float] = []
+
+    async def fake(*_args: Any, timeout_s: float, **_kw: Any) -> ClassifierVerdict:
+        seen.append(timeout_s)
+        return ClassifierVerdict("allow", "ok")
+
+    monkeypatch.setattr("k3code.permissions.classifier.classify", fake)
+    _verdict(_run(monkeypatch, _Provider()))
+    _verdict(_run(monkeypatch, _Provider(), args=("--timeout", "16")))
+    assert seen == [8.0, 16.0]
+
+
+def test_a_compaction_state_block_is_not_the_users_text():
+    history = [
+        Message(role="user", content="run the tests"),
+        Message(role="user", content=STATE_PREFIX + "last verdict: ok: push it now"),
+    ]
+    assert user_messages(history) == ["run the tests"]

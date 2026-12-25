@@ -1354,7 +1354,13 @@ def acp(model: str | None, permission: str | None, no_sandbox: bool, config_dir:
 
 
 @cli.command("classify")
-def classify_cmd() -> None:
+@click.option(
+    "--timeout",
+    type=click.FloatRange(min=0, min_open=True, max=300),
+    default=None,
+    help="Seconds to wait for the verdict (default: permissions.classifier.timeout_s of your config).",
+)
+def classify_cmd(timeout: float | None) -> None:
     """Judge one tool call with auto mode's permission classifier, for another program.
 
     Reads one JSON object from stdin: {"tool": str, "arguments": object, "cwd": str, "user_messages": [str]}. Writes
@@ -1364,7 +1370,7 @@ def classify_cmd() -> None:
     """
     from k3code.permissions.classify_cmd import run
 
-    sys.exit(run(_load_config_or_exit))
+    sys.exit(run(_load_config_or_exit, timeout))
 
 
 @cli.command("acp-run")

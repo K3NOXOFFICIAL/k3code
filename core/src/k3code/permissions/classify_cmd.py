@@ -49,7 +49,7 @@ def read_request(stream: BinaryIO) -> dict[str, Any]:
     return data
 
 
-async def judge(config: Any, request: dict[str, Any]) -> dict[str, str]:
+async def judge(config: Any, request: dict[str, Any], timeout_s: float | None = None) -> dict[str, str]:
     """The verdict on ``request``. ``permissions.classifier`` being off does not matter: the caller asked for one."""
     from k3code.cli import _close_providers, _cooldown_path
     from k3code.permissions.classifier import cheap_tier_configured, classifier_settings, classify
@@ -81,7 +81,7 @@ async def judge(config: Any, request: dict[str, Any]) -> dict[str, str]:
             ToolCall(id="classify", name=request["tool"], arguments=request["arguments"]),
             [Message(role="user", content=text) for text in request["user_messages"]],
             cwd=request["cwd"],
-            timeout_s=classifier_settings(config).timeout_s,
+            timeout_s=timeout_s or classifier_settings(config).timeout_s,
         )
     finally:
         await _close_providers(providers)
@@ -90,7 +90,7 @@ async def judge(config: Any, request: dict[str, Any]) -> dict[str, str]:
     return {"verdict": "allow" if verdict.action == "allow" else "block", "reason": verdict.reason}
 
 
-def run(load_config: Any) -> int:
+def run(load_config: Any, timeout_s: float | None = None) -> int:
     """The command: its exit status, 2 for invalid input. ``load_config``: called once the input is valid."""
     import asyncio
 
@@ -100,6 +100,6 @@ def run(load_config: Any) -> int:
         print(f"k3code classify: invalid input: {e}", file=sys.stderr)
         return 2
     with contextlib.redirect_stdout(sys.stderr):  # stdout carries the verdict only
-        result = asyncio.run(judge(load_config(), request))
+        result = asyncio.run(judge(load_config(), request, timeout_s))
     print(json.dumps(result), flush=True)
     return 0

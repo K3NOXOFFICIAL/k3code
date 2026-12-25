@@ -144,9 +144,10 @@ def _clip_middle(text: str, limit: int) -> str:
 
 def user_messages(history: Sequence[Message]) -> list[str]:
     """What the user wrote, oldest first, within :data:`USER_CHARS`. Only ``user`` messages the user typed: tool
-    results (a background call's late one too), assistant text, a compaction summary (written from tool output) and
+    results (a background call's late one too), assistant text, a compaction summary or state block and
     what the harness wrote (a goal continuation, which carries the judge's words, or a nudge) are left out,
     and of a message with attachments all but what the user typed (typed_text)."""
+    from k3code.compaction import STATE_PREFIX
     from k3code.session_ai import SUMMARY_PREFIX
 
     kept: list[str] = []
@@ -154,7 +155,7 @@ def user_messages(history: Sequence[Message]) -> list[str]:
     for m in reversed(history):
         if m.role != "user" or not isinstance(m.content, str) or not m.content.strip():
             continue
-        if m.content.startswith(SUMMARY_PREFIX) or is_harness_text(m):
+        if m.content.startswith((SUMMARY_PREFIX, STATE_PREFIX)) or is_harness_text(m):
             continue
         if not (typed := typed_text(m).strip()):
             continue
