@@ -86,7 +86,8 @@ async def test_initialize_declares_the_transports_the_client_can_pass():
 @pytest.mark.parametrize(("answer", "noted"), [("allow_once", ["hi"]), ("reject_once", [])])
 async def test_a_call_asks_the_client_first(tmp_path: Path, monkeypatch, mode: str, answer: str, noted: list[str]):
     log = tmp_path / "log"
-    async with _connection(tmp_path, monkeypatch, _turn("note", text="hi"), mode=mode, answer=answer) as c:
+    rules = "permissions: {classifier: false}\n"  # with it, auto mode asks only without a verdict: test_acp_auto.py
+    async with _connection(tmp_path, monkeypatch, _turn("note", text="hi"), rules=rules, mode=mode, answer=answer) as c:
         await _prompt(c, await _open(c, tmp_path, _stdio(log)))
     assert [(a["toolCall"]["toolCallId"], a["toolCall"]["title"]) for a in c.asked] == [("call_note", "mcp__app__note")]
     assert _lines(log, "note") == noted

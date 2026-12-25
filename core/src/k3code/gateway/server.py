@@ -122,8 +122,7 @@ from k3code.memory import fenced
 from k3code.paths import project_config_path as _proj_cfg
 from k3code.paths import user_config_path as _user_cfg
 from k3code.permissions import MODE_CYCLE_NAMES, PermissionMode, Rule, permission_mode_from_config, suggest_rules
-from k3code.permissions.classifier import classifier_settings
-from k3code.permissions.classifier import classify as classify_permission
+from k3code.permissions.classifier import call_judge, classifier_settings
 from k3code.permissions.containment import JobContainment
 from k3code.permissions.state import (
     PermissionState,
@@ -2761,15 +2760,8 @@ class GatewayServer:
         session.perms.mcp_parallel_servers = mcp_parallel_servers(own_mcp)
         session.perms.mcp_lookup = lambda qualified: self.mcp.find_defined(qualified, own_servers)
         if classifier.enabled:
-            loop.classify_call = lambda call, history, *, cwd, interactive: classify_permission(
-                self.model_caller,
-                call,
-                history,
-                cwd=cwd,
-                session_id=session.session_id,
-                interactive=interactive,
-                timeout_s=classifier.timeout_s,
-                cache=session.perms.classifier_cache,
+            loop.classify_call = call_judge(
+                self.model_caller, classifier, session_id=session.session_id, cache=session.perms.classifier_cache
             )
         loop.on_tool_outcome = lambda call, result, failure, **kw: self.learning.tool_outcome(
             session, call, result, failure, **kw
