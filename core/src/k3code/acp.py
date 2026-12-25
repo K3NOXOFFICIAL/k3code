@@ -5,7 +5,8 @@ newline-delimited JSON-RPC 2.0 on its stdin/stdout:
 
     initialize                  client to agent: protocol version and capabilities
     session/new                 client to agent: opens a conversation in ``cwd``; answers with a sessionId
-    session/set_config_option   client to agent: changes one setting of the session (see k3code.acp_settings)
+    session/set_config_option   client to agent: changes one setting of the session; a running turn uses a new model or
+                                reasoning effort from its next model request (the rule: k3code.acp_settings)
     session/prompt              client to agent: one turn; answers with a stopReason once the turn ends
     session/cancel              client to agent, notification: stops the running turn ("cancelled")
     _session/steering           client to agent, extension: adds a message to the running turn; answered once the turn
@@ -19,6 +20,8 @@ newline-delimited JSON-RPC 2.0 on its stdin/stdout:
 
 stdout carries the protocol only: anything else the process prints goes to stderr. A call the engine would ask about
 is put to the client; nothing is approved without its answer, and a turn that is cancelled denies what it was asking.
+
+A client that declares the formats it renders gets them named in the system prompt (see k3code.acp_render).
 """
 
 from __future__ import annotations
@@ -36,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from k3code.acp_mcp import SessionMcp
-    from k3code.acp_settings import SessionSettings
+    from k3code.acp_settings import RunningTurn, SessionSettings
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +148,10 @@ class Session:
     cancelled: bool = False
     #: what the client can change with session/set_config_option; None: the server was given no settings
     settings: SessionSettings | None = None
+    #: the running turn's model and effort, which session/set_config_option can change; None: no turn of the model runs
+    running: RunningTurn | None = None
+    #: the formats the client renders (k3code.acp_render), fixed for the session: they are part of its system prompt
+    formats: tuple[str, ...] = ()
     #: the MCP servers the client passed (k3code.acp_mcp); not in the repr, their env and headers are secrets
     mcp: SessionMcp | None = field(default=None, repr=False)
     #: the client's name for the latest turn (``_meta.hostTurnId`` of its prompt), when it gave one
@@ -254,6 +261,8 @@ class AcpServer(JsonRpcPeer):
         self.sessions: dict[str, Session] = {}
         #: the client can show a form (``clientCapabilities.elicitation.form``)
         self.form_elicitation = False
+        #: the formats the client renders, for new sessions (k3code.acp_render)
+        self.formats: tuple[str, ...] = ()
         self.answer_timeout_s = ANSWER_TIMEOUT_S
 
     def update(self, session_id: str, update: dict[str, Any]) -> None:
@@ -275,10 +284,12 @@ class AcpServer(JsonRpcPeer):
     async def on_initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         from k3code._version import __version__
         from k3code.acp_mcp import CAPABILITIES
+        from k3code.acp_render import client_formats
 
         elicitation = (params.get("clientCapabilities") or {}).get("elicitation")
         # {} declares the form mode, null or absent does not
         self.form_elicitation = isinstance(elicitation, dict) and isinstance(elicitation.get("form"), dict)
+        self.formats = client_formats(params.get("clientCapabilities"))
         return {
             "protocolVersion": PROTOCOL_VERSION,
             "agentInfo": {"name": "k3code", "title": "k3code", "version": __version__},
@@ -306,7 +317,7 @@ class AcpServer(JsonRpcPeer):
             raise RpcError(-32602, str(e)) from None
         sid = f"acp-{uuid.uuid4().hex[:12]}"
         settings = self._settings() if self._settings else None
-        self.sessions[sid] = Session(id=sid, cwd=cwd.resolve(), settings=settings, mcp=mcp)
+        self.sessions[sid] = Session(id=sid, cwd=cwd.resolve(), settings=settings, mcp=mcp, formats=self.formats)
         if settings:  # runs once this handler's answer is sent: a client knows the session only from then on
             asyncio.get_running_loop().call_soon(self._advertise_commands, sid)
         return {"sessionId": sid, **({"configOptions": settings.options()} if settings else {})}
@@ -319,15 +330,20 @@ class AcpServer(JsonRpcPeer):
         )
 
     async def on_session_set_config_option(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Change one setting of one session: a running turn keeps what it started with, the next one uses it."""
+        """Change one setting of one session; the answer says when it applies (the rule: k3code.acp_settings)."""
         session = self._session(params)
         if session.settings is None:
             raise RpcError(-32602, "this session has no config options")
+        config_id = str(params.get("configId", ""))
         try:
-            session.settings.set(str(params.get("configId", "")), params.get("value"))
+            session.settings.set(config_id, params.get("value"))
         except ValueError as e:
             raise RpcError(-32602, str(e)) from None
-        return {"configOptions": session.settings.options()}
+        live = session.running is not None and session.running.take(config_id, session.settings)
+        return {
+            "configOptions": session.settings.options(),
+            "_meta": {"k3code/appliesFrom": "next_step" if live else "next_turn"},
+        }
 
     def _session(self, params: dict[str, Any]) -> Session:
         session = self.sessions.get(str(params.get("sessionId", "")))
@@ -367,6 +383,7 @@ class AcpServer(JsonRpcPeer):
                 text = prompt
             return await self._runner(self, session, text)
         finally:
+            session.running = None
             self._discard_steer(session, "the turn ended before it took this message; the message was discarded")
 
     async def on_session_cancel(self, params: dict[str, Any]) -> None:
@@ -485,7 +502,8 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
     async def run_turn(server: AcpServer, session: Session, text: str) -> str:
         from k3code import acp_ask, userhooks
         from k3code.acp_mcp import AskMcpPermissions, SessionMcp
-        from k3code.acp_settings import SessionSettings
+        from k3code.acp_render import prompt_section
+        from k3code.acp_settings import RunningTurn, SessionSettings
         from k3code.agent.loop import AgentLoop, ApprovalResult
         from k3code.cli import (
             _build_reliability,
@@ -510,15 +528,19 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
             return "refusal"
         settings = session.settings or SessionSettings.launch(config, permission_mode, model)
         cfg = settings.turn_config()
-        REASONING_EFFORT.set(settings.effort)  # this turn's task only; read by the providers
+        running = session.running = RunningTurn(cfg, cfg.default_model, settings.effort)
         mcp = session.mcp or SessionMcp([], session.cwd)
         if notice := await mcp.connect():
             server.update(sid, _chunk(f"{notice}\n\n"))
         providers = make_providers(cfg.providers)
-        chain = build_chain(providers, _resolve_model_specs(cfg))
-        router = Router(chain, cooldowns=CooldownStore(path=_cooldown_path()), **router_options(cfg))
+        cooldowns = CooldownStore(path=_cooldown_path())
+
+        def make_router(cfg: Any) -> Router:
+            return Router(build_chain(providers, _resolve_model_specs(cfg)), cooldowns=cooldowns, **router_options(cfg))
+
+        router = make_router(cfg)
         reliability = _build_reliability(cfg, session=sid)
-        reliability.register_providers(chain)
+        reliability.register_providers(router.chain)
         sent: set[str] = set()
         by_args: dict[str, str] = {}  # json of (tool, args) -> the call id the client knows it by
 
@@ -550,7 +572,8 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
             router,
             system_prompt=build_system_prompt(
                 base_prompt(prompt_profile(cfg)), cwd=session.cwd, config=cfg, session_id=sid, mcp=mcp.manager
-            ),
+            )
+            + prompt_section(session.formats),
             max_turns=cfg.max_turns,
             nudge_stalled=cfg.nudge_stalled_turns,
             permissions=AskMcpPermissions(mode=settings.mode, cwd=session.cwd, project_dir=session.cwd),
@@ -573,6 +596,16 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
 
         loop.on_text_delta = on_text
         loop.take_steer = lambda: server.take_steer(session)
+
+        def follow_settings() -> None:
+            REASONING_EFFORT.set(running.effort)  # this turn's task only; read by the providers
+            if running.model != running.config.default_model:
+                running.config = running.config.model_copy(update={"default_model": running.model})
+                switched = make_router(running.config)
+                loop.use_router(switched, router_window(running.config, switched, running.model))
+
+        loop.before_request = follow_settings
+        running.fits = loop.fits_window
         try:
             await reliability.start()
             async for event in loop.run(

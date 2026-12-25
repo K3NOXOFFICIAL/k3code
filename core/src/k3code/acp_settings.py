@@ -1,13 +1,26 @@
 """The settings of one ACP session (:mod:`k3code.acp`), shown to the client as session config options.
 
 ``session/new`` and ``session/set_config_option`` answer with :meth:`SessionSettings.options`: the permission mode, the
-model key, the reasoning effort and the context window. A change holds for that session only, from its next turn on;
-nothing is written to the config. ``deny`` rules and the hardline list apply in every mode.
+model key, the reasoning effort and the context window. A change holds for that session only; nothing is written to the
+config. ``deny`` rules and the hardline list apply in every mode.
+
+When a change applies (``_meta["k3code/appliesFrom"]`` of the answer to ``session/set_config_option``):
+
+* ``next_step``: a turn is running and its next model request uses the new value; the request in flight is not touched.
+  If the turn makes no other request, the next turn uses it. This holds for the reasoning effort and the model.
+* ``next_turn``: no turn is running, or the running one keeps the old value. This holds for the permission mode, the
+  context window, and a model for which the conversation is too big: when the turn's latest request is over the size at
+  which old tool results are dropped for the new model's window, the switch waits, so the turn does not lose context or
+  fail half-way.
+
+A switch between providers needs no conversion: a conversation holds text, tool calls and tool results only. Reasoning
+blocks are never stored, and each provider builds its own wire format from the messages for every request.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -141,3 +154,26 @@ class SessionSettings:
             self.model = value
         else:
             self.effort = None if value == DEFAULT_EFFORT else value
+
+
+@dataclass
+class RunningTurn:
+    """What the running turn's next model request is sent with; the turn reads it before each request."""
+
+    config: Any  # what the turn runs with now; ``default_model`` is the model key in use
+    model: str  # the key for the next request
+    effort: str | None
+    #: whether the conversation fits a window of that many tokens; nothing was sent yet: there is nothing to protect
+    fits: Callable[[int], bool] = lambda _window: True
+
+    def take(self, config_id: str, settings: SessionSettings) -> bool:
+        """Use the option just changed in ``settings`` from the next request on; False: it waits for the next turn."""
+        if config_id == "reasoning_effort":
+            self.effort = settings.effort
+            return True
+        if config_id != "model":
+            return False
+        in_use, key = self.config.default_model, settings.model
+        fits = key == in_use or self.fits(SessionSettings(self.config, settings.mode, key).window())
+        self.model = key if fits else in_use  # a switch that waits also withdraws one not used yet
+        return fits

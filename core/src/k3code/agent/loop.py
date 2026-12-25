@@ -381,6 +381,8 @@ class AgentLoop:
         self.on_turn_start: Callable[[], Awaitable[None]] | None = None
         #: returns user messages typed mid-turn (session.steer); they join the conversation before the next model call
         self.take_steer: Callable[[], list[str]] | None = None
+        #: called before each model request is built, in the run's own task (ACP: follow a changed model or effort)
+        self.before_request: Callable[[], None] | None = None
         #: true once the user paused the session: the run ends before its next model call, every tool call answered
         self.pause_requested: Callable[[], bool] | None = None
         self.approval_callback = approval_callback
@@ -592,6 +594,8 @@ class AgentLoop:
             self._check_budgets("turn start")
             # M2: the stream goes through persistent retry (pause/park/resume). The model gets head+tail clips of
             # long tool results; ``messages`` (transcript, session, gateway) keeps every full result.
+            if self.before_request is not None:
+                self.before_request()
             specs = self.tool_specs()
             request_messages = await self._request_messages(messages, specs)
             spans.mark("context_built", session=self.session_id, turn=turn, estimated_tokens=self._last_estimate)
@@ -1526,6 +1530,17 @@ class AgentLoop:
         """A sub-agent's system prompt is unique to it and only its own tool loop reads it back: tell the provider to
         keep that breakpoint at the 5m TTL (the tools breakpoint, shared by agents of one type, keeps 1h)."""
         return {SYSTEM_CACHE_KEY: "5m"} if self.task_kind == TaskKind.SUBAGENT.value else None
+
+    def use_router(self, router: Router, context_window: int) -> None:
+        """Send the requests from the next one on through ``router``, planned for ``context_window`` tokens."""
+        self.router = router
+        self.context_window = context_window
+        self.reliability.attach_router(router)
+
+    def fits_window(self, window: int) -> bool:
+        """Whether the latest request stays under the size at which ``window`` would have old tool results elided."""
+        limit = context_budget.elide_threshold(window, self.elide_at_ratio, self._max_tokens)
+        return self._last_estimate * self.calibration.ratio <= limit
 
     async def _request_messages(self, messages: list[Message], specs: list[Any]) -> list[Message]:
         """What the provider is sent: long tool results clipped, and once the request passes ``elide_at_ratio`` of the
