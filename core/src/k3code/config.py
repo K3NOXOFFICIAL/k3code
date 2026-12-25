@@ -364,6 +364,8 @@ class Settings(BaseModel):
     # backoff and retry forever (forces max_wait=None).
     # loop_limits: loop-guard thresholds, e.g. {deny_stop: 2, wander_note: 60, wander_stop: 120,
     # wander_recoveries: 1, cut_note: 2, cut_stop: 4}; 0 turns one off (see reliability.loopguard).
+    # prices: USD per 1M tokens for the USD budgets, {<model>: {in: 3.0, out: 15.0, cache_read: 0.3}}. A cost the
+    # provider reports wins; a model without an entry costs a flat rate.
     reliability: dict[str, Any] = Field(default_factory=dict)
     # permissions: {<tool>: "allow"|"ask"|"deny" | {<pattern>: action}, hardline: [regex],
     #               classifier: {enabled: bool, timeout_s: 8}, mcp_trusted_servers: [<server>]}
@@ -702,6 +704,10 @@ def load_config(
         from k3code.confio import ConfigValueError
 
         raise ConfigValueError(str(e)) from None
+
+    from k3code.confio import check_reliability_prices
+
+    check_reliability_prices(merged.get("reliability"))
 
     _warn_unknown_escalate_keys(merged)
     _warn_unknown_mode_keys(merged)

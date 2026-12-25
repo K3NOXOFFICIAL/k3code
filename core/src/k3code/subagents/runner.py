@@ -162,7 +162,7 @@ def child_reliability(config: Any, child_id: str, home: Path) -> Reliability:
     settings = ReliabilitySettings(flags=ReliabilityFlags(**flags_raw))
     # The budget caps too: a child's bundle used to be built without them, so sub-agents (the biggest spenders:
     # ultracode fans out dozens) ran with no budget guard at all. The day budget is the process-wide ledger.
-    for key in ("max_wait", "max_park_seconds", "session_tokens", "session_usd", "day_tokens", "day_usd"):
+    for key in ("max_wait", "max_park_seconds", "session_tokens", "session_usd", "day_tokens", "day_usd", "prices"):
         if key in raw:
             setattr(settings, key, raw[key])
     return Reliability.from_settings(settings, session=child_id, home=home)
@@ -445,7 +445,11 @@ class SubagentManager:
                 )
             rel = getattr(parent, "reliability", None)
             if rel is not None and rel.governor is not None:  # the parent's session budget includes its children
-                rel.governor.charge(h.tokens_in, h.tokens_out)
+                # what the child's own governor counted: it priced every call by its own model, cache and reported cost
+                own = h.loop.reliability.governor if h.loop is not None else None
+                rel.governor.charge(
+                    h.tokens_in, h.tokens_out, usd=own.spent_usd if own is not None else None, model=h.model or None
+                )
             h.loop = None  # the loop holds the child's whole history; the handle keeps only what /agents shows
             h.task = None
             self._prune()
