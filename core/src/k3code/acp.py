@@ -20,6 +20,8 @@ newline-delimited JSON-RPC 2.0 on its stdin/stdout:
 
 stdout carries the protocol only: anything else the process prints goes to stderr. A call the engine would ask about
 is put to the client; nothing is approved without its answer, and a turn that is cancelled denies what it was asking.
+In auto mode the permission classifier (k3code.permissions.classifier) decides on the calls only that mode allows, MCP
+calls too; the client is asked about each one the classifier gives no verdict on, and about all when it is off.
 
 A client that declares the formats it renders gets them named in the system prompt (see k3code.acp_render).
 """
@@ -152,6 +154,8 @@ class Session:
     running: RunningTurn | None = None
     #: the formats the client renders (k3code.acp_render), fixed for the session: they are part of its system prompt
     formats: tuple[str, ...] = ()
+    #: auto mode's classifier verdicts (k3code.permissions.classifier); each turn builds its own permission state
+    classifier_cache: dict[Any, tuple[str, str]] = field(default_factory=dict, repr=False)
     #: the MCP servers the client passed (k3code.acp_mcp); not in the repr, their env and headers are secrets
     mcp: SessionMcp | None = field(default=None, repr=False)
     #: the client's name for the latest turn (``_meta.hostTurnId`` of its prompt), when it gave one
@@ -501,7 +505,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
 
     async def run_turn(server: AcpServer, session: Session, text: str) -> str:
         from k3code import acp_ask, userhooks
-        from k3code.acp_mcp import AskMcpPermissions, SessionMcp
+        from k3code.acp_mcp import SessionMcp
         from k3code.acp_render import prompt_section
         from k3code.acp_settings import RunningTurn, SessionSettings
         from k3code.agent.loop import AgentLoop, ApprovalResult
@@ -513,14 +517,18 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
             _resolve_model_specs,
             _use_model_key,
         )
+        from k3code.config import load_user_section
         from k3code.context_budget import router_window, tool_output_chars
         from k3code.extratools import register_mcp_tools, register_skill_tool
+        from k3code.permissions.classifier import call_judge, classifier_settings, no_judge
+        from k3code.permissions.state import PermissionState
         from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
         from k3code.providers import make_providers
         from k3code.providers.effort import REASONING_EFFORT
         from k3code.providers.types import normalize_tool_pairs
         from k3code.router import CooldownStore, Router, build_chain
-        from k3code.routing.tiers import router_options
+        from k3code.routing.caller import ModelCaller
+        from k3code.routing.tiers import TierRouters, router_options
 
         sid = session.id
         if model and (err := _use_model_key(config, model)):
@@ -576,7 +584,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
             + prompt_section(session.formats),
             max_turns=cfg.max_turns,
             nudge_stalled=cfg.nudge_stalled_turns,
-            permissions=AskMcpPermissions(mode=settings.mode, cwd=session.cwd, project_dir=session.cwd),
+            permissions=PermissionState(mode=settings.mode, cwd=session.cwd, project_dir=session.cwd),
             headless=False,  # a person answers in the client: "ask" goes to approval_callback, not to a refusal
             approval_callback=approve,
             cwd=session.cwd,
@@ -584,6 +592,20 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
             session=sid,
             tool_output_chars=tool_output_chars(cfg),
             context_window=router_window(cfg, router, cfg.default_model),
+        )
+        # auto mode's classifier: settings from the user's own config only (a project must not turn the check off)
+        try:
+            user_permissions = load_user_section("permissions") or {}
+        except Exception:  # noqa: BLE001 - a config.yaml broken since the start keeps the default, as in the gateway
+            user_permissions = {}
+        classifier = classifier_settings(cfg, user_permissions)
+        tiers = TierRouters(providers, cfg, cooldowns=cooldowns)
+        loop.classify_call = (
+            call_judge(
+                ModelCaller(lambda: tiers, cfg, None), classifier, session_id=sid, cache=session.classifier_cache
+            )
+            if classifier.enabled
+            else no_judge  # never None: the loop would run what only auto mode allowed without any check
         )
         register_skill_tool(loop.tools, session.cwd, list(cfg.skills.roots))
         loop.tools.keep_activated_in(mcp.activated)

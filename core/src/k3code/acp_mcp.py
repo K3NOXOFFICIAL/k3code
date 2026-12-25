@@ -1,8 +1,8 @@
 """The MCP servers an ACP client passes in ``session/new`` (``mcpServers``): one :class:`SessionMcp` per session.
 
 They run next to the session, not in the config: started at its first turn, kept until the connection ends. The client
-chose them, the user's config did not, so they get no trust: no ``mcp_lookup`` is set on the permission state, and
-:class:`AskMcpPermissions` keeps auto mode from allowing their calls. ``env`` and ``headers`` carry secrets: no message
+chose them, the user's config did not, so they get no trust: no ``mcp_lookup`` is set on the permission state, and auto
+mode checks their calls like any other (k3code.acp). ``env`` and ``headers`` carry secrets: no message
 made here quotes a value, and what the client is told about a failure comes from the exception's type.
 """
 
@@ -14,9 +14,7 @@ from typing import Any
 
 from k3code.config import McpServerConfig
 from k3code.mcpclient import McpManager, McpServerState
-from k3code.permissions.engine import Decision
 from k3code.permissions.rules import mcp_safe
-from k3code.permissions.state import PermissionState
 
 #: ``agentCapabilities.mcpCapabilities``: what k3code.mcpclient speaks besides stdio (which every ACP agent must)
 CAPABILITIES = {"http": True, "sse": False}
@@ -30,17 +28,6 @@ _REASONS = {
     "McpError": "connection closed or refused",
     "MCPError": "connection closed or refused",
 }
-
-
-class AskMcpPermissions(PermissionState):
-    """Auto mode allows what no rule decides and leaves the check to a classifier, which an ACP turn does not have:
-    an MCP call is put to the client instead. The user's own allow and deny rules, plan and yolo mode decide as ever."""
-
-    def decide(self, tool: str, args: dict[str, object], *, headless: bool = False) -> Decision:
-        dec = super().decide(tool, args, headless=headless)
-        if dec.auto_allowed and tool.startswith("mcp__"):
-            dec.action, dec.auto_allowed, dec.needs_human = ("deny" if headless else "ask"), False, True
-        return dec
 
 
 def _pairs(raw: object, what: str) -> dict[str, str]:

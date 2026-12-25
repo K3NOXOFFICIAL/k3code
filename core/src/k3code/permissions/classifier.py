@@ -17,7 +17,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -305,6 +305,40 @@ async def classify(
             cache.pop(next(iter(cache)))
         cache[key] = parsed
     return _verdict(*parsed)
+
+
+def call_judge(
+    caller: Any,
+    settings: ClassifierSettings,
+    *,
+    session_id: str,
+    cache: dict[tuple[str, str, str, str, str], tuple[str, str]],
+) -> Callable[..., Awaitable[ClassifierVerdict]]:
+    """``AgentLoop.classify_call`` for one session: :func:`classify` with its caller, timeout and cache."""
+
+    async def judge(
+        call: ToolCall, history: Sequence[Message], *, cwd: Path | str, interactive: bool
+    ) -> ClassifierVerdict:
+        return await classify(
+            caller,
+            call,
+            history,
+            cwd=cwd,
+            session_id=session_id,
+            interactive=interactive,
+            timeout_s=settings.timeout_s,
+            cache=cache,
+        )
+
+    return judge
+
+
+async def no_judge(
+    call: ToolCall, history: Sequence[Message], *, cwd: Path | str, interactive: bool
+) -> ClassifierVerdict:
+    """``AgentLoop.classify_call`` where the classifier is off and auto mode must not allow a call unchecked (ACP): a
+    person decides on each one."""
+    return _no_verdict("it is switched off", interactive)
 
 
 def _verdict(verdict: str, reason: str, *, cached: bool = False) -> ClassifierVerdict:
