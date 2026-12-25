@@ -43,6 +43,7 @@ import copy
 import hashlib
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -92,6 +93,23 @@ EXPERIMENT_MAX_DAYS = 14.0
 #: Finished experiments (rolled back, inconclusive, expired, not applied) kept in experiments.json; older ones are
 #: dropped when a new one starts. Active and kept ones are never dropped: a kept one holds what its rollback restores.
 MAX_FINISHED_EXPERIMENTS = 200
+
+
+def check_prices(prices: Any) -> None:
+    """Raise ValueError, starting with the bad key, unless ``prices`` has the shape :func:`call_cost` reads."""
+    if not isinstance(prices, dict):
+        raise ValueError(": must be a mapping {model: {in: USD per 1M input tokens, out: ..., cache_read: ...}}")
+    for model, price in prices.items():
+        if not isinstance(price, dict):
+            raise ValueError(f".{model}: must be a mapping with in and out")
+        for key in ("in", "out"):
+            if key not in price:
+                raise ValueError(f".{model}.{key}: missing (USD per 1M tokens)")
+        for key, val in price.items():
+            if key not in ("in", "out", "cache_read"):
+                raise ValueError(f".{model}.{key}: unknown key (known: cache_read, in, out)")
+            if isinstance(val, bool) or not isinstance(val, int | float) or not 0 <= val < math.inf:
+                raise ValueError(f".{model}.{key}: must be a finite number >= 0")
 
 
 def call_cost(row: dict[str, Any], prices: dict[str, Any] | None) -> float | None:

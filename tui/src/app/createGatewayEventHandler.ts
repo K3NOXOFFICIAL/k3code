@@ -1867,7 +1867,7 @@ export function createGatewayEventHandler(
           msgs.forEach(appendMessage);
 
           if (paused) {
-            sys("k3task paused · /unpause continues it");
+            sys("task paused · /unpause continues it");
           }
 
           if (bellOnComplete && stdout?.isTTY) {

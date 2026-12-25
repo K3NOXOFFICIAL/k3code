@@ -732,6 +732,28 @@ NO_SANDBOX_HELP = (
 )
 
 
+def _load_config_or_exit(project_dir: Path | None = None) -> Any:
+    """`load_config`, but a broken config ends the command with a clean message and exit 78 (EX_CONFIG) instead of a
+    traceback. The message never holds text from the file (it can be a key): not a validator's text, which can quote
+    the value, unless the validator marks it as fixed (FIXED_TEXT)."""
+    from pydantic import ValidationError
+
+    from k3code import confio
+    from k3code.config import FIXED_TEXT, field_path, load_config
+
+    try:
+        return load_config(project_dir=project_dir)
+    except confio.ConfigValueError:
+        click.echo("k3code: error: config: ultracode or autonomy.agents: invalid value", err=True)
+    except confio.ConfigError as e:  # not a YAML mapping
+        click.echo(f"k3code: error: {e}", err=True)
+    except ValidationError as e:  # a value the settings reject; never str(e), it quotes the provider block
+        first = e.errors()[0]
+        why = first["msg"] if first["type"] == FIXED_TEXT else f"invalid value ({first['type']})"
+        click.echo(f"k3code: error: config: {field_path(first['loc'])}: {why}", err=True)
+    sys.exit(78)  # EX_CONFIG
+
+
 def _no_sandbox(flag: bool) -> None:
     """``--no-sandbox``: switch the sandbox off for this process and its children (the TUI's gateway) unless
     ``K3CODE_SANDBOX`` already says otherwise. A daemon already running keeps its own setting."""
@@ -846,10 +868,7 @@ def main(
 
     import asyncio
 
-    from pydantic import ValidationError
-
-    from k3code import confio, trust
-    from k3code.config import load_config
+    from k3code import trust
     from k3code.permissions import PermissionMode
 
     prompt = _headless_prompt(prompt, literal_dash=continue_session)
@@ -858,16 +877,7 @@ def main(
     project_dir = config_dir or Path.cwd()
     if not prompt and _is_interactive():
         _offer_project_trust(project_dir)
-    try:
-        config = load_config(project_dir=project_dir)
-    except confio.ConfigError as e:  # not valid YAML: a clean message, not a traceback
-        click.echo(f"k3code: error: {e}", err=True)
-        sys.exit(78)  # EX_CONFIG
-    except ValidationError as e:  # a value the settings reject; never str(e), it quotes the provider block
-        first = e.errors()[0]
-        loc = ".".join(str(x) for x in first["loc"])
-        click.echo(f"k3code: error: config: {loc}: {first['msg']}", err=True)
-        sys.exit(78)  # EX_CONFIG
+    config = _load_config_or_exit(project_dir)
     if trust.decision(project_dir) in (trust.UNDECIDED, trust.DECLINED):
         click.echo(f"k3code: ignoring {trust.subject(project_dir)} (not trusted; `k3code trust` applies it)", err=True)
     # `-p "/project"` runs the command, as the TUI would, before the provider check: no model is involved
@@ -964,10 +974,13 @@ def _run_gateway() -> None:
     import asyncio
 
     _configure_service_logging()
+    from k3code.config import default_project_dir
     from k3code.gateway.server import GatewayServer
 
+    config = _load_config_or_exit(default_project_dir())
+
     async def _serve() -> None:
-        server = GatewayServer()
+        server = GatewayServer(config=config)
         try:
             await server.serve()
         finally:
@@ -1091,9 +1104,7 @@ def _launch_tui(
         logger.warning("TUI not available (%s); falling back to REPL", why)
         import asyncio
 
-        from k3code.config import load_config
-
-        config = load_config(project_dir=project_dir or Path.cwd())
+        config = _load_config_or_exit(project_dir or Path.cwd())
         with contextlib.suppress(KeyboardInterrupt):
             asyncio.run(
                 _run_repl(
@@ -1276,12 +1287,11 @@ def prompt_group() -> None:
 @click.option("--config-dir", type=click.Path(path_type=Path), help="Project directory for config")
 def prompt_dump(mode: str, sections_only: bool, with_tools: bool, hash_only: bool, config_dir: Path | None) -> None:
     """Print the assembled system prompt of a mode, as this project would start it (MCP tool names excluded)."""
-    from k3code.config import load_config
     from k3code.prompting import assemble_mode, prompt_hash, section_table, tool_schemas_json
 
     project_dir = config_dir or Path.cwd()
     try:
-        text, sections = assemble_mode(mode, cwd=project_dir, config=load_config(project_dir=project_dir))
+        text, sections = assemble_mode(mode, cwd=project_dir, config=_load_config_or_exit(project_dir))
     except ValueError as e:
         raise click.UsageError(str(e)) from None
     tools = tool_schemas_json() if with_tools else ""
@@ -1325,11 +1335,10 @@ def acp(model: str | None, permission: str | None, no_sandbox: bool, config_dir:
     To drive another ACP agent from k3code instead, see `k3code acp-run` and the agent_run tool (acp.agents).
     """
     from k3code.acp import run_stdio
-    from k3code.config import load_config
     from k3code.permissions import PermissionMode
 
     _no_sandbox(no_sandbox)
-    config = load_config(project_dir=config_dir or Path.cwd())
+    config = _load_config_or_exit(config_dir or Path.cwd())
     if not config.providers:
         from k3code.setup.onboard import NO_CONFIG_HINT
 
@@ -1357,11 +1366,10 @@ def acp_run(agent: str, prompt: str, config_dir: Path | None) -> None:
     import asyncio
 
     from k3code.acp_bridge import agent_workdir, enabled_agents, permission_handler, render, run_agent
-    from k3code.config import load_config
-    from k3code.permissions import PermissionState
+    from k3code.permissions.state import PermissionState
 
     project_dir = config_dir or Path.cwd()
-    config = load_config(project_dir=project_dir)
+    config = _load_config_or_exit(project_dir)
     cfg = enabled_agents(config).get(agent)
     if cfg is None:
         raise click.ClickException(f"no enabled ACP agent {agent!r} in acp.agents of the user config")
@@ -1541,11 +1549,10 @@ def recipe_run(
     import asyncio
 
     from k3code import trust
-    from k3code.config import load_config
 
     recipe, prompt = _recipe_prompt(ref, params, config_dir)
     project_dir = config_dir or Path.cwd()
-    config = load_config(project_dir=project_dir)
+    config = _load_config_or_exit(project_dir)
     if trust.decision(project_dir) in (trust.UNDECIDED, trust.DECLINED):
         click.echo(f"k3code: ignoring {trust.subject(project_dir)} (not trusted; `k3code trust` applies it)", err=True)
     if not config.providers:
@@ -1610,9 +1617,11 @@ def daemon_cmd() -> None:
     """Run the long-lived host: sessions keep running while no TUI is attached (systemd: Type=notify)."""
     import asyncio
 
+    from k3code.config import default_project_dir
     from k3code.daemon import DaemonAlreadyRunning, run_daemon
 
     _configure_service_logging()
+    _load_config_or_exit(default_project_dir())  # before the lock and the restart count; run_daemon loads its own
     try:
         with contextlib.suppress(KeyboardInterrupt):
             asyncio.run(run_daemon())
@@ -1673,14 +1682,13 @@ def doctor_cmd(as_json: bool, no_probe: bool, install_subset: bool) -> None:
     import asyncio
 
     from k3code import doctor
-    from k3code.config import load_config
 
     if install_subset:
         checks = doctor.install_subset()
         click.echo(doctor.to_json(checks) if as_json else doctor.format_report(checks))
         return
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    checks = asyncio.run(doctor.run_checks(load_config(project_dir=Path.cwd()), probe=not no_probe))
+    checks = asyncio.run(doctor.run_checks(_load_config_or_exit(Path.cwd()), probe=not no_probe))
     click.echo(doctor.to_json(checks) if as_json else doctor.format_report(checks))
     sys.exit(1 if doctor.summary(checks)[doctor.FAIL] else 0)
 
@@ -2177,13 +2185,12 @@ def memory_cmd(action: str, user: bool) -> None:
     """List the memory files the prompt reads here (the same listing as /memory), or open one in $EDITOR."""
     from k3code.commands.config_cmd import open_editor
     from k3code.commands.memory_cmd import memory_listing
-    from k3code.config import load_config
     from k3code.memory import project_memory_path, user_memory_path
 
     target = user_memory_path() if user else project_memory_path(Path.cwd())
     if action == "edit":
         raise SystemExit(open_editor(target))
-    click.echo(memory_listing(Path.cwd(), load_config(project_dir=Path.cwd()))[0])
+    click.echo(memory_listing(Path.cwd(), _load_config_or_exit(Path.cwd()))[0])
 
 
 @cli.group("learned")
@@ -2376,13 +2383,14 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool, dialect: str, accept: tu
         to_job_row,
     )
     from k3code.automation.store import AutomationDB
-    from k3code.config import load_config
     from k3code.daemon import k3_home
 
     try:
         accepted = parse_accept(accept)
     except ValueError as e:
         raise click.BadParameter(str(e), param_hint="--accept") from e
+    # before the first write: a broken config must not end the import in the middle of the batch
+    jobs_config = None if dialect == "prompt" else _load_config_or_exit().jobs
     manager = None
     taken: set[str] = set()
     if dry_run:
@@ -2399,8 +2407,7 @@ def jobs_import(paths: tuple[Path, ...], dry_run: bool, dialect: str, accept: tu
         try:
             kind = dialect if dialect != "auto" else detect_dialect(load_spec_data(path)[0])
             if kind == ENGINE_DIALECT:
-                if work_root is None:
-                    jobs_config = load_config().jobs
+                if work_root is None and jobs_config is not None:
                     configured = jobs_config.work_root
                     work_root = Path(configured).expanduser() if configured else default_work_root()
                     deny_workdirs = [Path(d) for d in jobs_config.deny_workdirs]

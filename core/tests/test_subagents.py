@@ -454,6 +454,47 @@ def test_child_reliability_keeps_the_configured_budgets(tmp_path):
     assert rel.flags.netwatch is False  # still no netwatch per child
 
 
+PRICED = {"session_usd": 100.0, "prices": {"m-main": {"in": 3.0, "out": 15.0, "cache_read": 0.3}}}
+
+
+@pytest.mark.parametrize(
+    ("reliability", "reported", "cached", "usd"),
+    [
+        (PRICED, None, 0, 3.0),  # the configured price of the child's model
+        (PRICED, None, 900_000, 0.57),  # 0.1M * 3.0 + 0.9M * 0.3
+        (PRICED, 0.25, 0, 0.25),  # the reported cost wins
+        ({"session_usd": 100.0}, None, 900_000, 0.5),  # no prices: the flat rate, as before
+    ],
+)
+async def test_a_childs_spend_is_priced_alike_in_its_own_the_day_and_the_parents_budget(
+    tmp_path, monkeypatch, reliability, reported, cached, usd
+):
+    from k3code.providers import types
+    from k3code.reliability import hooks
+    from k3code.reliability.governor import _DayLedger
+    from k3code.subagents import runner
+
+    day = _DayLedger()
+    monkeypatch.setattr(hooks, "DAY_LEDGER", day)
+    real_usage, real = types.Usage, runner.child_reliability
+    monkeypatch.setattr(types, "Usage", lambda **kw: real_usage(**kw, cost_usd=reported, cache_read_tokens=cached))
+    built = []
+    monkeypatch.setattr(runner, "child_reliability", lambda *a: built.append(real(*a)) or built[-1])
+    steps = [
+        task_call("CHILD-R go"),
+        final("ok"),
+        {"type": "usage", "match": "CHILD-R", "prompt_tokens": 1_000_000, "completion_tokens": 0},
+        {"type": "text", "match": "CHILD-R", "text": "r"},
+    ]
+    server = make(tmp_path, monkeypatch, steps, reliability=reliability, **NO_GATE)
+    await start(server, tmp_path)
+    await run_turn(server, "PARENT")
+    (child,) = built
+    assert child.governor._budgets["session"].used_usd == pytest.approx(usd)
+    assert day.usd == pytest.approx(usd)
+    assert server.session.reliability.governor._budgets["session"].used_usd == pytest.approx(usd)
+
+
 @pytest.mark.skipif(not (shutil.which("bwrap") and sandbox.usable()), reason="bwrap unavailable here")
 async def test_escape_git_in_a_sub_agent_worktree_reads_but_cannot_write_the_shared_hooks(tmp_path):
     from k3code.subagents import worktree
