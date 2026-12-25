@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from k3code import chain_config, confio
+from k3code import chain_config, confio, trust
 
 
 def _provider(name: str) -> dict[str, Any]:
@@ -148,3 +150,146 @@ def test_concurrent_config_set_loses_no_update(home: Path, monkeypatch: pytest.M
     assert not errors
     data = yaml.safe_load(cfg.read_text())
     assert data["max_turns"] == 7 and data["output_style"] == "concise"
+
+
+def _tree(*dirs: Path) -> dict[Path, str]:
+    return {p: p.read_text() for d in dirs for p in d.iterdir()}
+
+
+def _writers() -> dict[str, Any]:
+    from k3code.commands.config_cmd import config_rollback
+
+    return {
+        "write_yaml": lambda p: confio.write_yaml(p, {"max_turns": 7}),
+        "write_yaml, no trust": lambda p: confio.write_yaml(p, {"max_turns": 7}, keep_trust=False),
+        "edit_yaml": lambda p: confio.edit_yaml(p, lambda d: d.update(max_turns=7)),
+        "set_in_place": lambda p: confio.set_in_place(p, "display.compact", True),
+        "rollback": config_rollback,
+    }
+
+
+@pytest.mark.parametrize("writer", list(_writers()))
+@pytest.mark.parametrize("linked", ["file", "parent"])
+@pytest.mark.parametrize("to", ["user config", "outside"])
+def test_a_project_config_that_links_out_is_not_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str, linked: str, to: str
+) -> None:
+    """A cloned repo can ship `.k3code/config.yaml` (or `.k3code`) as a link to a file outside of it."""
+    user, other, project = tmp_path / "home", tmp_path / "other", tmp_path / "project"
+    for d in (user, other, project):
+        d.mkdir()
+    monkeypatch.setenv("K3CODE_HOME", str(user))
+    target = (user if to == "user config" else other) / "config.yaml"
+    target.write_text("max_turns: 3\n")
+    path = project / ".k3code" / "config.yaml"
+    if linked == "parent":
+        path.parent.symlink_to(target.parent)
+    else:
+        path.parent.mkdir()
+        path.symlink_to(target)
+    path.with_name("config.yaml.bak-20260101T000000000000").write_text("max_turns: 5\n")  # for the rollback
+    before = _tree(user, other)
+    with pytest.raises(confio.ConfigError, match="leaves the project"):
+        _writers()[writer](path)
+    assert _tree(user, other) == before  # not the target, and no lock file or backup beside it
+
+
+def test_a_link_put_there_during_the_wait_for_the_lock_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("max_turns: 3\n")
+    path = tmp_path / "project" / ".k3code" / "config.yaml"
+    locked = confio.locked
+
+    @contextlib.contextmanager
+    def swapped(p: Path) -> Iterator[None]:
+        with locked(p):
+            path.symlink_to(outside)
+            yield
+
+    monkeypatch.setattr(confio, "locked", swapped)
+    with pytest.raises(confio.ConfigError, match="leaves the project"):
+        confio.write_yaml(path, {"max_turns": 7})
+    assert outside.read_text() == "max_turns: 3\n"
+
+
+@pytest.mark.parametrize("linked", ["file", "parent"])
+def test_the_users_own_config_is_written_through_its_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+) -> None:
+    user, dotfiles = tmp_path / "home" / ".k3code", tmp_path / "dotfiles"
+    user.parent.mkdir()
+    dotfiles.mkdir()
+    (dotfiles / "config.yaml").write_text("max_turns: 3\n")
+    if linked == "parent":
+        user.symlink_to(dotfiles)
+    else:
+        user.mkdir()
+        (user / "config.yaml").symlink_to(dotfiles / "config.yaml")
+    monkeypatch.setenv("K3CODE_HOME", str(user))
+    confio.write_yaml(user / "config.yaml", {"max_turns": 7})
+    assert (dotfiles / "config.yaml").read_text() == "max_turns: 7\n"
+
+
+def test_a_project_config_link_inside_the_project_and_other_files_are_written(tmp_path: Path) -> None:
+    (tmp_path / "project" / ".k3code").mkdir(parents=True)
+    real, other = tmp_path / "project" / "k3code.yaml", tmp_path / "other.yaml"
+    for name, target in (("config.yaml", real), ("notes.yaml", other)):
+        target.write_text("a: 1\n")
+        link = tmp_path / "project" / ".k3code" / name
+        link.symlink_to(target)
+        confio.write_yaml(link, {"a": 2})
+        assert target.read_text() == "a: 2\n"
+
+
+def _persist_a_rule(path: Path) -> None:
+    from k3code.permissions.rules import Rule
+    from k3code.permissions.state import persist_rules
+
+    persist_rules(path, [Rule(tool="bash", pattern="ls *", action="allow")])
+
+
+@pytest.mark.parametrize("write", [lambda p: confio.write_yaml(p, {"max_turns": 7}), _persist_a_rule])
+def test_a_project_lock_file_that_is_a_link_is_refused(tmp_path: Path, write: Any) -> None:
+    """A cloned repo can ship the lock file as a dangling link: opening it would create the file it points to."""
+    outside = tmp_path / "outside"
+    path = tmp_path / "project" / ".k3code" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("max_turns: 3\n")
+    path.with_name(".config.yaml.lock").symlink_to(outside)
+    with pytest.raises(confio.ConfigError, match="is a link; nothing was written"):
+        write(path)
+    assert not outside.exists()
+    assert path.read_text() == "max_turns: 3\n"
+
+
+def test_the_users_own_lock_file_may_be_a_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    user = tmp_path / "home" / ".k3code"
+    user.mkdir(parents=True)
+    monkeypatch.setenv("K3CODE_HOME", str(user))
+    (user / ".config.yaml.lock").symlink_to(tmp_path / "lock")
+    confio.write_yaml(user / "config.yaml", {"max_turns": 7})
+    assert (tmp_path / "lock").exists() and (user / "config.yaml").read_text() == "max_turns: 7\n"
+
+
+@pytest.mark.parametrize("write", [lambda p: confio.write_yaml(p, {"max_turns": 7}), _persist_a_rule])
+def test_a_link_put_there_after_the_last_check_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write: Any
+) -> None:
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("max_turns: 3\n")
+    path = tmp_path / "project" / ".k3code" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("max_turns: 5\n")
+
+    @contextlib.contextmanager
+    def swapped(_path: Path) -> Iterator[None]:  # entered between the check and the write
+        path.unlink()
+        path.symlink_to(outside)
+        yield
+
+    monkeypatch.setattr(trust, "keeping_trust", swapped)
+    write(path)
+    assert outside.read_text() == "max_turns: 3\n"
+    assert not path.is_symlink() and path.read_text() != "max_turns: 5\n"  # written to the checked place
