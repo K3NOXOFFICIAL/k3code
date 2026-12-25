@@ -40,7 +40,10 @@ def test_context_fields_are_absent_without_a_prompt_or_a_window():
 
 
 def _server(session, *, estimate=1234, window=200_000):
-    usage = SimpleNamespace(aggregate=lambda **_: [{"tokens_in": 10, "tokens_out": 5, "calls": 2}])
+    async def aggregate_async(**_):
+        return [{"tokens_in": 10, "tokens_out": 5, "calls": 2}]
+
+    usage = SimpleNamespace(aggregate_async=aggregate_async)
     return SimpleNamespace(
         _session_for=lambda _sid: session,
         usage=usage,
