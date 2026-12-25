@@ -252,7 +252,9 @@ def edit_permissions(path: Path, change: Callable[[dict[str, Any]], bool]) -> bo
                 data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
             except yaml.YAMLError as e:
                 raise confio.ConfigError(f"{path} is not valid YAML ({type(e).__name__})") from None
-        if not change(data.setdefault("permissions", {})):
+        if data.get("permissions") is None:  # missing, or an empty ``permissions:`` key
+            data["permissions"] = {}
+        if not change(data["permissions"]):
             return False
         with trust.keeping_trust(path):
             confio.atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
