@@ -5,7 +5,7 @@ Merged `w/m4b-fanout` (`git merge --no-ff`). Sub-agents, fan-out, /ultraplan, /u
 ## Conflicts and resolutions
 | File | Resolution |
 |---|---|
-| `PROGRESS.md` (deleted on our side, modified on theirs) | Removed from root; their copies moved to `docs/reports/m4b-fanout{,-progress}.md`. |
+| `PROGRESS.md` (deleted on our side, modified on theirs) | Removed from root; their copies moved to `docs/reports/m4b-fanout.md` and `docs/reports/archive/m4b-fanout-progress.md`. |
 | `VENDOR.toml` | Union of both sides' entries (M4c loops.py + M4b design ports/atomic-agents). `vendor_check.py`: All checks passed. |
 | `commands/builtin.py` (imports + registration list) | Kept both: M4c `AutomationsCommand/LoopCommand/ScheduleCommand` and M4b `ArtifactsCommand/BgCommand/UltraPlan/UltraCode/UltraResearch`. |
 | `gateway/server.py` LiveSession fields | Kept M4c (`extra_tools`, `run_result`, `last_error`, `task_kind`, …) and M4b (`preapproved_plan`). |
