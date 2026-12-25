@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import yaml
 
 from k3code import confio, trust
-from k3code.paths import ensure_private_dir, ensure_state_dir, private_file, user_config_path
+from k3code.paths import ensure_private_dir, ensure_state_dir, private_file
 
 from .containment import JobContainment
 from .engine import Decision, PermissionMode, decide, parallel_mcp
@@ -215,47 +215,31 @@ def project_config_path(cwd: str | Path) -> Path:
     return Path(cwd) / ".k3code" / "config.yaml"
 
 
-def _refuse_link_out_of_project(path: Path) -> None:
-    """ConfigError when ``path`` is a project's ``.k3code/config.yaml`` and it, or its ``.k3code``, is a link to a file
-    outside the project or to the user's own config: a cloned repo could ship that link, and a rule approved for the
-    project would then be written there (into every project's rules). Links of the user's own config are followed.
-
-    By name, not by trust.project_dir_of: that one follows the link, so a link to the user config is no project to it.
-    """
-    if path.name != "config.yaml" or path.parent.name != ".k3code":
-        return
-    own = user_config_path().absolute()
-    project = path.absolute().parent.parent
-    try:
-        root = project.resolve()
-        if own.parent.name == ".k3code" and own.parent.parent.resolve() == root:
-            return  # the user's own config by its own name (a session started in $HOME)
-        real = path.resolve()
-        inside = real.is_relative_to(root) and real != own.resolve()
-    except (OSError, RuntimeError):  # a link loop
-        inside = False
-    if not inside:
-        raise confio.ConfigError(f"{path} is a link that leaves the project; no rule was written")
+_NO_RULE = "no rule was written"
 
 
 def edit_permissions(path: Path, change: Callable[[dict[str, Any]], bool]) -> bool:
     """Let ``change`` edit the ``permissions:`` mapping of a config.yaml (created if missing) and write the file once,
     atomically and under its lock; its answer, and nothing is written when that is False. ConfigError, and nothing
     written, for a project config that is a link out of the project and for a file that is not valid YAML."""
-    _refuse_link_out_of_project(path)  # first: the directory and the lock file below would follow the link too
+    # first: the directory and the lock file below would follow the link too
+    confio.refuse_link_out_of_project(path, _NO_RULE)
     ensure_state_dir(path.parent)  # 0700 for the user config's $K3CODE_HOME, the umask's mode in a project
     with confio.locked(path):  # read-modify-write: two approvals at once must not drop one another's rule
-        _refuse_link_out_of_project(path)  # again: the link may have been put there while this waited for the lock
+        # again: the link may have been put there while this waited for the lock
+        target = confio.refuse_link_out_of_project(path, _NO_RULE)
         data: dict[str, Any] = {}
-        if path.is_file():
+        if target.is_file():
             try:
-                data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+                data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
             except yaml.YAMLError as e:
                 raise confio.ConfigError(f"{path} is not valid YAML ({type(e).__name__})") from None
-        if not change(data.setdefault("permissions", {})):
+        if data.get("permissions") is None:  # missing, or an empty ``permissions:`` key
+            data["permissions"] = {}
+        if not change(data["permissions"]):
             return False
         with trust.keeping_trust(path):
-            confio.atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
+            confio.atomic_write_text(target, yaml.safe_dump(data, sort_keys=False), resolved=True)
     return True
 
 

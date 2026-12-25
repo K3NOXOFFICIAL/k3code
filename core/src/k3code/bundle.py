@@ -353,10 +353,11 @@ def _strip_redacted(obj: Any) -> Any:
 
 
 def merge_settings(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
-    """Deep-merge ``incoming`` over ``existing``; ``<redacted>`` never overwrites (or creates) a value."""
+    """Deep-merge ``incoming`` over ``existing``; ``<redacted>`` never overwrites (or creates) a value, and
+    a null never overwrites one: an empty ``permissions:`` must not remove the deny and hardline rules."""
     out = dict(existing)
     for k, v in incoming.items():
-        if v == REDACTED:
+        if v == REDACTED or (v is None and out.get(k) is not None):
             continue
         if isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = merge_settings(out[k], v)
@@ -424,13 +425,13 @@ def sensitive_items(bundle: Bundle, existing: dict[str, Any] | None = None) -> l
         old_entries = (have.get(section) or {}).get(key) or {} if isinstance(have.get(section), dict) else {}
         for name, spec in entries.items() if isinstance(entries, dict) else []:
             old = old_entries.get(name) if isinstance(old_entries, dict) else None
-            if spec != old and spec != REDACTED:
+            if spec != old and spec not in (None, REDACTED):
                 diff = [f"{k}: {_show((old or {}).get(k))} → {_show(v)}" for k, v in (spec or {}).items()]
                 items.append(SensitiveItem(f"{section}.{key}.{name}", (section, key, name), diff or [_show(spec)]))
     perms = incoming.get("permissions")
     old_perms = have.get("permissions") if isinstance(have.get("permissions"), dict) else {}
     for tool, entry in perms.items() if isinstance(perms, dict) else []:
-        if entry != old_perms.get(tool):
+        if entry is not None and entry != old_perms.get(tool):
             diff = [f"{_show(old_perms.get(tool))} → {_show(entry)}"]
             items.append(SensitiveItem(f"permissions.{tool}", ("permissions", str(tool)), diff))
     providers = incoming.get("providers")
@@ -448,7 +449,7 @@ def sensitive_items(bundle: Bundle, existing: dict[str, Any] | None = None) -> l
         new, old = _at(incoming, path), _at(have, path)
         if new is not None and new != REDACTED and new != old:
             items.append(SensitiveItem(".".join(path), path, [f"{_show(old)} → {_show(new)}"]))
-    if "hooks" in incoming and incoming["hooks"] != have.get("hooks"):
+    if incoming.get("hooks") is not None and incoming["hooks"] != have.get("hooks"):
         items.append(SensitiveItem("hooks", ("hooks",), [f"{_show(have.get('hooks'))} → {_show(incoming['hooks'])}"]))
     return items
 
