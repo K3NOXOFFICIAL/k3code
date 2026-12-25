@@ -589,7 +589,7 @@ def _echoes(c: Client) -> list[dict[str, Any]]:
 
 async def test_initialize_declares_steering():
     res = (await Client(_echo_runner).request("initialize", {"protocolVersion": 1}))["result"]
-    assert res["_meta"] == {"steering": {"supported": True}}
+    assert res["_meta"]["steering"] == {"supported": True}
 
 
 async def test_steering_joins_the_running_turn_once(tmp_path: Path, monkeypatch):
@@ -790,12 +790,13 @@ async def test_a_switch_taken_back_before_the_next_request_changes_nothing(tmp_p
 
 async def test_other_changes_and_changes_between_turns_apply_from_the_next_turn(tmp_path: Path, monkeypatch):
     c, provider, (sid,), (turn,) = await _live(tmp_path, monkeypatch, "a")
-    assert _applies(await _set(c, sid, "mode", "plan")) == "next_turn"
+    assert _applies(await _set(c, sid, "mode", "plan")) == "next_step"
     assert _applies(await _set(c, sid, "context_window", "64000")) == "next_turn"
     provider.go.set()
     await turn
     assert _applies(await _set(c, sid, "model", "cheap")) == "next_turn"
     assert _applies(await _set(c, sid, "reasoning_effort", "high")) == "next_turn"
+    assert _applies(await _set(c, sid, "mode", "default")) == "next_turn"
 
 
 # -- formats the client renders ----------------------------------------------------------------------------------------

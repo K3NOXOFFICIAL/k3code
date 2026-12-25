@@ -8,7 +8,8 @@ When a change applies (``_meta["k3code/appliesFrom"]`` of the answer to ``sessio
 
 * ``next_step``: a turn is running and its next model request uses the new value; the request in flight is not touched.
   If the turn makes no other request, the next turn uses it. This holds for the reasoning effort and the model.
-* ``next_turn``: no turn is running, or the running one keeps the old value. This holds for the permission mode, the
+  The permission mode applies sooner: the next tool call of the running turn is decided in the new mode.
+* ``next_turn``: no turn is running, or the running one keeps the old value. This holds for the
   context window, and a model for which the conversation is too big: when the turn's latest request is over the size at
   which old tool results are dropped for the new model's window, the switch waits, so the turn does not lose context or
   fail half-way.
@@ -165,11 +166,16 @@ class RunningTurn:
     effort: str | None
     #: whether the conversation fits a window of that many tokens; nothing was sent yet: there is nothing to protect
     fits: Callable[[int], bool] = lambda _window: True
+    #: changes the mode of the running turn; None before its loop exists
+    set_mode: Callable[[PermissionMode], None] | None = None
 
     def take(self, config_id: str, settings: SessionSettings) -> bool:
         """Use the option just changed in ``settings`` from the next request on; False: it waits for the next turn."""
         if config_id == "reasoning_effort":
             self.effort = settings.effort
+            return True
+        if config_id == "mode" and self.set_mode is not None:
+            self.set_mode(settings.mode)
             return True
         if config_id != "model":
             return False

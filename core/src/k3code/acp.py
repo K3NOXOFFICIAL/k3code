@@ -115,18 +115,22 @@ def prompt_text(blocks: list[dict[str, Any]]) -> str:
 
 #: What the permission classifier sees of an attachment: neither its content nor its name, both are someone else's text
 ATTACHMENT_MARK = "[attached file]"
+#: ``_meta`` key of a text block. False: the client wrote the block, not the user (a summary, its own instructions)
+TYPED_META = "k3code/typed"
 
 
 def typed_prompt(blocks: list[dict[str, Any]]) -> str:
     """:func:`prompt_text` for the permission classifier: the text blocks, and a mark where something was attached.
 
-    A client that puts a file's text inside a text block cannot be told apart from the user typing it: that text still
-    counts as the user's words."""
+    A text block the client marks with TYPED_META false is left out. One it does not mark cannot be told apart from the
+    user typing it, also when it holds a file's text: it counts as the user's words."""
     parts: list[str] = []
     for block in blocks or []:
         kind = block.get("type")
         if kind == "text":
-            parts.append(str(block.get("text", "")))
+            meta = block.get("_meta")
+            if not isinstance(meta, dict) or meta.get(TYPED_META) is not False:
+                parts.append(str(block.get("text", "")))
         elif kind in ("resource", "resource_link"):
             parts.append(ATTACHMENT_MARK)
     return "\n\n".join(p for p in parts if p)
@@ -324,7 +328,8 @@ class AcpServer(JsonRpcPeer):
                 "mcpCapabilities": CAPABILITIES,
             },
             "authMethods": [],
-            "_meta": {"steering": {"supported": True}},
+            # autoClassifier: mode "auto" asks a classifier or the client, never neither, and TYPED_META is understood
+            "_meta": {"steering": {"supported": True}, "k3code/autoClassifier": True},
         }
 
     async def on_authenticate(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -543,6 +548,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         from k3code.config import load_user_section
         from k3code.context_budget import router_window, tool_output_chars
         from k3code.extratools import register_mcp_tools, register_skill_tool
+        from k3code.permissions import PermissionMode
         from k3code.permissions.classifier import call_judge, classifier_settings, no_judge
         from k3code.permissions.state import PermissionState
         from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
@@ -625,7 +631,11 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         tiers = TierRouters(providers, cfg, cooldowns=cooldowns)
         loop.classify_call = (
             call_judge(
-                ModelCaller(lambda: tiers, cfg, None), classifier, session_id=sid, cache=session.classifier_cache
+                ModelCaller(lambda: tiers, cfg, None),
+                classifier,
+                session_id=sid,
+                cache=session.classifier_cache,
+                still_auto=lambda: loop.permission_mode is PermissionMode.AUTO,
             )
             if classifier.enabled
             else no_judge  # never None: the loop would run what only auto mode allowed without any check
@@ -651,6 +661,11 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
 
         loop.before_request = follow_settings
         running.fits = loop.fits_window
+
+        def set_mode(mode: Any) -> None:
+            loop.permission_mode = mode  # read for every call: the next one is decided in the new mode
+
+        running.set_mode = set_mode
         try:
             await reliability.start()
             async for event in loop.run(
