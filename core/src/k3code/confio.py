@@ -23,7 +23,7 @@ from pydantic import ValidationError
 
 from k3code import trust
 from k3code.config import Settings
-from k3code.paths import ensure_state_dir
+from k3code.paths import ensure_state_dir, user_config_path
 
 try:
     import fcntl
@@ -75,6 +75,30 @@ def read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+def refuse_link_out_of_project(path: Path, outcome: str = "nothing was written") -> None:
+    """ConfigError when ``path`` is a project's ``.k3code/config.yaml`` and it, or its ``.k3code``, is a link to a file
+    outside the project or to the user's own config: a cloned repo could ship that link, and what is written for the
+    project would then land there (a rule: in every project's rules). Links of the user's own config are followed, and
+    a file with any other name is not checked.
+
+    By name, not by trust.project_dir_of: that one follows the link, so a link to the user config is no project to it.
+    """
+    if path.name != "config.yaml" or path.parent.name != ".k3code":
+        return
+    own = user_config_path().absolute()
+    project = path.absolute().parent.parent
+    try:
+        root = project.resolve()
+        if own.parent.name == ".k3code" and own.parent.parent.resolve() == root:
+            return  # the user's own config by its own name (a session started in $HOME)
+        real = path.resolve()
+        inside = real.is_relative_to(root) and real != own.resolve()
+    except (OSError, RuntimeError):  # a link loop
+        inside = False
+    if not inside:
+        raise ConfigError(f"{path} is a link that leaves the project; {outcome}")
+
+
 @contextlib.contextmanager
 def locked(path: Path) -> Iterator[None]:
     """Hold an exclusive lock on ``path`` (a ``.<name>.lock`` file beside it) for a read-modify-write.
@@ -83,7 +107,10 @@ def locked(path: Path) -> Iterator[None]:
     file and the second one drop the first one's change. Reentrant within a thread (``write_yaml`` takes it again
     under an outer ``with locked(path)``). A best effort: where ``fcntl`` is missing (Windows) it does nothing, and a
     lock file that cannot be opened is skipped rather than failing the edit. :func:`edit_yaml` is the normal way in.
+
+    ConfigError for a project config that is a link out of the project: the lock file would follow the link too.
     """
+    refuse_link_out_of_project(path)
     key = str(path.absolute())
     held: set[str] = _held.__dict__.setdefault("paths", set())
     if key in held or fcntl is None:
@@ -168,9 +195,11 @@ def write_yaml(path: Path, data: dict[str, Any], *, backup: bool = True, keep_tr
 def _write_text(path: Path, text: str, backup: bool = True, keep_trust: bool = True) -> Path | None:
     # the user config's directory is $K3CODE_HOME (0700, issue #163: onboarding creates it here); a project's
     # .k3code/ is part of the repository and keeps the umask's mode
+    refuse_link_out_of_project(path)  # first: creating the directory would follow the link too
     ensure_state_dir(path.parent)
     bak: Path | None = None
     with locked(path):
+        refuse_link_out_of_project(path)  # again: the link may have been put there while this waited for the lock
         if backup and path.is_file():
             previous = path.read_bytes()
             if previous == text.encode("utf-8"):
