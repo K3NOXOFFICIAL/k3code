@@ -1,6 +1,6 @@
 # merge-m4b — report
 
-Merged `w/m4b-fanout` (`git merge --no-ff`). Sub-agents, fan-out, /ultraplan, /ultracode, /ultraresearch, /bg and /artifacts now coexist with M1–M4a/M4c/M6. M4b's own report: `docs/reports/m4b-fanout.md` (progress: `m4b-fanout-progress.md`).
+Merged `w/m4b-fanout` (`git merge --no-ff`). Sub-agents, fan-out, /ultraplan, /ultracode, /ultraresearch, /bg and /artifacts now coexist with M1–M4a/M4c/M6. M4b's own report: `docs/reports/m4b-fanout.md` (progress: `archive/m4b-fanout-progress.md`).
 
 ## Conflicts and resolutions
 | File | Resolution |
