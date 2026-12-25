@@ -498,6 +498,18 @@ export async function configureDetectedTerminalKeybindings(options?: {
 }): Promise<TerminalSetupResult> {
   const detected = detectVSCodeLikeTerminal(options?.env ?? process.env);
 
+  if (!detected && (options?.env ?? process.env).WT_SESSION) {
+    return {
+      success: true,
+      message:
+        'Windows Terminal detected. k3code does not edit its settings. To make Shift+Enter insert a newline, add this to "actions" in settings.json (Ctrl+Shift+,): ' +
+        JSON.stringify({
+          command: { action: "sendInput", input: SHIFT_ENTER_SEQUENCE },
+          keys: "shift+enter",
+        }),
+    };
+  }
+
   if (!detected) {
     return {
       success: false,

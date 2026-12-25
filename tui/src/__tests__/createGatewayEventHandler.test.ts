@@ -2043,7 +2043,7 @@ describe("createGatewayEventHandler", () => {
     ).toEqual(["alpha beta gamma delta\n\n*[interrupted]*"]);
   });
 
-  it("a paused k3task turn leaves a note and no empty reply", () => {
+  it("a paused task turn leaves a note and no empty reply", () => {
     const history: Msg[] = [];
     const ctx = buildCtx(history);
     const onEvent = createGatewayEventHandler(ctx);
@@ -2056,7 +2056,7 @@ describe("createGatewayEventHandler", () => {
 
     expect(history.filter((m) => m.role === "assistant")).toEqual([]);
     expect(ctx.system.sys).toHaveBeenCalledWith(
-      "k3task paused · /unpause continues it",
+      "task paused · /unpause continues it",
     );
   });
 

@@ -67,6 +67,9 @@ class ReliabilitySettings:
     # turns one off.
     # Empty means the LoopGuard defaults.
     loop_limits: dict[str, Any] = field(default_factory=dict)
+    # Price per model for the USD budgets, the shape of learning.optimizer.prices:
+    # {model: {in: USD per 1M input tokens, out: ..., cache_read: ...}}. Empty: every model costs the flat rate.
+    prices: dict[str, Any] = field(default_factory=dict)
 
 
 #: LoopGuard fields ``reliability.loop_limits`` may set: only the run-level ones, where 0 means off (on the older
@@ -106,6 +109,7 @@ class Reliability:
         netwatch_config: dict[str, Any] | None = None,
         netwatch: NetWatch | None = None,
         loop_limits: dict[str, Any] | None = None,
+        prices: dict[str, Any] | None = None,
     ) -> None:
         self.flags = flags or ReliabilityFlags()
         self.session = session
@@ -124,7 +128,9 @@ class Reliability:
         if max_park_seconds is not None:  # reliability.max_park_seconds used to be read and then dropped
             self.retry_config.park_max = float(max_park_seconds)
         self.governor = (
-            Governor(GovernorConfig(), events=self.events, day_ledger=DAY_LEDGER) if self.flags.budget_guard else None
+            Governor(GovernorConfig(prices=dict(prices or {})), events=self.events, day_ledger=DAY_LEDGER)
+            if self.flags.budget_guard
+            else None
         )
         self.loop_guard = loop_guard_from(loop_limits) if self.flags.loop_guard else None
         self.journal: ToolJournal | None = None  # opened lazily in _open_journal
@@ -165,6 +171,7 @@ class Reliability:
             netwatch_config=settings.netwatch if settings else None,
             netwatch=netwatch,
             loop_limits=settings.loop_limits if settings else None,
+            prices=settings.prices if settings else None,
         )
         if settings and r.governor is not None:
             if settings.session_tokens is not None or settings.session_usd is not None:
@@ -452,14 +459,15 @@ class Reliability:
 
     # ── budget hooks (M2: governor) ──
 
-    def record_usage(self, usage: Any) -> None:
+    def record_usage(self, usage: Any, model: str | None = None) -> None:
         """Apply a usage report (done event → usage → governor)."""
         if self.governor is None or usage is None:
             return
         try:
             p = int(getattr(usage, "prompt_tokens", 0) or 0)
             c = int(getattr(usage, "completion_tokens", 0) or 0)
-            self.governor.record_usage(p, c)
+            cached = int(getattr(usage, "cache_read_tokens", 0) or 0)
+            self.governor.record_usage(p, c, usd=getattr(usage, "cost_usd", None), model=model, cached_tokens=cached)
         except (TypeError, ValueError):
             logger.debug("ignoring malformed usage report: %r", usage)
 
@@ -540,6 +548,7 @@ def reliability_settings(config: Any) -> ReliabilitySettings:
         "day_usd",
         "netwatch",
         "loop_limits",
+        "prices",
     }
     settings = ReliabilitySettings(flags=flags) if flags else ReliabilitySettings()
     for key in known & set(raw):
