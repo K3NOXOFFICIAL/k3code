@@ -63,6 +63,10 @@ CONTINUATION_META: dict[str, Any] = {"continuation": True}
 #: new run, so the loop guard's run-level counts start afresh.
 RESUME_META: dict[str, Any] = {**CONTINUATION_META, "resumed": True}
 
+#: ``Message.meta`` key of a user message that carries more than the user typed (an attached file's text): what they did
+#: type. The model gets the whole content; the permission classifier reads this instead (see typed_text).
+TYPED_KEY = "typed"
+
 
 def is_continuation(meta: Any) -> bool:
     """``meta`` (a ``Message.meta``, or a stored message's) marks a user message as the harness's own."""
@@ -98,6 +102,15 @@ def is_harness_text(m: Message | dict[str, Any]) -> bool:
     """A user message the user did not write: a harness continuation or a background call's late result. Every reader
     of what the user said skips both. ``m``: a message or its stored form."""
     return is_continuation(m.get("meta") if isinstance(m, dict) else m.meta) or is_late_result(m)
+
+
+def typed_text(m: Message | dict[str, Any]) -> str:
+    """What the user typed of a user message: its :data:`TYPED_KEY` note, else its whole content. ``m``: a message or
+    its stored form."""
+    content, meta = (m.get("content"), m.get("meta")) if isinstance(m, dict) else (m.content, m.meta)
+    if isinstance(meta, dict) and TYPED_KEY in meta:
+        return str(meta[TYPED_KEY] or "")
+    return str(content or "")
 
 
 def late_result_tool(m: Message | dict[str, Any]) -> str:
