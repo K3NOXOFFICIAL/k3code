@@ -522,6 +522,16 @@ class McpManager:
             self.servers = dict(servers)
         await self.ensure_started()
 
+    async def restart(self, name: str) -> None:
+        """Start one server anew now, without its back-off, and wait until it is ready or failed."""
+        async with self._lock:
+            old = self._runners.get(name)
+            if old is None:
+                return
+            self._retire(old)
+            runner = self._runners[name] = self._launch(name, old.cfg, old.failures)
+        await self._await_ready([runner], None)
+
     async def close(self) -> None:
         async with self._lock:
             await self._close()

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+import respx
 
 from k3code.acp import AcpServer, Session, make_runner, prompt_text, tool_kind, tool_title
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
@@ -16,11 +19,12 @@ from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
 class Client:
     """The client end: feeds lines to the server, collects what it sends, answers permission requests."""
 
-    def __init__(self, runner: Any, answer: str | None = "allow_once") -> None:
+    def __init__(self, runner: Any, answer: str | None = "allow_once", settings: Any = None) -> None:
         self.sent: list[dict[str, Any]] = []
+        self.timeout = 10.0
         self.answer = answer  # optionId to select; None = leave the request unanswered
         self.asked: list[dict[str, Any]] = []
-        self.server = AcpServer(self._recv, runner)
+        self.server = AcpServer(self._recv, runner, *([settings] if settings else []))
         self._next = 0
         self._waiting: dict[int, asyncio.Future[Any]] = {}
 
@@ -36,14 +40,14 @@ class Client:
         elif "id" in msg and msg["id"] in self._waiting and "method" not in msg:
             self._waiting.pop(msg["id"]).set_result(msg)
 
-    async def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def request(self, method: str, params: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
         self._next += 1
         fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._waiting[self._next] = fut
         self.server.handle_line(
             json.dumps({"jsonrpc": "2.0", "id": self._next, "method": method, "params": params}).encode()
         )
-        return await asyncio.wait_for(fut, 10)
+        return await asyncio.wait_for(fut, timeout or self.timeout)
 
     def notify(self, method: str, params: dict[str, Any]) -> None:
         self.server.handle_line(json.dumps({"jsonrpc": "2.0", "method": method, "params": params}).encode())
@@ -200,3 +204,481 @@ async def test_real_turn_asks_the_client_before_a_write(tmp_path: Path, monkeypa
     assert final and final[-1]["status"] == ("completed" if written else "failed")
     assert any(u["sessionUpdate"] == "agent_message_chunk" and u["content"]["text"] == "done" for u in ups)
     assert c.server.sessions[sid].history  # the next prompt continues this conversation
+
+
+# -- session config options ------------------------------------------------------------------------------------------
+
+
+def _config(tmp_path: Path, extra: str = "") -> Any:
+    from k3code.config import load_config
+
+    home = Path(os.environ["K3CODE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        "providers:\n  - name: acptest\n    kind: openai\n    base_url: https://api.acp.test/v1\n"
+        "    api_key_env: K3CODE_ACPTEST_API_KEY\n"
+        "    models: {default: gpt-5-big, cheap: gpt-5-small}\n"
+        "models:\n  gpt-5-big: {context_window: 400000}\n  gpt-5-small: {context_window: 90000}\n" + extra
+    )
+    return load_config(project_dir=tmp_path)
+
+
+def _settings_client(config: Any, mode: str = "default", runner: Any = None, **kw: Any) -> Client:
+    from k3code.acp_settings import SessionSettings
+
+    runner = runner or make_runner(config, mode, None)
+    return Client(runner, settings=lambda: SessionSettings.launch(config, mode, None), **kw)
+
+
+async def _new(c: Client, cwd: Path) -> tuple[str, dict[str, Any]]:
+    res = (await c.request("session/new", {"cwd": str(cwd), "mcpServers": []}))["result"]
+    return res["sessionId"], {o["id"]: o for o in res["configOptions"]}
+
+
+async def _set(c: Client, sid: str, config_id: str, value: Any) -> dict[str, Any]:
+    return await c.request("session/set_config_option", {"sessionId": sid, "configId": config_id, "value": value})
+
+
+def _values(res: dict[str, Any]) -> dict[str, str]:
+    return {o["id"]: o["currentValue"] for o in res["result"]["configOptions"]}
+
+
+async def _prompt(c: Client, sid: str) -> dict[str, Any]:
+    return await c.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]})
+
+
+async def test_new_session_advertises_its_config_options(tmp_path: Path):
+    _, opts = await _new(_settings_client(_config(tmp_path), "plan", _echo_runner), tmp_path)
+
+    assert list(opts) == ["mode", "model", "reasoning_effort", "context_window"]
+    assert [o.get("category") for o in opts.values()] == ["mode", "model", "thought_level", None]
+    assert [o["currentValue"] for o in opts.values()] == ["plan", "default", "default", "400000"]
+    values = {k: [v["value"] for v in o["options"]] for k, o in opts.items()}
+    assert values["mode"] == ["default", "accept-edits", "plan", "auto", "yolo"]
+    assert values["model"] == ["cheap", "default"]
+    assert values["reasoning_effort"] == ["default", "low", "medium", "high", "xhigh", "max"]
+    assert values["context_window"] == ["32000", "64000", "128000", "200000", "256000", "400000", "512000", "1000000"]
+    for o in opts.values():
+        assert o["type"] == "select" and o["name"] and o["description"]
+        assert all(v["name"] and v["description"] for v in o["options"])
+
+
+async def test_a_config_without_alternatives_still_shows_the_current_model(tmp_path: Path):
+    config = _config(tmp_path)
+    config.providers[0].models = {"default": "gpt-5-big"}
+    _, opts = await _new(_settings_client(config, runner=_echo_runner), tmp_path)
+    assert [v["value"] for v in opts["model"]["options"]] == ["default"] == [opts["model"]["currentValue"]]
+
+
+async def test_setting_an_option_changes_that_session_only(tmp_path: Path):
+    config = _config(tmp_path)
+    c = _settings_client(config, runner=_echo_runner)
+    (a, before), (b, _) = await _new(c, tmp_path), await _new(c, tmp_path)
+
+    await _set(c, a, "mode", "yolo")
+    await _set(c, a, "reasoning_effort", "high")
+    res = await _set(c, a, "context_window", "512000")
+    assert _values(res) == {
+        "mode": "yolo",
+        "model": "default",
+        "reasoning_effort": "high",
+        "context_window": "512000",
+    }
+    # each model keeps its own window: 512k was chosen for the default model, not for the small one
+    assert _values(await _set(c, a, "model", "cheap"))["context_window"] == "90000"
+    assert _values(await _set(c, a, "model", "default"))["context_window"] == "512000"
+    assert _values(await _set(c, b, "mode", "default")) == {k: o["currentValue"] for k, o in before.items()}
+    assert config.default_model == "default" and not config.context_windows
+
+
+async def test_context_window_takes_any_positive_number_and_lists_it(tmp_path: Path):
+    c = _settings_client(_config(tmp_path), runner=_echo_runner)
+    sid, _ = await _new(c, tmp_path)
+    res = await _set(c, sid, "context_window", "345678")
+    window = next(o for o in res["result"]["configOptions"] if o["id"] == "context_window")
+    assert window["currentValue"] == "345678"
+    assert "345678" in [v["value"] for v in window["options"]]
+
+
+@pytest.mark.parametrize(
+    ("config_id", "value"),
+    [
+        ("mode", "root"),
+        ("model", "nope"),
+        ("reasoning_effort", "ultra"),
+        ("context_window", "0"),
+        ("context_window", "-5"),
+        ("context_window", "64k"),
+        ("context_window", 64000),
+        ("mode", ["yolo"]),
+        ("color", "red"),
+    ],
+)
+async def test_an_invalid_setting_is_refused_and_changes_nothing(tmp_path: Path, config_id: str, value: Any):
+    c = _settings_client(_config(tmp_path), runner=_echo_runner)
+    sid, before = await _new(c, tmp_path)
+    assert (await _set(c, sid, config_id, value))["error"]["code"] == -32602
+    after = _values(await _set(c, sid, "mode", before["mode"]["currentValue"]))
+    assert after == {k: o["currentValue"] for k, o in before.items()}
+
+
+@respx.mock
+async def test_model_effort_and_window_reach_the_request_and_the_loop(tmp_path: Path, monkeypatch):
+    import k3code.agent.loop as loop_mod
+
+    windows: list[int | None] = []
+
+    class SpyLoop(loop_mod.AgentLoop):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            windows.append(self.context_window)
+
+    monkeypatch.setattr(loop_mod, "AgentLoop", SpyLoop)
+    monkeypatch.setenv("K3CODE_ACPTEST_API_KEY", "not-a-key")
+    chunk = {"id": "1", "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]}
+    route = respx.post("https://api.acp.test/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", headers={"content-type": "text/event-stream"}
+        )
+    )
+    c = _settings_client(_config(tmp_path))
+    (a, _), (b, _) = await _new(c, tmp_path), await _new(c, tmp_path)
+    await _set(c, a, "model", "cheap")
+    await _set(c, a, "reasoning_effort", "low")
+    await _set(c, a, "context_window", "64000")
+    assert (await _prompt(c, a))["result"] == {"stopReason": "end_turn"}
+    assert (await _prompt(c, b))["result"] == {"stopReason": "end_turn"}
+
+    sent = [json.loads(call.request.content) for call in route.calls]
+    assert [(p["model"], p.get("reasoning_effort")) for p in sent] == [("gpt-5-small", "low"), ("gpt-5-big", None)]
+    assert windows == [64000, 400000]
+
+
+@pytest.mark.parametrize(("usage", "sent"), [(Usage(1200, 34), [(1234, 64000)]), (Usage(), [])])
+async def test_known_usage_is_reported_against_the_session_window(
+    tmp_path: Path, monkeypatch, usage: Usage, sent: list
+):
+    import k3code.providers
+
+    done = StreamEvent(type="done", message=Message(role="assistant", content="ok", tool_calls=[]), usage=usage)
+    monkeypatch.setattr(k3code.providers, "make_providers", lambda _cfg: [_ScriptedProvider([[done]])])
+    c = _settings_client(_config(tmp_path))
+    sid, _ = await _new(c, tmp_path)
+    await _set(c, sid, "context_window", "64000")
+    await _prompt(c, sid)
+    assert [(u["used"], u["size"]) for u in c.updates() if u["sessionUpdate"] == "usage_update"] == sent
+
+
+@pytest.mark.parametrize("denied", [False, True])
+async def test_a_permissive_mode_stops_asking_but_deny_rules_hold(tmp_path: Path, monkeypatch, denied: bool):
+    import k3code.providers
+
+    target = tmp_path / "out.txt"
+    provider = _ScriptedProvider(_write_turns(target))
+    monkeypatch.setattr(k3code.providers, "make_providers", lambda _cfg: [provider])
+    c = _settings_client(_config(tmp_path, "permissions: {edit: deny}\n" if denied else ""), answer="reject_once")
+    sid, _ = await _new(c, tmp_path)
+    await _set(c, sid, "mode", "yolo")
+    await _prompt(c, sid)
+    assert c.asked == []
+    assert target.exists() is not denied
+
+
+# -- slash commands --------------------------------------------------------------------------------------------------
+
+COMMANDS = [
+    "clear",
+    "clip",
+    "compact",
+    "effort",
+    "export",
+    "help",
+    "hist",
+    "mode",
+    "model",
+    "project",
+    "skills",
+    "stats",
+    "vibe",
+]
+
+
+async def _say(c: Client, sid: str, text: str) -> str:
+    """Send ``text``; returns the message text the client got for it."""
+    seen = len(c.updates())
+    params = {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}
+    res = await c.request("session/prompt", params, timeout=120)  # some create the home databases: slow on a busy disk
+    assert res["result"] == {"stopReason": "end_turn"}
+    new = c.updates()[seen:]
+    return "".join(u["content"]["text"] for u in new if u["sessionUpdate"] == "agent_message_chunk")
+
+
+async def _never(server: AcpServer, session: Session, text: str) -> str:
+    raise AssertionError(f"the model got {text!r}")
+
+
+async def test_a_new_session_advertises_its_commands_after_the_answer(tmp_path: Path):
+    from k3code.commands.builtin import build_registry
+
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    await asyncio.sleep(0)
+    assert [m.get("method") for m in c.sent] == [None, "session/update"]  # the answer first
+    assert c.sent[1]["params"]["sessionId"] == sid
+    update = c.updates()[0]
+    assert update["sessionUpdate"] == "available_commands_update"
+    assert [a["name"] for a in update["availableCommands"]] == COMMANDS
+    assert all(a["description"] and a.get("input", {"hint": "x"})["hint"] for a in update["availableCommands"])
+    own = {"clear", "compact", "effort", "mode", "model"}
+    assert all(build_registry().get(n).headless for n in set(COMMANDS) - own)
+
+
+async def test_every_advertised_command_answers_without_the_model(tmp_path: Path):
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    for name in COMMANDS:
+        out = await _say(c, sid, f"/{name}")
+        assert out and " failed: " not in out and "interactive session" not in out, (name, out)
+    listed = [ln.split()[0] for ln in (await _say(c, sid, "/help")).splitlines()[1:]]
+    assert listed == [f"/{n}" for n in COMMANDS]
+
+
+@pytest.mark.parametrize("text", ["/nope", "/etc/hosts explain this", "/daemon start", "/unpause all", "say /help"])
+async def test_other_text_goes_to_the_model_unchanged(tmp_path: Path, text: str):
+    c = _settings_client(_config(tmp_path), runner=_echo_runner)
+    sid, _ = await _new(c, tmp_path)
+    assert await _say(c, sid, text) == text
+
+
+async def test_setting_commands_change_the_config_options_and_report_them(tmp_path: Path):
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    for text in ("/model cheap", "/effort high", "/mode plan"):
+        await _say(c, sid, text)
+    ups = [u for u in c.updates() if u["sessionUpdate"] == "config_option_update"]
+    assert len(ups) == 3
+    now = {o["id"]: o["currentValue"] for o in ups[-1]["configOptions"]}
+    assert (now["model"], now["reasoning_effort"], now["mode"]) == ("cheap", "high", "plan")
+    assert "takes one of" in await _say(c, sid, "/mode root")
+    assert len([u for u in c.updates() if u["sessionUpdate"] == "config_option_update"]) == 3
+
+
+async def test_clear_and_export_use_the_sessions_own_conversation(tmp_path: Path, monkeypatch):
+    secret = "plain-" + "value-" * 3 + "42"
+    monkeypatch.setenv("K3CODE_ACPTEST_API_KEY", secret)
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    c.server.sessions[sid].history = [Message(role="user", content=f"remember the walrus {secret}")]
+    out = await _say(c, sid, "/export")
+    assert "remember the walrus" in out and secret not in out
+    await _say(c, sid, "/clear")
+    assert c.server.sessions[sid].history == []
+
+
+async def test_command_output_never_holds_a_provider_key(tmp_path: Path, monkeypatch):
+    from k3code.commands.stats import StatsCommand
+
+    secret = "plain-" + "value-" * 3 + "42"
+    monkeypatch.setenv("K3CODE_ACPTEST_API_KEY", secret)
+
+    async def leak(*_: Any) -> dict[str, Any]:
+        raise RuntimeError(f"401 for {secret}")
+
+    monkeypatch.setattr(StatsCommand, "handle", leak)
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    out = await _say(c, sid, "/stats")
+    assert "401 for" in out and secret not in out
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_compact_folds_the_old_messages_and_keeps_tool_pairs(tmp_path: Path, monkeypatch, fails: bool):
+    from k3code.routing.caller import ModelCaller
+
+    async def complete(self: Any, kind: Any, messages: Any, **kw: Any) -> Any:
+        if fails:
+            raise RuntimeError("rate limited")
+        assert "the walrus" in messages[0].content  # the focus
+        return type("R", (), {"text": "SUMMARY"})()
+
+    monkeypatch.setattr(ModelCaller, "complete", complete)
+    call = ToolCall(id="t1", name="read", arguments={"path": "a.py"})
+    history = [Message(role=r, content=f"{r} {i}") for i in range(12) for r in ("user", "assistant")]
+    history += [
+        Message(role="user", content="read it"),
+        Message(role="assistant", content=None, tool_calls=[call]),
+        Message(role="tool", content="x = 1", tool_call_id="t1", name="read"),
+        Message(role="assistant", content="it sets x"),
+    ]
+    c = _settings_client(_config(tmp_path), runner=_never)
+    sid, _ = await _new(c, tmp_path)
+    c.server.sessions[sid].history = list(history)
+    out = await _say(c, sid, "/compact the walrus")
+    kept = c.server.sessions[sid].history
+    if fails:
+        assert "Compact failed" in out and kept == history
+        return
+    assert "Compacted" in out and len(kept) < len(history)
+    assert any("SUMMARY" in str(m.content) for m in kept)
+    assert kept[-4:] == history[-4:]
+
+
+async def test_skills_run_sends_the_agent_a_prompt(tmp_path: Path):
+    skill = Path(os.environ["K3CODE_HOME"]) / "skills" / "tidy" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: tidy\ndescription: Tidy up\n---\nTidy.\n")
+    c = _settings_client(_config(tmp_path), runner=_echo_runner)
+    sid, _ = await _new(c, tmp_path)
+    out = await _say(c, sid, "/skills run tidy -- the docs")
+    assert 'Load the skill "tidy"' in out and out.endswith("the docs")
+
+
+# -- steering --------------------------------------------------------------------------------------------------------
+
+
+class _SteeredProvider:
+    """Each model call waits for ``go``, then answers with text; ``fail`` makes it raise instead."""
+
+    name, base_url = "fake", "https://fake.test"
+
+    def __init__(self) -> None:
+        self.seen: list[list[str]] = []  # the user messages of each request
+        self.called = asyncio.Event()
+        self.go = asyncio.Event()
+        self.fail = False
+
+    async def stream(self, messages, tools, model, *, max_tokens=8192, temperature=None):
+        self.seen.append([str(m.content) for m in messages if m.role == "user"])
+        self.called.set()
+        await self.go.wait()
+        if self.fail:
+            raise RuntimeError("provider down")
+        text = f"answer {len(self.seen)}"
+        yield StreamEvent(type="text_delta", text=text)
+        yield StreamEvent(type="done", message=Message(role="assistant", content=text, tool_calls=[]), usage=Usage())
+
+    async def aclose(self) -> None:
+        pass
+
+
+async def _steerable(tmp_path: Path, monkeypatch) -> tuple[Client, str, _SteeredProvider, asyncio.Future[Any]]:
+    """A session whose turn is running: its first model call waits for ``provider.go``."""
+    import k3code.cli
+    import k3code.providers
+
+    provider = _SteeredProvider()
+    monkeypatch.setattr(k3code.providers, "make_providers", lambda _cfg: [provider])
+    monkeypatch.setattr(k3code.cli, "_resolve_model_specs", lambda _cfg: [["fake-model"]])
+    c = _settings_client(_config(tmp_path))
+    sid, _ = await _new(c, tmp_path)
+    go = {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}], "_meta": {"hostTurnId": "t1"}}
+    turn = asyncio.ensure_future(c.request("session/prompt", go))
+    await asyncio.wait_for(provider.called.wait(), 10)
+    return c, sid, provider, turn
+
+
+def _steer(c: Client, sid: str, text: str = "use tabs", turn_id: str = "t1") -> asyncio.Future[Any]:
+    meta = {"requestId": "r1", "expectedTurnId": turn_id, "steering": {"idleBehavior": "promptRequired"}}
+    params = {"sessionId": sid, "prompt": [{"type": "text", "text": text}], "_meta": meta}
+    return asyncio.ensure_future(c.request("_session/steering", params))
+
+
+def _echoes(c: Client) -> list[dict[str, Any]]:
+    return [u for u in c.updates() if u["sessionUpdate"] == "user_message_chunk"]
+
+
+async def test_initialize_declares_steering():
+    res = (await Client(_echo_runner).request("initialize", {"protocolVersion": 1}))["result"]
+    assert res["_meta"] == {"steering": {"supported": True}}
+
+
+async def test_steering_joins_the_running_turn_once(tmp_path: Path, monkeypatch):
+    c, sid, provider, turn = await _steerable(tmp_path, monkeypatch)
+    first, repeated = _steer(c, sid), _steer(c, sid)
+    clash = await _steer(c, sid, "use spaces")
+    assert clash["error"]["code"] == -32602
+    assert not first.done() and not _echoes(c)  # nothing is acknowledged before the turn has it
+
+    provider.go.set()
+    assert (await turn)["result"] == {"stopReason": "end_turn"}
+    injected = {"outcome": "injected", "sessionId": sid, "turnId": "t1", "requestId": "r1"}
+    assert (await first)["result"] == (await repeated)["result"] == injected
+    assert provider.seen == [["go"], ["go", "use tabs"]]
+    assert _echoes(c) == [
+        {
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "r1-user",
+            "content": {"type": "text", "text": "use tabs"},
+            "_meta": {"steering": True, "requestId": "r1"},
+        }
+    ]
+    assert "use tabs" in [m.content for m in c.server.sessions[sid].history]
+    # a client that lost the answer asks again after the turn: still injected, nothing added
+    assert (await _steer(c, sid))["result"] == injected
+    assert len(_echoes(c)) == 1 and len(provider.seen) == 2
+
+
+async def test_steering_an_idle_session_starts_no_turn(tmp_path: Path):
+    ran: list[str] = []
+
+    async def runner(server: AcpServer, session: Session, text: str) -> str:
+        ran.append(text)
+        return "end_turn"
+
+    c = Client(runner)
+    sid = (await c.request("session/new", {"cwd": str(tmp_path)}))["result"]["sessionId"]
+    idle = {"outcome": "promptRequired", "reason": "noRunningTurn", "sessionId": sid, "requestId": "r1"}
+    assert (await _steer(c, sid))["result"] == idle
+    await _prompt(c, sid)
+    assert (await _steer(c, sid))["result"] == idle
+    assert ran == ["go"] and not _echoes(c)
+
+
+async def test_steering_for_an_earlier_turn_does_not_join_this_one(tmp_path: Path, monkeypatch):
+    c, sid, provider, turn = await _steerable(tmp_path, monkeypatch)
+    assert (await _steer(c, sid, turn_id="t0"))["result"]["outcome"] == "promptRequired"
+    provider.go.set()
+    await turn
+    assert provider.seen == [["go"]] and not _echoes(c)
+
+
+async def test_steering_the_turn_never_took_is_an_error(tmp_path: Path, monkeypatch):
+    c, sid, provider, turn = await _steerable(tmp_path, monkeypatch)
+    provider.fail = True
+    steer = _steer(c, sid)
+    await asyncio.sleep(0)
+    provider.go.set()
+    await turn
+    error = (await steer)["error"]
+    assert error["code"] == -32000 and "turn ended" in error["message"] and "discarded" in error["message"]
+    assert not _echoes(c)
+
+
+async def test_cancel_discards_untaken_steering_and_says_so(tmp_path: Path, monkeypatch):
+    c, sid, provider, turn = await _steerable(tmp_path, monkeypatch)
+    steer = _steer(c, sid)
+    await asyncio.sleep(0)
+    c.notify("session/cancel", {"sessionId": sid})
+    assert (await turn)["result"] == {"stopReason": "cancelled"}
+    error = (await steer)["error"]
+    assert error["code"] == -32000 and "cancelled" in error["message"] and "discarded" in error["message"]
+    provider.go.set()
+    await _prompt(c, sid)
+    assert not _echoes(c) and not any("use tabs" in seen for seen in provider.seen)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sessionId": "nope"},
+        {"prompt": []},
+        {"prompt": [{"type": "text", "text": "  "}]},
+        {"prompt": [{"type": "resource_link", "uri": "file:///a.py"}]},
+        {"_meta": {"steering": {"idleBehavior": "startTurn"}}},
+    ],
+)
+async def test_malformed_steering_is_refused(tmp_path: Path, change: dict[str, Any]):
+    c = Client(_echo_runner)
+    sid = (await c.request("session/new", {"cwd": str(tmp_path)}))["result"]["sessionId"]
+    params = {"sessionId": sid, "prompt": [{"type": "text", "text": "x"}], **change}
+    assert (await c.request("_session/steering", params))["error"]["code"] == -32602
