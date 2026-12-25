@@ -369,6 +369,20 @@ def _validate_reliability(rel: Any) -> None:
                 )
             if isinstance(val, bool) or not isinstance(val, int) or val < 0:
                 raise ConfigError(f"reliability.loop_limits.{key}: must be a whole number >= 0 (0 turns it off)")
+    check_reliability_prices(rel)
+
+
+def check_reliability_prices(rel: Any) -> None:
+    """Raise :class:`ConfigError` for a bad ``reliability.prices``; also run at config load, where a bad price would
+    otherwise surface in the middle of a turn."""
+    if not isinstance(rel, dict) or rel.get("prices") is None:
+        return
+    from k3code.learning.optimizer import check_prices
+
+    try:
+        check_prices(rel["prices"])
+    except ValueError as e:
+        raise ConfigError(f"reliability.prices{e}") from None
 
 
 def _validate_permissions(perms: Any) -> None:

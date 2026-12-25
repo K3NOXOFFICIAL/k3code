@@ -466,7 +466,8 @@ class Reliability:
         try:
             p = int(getattr(usage, "prompt_tokens", 0) or 0)
             c = int(getattr(usage, "completion_tokens", 0) or 0)
-            self.governor.record_usage(p, c, model=model)
+            cached = int(getattr(usage, "cache_read_tokens", 0) or 0)
+            self.governor.record_usage(p, c, usd=getattr(usage, "cost_usd", None), model=model, cached_tokens=cached)
         except (TypeError, ValueError):
             logger.debug("ignoring malformed usage report: %r", usage)
 

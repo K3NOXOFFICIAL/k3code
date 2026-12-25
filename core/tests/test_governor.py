@@ -348,6 +348,31 @@ def test_reliability_settings_prices_reach_the_governor():
     assert rel.governor._budgets["session"].used_usd == pytest.approx(3.0)
 
 
+def _spent_by_hook(usage, **settings) -> float:
+    """What the reliability hook charges to a session budget for one usage report of ``big-model``."""
+    from k3code.reliability import Reliability, ReliabilitySettings
+
+    rel = Reliability.from_settings(ReliabilitySettings(session_usd=100.0, **settings), session="s")
+    rel.record_usage(usage, "big-model")
+    return rel.governor._budgets["session"].used_usd
+
+
+@pytest.mark.parametrize("settings", [{}, {"prices": PRICES}])
+def test_the_hook_charges_the_cost_the_provider_reported(settings):
+    from k3code.providers.types import Usage
+
+    usage = Usage(prompt_tokens=1_000_000, completion_tokens=0, cost_usd=0.25)
+    assert _spent_by_hook(usage, **settings) == pytest.approx(0.25)
+
+
+def test_the_hook_charges_cached_tokens_at_the_cache_price():
+    from k3code.providers.types import Usage
+
+    prices = {"big-model": {"in": 3.0, "out": 15.0, "cache_read": 0.3}}
+    usage = Usage(prompt_tokens=1_000_000, completion_tokens=0, cache_read_tokens=900_000)
+    assert _spent_by_hook(usage, prices=prices) == pytest.approx(0.57)  # 0.1M * 3.0 + 0.9M * 0.3
+
+
 def test_day_budget_is_shared_across_sessions_and_rolls_over_at_midnight():
     from k3code.reliability.governor import _DayLedger
 

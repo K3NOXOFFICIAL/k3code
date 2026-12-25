@@ -180,6 +180,7 @@ class Governor:
         self.today: Callable[[], str] = _local_date  # injectable clock for the day budget (tests)
         self._counters = _Counters()
         self._budgets: dict[str, Budget] = {}
+        self.spent_usd = 0.0  # cost of this governor's own calls (record_usage), without what charge() added
         self._lock = asyncio.Lock()
 
     # ── PSI / disk ──
@@ -230,22 +231,38 @@ class Governor:
     def add_budget(self, budget: Budget) -> None:
         self._budgets[budget.scope] = budget
 
-    def _cost(self, prompt_tokens: int, completion_tokens: int, usd: float | None, model: str | None) -> float:
+    def _cost(
+        self, prompt_tokens: int, completion_tokens: int, usd: float | None, model: str | None, cached_tokens: int = 0
+    ) -> float:
         """USD for one spend: what the provider reported, else the model's configured price, else the flat rate."""
         if usd is not None:
             return usd
         priced = call_cost(
-            {"model": model, "tokens_in": prompt_tokens, "tokens_out": completion_tokens}, self.config.prices
+            {
+                "model": model,
+                "tokens_in": prompt_tokens,
+                "tokens_out": completion_tokens,
+                "cache_read": cached_tokens,
+            },
+            self.config.prices,
         )
         if priced is not None:
             return priced
         return (prompt_tokens + completion_tokens) / self.config.tokens_per_usd
 
     def record_usage(
-        self, prompt_tokens: int, completion_tokens: int, *, usd: float | None = None, model: str | None = None
+        self,
+        prompt_tokens: int,
+        completion_tokens: int,
+        *,
+        usd: float | None = None,
+        model: str | None = None,
+        cached_tokens: int = 0,
     ) -> None:
-        """Apply a usage report (from router 'done' messages) to every budget."""
-        cost = self._cost(prompt_tokens, completion_tokens, usd, model)
+        """Apply a usage report (from router 'done' messages) to every budget. ``cached_tokens`` is the part of
+        ``prompt_tokens`` read from the prompt cache."""
+        cost = self._cost(prompt_tokens, completion_tokens, usd, model, cached_tokens)
+        self.spent_usd += cost
         self.day_ledger.roll(self.today())
         self.day_ledger.tokens += prompt_tokens + completion_tokens
         self.day_ledger.usd += cost

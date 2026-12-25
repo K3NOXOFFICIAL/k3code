@@ -323,3 +323,43 @@ def test_user_section_is_reparsed_only_when_the_file_changes():
     assert config_mod.load_user_section("sandbox") is first  # not parsed again
     path.write_text("sandbox:\n  enabled: false\n")
     assert config_mod.load_user_section("sandbox") == {"enabled": False}
+
+
+def _write_user_config(text: str) -> None:
+    home = Path(os.environ["K3CODE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(text)
+
+
+@pytest.mark.parametrize(
+    ("prices", "where"),
+    [
+        ("5", "reliability.prices: must be a mapping"),
+        ("[a]", "reliability.prices: must be a mapping"),
+        ("{m: 3}", "reliability.prices.m: must be a mapping"),
+        ("{m: {in: 3}}", "reliability.prices.m.out: missing"),
+        ("{m: {in: abc, out: 1}}", "reliability.prices.m.in: must be a finite number >= 0"),
+        ("{m: {in: -1, out: 1}}", "reliability.prices.m.in: must be a finite number >= 0"),
+        ("{m: {in: 1, out: .nan}}", "reliability.prices.m.out: must be a finite number >= 0"),
+        ("{m: {in: 1, out: .inf}}", "reliability.prices.m.out: must be a finite number >= 0"),
+        ("{m: {in: 1, out: 1, cache_read: true}}", "reliability.prices.m.cache_read: must be a finite number >= 0"),
+        ("{m: {in: 1, out: 1, cached: 1}}", "reliability.prices.m.cached: unknown key"),
+    ],
+)
+def test_a_bad_price_map_is_a_clean_error_at_load_and_at_a_config_edit(tmp_path: Path, prices: str, where: str):
+    import yaml
+
+    from k3code import confio
+
+    text = f"reliability: {{prices: {prices}}}\n"
+    _write_user_config(text)
+    with pytest.raises(confio.ConfigError) as at_load:
+        load_config(project_dir=tmp_path)
+    with pytest.raises(confio.ConfigError) as at_edit:
+        confio.validate(yaml.safe_load(text))
+    assert str(at_load.value).startswith(where) and str(at_edit.value).startswith(where)
+
+
+def test_a_good_price_map_loads(tmp_path: Path):
+    _write_user_config("reliability: {prices: {m: {in: 0, out: 1.5, cache_read: 0.1}}}\n")
+    assert load_config(project_dir=tmp_path).reliability["prices"] == {"m": {"in": 0, "out": 1.5, "cache_read": 0.1}}
