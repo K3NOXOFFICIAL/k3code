@@ -39,16 +39,23 @@ class ConfigError(ValueError):
     """A config value failed validation."""
 
 
+class ConfigValueError(ConfigError):
+    """A check of a value failed, and the text of this error can quote the value."""
+
+
 class ConfigSyntaxError(ConfigError):
     """The file could not be parsed at all (not YAML, not UTF-8, nested too deep)."""
 
 
 def _where(e: yaml.YAMLError) -> str:
-    """`` (line N, column M: problem)`` from PyYAML's fixed problem text; never any text from the file."""
+    """`` (line N, column M: problem)`` from PyYAML's fixed problem text; never any text from the file. PyYAML puts an
+    alias, a tag or a character of the file into some problems, always quoted: a problem with a quote is left out."""
     mark = getattr(e, "problem_mark", None)
     if mark is None:
         return ""
-    problem = getattr(e, "problem", None)
+    problem = getattr(e, "problem", None) or ""
+    if "'" in problem or '"' in problem:
+        problem = ""
     return f" (line {mark.line + 1}, column {mark.column + 1}" + (f": {problem})" if problem else ")")
 
 
@@ -62,13 +69,22 @@ def read_yaml(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise ConfigSyntaxError(f"{path}: not valid UTF-8") from None
+    return parse_yaml(text, path)
+
+
+def parse_yaml(text: str, path: Path) -> dict[str, Any]:
+    """The config mapping in ``text``, the content of ``path``; the errors of :func:`read_yaml`."""
+    try:
+        data = yaml.safe_load(text) or {}
     except yaml.YAMLError as e:
         raise ConfigSyntaxError(
             f"{path}: not valid YAML{_where(e)}"
         ) from None  # not `from e`: it would chain the snippet
-    except UnicodeDecodeError:
-        raise ConfigSyntaxError(f"{path}: not valid UTF-8") from None
+    except (ValueError, LookupError, AttributeError):  # PyYAML lets these out for `2026-13-45` or `!!bool x`
+        raise ConfigSyntaxError(f"{path}: not valid YAML (a value does not fit its type)") from None
     except RecursionError:
         raise ConfigSyntaxError(f"{path}: nested too deeply") from None
     if not isinstance(data, dict):

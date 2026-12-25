@@ -855,14 +855,14 @@ def step_summary(c: Ctx) -> dict[str, Any]:
     import asyncio
 
     from k3code import doctor
-    from k3code.config import load_config
+    from k3code.cli import _load_config_or_exit
     from k3code.paths import user_config_path
 
     # `--step summary` owns no config keys: config.yaml is left as it is. The end of a full run writes it.
     path = user_config_path() if c.only_step else write_config(c.data)
     mem = write_user_md(c.data, c.say)
     c.say(f"Wrote {mem}" if c.only_step else f"Wrote {path} and {mem}")
-    checks = asyncio.run(doctor.run_checks(load_config(), probe=c.do_probe, network=c.live))
+    checks = asyncio.run(doctor.run_checks(_load_config_or_exit(), probe=c.do_probe, network=c.live))
     c.say(doctor.format_report(checks))
     return {"config": str(path)}
 
