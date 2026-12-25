@@ -517,9 +517,9 @@ def written(monkeypatch) -> list[str]:
     texts: list[str] = []
     atomic, plain = confio.atomic_write_text, Path.write_text
 
-    def recorded(path, text):
+    def recorded(path, text, **kw):
         texts.append(text)
-        atomic(path, text)
+        atomic(path, text, **kw)
 
     def write_text(self, *args, **kwargs):
         assert self.name != "config.yaml", "a config written in place"
@@ -699,3 +699,26 @@ def test_log_audit_trim_is_atomic_and_keeps_the_mode(tmp_path, monkeypatch):
     log()
     assert path.read_text(encoding="utf-8") == before
     assert [p.name for p in tmp_path.iterdir()] == [path.name]  # the failed trim removed its temp file
+
+
+def test_persist_rules_fills_an_empty_permissions_key(tmp_path):
+    import yaml
+
+    from k3code.permissions.state import persist_rules
+
+    path = tmp_path / "config.yaml"
+    path.write_text("permission_mode: ask\npermissions:\n")
+    persist_rules(path, [Rule(tool="bash", pattern="ls *", action="allow")])
+    assert yaml.safe_load(path.read_text()) == {
+        "permission_mode": "ask",
+        "permissions": {"bash": {"ls *": "allow"}},
+    }
+
+
+def test_an_edit_of_an_empty_permissions_key_that_changes_nothing_writes_nothing(tmp_path):
+    from k3code.permissions.state import edit_permissions
+
+    path = tmp_path / "config.yaml"
+    path.write_text("permissions:  # none yet\n")
+    assert edit_permissions(path, lambda perms: bool(perms)) is False
+    assert path.read_text() == "permissions:  # none yet\n"
