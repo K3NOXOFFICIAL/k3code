@@ -717,6 +717,10 @@ def load_config(
         merged["providers"] = [
             {k: v for k, v in p.items() if k != "api_key"} if isinstance(p, dict) else p for p in providers
         ]
+    if not all(isinstance(key, str) for key in merged):  # YAML reads an unquoted yes, 5 or date as a key of that type
+        from k3code.confio import ConfigValueError
+
+        raise ConfigValueError("a top-level key is not text; put it in quotes")
     settings = Settings(**merged)
 
     # The process environment wins; otherwise fall back to the env file the setup wizard

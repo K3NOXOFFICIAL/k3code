@@ -68,6 +68,7 @@ _BROKEN = {
     "unknown-key": "mcp: {servers: {SNIPPETMARK: 5}}\n",
     "section-type": "autonomy: [SNIPPETMARK]\n",
     "section-number": "ultracode: 5\nx: SNIPPETMARK\n",
+    "key-not-text": "yes: SNIPPETMARK\n5: SNIPPETMARK\n",
 }
 
 
