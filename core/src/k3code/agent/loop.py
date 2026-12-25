@@ -54,7 +54,6 @@ from k3code.tools import (
     FileStamps,
     _resolve_path,
     build_registry,
-    clip_tool_results,
     format_tool_result,
 )
 from k3code.tools.mcpcalls import (
@@ -548,12 +547,7 @@ class AgentLoop:
                         result = interrupted_result(tc.name)  # the user moved on: never re-run a stale call
                     else:
                         result = self.reliability.interrupted_for(tc) or await self._execute_tool(tc)
-                    tool_msg = Message(
-                        role="tool",
-                        content=self._stored_result(tc, result),
-                        tool_call_id=tc.id,
-                        name=tc.name,
-                    )
+                    tool_msg = self._tool_message(tc, result)
                     messages.append(tool_msg)
                     yield StreamEvent(type="done", message=tool_msg)
                 if continue_session or (not open_calls and last.role != "tool"):
@@ -1021,7 +1015,8 @@ class AgentLoop:
         limit = self.tool_output_chars or MAX_TOOL_RESULT_CHARS
         for late in done:
             result = late.result()
-            text = late_message(late.id, late.call.name, str(self._stored_result(late.call, result)), limit)
+            note = result.note if isinstance(result, UntrustedResult) else ""
+            text = late_message(late.id, late.call.name, str(self._stored_result(late.call, result)), limit, note)
             meta = {"late_result": late.id, "tool": late.call.name}
             messages.append(Message(role="user", content=text, meta=meta))
             failure = self._observe_result(late.call, result, notes, late.reply, counted=late.counted)
@@ -1063,11 +1058,13 @@ class AgentLoop:
 
     def _tool_message(self, tc: ToolCall, result: dict[str, Any]) -> Message:
         meta = None
+        content = self._stored_result(tc, result)
         if isinstance(result, StillRunning):
             meta = {PLACEHOLDER_META: result.call_id}
         elif isinstance(result, UntrustedResult):
             meta = {UNTRUSTED_META: result.note}
-        content = self._stored_result(tc, result)
+            if result.note:  # after the text was cut and stored, so it is always the end of the content
+                content = f"{content}{result.note}"
         return Message(role="tool", content=content, tool_call_id=tc.id, name=tc.name, meta=meta)
 
     def _plain_allow(self, tc: ToolCall) -> bool:
@@ -1469,11 +1466,13 @@ class AgentLoop:
         )
         feedback = "\n".join(t for t in (post.reason if post.blocked else "", post.context_text()) if t)
         note = f"\n\n[PostToolUse hook] {feedback}" if feedback else ""
+        if is_untrusted_tool(tool_call.name):  # the note joins the text in _tool_message, outside the fence
+            return UntrustedResult({**result, "content": format_tool_result(result)} if note else result, note)
         if note:  # the tool already ran: the hook's word joins its result for the model
             result = {**result, "content": f"{format_tool_result(result)}{note}"}
         if checkpoint_note:  # never silent: this change is one /undo cannot take back
             result = {**result, "content": f"{format_tool_result(result)}\n\n[checkpoint] {checkpoint_note}"}
-        return UntrustedResult(result, note) if is_untrusted_tool(tool_call.name) else result
+        return result
 
     def _file_guard(self, tool: str, args: dict[str, Any], decision: Decision) -> Guard | None:
         """What ``read`` and a named ``grep`` check on the file they open, and a guarded job's ``grep`` and ``glob`` on
@@ -1531,7 +1530,7 @@ class AgentLoop:
     async def _request_messages(self, messages: list[Message], specs: list[Any]) -> list[Message]:
         """What the provider is sent: long tool results clipped, and once the request passes ``elide_at_ratio`` of the
         context window, old tool results elided. ``messages`` (transcript, session) keeps every full result."""
-        wire = fence_untrusted(clip_tool_results(messages, self.tool_output_chars or MAX_TOOL_RESULT_CHARS))
+        wire = fence_untrusted(messages, self.tool_output_chars or MAX_TOOL_RESULT_CHARS)
         if not self.context_window:
             return wire
         # Elide in batches, because every elision rewrites the request from that message on (the provider's prompt
