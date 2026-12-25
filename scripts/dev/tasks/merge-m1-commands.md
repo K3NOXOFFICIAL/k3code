@@ -15,7 +15,7 @@ Read `docs/reports/m2-ops.md` and the `REPORT.md` on that branch (`git show w/m1
 ## Do
 1. Run `git merge --no-ff w/m1-commands`. Expect conflicts in `core/src/k3code/cli.py`, `core/src/k3code/config.py` and `core/src/k3code/gateway/server.py`; there may be others.
 2. Resolve each conflict so that **both** features work. M2-ops' multi-client architecture is the base: the commands' services must plug into it, e.g. per-session state, events routed to a session's clients, and the attach flow. Do not drop any command, CLI subcommand, config field or test from either side.
-3. Move `REPORT.md` and `PROGRESS.md` (from the merged branch) to `docs/reports/m1-commands.md` and `docs/reports/m1-commands-progress.md` with `git mv`.
+3. Move `REPORT.md` and `PROGRESS.md` (from the merged branch) to `docs/reports/m1-commands.md` and `docs/reports/archive/m1-commands-progress.md` with `git mv`.
 4. Fix the security issue M2-ops reported: `config.get full` returns provider `api_key` values to the client. Redact them to `"<redacted>"` in that response, and add a test.
 5. Make the whole test suite pass:
    - `cd core && uv run pytest -q -o addopts=""`; run long tests with `-x` first. The full suite may take more than 5 minutes; use `timeout 1200`.

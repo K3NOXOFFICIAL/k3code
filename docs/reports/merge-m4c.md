@@ -1,7 +1,7 @@
 # merge-m4c — report
 
 ## What was done
-1. `git merge --no-ff w/m4c-automation`; M4c REPORT/PROGRESS moved to `docs/reports/m4c-automation.md` / `m4c-automation-progress.md`.
+1. `git merge --no-ff w/m4c-automation`; M4c REPORT/PROGRESS moved to `docs/reports/m4c-automation.md` / `archive/m4c-automation-progress.md`.
 2. **TODO(M4a) resolved** (`automation/server_runner.py`, `runner.py`, `loops.py`, `scheduler.py`, `nlcron.py`, `gateway/server.py`, `config.py`):
    - `ServerRunner.run_prompt(kind=...)` sets `LiveSession.task_kind`; `_run_one_turn` uses it for tier policy, escalation and usage rows. Loop ticks → `loop_tick`, cron jobs → `cron_job`, automation prompt actions → `background_turn`; all cheap tier by default (`task_tiers` overrides).
    - `Runner.judge(system, user, kind)` now goes through `GatewayServer.oneshot(kind=...)` → `ModelCaller`: `--until` judge = `goal_judge`, NL→cron = `classification`. `automation.cheap_model` is deprecated (kept so configs load).
@@ -12,7 +12,7 @@
 ## Conflicts and resolutions
 | File | Conflict | Resolution |
 |---|---|---|
-| `PROGRESS.md` | add/add | kept this branch's; M4c's moved to `docs/reports/m4c-automation-progress.md` |
+| `PROGRESS.md` | add/add | kept this branch's; M4c's moved to `docs/reports/archive/m4c-automation-progress.md` |
 | `REPORT.md` | M4c's | moved to `docs/reports/m4c-automation.md`; this file replaces it |
 | `gateway/server.py` LiveSession fields | M4a tier/scope fields vs M4c `extra_tools`/`run_result`/`last_*` | kept both |
 | `gateway/server.py` `GatewayServer.__init__` | M4a `_tiers`/`ModelCaller`/`PlanFirst` vs M4c `automation`/`last_user_activity` | kept both |
