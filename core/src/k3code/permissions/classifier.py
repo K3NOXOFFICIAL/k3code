@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from k3code.providers.effort import NO_THINKING
-from k3code.providers.types import Message, ToolCall, is_harness_text
+from k3code.providers.types import Message, ToolCall, is_harness_text, typed_text
 from k3code.routing.tiers import TaskKind, Tier
 
 logger = logging.getLogger(__name__)
@@ -145,7 +145,8 @@ def _clip_middle(text: str, limit: int) -> str:
 def user_messages(history: Sequence[Message]) -> list[str]:
     """What the user wrote, oldest first, within :data:`USER_CHARS`. Only ``user`` messages the user typed: tool
     results (a background call's late one too), assistant text, a compaction summary (written from tool output) and
-    what the harness wrote (a goal continuation, which carries the judge's words, or a nudge) are left out."""
+    what the harness wrote (a goal continuation, which carries the judge's words, or a nudge) are left out,
+    and of a message with attachments all but what the user typed (typed_text)."""
     from k3code.session_ai import SUMMARY_PREFIX
 
     kept: list[str] = []
@@ -155,7 +156,9 @@ def user_messages(history: Sequence[Message]) -> list[str]:
             continue
         if m.content.startswith(SUMMARY_PREFIX) or is_harness_text(m):
             continue
-        text = _clip(m.content.strip(), min(USER_MESSAGE_CHARS, budget))
+        if not (typed := typed_text(m).strip()):
+            continue
+        text = _clip(typed, min(USER_MESSAGE_CHARS, budget))
         kept.append(text)
         budget -= len(text)
         if budget <= 0:

@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from k3code import compaction
 from k3code.autonomy.advisor import SUMMARY_SYSTEM, transcript_text
-from k3code.providers.types import Message, is_continuation, is_harness_text, is_late_result
+from k3code.providers.types import TYPED_KEY, Message, is_continuation, is_harness_text, is_late_result, typed_text
 from k3code.routing.tiers import TaskKind
 
 logger = logging.getLogger(__name__)
@@ -157,11 +158,13 @@ async def compact_messages(
     if ref:
         summary_text += f"\n\n[the full earlier messages are saved in {ref}; read it when a detail is missing]"
     blocks = [{"role": "user", "content": summary_text}]
-    earlier = [e for m in old if _is_user_words(m) for e in compaction.parse_user_words(str(m["content"]))]
-    said = [str(m["content"]) for m in fresh if m.get("role") == "user" and not is_harness_text(m)]
-    if earlier or said:
-        entries, dropped = compaction.merge_user_words(earlier, said)
-        blocks.append({"role": "user", "content": compaction.build_user_words(entries, dropped, ref)})
+    earlier = [m for m in old if _is_user_words(m)]
+    said = [m for m in fresh if m.get("role") == "user" and not is_harness_text(m)]
+    if words := _user_words(earlier, said, ref, lambda m: str(m["content"])):
+        block: dict[str, Any] = {"role": "user", "content": words}
+        if any(TYPED_KEY in (m.get("meta") or {}) for m in [*earlier, *said]):  # attached text is not the user's words
+            block["meta"] = {TYPED_KEY: _user_words(earlier, said, ref, typed_text)}
+        blocks.append(block)
     if state:
         blocks.append({"role": "user", "content": state})
     system = [m for m in messages[:cut] if m.get("role") == "system"]
@@ -172,6 +175,19 @@ async def compact_messages(
             content = content[:TASK_ANCHOR_CHARS] + "\n…[task statement truncated]"
         kept = [{**anchor, "content": content}]
     return [*system, *kept, *blocks, *messages[cut:]], cut
+
+
+def _user_words(
+    earlier: list[dict[str, Any]], said: list[dict[str, Any]], ref: str | None, read: Callable[[dict[str, Any]], str]
+) -> str:
+    """The user-words block of an earlier compaction's blocks and the messages since, each read with ``read``; "" when
+    there are none."""
+    before = [e for m in earlier for e in compaction.parse_user_words(read(m))]
+    new = [read(m) for m in said]
+    if not before and not new:
+        return ""
+    entries, dropped = compaction.merge_user_words(before, new)
+    return compaction.build_user_words(entries, dropped, ref)
 
 
 def _is_user_words(m: dict[str, Any]) -> bool:

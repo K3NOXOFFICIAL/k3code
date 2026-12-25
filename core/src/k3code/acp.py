@@ -113,6 +113,25 @@ def prompt_text(blocks: list[dict[str, Any]]) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
+#: What the permission classifier sees of an attachment: neither its content nor its name, both are someone else's text
+ATTACHMENT_MARK = "[attached file]"
+
+
+def typed_prompt(blocks: list[dict[str, Any]]) -> str:
+    """:func:`prompt_text` for the permission classifier: the text blocks, and a mark where something was attached.
+
+    A client that puts a file's text inside a text block cannot be told apart from the user typing it: that text still
+    counts as the user's words."""
+    parts: list[str] = []
+    for block in blocks or []:
+        kind = block.get("type")
+        if kind == "text":
+            parts.append(str(block.get("text", "")))
+        elif kind in ("resource", "resource_link"):
+            parts.append(ATTACHMENT_MARK)
+    return "\n\n".join(p for p in parts if p)
+
+
 def steering_text(blocks: Any) -> str:
     """The text of a ``_session/steering`` prompt; anything but text blocks is refused (it belongs in a prompt)."""
     if not isinstance(blocks, list) or not blocks:
@@ -160,6 +179,8 @@ class Session:
     mcp: SessionMcp | None = field(default=None, repr=False)
     #: the client's name for the latest turn (``_meta.hostTurnId`` of its prompt), when it gave one
     turn_id: str | None = None
+    #: what the user typed of the current prompt (typed_prompt); the turn's text can hold more: files, a skill's prompt
+    typed: str = ""
     #: steering messages the running turn has not taken yet
     steer_queue: list[Steer] = field(default_factory=list)
     #: every steering message that waits or was taken, by request id: a repeated request adds nothing
@@ -359,10 +380,12 @@ class AcpServer(JsonRpcPeer):
         session = self._session(params)
         if session.task is not None and not session.task.done():
             raise RpcError(-32000, "a turn is already running in this session")
-        text = prompt_text(params.get("prompt") or [])
+        blocks = params.get("prompt") or []
+        text = prompt_text(blocks)
         if not text.strip():
             raise RpcError(-32602, "empty prompt")
         session.cancelled = False
+        session.typed = typed_prompt(blocks)
         session.turn_id = (params.get("_meta") or {}).get("hostTurnId")
         session.task = asyncio.ensure_future(self._turn(session, text))
         try:
@@ -525,7 +548,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         from k3code.prompting import base_prompt, build_system_prompt, prompt_profile
         from k3code.providers import make_providers
         from k3code.providers.effort import REASONING_EFFORT
-        from k3code.providers.types import normalize_tool_pairs
+        from k3code.providers.types import TYPED_KEY, normalize_tool_pairs
         from k3code.router import CooldownStore, Router, build_chain
         from k3code.routing.caller import ModelCaller
         from k3code.routing.tiers import TierRouters, router_options
@@ -636,6 +659,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
                 max_tokens=cfg.max_tokens,
                 temperature=cfg.temperature,
                 history=session.history or None,
+                prompt_meta={TYPED_KEY: session.typed} if session.typed != text else None,
             ):
                 if event.type == "tool_call" and event.tool_call:
                     announce(event.tool_call)
