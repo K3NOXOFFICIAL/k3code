@@ -202,6 +202,10 @@ def _elided(m: Message, note: str) -> Message:
         from k3code.tools.mcpcalls import late_message  # local: k3code.tools is heavy and this module is not
 
         text = late_message(str((m.meta or {})["late_result"]), late_result_tool(m), text, ELIDE_MIN_CHARS)
+    elif note and "untrusted" in (m.meta or {}):  # the note quotes what a page or a server wrote
+        from k3code.tools.mcpcalls import fence
+
+        text = fence(text)
     return dataclasses.replace(m, content=text)
 
 
