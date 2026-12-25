@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local CI for k3code: runs on your machine what the GitHub Actions workflows ci.yml and gitleaks.yml used to run, so
 # no CI minutes are spent. Areas:
-#   core     ruff check + ruff format --check (core/ and scripts/), pytest
+#   core     CHANGELOG.md line for security-sensitive code, ruff check + ruff format --check (core/ and scripts/), pytest
 #   tui      npm ci, build:ink, build, typecheck, eslint, prettier --check, vitest (minus tui/.ci-test-excludes)
 #   panes    go build ./cmd/k3, go vet and go test on the packages k3 depends on (never `go test ./...`)
 #   rust     cargo fmt --check and clippy -D warnings in rust/; full: cargo test
@@ -169,6 +169,15 @@ step() {
 
 full() { [ "$MODE" = full ]; }
 
+# changelog_step: security-sensitive code changed vs BASE (committed or not) needs a CHANGELOG.md line (lib.sh).
+# BASE...HEAD is the branch's own commits, so a merge of Main into it adds nothing; merge commits are not scanned for
+# the escape.
+changelog_step() {
+  local escape=0
+  if git log --no-merges --format=%B "$BASE..HEAD" 2>/dev/null | grep -Eiq "^changelog: none"; then escape=1; fi
+  changed_files | changelog_gate "$escape"
+}
+
 # --- areas -------------------------------------------------------------------------------------------------------
 
 area_core() {
@@ -178,6 +187,7 @@ area_core() {
     export K3CODE_REQUIRE_SANDBOX=1 # the sandbox tests must run here, never skip
     step "bubblewrap works" . bwrap --ro-bind / / --unshare-all true
   fi
+  step "changelog line" . changelog_step
   step "ruff check" core uv run ruff check . ../scripts
   step "ruff format --check" core uv run ruff format --check . ../scripts
   if full; then

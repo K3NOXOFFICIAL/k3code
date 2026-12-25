@@ -49,8 +49,12 @@ A missing tool (uv, Node, Go, gitleaks, shellcheck) fails its area with a line o
 
 - `scripts/ci/check.sh` must pass; paste its summary table into the pull request.
 - A behaviour change needs a test. A bug fix needs a test that fails without the fix.
-- Security-sensitive code (permissions, the hardline list, the sandbox, the daemon socket, redaction, bundle import and export, the updater) needs a test and a line in `CHANGELOG.md`.
+- Security-sensitive code (permissions, the hardline list, the sandbox, the daemon socket, redaction, bundle import and export, the updater) needs a test and a line in `CHANGELOG.md`. `scripts/ci/check.sh` (core area) fails a branch that changes `core/src/k3code/permissions/`, `commands/permissions_cmd.py`, `reliability/sandbox.py`, `daemon.py`, `redact.py`, `bundle.py` or `update.py` without a `CHANGELOG.md` change, and its message says what to add. A change nobody can see (a refactor, a rename) needs no line: put a line that starts with `Changelog: none - <why>` in the body of one of its commits. Tests and docs need neither.
 - Do not commit secrets, not even in tests. Use obviously fake values, and build them at run time when they would match a secret pattern. The secret scan fails on new matches.
+
+## Pull requests from a fork
+
+`merge-pr.sh` refuses a pull request from a fork. A maintainer reviews it, then fetches the fork's commits, pushes them to a branch in this repository (`git fetch <fork-url> <branch> && git push origin FETCH_HEAD:refs/heads/<new-branch>`), opens a pull request from that branch and runs `scripts/ci/merge-pr.sh <number>` on the new one. The new pull request names the original in its description, and the commits keep their authors.
 
 ## The TUI is a frozen fork
 

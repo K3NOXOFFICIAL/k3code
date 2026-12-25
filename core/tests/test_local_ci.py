@@ -259,6 +259,93 @@ def test_a_failed_npm_ci_fails_tui_and_leaves_no_stamp(tmp_path: Path) -> None:
         assert not (repo / "tui" / "node_modules" / ".k3ci-lock").exists()
 
 
+def _changelog_run(tmp: Path, files: dict[str, str], message: str = "change") -> subprocess.CompletedProcess[str]:
+    """Commit `files` on top of origin/Main in a temporary repository and run the core area's quick check."""
+    env = _env(tmp)
+    repo = _ci_repo(tmp, env)
+    _git(repo, env, "checkout", "-q", "-b", "topic")
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    _git(repo, env, "add", "-A")
+    _git(repo, env, "commit", "-q", "-m", message)
+    env.update(PATH=f"{_stub_bin(tmp)}:{env['PATH']}", K3CODE_CI_ROOT=str(repo), K3CODE_CI_LOG_DIR=str(tmp / "logs"))
+    return _run(["bash", str(CHECK), "--only", "core", "--quick"], REPO, env)
+
+
+SENSITIVE = "core/src/k3code/permissions/state.py"
+
+
+def test_the_changelog_gate_fails_security_code_without_a_changelog_line_and_says_what_to_do(tmp_path: Path) -> None:
+    r = _changelog_run(tmp_path, {SENSITIVE: "x = 1\n"})
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "FAILED: changelog line" in r.stderr
+    log = (tmp_path / "logs" / "core.log").read_text()
+    assert SENSITIVE in log
+    assert 'under "## Unreleased" in CHANGELOG.md' in log
+    assert "Changelog: none - <why>" in log
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "core/src/k3code/permissions/hardline.py",
+        "core/src/k3code/commands/permissions_cmd.py",
+        "core/src/k3code/reliability/sandbox.py",
+        "core/src/k3code/daemon.py",
+        "core/src/k3code/redact.py",
+        "core/src/k3code/bundle.py",
+        "core/src/k3code/update.py",
+    ],
+)
+def test_the_changelog_gate_covers_each_security_sensitive_path_of_contributing(tmp_path: Path, path: str) -> None:
+    assert _changelog_run(tmp_path, {path: "x = 1\n"}).returncode == 1
+
+
+def test_the_changelog_gate_passes_with_a_changelog_line(tmp_path: Path) -> None:
+    r = _changelog_run(tmp_path, {SENSITIVE: "x = 1\n", "CHANGELOG.md": "# Changelog\n"})
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"docs/a.md": "x\n", "README.md": "y\n"},
+        {"core/tests/test_permissions_state.py": "x = 1\n"},
+        {"core/src/k3code/config.py": "x = 1\n"},
+    ],
+)
+def test_the_changelog_gate_ignores_docs_tests_and_other_code(tmp_path: Path, files: dict[str, str]) -> None:
+    r = _changelog_run(tmp_path, files)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_the_changelog_gate_accepts_a_changelog_none_commit_for_a_refactor(tmp_path: Path) -> None:
+    r = _changelog_run(tmp_path, {SENSITIVE: "x = 1\n"}, "permissions: rename a helper\n\nChangelog: none - a rename")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_the_changelog_gate_does_not_count_main_merged_into_the_branch(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    repo = _ci_repo(tmp_path, env)
+    _git(repo, env, "checkout", "-q", "-b", "topic")
+    (repo / "README.md").write_text("topic\n")
+    _git(repo, env, "commit", "-q", "-am", "docs")
+    _git(repo, env, "checkout", "-q", "Main")
+    (repo / SENSITIVE).parent.mkdir(parents=True)
+    (repo / SENSITIVE).write_text("x = 1\n")  # a change that landed on Main meanwhile, with its own line elsewhere
+    _git(repo, env, "add", "-A")
+    _git(repo, env, "commit", "-q", "-m", "permissions: on Main")
+    _git(repo, env, "update-ref", "refs/remotes/origin/Main", "HEAD")
+    _git(repo, env, "checkout", "-q", "topic")
+    _git(repo, env, "merge", "-q", "--no-edit", "Main")
+    env.update(
+        PATH=f"{_stub_bin(tmp_path)}:{env['PATH']}", K3CODE_CI_ROOT=str(repo), K3CODE_CI_LOG_DIR=str(tmp_path / "logs")
+    )
+    r = _run(["bash", str(CHECK), "--only", "core", "--quick"], REPO, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
 def test_a_missing_tool_fails_its_area_with_an_install_hint(tmp_path: Path) -> None:
     env = _env(tmp_path)
     repo = _ci_repo(tmp_path, env)
