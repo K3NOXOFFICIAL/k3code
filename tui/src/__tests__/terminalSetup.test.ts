@@ -368,6 +368,29 @@ describe("configureTerminalKeybindings", () => {
     expect(writeFile).toHaveBeenCalled();
   });
 
+  it("prints the Windows Terminal sendInput snippet and writes nothing", async () => {
+    const writeFile = vi.fn().mockResolvedValue(undefined);
+    const mkdir = vi.fn().mockResolvedValue(undefined);
+
+    const result = await configureDetectedTerminalKeybindings({
+      env: { WT_SESSION: "abc" } as NodeJS.ProcessEnv,
+      fileOps: { mkdir, writeFile },
+      homeDir: "/home/me",
+      platform: "linux",
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain("Windows Terminal");
+    expect(result.message).toContain(
+      JSON.stringify({
+        command: { action: "sendInput", input: "\u001b[13;2u" },
+        keys: "shift+enter",
+      }),
+    );
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(mkdir).not.toHaveBeenCalled();
+  });
+
   it("refuses to configure IDE bindings from an SSH session", async () => {
     const result = await configureDetectedTerminalKeybindings({
       env: {

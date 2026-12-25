@@ -32,6 +32,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 - **A wandering stop no longer stops a /goal.** The checkpoint comes first (`reliability.loop_limits.wander_recoveries`, one by default). At a wandering stop after it (`wander_stop`), the next turn starts with a note to change approach and produce a result; the goal pauses at the third stop in a row without progress. Going on does not renew the checkpoint; `/goal resume` renews the checkpoint and the count of stops.
 
 ### Fixed
+- **The TUI says "task", not "k3task", and `/terminal-setup` knows Windows Terminal.** The paused note reads "task paused" and a failed pause starts with "task:", as the command is `k3code task`. In Windows Terminal (`WT_SESSION` set) `/terminal-setup` writes nothing and prints the `sendInput` action to add to its `settings.json` so Shift+Enter inserts a newline. Tests cover both.
 - **An approved rule is saved when `permissions:` in the config is empty.** An empty key crashed the write, so the rule was lost. It now counts as a config without rules.
 - **Saving a `/details` section keeps the comments in `config.yaml`.** The save changes or adds only its own line under `display.sections`; before, it rewrote the whole file.
 - **A bundle import never removes a setting with an empty key.** An empty value in the bundle, for example `permissions:` without rules, stopped the import with a validation error when you already have that setting. It now leaves what you have.
