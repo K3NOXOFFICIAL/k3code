@@ -277,20 +277,23 @@ def _line_edited(text: str, key: str, value: Any) -> str | None:
     line = yaml.safe_dump({name: value}, allow_unicode=True).rstrip("\n")
     if not 1 <= len(parents) <= 2 or not all([*parents, name]) or "\n" in line:
         return None
+    if text and not text.endswith("\n"):
+        text += "\n"
     lines = text.splitlines(keepends=True)
     start, end, indent = 0, len(lines), ""  # the lines that hold the next key, and its indent
     for depth, section in enumerate(parents):
-        head = f"{indent}{re.escape(section)}"
-        at = next((i for i in range(start, end) if re.match(rf"{head}:\s*(#.*)?$", lines[i])), None)
+        head = rf"{indent}(?P<q>['\"]?){re.escape(section)}(?P=q)\s*:"
+        block = re.compile(rf"({head})(?:\s+(?:\{{\s*\}}|null|~))?(\s*|\s+#.*\s*)$")  # no value, or an empty one
+        at = next((i for i in range(start, end) if block.match(lines[i])), None)
         if at is None:
-            if any(re.match(rf"{head}\s*:", s) for s in lines[start:end]):  # e.g. ``section: {...}``
+            if any(re.match(head, s) for s in lines[start:end]):  # e.g. ``section: {...}``
                 return None
             missing = [f"{indent}{'  ' * n}{p}:\n" for n, p in enumerate(parents[depth:])]
             missing.append(f"{indent}{'  ' * len(missing)}{line}\n")
             if depth:
                 return "".join(lines[:start] + missing + lines[start:])
-            sep = "\n" if text and not text.endswith("\n") else ""
-            return "".join([text, sep, *missing])
+            return "".join([text, *missing])
+        lines[at] = block.sub(r"\1\3", lines[at])
         start = stop = at + 1
         while stop < end and (_is_blank(lines[stop]) or _indent(lines[stop]) > len(indent)):
             stop += 1
@@ -298,8 +301,8 @@ def _line_edited(text: str, key: str, value: Any) -> str | None:
         child = next((s for s in lines[start:end] if not _is_blank(s)), None)
         indent = " " * _indent(child) if child else f"{indent}  "
     for i in range(start, end):
-        if m := re.match(rf"{indent}{re.escape(name)}:(?:[ \t]+[^#\n]*?)?([ \t]+#.*)?\n?$", lines[i]):
-            lines[i] = f"{indent}{line}{m.group(1) or ''}\n"
+        if m := re.match(rf"{indent}(['\"]?){re.escape(name)}\1:(?:[ \t]+[^#\n]*?)?([ \t]+#.*)?\n?$", lines[i]):
+            lines[i] = f"{indent}{line}{m.group(2) or ''}\n"
             return "".join(lines)
     lines.insert(start, f"{indent}{line}\n")
     return "".join(lines)

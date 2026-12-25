@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from k3code.confio import set_in_place
@@ -96,3 +97,17 @@ def test_a_same_named_key_of_another_section_is_left_alone(tmp_path: Path) -> No
 def test_a_flow_style_nested_section_is_rewritten_whole(tmp_path: Path) -> None:
     out = _set_section(tmp_path, "display:\n  sections: {tools: expanded}\n")
     assert yaml.safe_load(out) == {"display": {"sections": {"tools": "expanded", "thinking": "hidden"}}}
+
+
+@pytest.mark.parametrize(
+    ("block", "want"),
+    [
+        ("  sections: {}  # none yet\n", "  sections:  # none yet\n    thinking: hidden\n"),
+        ("  sections: null\n  mouse: false\n", "  sections:\n    thinking: hidden\n  mouse: false\n"),
+        ("  'sections':\n    tools: expanded\n", "  'sections':\n    thinking: hidden\n    tools: expanded\n"),
+        ('  sections:\n    "thinking": collapsed  # x\n', "  sections:\n    thinking: hidden  # x\n"),
+        ("  sections:", "  sections:\n    thinking: hidden\n"),
+    ],
+)
+def test_an_empty_or_quoted_section_keeps_the_comments(tmp_path: Path, block: str, want: str) -> None:
+    assert _set_section(tmp_path, MINE + "display:\n" + block) == MINE + "display:\n" + want
