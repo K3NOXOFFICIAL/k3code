@@ -930,7 +930,7 @@ export function useMainApp(gw: GatewayClient) {
       },
       pause: (row) => {
         gw.request(...pauseRowRequest(row)).catch((e: unknown) =>
-          sys(`k3task: ${rpcErrorMessage(e)}`),
+          sys(`task: ${rpcErrorMessage(e)}`),
         );
       },
       stop: (row) => {
