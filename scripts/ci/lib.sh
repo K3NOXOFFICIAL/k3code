@@ -141,3 +141,37 @@ merge_scope() {
       "$n files, $lines changed lines, nothing that needs the full check"
   fi
 }
+
+# security_sensitive FILE: true for the code CONTRIBUTING.md ("Before you open a pull request") says needs a line in
+# CHANGELOG.md: permissions, the hardline list, the sandbox, the daemon socket, redaction, bundle import and export, the
+# updater. Tests and docs are no match.
+security_sensitive() {
+  case $1 in
+    core/src/k3code/permissions/* | core/src/k3code/commands/permissions_cmd.py | core/src/k3code/reliability/sandbox.py) return 0 ;;
+    core/src/k3code/daemon.py | core/src/k3code/redact.py | core/src/k3code/bundle.py | core/src/k3code/update.py) return 0 ;;
+  esac
+  return 1
+}
+
+# changelog_gate ESCAPE ADDED: read the changed paths on stdin, one per line. Fails, with what to do, when one is
+# security_sensitive and the change adds no CHANGELOG.md line. ESCAPE is 1 when a commit says `Changelog: none - <why>`;
+# ADDED is 1 when the diff of CHANGELOG.md has an added line that is not blank.
+changelog_gate() {
+  local escape=$1 added=${2:-0} f hit=""
+  while IFS= read -r f; do
+    if security_sensitive "$f"; then hit="$hit  $f"$'\n'; fi
+  done
+  if [ -z "$hit" ] || [ "$added" = 1 ]; then return 0; fi
+  if [ "$escape" = 1 ]; then
+    echo "changelog: security-sensitive code changed; a commit says 'Changelog: none', so no CHANGELOG.md line is required"
+    return 0
+  fi
+  {
+    echo "changelog: security-sensitive code changed and CHANGELOG.md did not:"
+    printf '%s' "$hit"
+    echo "Add a line about the change under \"## Unreleased\" in CHANGELOG.md (Added, Changed or Fixed)."
+    echo "If the change has no effect a user could see (a refactor, a rename), put a line that starts with"
+    echo "'Changelog: none - <why>' in the body of one of the commits instead. Tests and docs need neither."
+  } >&2
+  return 1
+}

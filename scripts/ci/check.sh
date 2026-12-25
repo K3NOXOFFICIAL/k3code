@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local CI for k3code: runs on your machine what the GitHub Actions workflows ci.yml and gitleaks.yml used to run, so
 # no CI minutes are spent. Areas:
-#   core     ruff check + ruff format --check (core/ and scripts/), pytest
+#   core     CHANGELOG.md line for security-sensitive code, ruff check + ruff format --check (core/ and scripts/), pytest
 #   tui      npm ci, build:ink, build, typecheck, eslint, prettier --check, vitest (minus tui/.ci-test-excludes)
 #   panes    go build ./cmd/k3, go vet and go test on the packages k3 depends on (never `go test ./...`)
 #   rust     cargo fmt --check and clippy -D warnings in rust/; full: cargo test
@@ -93,9 +93,13 @@ fi
 changed_files() {
   git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null ||
     die "no $BASE to compare with: run git fetch origin (or pass --base REF)"
+  # --no-renames: a rename lists its old path too, so a git mv of a security-sensitive file to another name still counts.
+  if ! git merge-base "$BASE" HEAD >/dev/null 2>&1; then
+    echo "warning: no merge base between $BASE and HEAD (a shallow clone?): the committed changes cannot be listed; run git fetch --unshallow" >&2
+  fi
   {
-    git diff --name-only "$BASE...HEAD"
-    git diff --name-only HEAD
+    git diff --no-renames --name-only "$BASE...HEAD" 2>/dev/null || true
+    git diff --no-renames --name-only HEAD
     git ls-files --others --exclude-standard
   } | sort -u
 }
@@ -169,6 +173,21 @@ step() {
 
 full() { [ "$MODE" = full ]; }
 
+# changelog_step: security-sensitive code changed vs BASE (committed or not) needs a CHANGELOG.md line (lib.sh).
+# BASE...HEAD is the branch's own commits, so a merge of Main into it adds nothing; merge commits are not scanned for
+# the escape.
+changelog_step() {
+  local escape=0 added=0
+  # awk reads all input: grep -q quits early and SIGPIPEs git log, which pipefail turns into "no escape" on large messages.
+  # The escape needs a reason after the dash: "Changelog: none - <why>".
+  if git log --no-merges --format=%B "$BASE..HEAD" 2>/dev/null |
+    awk 'tolower($0) ~ /^changelog: none[ \t]*-[ \t]*[^ \t]/ { f = 1 } END { exit !f }'; then escape=1; fi
+  # A CHANGELOG.md change counts only when it adds a line that is not blank (committed or not; "+++" is the file header).
+  if { git diff --no-renames "$BASE...HEAD" -- CHANGELOG.md 2>/dev/null || true; git diff --no-renames HEAD -- CHANGELOG.md; } |
+    awk '/^\+\+\+/ { next } /^\+[ \t]*[^ \t]/ { f = 1 } END { exit !f }'; then added=1; fi
+  changed_files | changelog_gate "$escape" "$added"
+}
+
 # --- areas -------------------------------------------------------------------------------------------------------
 
 area_core() {
@@ -178,6 +197,7 @@ area_core() {
     export K3CODE_REQUIRE_SANDBOX=1 # the sandbox tests must run here, never skip
     step "bubblewrap works" . bwrap --ro-bind / / --unshare-all true
   fi
+  step "changelog line" . changelog_step
   step "ruff check" core uv run ruff check . ../scripts
   step "ruff format --check" core uv run ruff format --check . ../scripts
   if full; then
