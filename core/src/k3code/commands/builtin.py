@@ -7,6 +7,7 @@ from typing import Any
 
 from k3code import chain_config, checkpoints, compaction
 from k3code.commands import CommandDef, CommandRegistry, tune
+from k3code.commands._util import not_active
 from k3code.commands.autonomy import AdvisorCommand, GoCommand, PreviewCommand, ProposalsCommand, ScopeCommand
 from k3code.commands.daemon import DaemonCommand
 from k3code.commands.debug import DebugCommand
@@ -80,6 +81,8 @@ class _ModelCommand(CommandDef):
             current = (live.stored.model if live is not None else "") or ctx.config.default_model
             shown = tune.model_text(ctx.config, current, live.stored.provider if live is not None else "")
             return {"type": "message", "message": f"Current model: {shown}"}
+        if stale := not_active(ctx, session_id):
+            return stale
         key, _, rest = arg.partition(" ")
         # like config.set model: a known key, set on the session (the next turn routes on stored.model); it used to
         # change only config.default_model, which a session with its own model never read, and took any typo
@@ -130,6 +133,8 @@ class _ProviderCommand(CommandDef):
             active = active_provider(config, live.stored.provider if live is not None else "")
             rows = [f"{'*' if n == active else ' '} {n}" for n in names]
             return {"type": "message", "message": "Providers (* = active):\n" + "\n".join(rows)}
+        if stale := not_active(ctx, session_id):
+            return stale
         save = "--save" in words
         rest = [w for w in words if w != "--save"]
         if len(rest) == 2 and rest[0] == "edit" and not save:

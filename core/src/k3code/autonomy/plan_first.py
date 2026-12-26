@@ -241,7 +241,7 @@ class PlanFirst:
     async def _planning_turn(self, session: Any, text: str, verdict: ScopeVerdict) -> _Captured:
         server = self.server
         sid = session.session_id
-        router = server.tier_routers().get(Tier.STRONG)
+        router = server.routers_for(sid).get(Tier.STRONG)
         cap = _Captured()
         plan_id = f"plan-{uuid.uuid4().hex[:8]}"
 
@@ -312,7 +312,7 @@ class PlanFirst:
             session=sid,
             task_kind=TaskKind.PLAN,
             tool_output_chars=tool_output_chars(server.config),
-            context_window=router_window(server.config, router, server._active_model(session)),
+            context_window=router_window(server.config_for(session), router, server._active_model(session)),
         )
         loop.hooks = userhooks.load(session.perms.cwd, sid)  # the planner's read tools see the user's hooks too
         loop.max_turns_stop_message = False  # its last text is taken as the plan: a stop notice is not one

@@ -106,6 +106,9 @@ class ProviderEntry(BaseModel):
     #: long prompt for minutes before its first token needs a higher ``stall_first_seconds``.
     stall_first_seconds: float | None = Field(default=None, gt=0)
     stall_idle_seconds: float | None = Field(default=None, gt=0)
+    #: ``k3code acp`` only: a client may set the model option to ``<name>/<any model id>``. That session then sends to
+    #: this block alone, with no failover to the others. For a client that keeps the model catalogue itself.
+    open_models: bool = False
 
     @field_validator("tool_profile")
     @classmethod

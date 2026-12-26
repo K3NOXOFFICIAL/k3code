@@ -229,7 +229,7 @@ class ReviewCommand(CommandDef):
             user = f"{user}\n\nAdditional context:\n{context}"
 
         async def job() -> str:
-            raw = await ctx.oneshot(rubric, user, model_key=model, max_tokens=4096)
+            raw = await ctx.oneshot(rubric, user, model_key=model, max_tokens=4096, session_id=session_id or "")
             try:
                 result = parse_findings(raw)
             except ValueError as e:

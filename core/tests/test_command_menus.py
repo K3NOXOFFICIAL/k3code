@@ -1028,19 +1028,19 @@ async def only_bare_opens(tmp_path, monkeypatch, name, args):
 
 
 async def test_autocompact_menu(tmp_path, monkeypatch):
-    await only_bare_opens(tmp_path, monkeypatch, "autocompact", "80% --session")
+    await only_bare_opens(tmp_path, monkeypatch, "autocompact", "80% --global")
     _, choose, run = await session_menu(tmp_path, monkeypatch, "autocompact")
     _, asked = await choose(Action="Set", Limit="auto")
     for limit in [*asked[1][0]["choices"], "90k", "100,000", "55.5%"]:
         assert (await choose(Action="Set", Limit=limit))[0] == f"/autocompact {shlex.quote(limit)}"
-        line, _ = await choose(Action="Set for this session", Limit=limit)
-        assert line.startswith("/autocompact --session ") and "For this session only:" in await run(line)
+        line, _ = await choose(Action="Set as default", Limit=limit)
+        assert line.startswith("/autocompact --global ") and "Saved in" in await run(line)
     for bad in ("reset", "--session", "soon", "5", "99%"):
         with pytest.raises(menu_mod.NothingToChoose):
             await choose(Action="Set", Limit=bad)
     assert (await choose(Action="Set"))[0] is None
-    line, _ = await choose(Action="Reset this session")
-    assert line == "/autocompact reset --session" and "back to the config" in await run(line)
+    line, _ = await choose(Action="Reset")
+    assert line == "/autocompact reset" and "back to the default" in await run(line)
 
 
 async def test_artifacts_menu(tmp_path, monkeypatch):

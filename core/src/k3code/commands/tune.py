@@ -13,6 +13,7 @@ from typing import Any
 
 from k3code import chain_config
 from k3code.commands import CommandDef
+from k3code.commands._util import not_active
 from k3code.context_budget import context_window, window_override
 from k3code.providers.effort import LEVELS as EFFORT_LEVELS
 from k3code.providers.effort import takes_effort
@@ -48,7 +49,8 @@ class TuneRequest:
     scope: str = "session"
     reason: str = ""  # free text after ``/model <key>``, kept with the model_switch record
     alias: tuple[str, str] | None = None  #: (real model id, display name); "" as the name removes the alias
-    context_window: tuple[str, int] | None = None  #: (real model id, tokens); 0 removes the override
+    #: (real model id, tokens) of this session, or with scope ``default`` also of new ones; 0 removes the override
+    context_window: tuple[str, int] | None = None
 
     @property
     def empty(self) -> bool:
@@ -281,6 +283,16 @@ def state_line(config: Any, live: Any) -> str:
     return f"Model: {model} · Effort: {effort} · Ultracode: {'on' if live.ultra_mode == 'ultracode' else 'off'}"
 
 
+def _with_window(windows: dict[str, int] | None, model_id: str, tokens: int) -> dict[str, int]:
+    rest = {k: v for k, v in (windows or {}).items() if k != model_id}
+    return {**rest, model_id: tokens} if tokens else rest
+
+
+def _view(ctx: Any, live: Any) -> Any:
+    """The config as the session sees it: with its own context windows."""
+    return ctx.config_for(live) if live is not None else ctx.config
+
+
 def apply_tune(ctx: Any, live: Any, req: TuneRequest) -> TuneOutcome:
     """Validate ``req``, then apply it to ``live`` (None: no session) and the config. Raises :class:`TuneError`
     before anything changed; a default model that cannot be saved applies nothing either."""
@@ -324,6 +336,7 @@ def apply_tune(ctx: Any, live: Any, req: TuneRequest) -> TuneOutcome:
 
     changed: list[str] = []
     lines: list[str] = []
+    session_changed = False
     if req.alias is not None:  # saved first: a write that fails raises before anything else changed
         model_id, name = req.alias
         try:
@@ -337,20 +350,26 @@ def apply_tune(ctx: Any, live: Any, req: TuneRequest) -> TuneOutcome:
         lines.append(f"{model_id} shown as: {name}" if name else f"Alias of {model_id} removed")
     if req.context_window is not None:  # saved before the session changes, like the alias
         model_id, tokens = req.context_window
-        try:
-            wrote_w, _ = chain_config.set_context_window(model_id, tokens)
-        except chain_config.ChainEditError as e:
-            raise TuneError(f"Could not save the context window: {e}") from e
-        windows = {k: v for k, v in (config.context_windows or {}).items() if k != model_id}
-        config.context_windows = {**windows, model_id: tokens} if tokens else windows
-        if wrote_w:
-            changed.append("context_window")
+        if live is None or req.scope == "default":
+            try:
+                wrote_w, _ = chain_config.set_context_window(model_id, tokens)
+            except chain_config.ChainEditError as e:
+                raise TuneError(f"Could not save the context window: {e}") from e
+            config.context_windows = _with_window(config.context_windows, model_id, tokens)
+            if wrote_w:
+                changed.append("context_window")
+        if live is not None:
+            old_windows = live.stored.meta.get("context_windows") or {}
+            windows = {**old_windows, model_id: tokens}  # 0 also hides a window the session started with
+            live.stored.meta["context_windows"] = windows
+            session_changed = True
+            if windows != old_windows and "context_window" not in changed:
+                changed.append("context_window")
         lines.append(
             f"{model_id} context window: {tokens} tokens"
             if tokens
-            else f"Context window of {model_id} reset to {context_window(config, model_id)} tokens"
+            else f"Context window of {model_id} reset to {context_window(_view(ctx, live), model_id)} tokens"
         )
-    session_changed = False
     if req.model is not None:
         key = req.model
         old = current_model(config, live)
@@ -493,7 +512,7 @@ def snapshot(ctx: Any, live: Any) -> dict[str, Any]:
         "model": current_model(config, live),
         "default_model": config.default_model,
         "has_session": live is not None,
-        "models": _model_rows(config, current_model(config, live), _pinned(live)),
+        "models": _model_rows(_view(ctx, live), current_model(config, live), _pinned(live)),
         "providers": _provider_rows(config, active_provider(config, _pinned(live))),
         "provider": active_provider(config, _pinned(live)),
         "efforts": list(EFFORT_LEVELS),
@@ -514,6 +533,8 @@ class TuneCommand(CommandDef):
 
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
         live = ctx.sessions.get(session_id) if session_id else None
+        if arg.strip() and (stale := not_active(ctx, session_id)):
+            return stale
         try:
             req = parse_tune(ctx.config, arg)
         except TuneError as e:

@@ -396,7 +396,7 @@ async def test_escalate_false_never_moves_up_a_tier_on_chain_exhausted():
             asked.append(tier)
             return Down()
 
-    caller = ModelCaller(lambda: Routers(), SimpleNamespace(task_tiers=None), None)
+    caller = ModelCaller(lambda _sid: Routers(), SimpleNamespace(task_tiers=None), None)
     with pytest.raises(ChainExhausted):
         await caller.complete(TaskKind.TITLE, prompt(10), escalate=False)
     assert asked == [tier_for(TaskKind.TITLE)]

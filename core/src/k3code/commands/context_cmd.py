@@ -47,7 +47,7 @@ class ContextCommand(CommandDef):
         live = ctx.sessions.get(session_id) if session_id else None
         if live is None:
             return reply("No active session.")
-        model_id = live.stored.model or ctx.config.default_model
+        model_id, config = ctx._active_model(live), ctx.config_for(live)
         prompt = build_system_prompt(
             live.system_prompt,
             cwd=live.perms.cwd,
@@ -66,5 +66,9 @@ class ContextCommand(CommandDef):
         conversation = [m for m in live.stored.messages if m.get("role") != "system"]
         rows = context_rows(prompt, schemas, _estimate_tokens(conversation))
         return reply(
-            render_context(rows, context_window(ctx.config, model_id), compact_threshold(ctx.config, model_id))
+            render_context(
+                rows,
+                context_window(config, model_id),
+                compact_threshold(config, model_id, ctx.autocompact_policy(live)),
+            )
         )

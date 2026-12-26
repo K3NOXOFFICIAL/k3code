@@ -98,7 +98,7 @@ async def test_status_says_when_the_session_compacts(tmp_path, monkeypatch):
 
 async def test_a_limit_is_saved_in_the_user_config_and_applies_at_once(tmp_path, monkeypatch):
     server, live = await seed(tmp_path, monkeypatch, Recording(), context={"keep_messages": 6})
-    res = await cmd(server, "/autocompact 3k", live.session_id)
+    res = await cmd(server, "/autocompact 3k --global", live.session_id)
     assert "Saved in" in res["output"] and "at 3,000 tokens" in res["output"]
     assert confio.read_yaml(user_config_path())["context"] == {"compact_at_tokens": 3000}
     assert res["autocompact"]["mode"] == "tokens" and res["autocompact"]["threshold"] == 3000
@@ -111,18 +111,18 @@ async def test_the_other_context_keys_survive_a_change(tmp_path, monkeypatch):
     server, live = await seed(tmp_path, monkeypatch, Recording())
     user_config_path().parent.mkdir(parents=True, exist_ok=True)
     user_config_path().write_text("context:\n  keep_messages: 5\n  compact_at_ratio: 0.5\nmodels: {}\n")
-    await cmd(server, "/autocompact 200k", live.session_id)
+    await cmd(server, "/autocompact 200k --global", live.session_id)
     assert confio.read_yaml(user_config_path())["context"] == {"keep_messages": 5, "compact_at_tokens": 200_000}
-    await cmd(server, "/autocompact auto", live.session_id)
+    await cmd(server, "/autocompact auto --global", live.session_id)
     assert confio.read_yaml(user_config_path())["context"] == {"keep_messages": 5}
-    await cmd(server, "/autocompact off", live.session_id)
+    await cmd(server, "/autocompact off --global", live.session_id)
     assert confio.read_yaml(user_config_path())["context"] == {"keep_messages": 5, "autocompact": False}
     await server.close()
 
 
 async def test_off_compacts_nothing_on_its_own_and_on_restores_the_limit(tmp_path, monkeypatch):
     server, live = await seed(tmp_path, monkeypatch, Recording())
-    await cmd(server, "/autocompact 3k", live.session_id)  # saved in the user config, as /autocompact off will be
+    await cmd(server, "/autocompact 3k", live.session_id)
     await cmd(server, "/autocompact off", live.session_id)
     before = len(live.stored.messages)
     assert await server._maybe_compact(live) == 0 and len(live.stored.messages) == before
@@ -159,7 +159,7 @@ async def test_bad_input_prints_the_usage_and_changes_nothing(tmp_path, monkeypa
         "/autocompact 10",
         "/autocompact 1 2",
         "/autocompact --bogus",
-        "/autocompact reset",
+        "/autocompact reset --global",
     ):
         out = (await cmd(server, line, live.session_id))["output"]
         assert "/autocompact" in out, line
@@ -206,13 +206,14 @@ def test_a_share_with_a_decimal_is_shown_as_typed_and_a_typo_of_a_limit_is_refus
             parse_changes(word)
 
 
-async def test_a_saved_limit_says_when_this_session_keeps_its_own(tmp_path, monkeypatch):
+async def test_a_change_is_for_this_session_and_global_is_for_it_and_new_ones(tmp_path, monkeypatch):
     server, live = await seed(tmp_path, monkeypatch, Recording())
-    await cmd(server, "/autocompact off --session", live.session_id)
-    res = await cmd(server, "/autocompact 3k", live.session_id)  # saved for the other sessions
-    assert "Saved in" in res["output"] and "This session keeps its own setting" in res["output"]
-    assert "Auto-compact is off" in res["output"] and res["autocompact"]["session_only"]
-    await cmd(server, "/autocompact reset --session", live.session_id)
-    res = await cmd(server, "/autocompact 4k", live.session_id)
-    assert "keeps its own setting" not in res["output"] and "at 4,000 tokens" in res["output"]
+    res = await cmd(server, "/autocompact 3k", live.session_id)
+    assert "For this session only" in res["output"] and res["autocompact"]["session_only"]
+    assert not user_config_path().exists()
+    res = await cmd(server, "/autocompact 4k --global", live.session_id)
+    assert "Saved in" in res["output"] and "at 4,000 tokens" in res["output"]
+    assert "your other sessions keep their own setting" in res["output"]
+    await cmd(server, "/autocompact reset", live.session_id)  # back to the default, which is now 4k
+    assert "at 4,000 tokens" in (await cmd(server, "/autocompact", live.session_id))["output"]
     await server.close()

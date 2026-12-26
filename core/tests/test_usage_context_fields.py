@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from k3code.context_budget import AutoCompact
 from k3code.gateway.server import _session_usage, _usage_payload
 from k3code.providers.types import Usage
 
@@ -50,6 +51,9 @@ def _server(session, *, estimate=1234, window=200_000):
         config=SimpleNamespace(default_model="m"),
         _request_tokens=lambda _s: estimate,
         _context_max=lambda _s: window,
+        config_for=lambda _s: SimpleNamespace(models={}, context={}, context_windows={"m": window}),
+        autocompact_policy=lambda _s: AutoCompact(),
+        _active_model=lambda _s: "m",
     )
 
 

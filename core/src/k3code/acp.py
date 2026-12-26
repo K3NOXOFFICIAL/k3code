@@ -569,11 +569,18 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         mcp = session.mcp or SessionMcp([], session.cwd)
         if notice := await mcp.connect():
             server.update(sid, _chunk(f"{notice}\n\n"))
-        providers = make_providers(cfg.providers)
         cooldowns = CooldownStore(path=_cooldown_path())
+        made: dict[tuple[str, ...], list[Any]] = {}  # by block names: a model of another block needs its provider
+
+        def providers_of(cfg: Any) -> list[Any]:
+            names = tuple(p.name for p in cfg.providers)
+            if names not in made:
+                made[names] = make_providers(cfg.providers)
+            return made[names]
 
         def make_router(cfg: Any) -> Router:
-            return Router(build_chain(providers, _resolve_model_specs(cfg)), cooldowns=cooldowns, **router_options(cfg))
+            chain = build_chain(providers_of(cfg), _resolve_model_specs(cfg))
+            return Router(chain, cooldowns=cooldowns, **router_options(cfg))
 
         router = make_router(cfg)
         reliability = _build_reliability(cfg, session=sid)
@@ -628,10 +635,10 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         except Exception:  # noqa: BLE001 - a config.yaml broken since the start keeps the default, as in the gateway
             user_permissions = {}
         classifier = classifier_settings(cfg, user_permissions)
-        tiers = TierRouters(providers, cfg, cooldowns=cooldowns)
+        tiers = TierRouters(providers_of(cfg), cfg, cooldowns=cooldowns)
         loop.classify_call = (
             call_judge(
-                ModelCaller(lambda: tiers, cfg, None),
+                ModelCaller(lambda _sid: tiers, cfg, None),
                 classifier,
                 session_id=sid,
                 cache=session.classifier_cache,
@@ -653,10 +660,12 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         loop.take_steer = lambda: server.take_steer(session)
 
         def follow_settings() -> None:
+            nonlocal tiers
             REASONING_EFFORT.set(running.effort)  # this turn's task only; read by the providers
-            if running.model != running.config.default_model:
-                running.config = running.config.model_copy(update={"default_model": running.model})
+            if running.follow(settings):
                 switched = make_router(running.config)
+                tiers = TierRouters(providers_of(running.config), running.config, cooldowns=cooldowns)
+                reliability.register_providers(switched.chain)
                 loop.use_router(switched, router_window(running.config, switched, running.model))
 
         loop.before_request = follow_settings
@@ -713,7 +722,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
                 session.history = normalize_tool_pairs(kept)
             await _reap_jobs(sid)
             await reliability.stop()
-            await _close_providers(providers)
+            await _close_providers([p for providers in made.values() for p in providers])
 
     return run_turn
 

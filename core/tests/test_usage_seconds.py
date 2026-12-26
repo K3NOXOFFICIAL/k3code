@@ -100,7 +100,7 @@ async def test_side_call_row_carries_seconds(tmp_path: Path):
             return SlowRouter()
 
     db = UsageDB(tmp_path / "usage.db")
-    caller = ModelCaller(lambda: Routers(), Settings(providers=[]), db)
+    caller = ModelCaller(lambda _sid: Routers(), Settings(providers=[]), db)
     await caller.complete("title", [Message(role="user", content="x")], session_id="s")
     (row,) = [r for r in _rows(db) if r["kind"] == "call"]
     db.close()

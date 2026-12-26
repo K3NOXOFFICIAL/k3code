@@ -29,6 +29,7 @@ from k3code.prompting import subagent_system_prompt
 from k3code.providers.types import ToolCall
 from k3code.reliability.governor import Governor
 from k3code.reliability.hooks import Reliability, ReliabilityFlags, ReliabilitySettings
+from k3code.routing.caller import ATTEMPT
 from k3code.routing.tiers import TaskKind, Tier, tier_for
 from k3code.subagents import worktree as wt_mod
 from k3code.subagents.types import AgentType, load_agent_types
@@ -536,7 +537,7 @@ class SubagentManager:
             task_kind=TaskKind.SUBAGENT.value,
             approval_callback=getattr(parent, "_approval_cb", None),
             tool_output_chars=tool_output_chars(server.config),
-            context_window=router_window(server.config, router, server._active_model(parent)),
+            context_window=router_window(server.config_for(parent), router, server._active_model(parent)),
         )
         loop.parallel_tasks = False  # its children (depth 2) take no slot: one at a time, as before
         from k3code.extratools import register_skill_tool
@@ -596,13 +597,14 @@ class SubagentManager:
 
     async def _drive(self, parent: Any, h: Handle, atype: AgentType, prompt: str, cwd: Path) -> None:
         server = self.server
-        server._ensure_router(parent.stored.model or None, parent.stored.provider)
         reliability = child_reliability(server.config, h.id, server._home())
         parent_approval = await server._approval_callback_for(parent)
         parent._approval_cb = parent_approval  # noqa: SLF001 - shared with every child of this session
         loop = self.build_loop(parent, h, atype, cwd, reliability)
         h.loop = loop
         final = ""
+        attempt: list[str] = []  # (provider, model) of this child's latest call; the server's is any session's
+        ATTEMPT.set(attempt)
         try:
             stream = loop.run(prompt, max_tokens=server.config.max_tokens, temperature=server.config.temperature)
             seen: set[str] = set()  # call ids already counted (claude_cli streams them, then repeats them on done)
@@ -641,7 +643,7 @@ class SubagentManager:
                         final = msg.content
                         if msg.tool_calls:
                             self._emit(parent, "subagent.progress", h, text=msg.content.strip()[:200])
-                    h.model = server.last_attempt[1] or h.model
+                    h.model = (attempt or server.last_attempt)[1] or h.model
         finally:
             h.result = final.strip()
             with contextlib.suppress(Exception):  # evidence for a goal judge: never the child's outcome

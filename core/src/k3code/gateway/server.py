@@ -81,6 +81,7 @@ from k3code.context_budget import (
     context_window,
     overhead_tokens,
     router_window,
+    session_defaults,
 )
 from k3code.context_select import decide, decision_settings
 from k3code.errors import AllProvidersUnreachable, ChainExhausted, ContextOverflow
@@ -156,7 +157,7 @@ from k3code.research.fetch import WebFetcher
 from k3code.research.flow import Research
 from k3code.research.tools import register_web_tools
 from k3code.router import CooldownStore, Router, RouterEvent, build_chain
-from k3code.routing.caller import ModelCaller
+from k3code.routing.caller import ATTEMPT, ModelCaller
 from k3code.routing.tiers import (
     Escalation,
     TaskKind,
@@ -306,6 +307,7 @@ class LiveSession:
         self.session_id = session_id
         self.stored = stored
         self.server = server
+        self._pin_settings()
         self.loop: AgentLoop | None = None
         self.turn_task: asyncio.Task[None] | None = None
         self._tools_cache: dict[str, list[str]] | None = None  # banner info, see live_info
@@ -640,6 +642,22 @@ class LiveSession:
             )
         return out
 
+    def _pin_settings(self) -> None:
+        """Give the session its own model, provider, context windows and compaction policy, once.
+
+        What it left open followed the shared config, so making something the default from one session changed every
+        other one. A default is what a session starts with; from then on only the session itself changes it."""
+        config, stored = self.server.config, self.stored
+        known = stored.provider in [p.name for p in config.providers] or not config.providers
+        if stored.model and stored.provider and known and "defaults" in stored.meta:
+            return
+        stored.model = stored.model or config.default_model
+        if not (stored.provider and known):  # also a block that is gone: move once, then stay there
+            stored.provider = active_provider(config)
+        stored.meta.setdefault("defaults", session_defaults(config))
+        if stored.messages:  # an empty session keeps its pins with its first save
+            self.server.store.save_settings(stored)
+
     def live_info(self) -> dict[str, Any]:
         """SessionLiveInfo payload for session.create/resume/activate results."""
         config = self.server.config
@@ -859,6 +877,7 @@ class GatewayServer:
         #: config keys the files held at the last read (apply_file_config resets the ones that have since gone)
         self._file_keys: set[str] = _file_keys(default_project_dir())
         self.store = store or SessionStore(self._home() / "sessions.db")
+        self.store.pin_defaults(self.config.default_model, active_provider(self.config), session_defaults(self.config))
         self._stdin = stdin
         self._stdout = stdout
         self.commands: CommandRegistry = build_commands()
@@ -917,7 +936,7 @@ class GatewayServer:
         #: (provider, model) of the most recent router attempt on any task (side calls read it).
         self.last_attempt: tuple[str, str] = ("", "")
         self.model_caller = ModelCaller(
-            self.tier_routers,
+            self.routers_for,
             self.config,
             self.usage,
             emit=lambda t, p: self.emit(t, p),
@@ -1970,6 +1989,24 @@ class GatewayServer:
         routers are cached per key and first block, and a first block that is the first in config order shares the
         plain key's routers.
         """
+        tiers, key, first = self._routers(model, provider)
+        if tiers is self._tiers and self.router is not None and (self._chain_key, self._chain_provider) == (key, first):
+            return tiers  # already the current ones
+        self._tiers = tiers
+        self.router = tiers.get(Tier.MAIN)
+        self._chain_key, self._chain_provider = key, first
+        return tiers
+
+    def routers_for(self, session_id: str = "") -> TierRouters:
+        """The routers of a side call (title, compaction, judge, classifier): those of its own session, else of the
+        session this task works for. Never those of whichever session ran a turn last."""
+        session = self.live.get(session_id) or _ctx_session.get()
+        if session is None:
+            return self._routers()[0]
+        return self._routers(session.stored.model or None, session.stored.provider)[0]
+
+    def _routers(self, model: str | None = None, provider: str = "") -> tuple[TierRouters, str, str]:
+        """(routers, model key, first block) for a session's settings; leaves ``self.router`` alone."""
         key = model or self.config.default_model
         first = active_provider(self.config, provider)
         if self.config.providers and first == self.config.providers[0].name:
@@ -1977,7 +2014,7 @@ class GatewayServer:
         # _router_cfg None: a router injected from outside (tests) is taken as is
         current = self._router_cfg is None or self._router_cfg is self.config.providers
         if self.router is not None and self._chain_key == key and self._chain_provider == first and current:
-            return self.tier_routers()
+            return self.tier_routers(), key, first
         if self._router_cfg is not self.config.providers:  # first build, or the provider config was replaced
             self._swap_providers()
             self._router_cache = {}
@@ -1994,10 +2031,7 @@ class GatewayServer:
                 main_key=key,
                 first_provider=first,
             )
-        self._tiers = tiers
-        self.router = tiers.get(Tier.MAIN)
-        self._chain_key, self._chain_provider = key, first
-        return tiers
+        return tiers, key, first
 
     def _swap_providers(self) -> None:
         """Providers for ``config.providers``: a block whose settings did not change keeps its provider.
@@ -2098,8 +2132,9 @@ class GatewayServer:
             )
             rel.events.add(lambda e: self._on_reliability_event(session, e), key="gateway")
             session.reliability = rel
-        assert self.router is not None
-        session.reliability.register_providers(self.router.chain)
+        tiers = self.routers_for(session.session_id)
+        router = self.router if tiers is self._tiers and self.router is not None else tiers.get(Tier.MAIN)
+        session.reliability.register_providers(router.chain)
         try:
             await session.reliability.start()
         except Exception as e:  # noqa: BLE001 - the turn still runs, without offline pause/resume
@@ -2128,6 +2163,8 @@ class GatewayServer:
         sid = sess.session_id if sess else ""
         if event.kind == "router.attempt":
             self.last_attempt = (event.provider, event.model)
+            if (seen := ATTEMPT.get()) is not None:  # the call this task makes, not another session's
+                seen[:] = self.last_attempt
             if sess is not None:
                 sess.last_entry = (event.provider, event.model)
                 sess.last_tier = str(event.extra.get("tier", "main"))
@@ -2712,7 +2749,7 @@ class GatewayServer:
                 )
             )
             or None,
-            context_window=router_window(self.config, router, self._active_model(session)),
+            context_window=router_window(self.config_for(session), router, self._active_model(session)),
         )
         loop.on_unsandboxed = session.notify_unsandboxed
         loop.on_home_started = session.notify_home_started
@@ -2811,8 +2848,9 @@ class GatewayServer:
             raise
 
     def autocompact_policy(self, session: LiveSession) -> AutoCompact:
-        """When ``session`` is compacted on its own: its own /autocompact --session setting, else the config's."""
-        return autocompact_policy(self.config, session.stored.meta.get("autocompact"))
+        """When ``session`` is compacted on its own: its /autocompact setting, or the default it started with."""
+        meta = session.stored.meta
+        return autocompact_policy(self.config, meta.get("autocompact") or meta["defaults"]["autocompact"])
 
     def _active_model(self, session: LiveSession) -> str:
         """The model id the session's main tier sends to first (what its context window is looked up by)."""
@@ -2841,7 +2879,13 @@ class GatewayServer:
 
     def _context_max(self, session: LiveSession) -> int:
         """The window of the session's active model: the denominator of the context usage shown to clients."""
-        return context_window(self.config, self._active_model(session))
+        return context_window(self.config_for(session), self._active_model(session))
+
+    def config_for(self, session: LiveSession) -> Any:
+        """The shared config with the session's own context windows (``/tune``) in place of the default ones."""
+        meta = session.stored.meta
+        windows = {**meta["defaults"]["context_windows"], **(meta.get("context_windows") or {})}
+        return self.config.model_copy(update={"context_windows": {m: n for m, n in windows.items() if n}})
 
     async def _run_one_turn(
         self, session: LiveSession, text: str, *, hooked: userhooks.HookOutcome | None = None
@@ -2851,6 +2895,7 @@ class GatewayServer:
         ``hooked``: the outcome of the user's hooks when the caller already ran them for ``text``."""
         if self.halted:  # /daemon pause: nothing reaches a provider; the caller pauses the goal (status 'halted')
             return "halted", ""
+        session._pin_settings()
         tiers = self._ensure_router(session.stored.model or None, session.stored.provider)
         assert self.router is not None
         session.turn_id = uuid.uuid4().hex[:12]
@@ -3310,7 +3355,7 @@ class GatewayServer:
                     question,
                     session_id=session.session_id,
                     system=advisor.TOOL_SYSTEM,
-                    router=None if key == advisor.STRONG else self._router_for(key),
+                    router=None if key == advisor.STRONG else self._router_for(key, session.session_id),
                     max_tokens=1500,
                     timeout=180,
                 )
@@ -3345,7 +3390,7 @@ class GatewayServer:
                 "The agent's attempt stalled. Say why, and give concrete next steps with a different approach.",
                 session_id=session.session_id,
                 system=advisor.TOOL_SYSTEM,
-                router=None if key == advisor.STRONG else self._router_for(key),
+                router=None if key == advisor.STRONG else self._router_for(key, session.session_id),
                 max_tokens=1000,
                 timeout=120,
             )
@@ -3408,7 +3453,7 @@ class GatewayServer:
         policy = self.autocompact_policy(session)
         if not force and not policy.enabled:
             return 0  # /autocompact off: the user runs /compact
-        if not force and estimate < compact_threshold(self.config, self._active_model(session), policy):
+        if not force and estimate < compact_threshold(self.config_for(session), self._active_model(session), policy):
             return 0
         last = session.stored.meta.get("compaction") or {}
         if not force and len(messages) < int(last.get("messages_after", 0)) + compaction.MIN_NEW_MESSAGES:
@@ -3467,8 +3512,8 @@ class GatewayServer:
         model = self._active_model(session)
         budget = {
             "tokens": self._request_tokens(session),
-            "threshold": compact_threshold(self.config, model, self.autocompact_policy(session)),
-            "window": context_window(self.config, model),
+            "threshold": compact_threshold(self.config_for(session), model, self.autocompact_policy(session)),
+            "window": context_window(self.config_for(session), model),
         }
         return compaction.build_state_block(goal=goal, jobs=tool_jobs.list_jobs(session.session_id), budget=budget)
 
@@ -3799,18 +3844,27 @@ class GatewayServer:
         live.emit("session.info", live.live_info())
         return live
 
-    def _router_for(self, key: str | None) -> Router:
-        """A throwaway-cache router for one-shot calls (review, goal judge), independent of the turn router."""
+    def _router_for(self, key: str | None, session_id: str = "") -> Router:
+        """A throwaway-cache router for one-shot calls (review, goal judge), independent of the turn router.
+
+        ``session_id``: that session's provider block goes first, as in its turns."""
         key = key or self.config.default_model
-        cache: dict[str, Router] = self.__dict__.setdefault("_oneshot_routers", {})
-        if key not in cache:
+        live = self.live.get(session_id)
+        first = active_provider(self.config, live.stored.provider if live is not None else "")
+        cache: dict[Any, Router] = self.__dict__.setdefault("_oneshot_routers", {})
+        plain = not self.config.providers or first == self.config.providers[0].name
+        cache_key = key if plain else (key, first)
+        if cache_key not in cache:
             if not self.providers:
                 self.providers = make_providers(self.config.providers)
-            chain = build_chain(self.providers, _resolve_model_specs(self.config, key))
-            cache[key] = Router(
+            pairs = list(zip(self.providers, _resolve_model_specs(self.config, key), strict=False))
+            if not plain:
+                pairs.sort(key=lambda ps: getattr(ps[0], "name", "") != first)
+            chain = build_chain([p for p, _ in pairs], [s for _, s in pairs])
+            cache[cache_key] = Router(
                 chain, cooldowns=self.cooldowns, on_event=self._on_router_event, **router_options(self.config)
             )
-        return cache[key]
+        return cache[cache_key]
 
     async def oneshot(
         self,
@@ -3831,7 +3885,7 @@ class GatewayServer:
         if kind is not None and model_key is None:
             res = await self.model_caller.complete(kind, messages, session_id=session_id, max_tokens=max_tokens)
             return res.text
-        router = self._router_for(model_key)
+        router = self._router_for(model_key, session_id)
         # the chain already holds each provider's resolved model; an explicit model= would override it with the key
         msg = await router.complete(messages, [], max_tokens=max_tokens)
         return msg.content or ""
@@ -4254,6 +4308,9 @@ class GatewayServer:
             stored.meta["reasoning_effort"] = src.reasoning_effort
         if src.ultra_mode != "off":
             stored.meta["ultra_mode"] = src.ultra_mode
+        for key in ("defaults", "context_windows", "autocompact"):
+            if key in src.stored.meta:
+                stored.meta[key] = copy.deepcopy(src.stored.meta[key])
         if background:
             stored.meta["background"] = True
             stored.meta["origin_session"] = src.session_id
@@ -4880,10 +4937,11 @@ async def _session_create(server: GatewayServer, params: dict[str, Any]) -> dict
         stored.meta["background"] = True
     if ultra == "ultracode":  # kept in the meta, so a resume and a /fork of this session have it
         stored.meta["ultra_mode"] = ultra
-    if params.get("background") or ultra == "ultracode":
+    if params.get("effort"):  # kept as well: a reload dropped it
+        stored.meta["reasoning_effort"] = params["effort"]
+    if stored.meta:
         await server._save_stored(stored)
     live = LiveSession(stored.session_id, stored, server)
-    live.reasoning_effort = params.get("effort")
     server.session = live
     if server.learning.enabled and not params.get("background"):
         server.learning.spawn(server.learning.prepare_project(live))
@@ -5559,7 +5617,7 @@ async def _tune_get(server: GatewayServer, params: dict[str, Any]) -> dict[str, 
 
 async def _tune_set(server: GatewayServer, params: dict[str, Any]) -> dict[str, Any]:
     """``tune.set {session_id?, model?, effort?, ultra_mode?, scope?}``: validate all, apply all or nothing."""
-    session = server._session_for(params.get("session_id"))
+    session = _named_session(server, params)
     try:
         outcome = tune_cmd.apply_tune(server, session, tune_cmd.request_from_params(params))
     except tune_cmd.TuneError as e:
@@ -6253,6 +6311,11 @@ async def _provider_edit(server: GatewayServer, params: dict[str, Any]) -> dict[
                 raise _InvalidParams(f"could not edit {name}: {e.strerror or type(e).__name__}") from None
 
     backup = await asyncio.to_thread(commit)
+    if new_name is not None:  # the sessions that use this block keep it under its new name
+        server.store.rename_provider(name, new_name)
+        for live in server.live.values():
+            if live.stored.provider == name:
+                live.stored.provider = new_name
     reply: dict[str, Any] = {"backup": backup}
     try:
         chain_config.reload_providers(server)
@@ -6282,6 +6345,14 @@ async def _model_disconnect(server: GatewayServer, params: dict[str, Any]) -> di
         "disconnected": True,
         "provider": _option_for(server, params, entry.name),
     }
+
+
+def _named_session(server: GatewayServer, params: dict[str, Any]) -> LiveSession | None:
+    """The session a change is for. An id that is not live is an error: the change would land on the default."""
+    session = server._session_for(params.get("session_id"))
+    if session is None and params.get("session_id"):
+        raise _InvalidParams(f"session {params['session_id']} is not active; nothing was changed")
+    return session
 
 
 async def _mode_session(server: GatewayServer, params: dict[str, Any]) -> LiveSession:
@@ -6439,7 +6510,7 @@ async def _config_set_model(server: GatewayServer, params: dict[str, Any]) -> di
     known = {m for p in server.config.providers for m in p.models} | {server.config.default_model}
     if key not in known:
         raise _InvalidParams(f"unknown model key: {key} (known: {', '.join(sorted(known))})")
-    session = server._session_for(params.get("session_id"))
+    session = _named_session(server, params)
     try:
         effort = tune_cmd.normalize_effort(reasoning, legacy=True) if reasoning is not None and session else None
         req = tune_cmd.TuneRequest(model=key, effort=effort, provider=provider, scope=scope)
@@ -6728,8 +6799,7 @@ async def _session_usage(server: GatewayServer, params: dict[str, Any]) -> dict[
     reported = session.last_prompt_tokens > 0
     used = session.last_prompt_tokens if reported else server._request_tokens(session)
     ctx = _context_fields(used, server._context_max(session))
-    meta = getattr(session.stored, "meta", None) or {}
-    policy = autocompact_policy(server.config, meta.get("autocompact"))
+    policy = server.autocompact_policy(session)
     if ctx:
         ctx["context_estimated"] = not reported
     model = session.stored.model or server.config.default_model
@@ -6740,7 +6810,11 @@ async def _session_usage(server: GatewayServer, params: dict[str, Any]) -> dict[
         "total": t_in + t_out,
         "calls": int(row.get("calls") or 0),
         # tokens at which this session compacts on its own; null when /autocompact is off
-        "autocompact_at": (compact_threshold(server.config, model, policy) if policy.enabled else None),
+        "autocompact_at": (
+            compact_threshold(server.config_for(session), server._active_model(session), policy)
+            if policy.enabled
+            else None
+        ),
         **ctx,
     }
 
