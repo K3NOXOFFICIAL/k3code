@@ -329,11 +329,24 @@ class AcpServer(JsonRpcPeer):
             },
             "authMethods": [],
             # autoClassifier: mode "auto" asks a classifier or the client, never neither, and TYPED_META is understood
-            "_meta": {"steering": {"supported": True}, "k3code/autoClassifier": True},
+            "_meta": {"steering": {"supported": True}, "k3code/autoClassifier": True, "k3code/addProviders": True},
         }
 
     async def on_authenticate(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {}  # keys come from the environment (K3CODE_<NAME>_API_KEY), never over the wire
+        return {}  # keys come from the environment (K3CODE_<NAME>_API_KEY) or with on__k3code_providers_add
+
+    async def on__k3code_providers_add(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Provider blocks that the client got after the launch, so a session can use one while others are running."""
+        from k3code.acp_settings import add_providers
+
+        if self._settings is None:
+            raise RpcError(-32602, "this connection has no provider config")
+        chosen = [s.settings for s in self.sessions.values() if s.settings]
+        in_use = {m for settings in chosen for m in (settings.model, *settings.model_ids())}
+        try:
+            return {"added": add_providers(self._settings().config, params, in_use)}
+        except ValueError as e:
+            raise RpcError(-32602, str(e)) from None
 
     async def on_session_new(self, params: dict[str, Any]) -> dict[str, Any]:
         from k3code.acp_mcp import SessionMcp
