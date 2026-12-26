@@ -177,6 +177,13 @@ class SessionSettings:
             self.effort = None if value == DEFAULT_EFFORT else value
 
 
+#: what a client may set in a block that it adds; anything else could route other sessions to it (``tiers``)
+_ADDED_FIELDS = frozenset(
+    ["name", "kind", "base_url", "api_key_env", "models", "open_models", "stall_first_seconds", "stall_idle_seconds"]
+)
+_API_KEY = re.compile(r"[\x21-\x7e]+")  # an HTTP client quotes a header value that it cannot send
+
+
 def add_providers(config: Any, params: dict[str, Any], in_use: Iterable[str] = ()) -> list[str]:
     """Add the ``open_models`` blocks of a ``_k3code/providers/add`` request to the launch config; the new names.
 
@@ -193,11 +200,16 @@ def add_providers(config: Any, params: dict[str, Any], in_use: Iterable[str] = (
         raise ValueError("providers takes a list of {block, apiKey}, contextWindows an object")
     if not all(isinstance(m, str) and type(w) is int and w > 0 for m, w in windows.items()):
         raise ValueError("contextWindows takes a positive number of tokens by model id")
+    names = {p.name for p in config.providers}
+    # these keys must keep their meaning: ``<name>/<model id>`` would name the new block from then on
+    taken = {k for p in config.providers for k in p.models} | {config.default_model, *in_use}
     entries = []
     for i, row in enumerate(rows):
         block, key = (row.get("block"), row.get("apiKey") or "") if isinstance(row, dict) else (None, "")
-        if not isinstance(block, dict) or "api_key" in block or not isinstance(key, str):
-            raise ValueError(f"providers[{i}] takes a block and an apiKey")
+        if not isinstance(block, dict) or not isinstance(key, str) or (key and not _API_KEY.fullmatch(key)):
+            raise ValueError(f"providers[{i}] takes a block and an apiKey of printable characters without spaces")
+        if not _ADDED_FIELDS.issuperset(block):
+            raise ValueError(f"providers[{i}].block takes only {', '.join(sorted(_ADDED_FIELDS))}")
         try:
             entry = ProviderEntry(**block, api_key=key)
         except (ValidationError, TypeError):
@@ -206,10 +218,11 @@ def add_providers(config: Any, params: dict[str, Any], in_use: Iterable[str] = (
             raise ValueError(f"providers[{i}].block needs a name without / and the kind openai or anthropic")
         if not entry.base_url.startswith(("http://", "https://")) or bool(key) != bool(entry.api_key_env):
             raise ValueError(f"providers[{i}] needs an http(s) base_url, and a key exactly when api_key_env is set")
-        if not entry.open_models or any(entry.models.values()):
-            raise ValueError(f"providers[{i}].block needs open_models and no models of its own")
+        if not entry.open_models or entry.models != {"default": []}:
+            raise ValueError(f"providers[{i}].block needs open_models and the models {{default: []}}")
+        if entry.name not in names and any(key.startswith(f"{entry.name}/") for key in taken):
+            raise ValueError(f"providers[{i}].block has a name that a model key in use starts with")
         entries.append(entry)
-    names = {p.name for p in config.providers}
     added = []
     for entry in entries:
         if entry.name not in names:

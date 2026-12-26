@@ -341,7 +341,8 @@ class AcpServer(JsonRpcPeer):
 
         if self._settings is None:
             raise RpcError(-32602, "this connection has no provider config")
-        in_use = {m for s in self.sessions.values() if s.settings for m in s.settings.model_ids()}
+        chosen = [s.settings for s in self.sessions.values() if s.settings]
+        in_use = {m for settings in chosen for m in (settings.model, *settings.model_ids())}
         try:
             return {"added": add_providers(self._settings().config, params, in_use)}
         except ValueError as e:

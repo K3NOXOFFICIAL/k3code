@@ -999,6 +999,13 @@ async def test_a_provider_added_during_a_turn_serves_another_session_and_changes
     "row",
     [
         _added(models={"default": "m"}),
+        _added(models={}),
+        _added(models={"default": ""}),
+        _added(models={"default": [], "cheap": []}),
+        _added(tiers={"cheap": ["m"]}),
+        _added(name="vendor"),
+        _added(key="sk-late-secret\n"),
+        _added(key="sk-late-secret\u00e9"),
         _added(open_models=False),
         _added(name="a/b"),
         _added(kind="claude-cli"),
@@ -1017,6 +1024,7 @@ async def test_a_bad_provider_adds_nothing_and_its_error_quotes_no_value(tmp_pat
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text(OPEN_BLOCKS)
     config = load_config(project_dir=tmp_path)
+    config.providers[0].models["vendor/strong"] = "gpt-5-big"  # a key that a block named vendor would take over
     c = _settings_client(config, "yolo")
     answer = await c.request("_k3code/providers/add", {"providers": [_added(name="good"), row]})
     assert answer["error"]["code"] == -32602 and "sk-late-secret" not in str(answer)
