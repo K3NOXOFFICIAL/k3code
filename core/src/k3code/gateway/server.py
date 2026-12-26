@@ -648,10 +648,12 @@ class LiveSession:
         What it left open followed the shared config, so making something the default from one session changed every
         other one. A default is what a session starts with; from then on only the session itself changes it."""
         config, stored = self.server.config, self.stored
-        if stored.model and stored.provider and "defaults" in stored.meta:
+        known = stored.provider in [p.name for p in config.providers] or not config.providers
+        if stored.model and stored.provider and known and "defaults" in stored.meta:
             return
         stored.model = stored.model or config.default_model
-        stored.provider = stored.provider or active_provider(config)
+        if not (stored.provider and known):  # also a block that is gone: move once, then stay there
+            stored.provider = active_provider(config)
         stored.meta.setdefault("defaults", session_defaults(config))
         if stored.messages:  # an empty session keeps its pins with its first save
             self.server.store.save_settings(stored)
@@ -875,6 +877,7 @@ class GatewayServer:
         #: config keys the files held at the last read (apply_file_config resets the ones that have since gone)
         self._file_keys: set[str] = _file_keys(default_project_dir())
         self.store = store or SessionStore(self._home() / "sessions.db")
+        self.store.pin_defaults(self.config.default_model, active_provider(self.config), session_defaults(self.config))
         self._stdin = stdin
         self._stdout = stdout
         self.commands: CommandRegistry = build_commands()
@@ -2892,6 +2895,7 @@ class GatewayServer:
         ``hooked``: the outcome of the user's hooks when the caller already ran them for ``text``."""
         if self.halted:  # /daemon pause: nothing reaches a provider; the caller pauses the goal (status 'halted')
             return "halted", ""
+        session._pin_settings()
         tiers = self._ensure_router(session.stored.model or None, session.stored.provider)
         assert self.router is not None
         session.turn_id = uuid.uuid4().hex[:12]

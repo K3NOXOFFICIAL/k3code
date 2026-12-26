@@ -3,13 +3,18 @@ session, also as the new default, never changes what another session that exists
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 import yaml
 
 import m1cmd_helpers as m1
 from k3code import chain_config
-from k3code.config import ProviderEntry
-from k3code.routing.tiers import Tier
+from k3code.config import ProviderEntry, Settings
+from k3code.gateway.server import GatewayServer
+from k3code.gateway.sessions import SessionStore
+from k3code.providers.types import Message
+from k3code.routing.tiers import TaskKind, Tier
 
 
 def _entries() -> list[ProviderEntry]:
@@ -115,7 +120,7 @@ async def test_the_settings_survive_a_restart_of_the_gateway(gateway, tmp_path):
     assert [_view(gateway, gateway.live[sid]) for sid in ids] == want
 
 
-@pytest.mark.parametrize("line", ["/model cheap", "/provider b", "/tune effort high"])
+@pytest.mark.parametrize("line", ["/model cheap", "/provider b", "/tune effort high", "/autocompact 9k --global"])
 async def test_a_session_that_is_gone_changes_nothing(gateway, tmp_path, line):
     one, other = await _pair(gateway, tmp_path)
     before = [_view(gateway, one), _view(gateway, other)]
@@ -131,3 +136,70 @@ async def test_tune_set_for_a_session_that_is_gone_is_an_error(gateway, tmp_path
     res = await m1.rpc(gateway, "tune.set", {"session_id": "no-such-session", "model": "cheap"})
     assert res["error"]["code"] == -32602
     assert _view(gateway, one) == before and gateway.config.default_model == "default"
+
+
+async def test_a_session_saved_by_an_older_version_keeps_what_it_ran_on(tmp_path, monkeypatch):
+    store = SessionStore(tmp_path / "old.db")
+    old = store.create(cwd=str(tmp_path))
+    old.messages = [{"role": "user", "content": "hi"}]
+    old.model, old.provider, old.meta = "", "", {}
+    store.save(old)
+    stamp = store.get(old.session_id).updated_at
+    monkeypatch.setenv("K3CODE_HOME", str(tmp_path / "home"))
+    server = GatewayServer(config=Settings(providers=_entries()), store=store)
+    server.config.default_provider, server.config.default_model = "b", "cheap"  # another session's new defaults
+    server.config.context = {"compact_at_tokens": 9000}
+    row = store.get(old.session_id)
+    assert (row.model, row.provider, row.updated_at) == ("default", "a", stamp)
+    assert row.meta["defaults"]["autocompact"]["tokens"] != 9000
+    await server.close()
+
+
+async def test_a_session_whose_provider_is_gone_moves_once(gateway, tmp_path):
+    one, _ = await _pair(gateway, tmp_path)
+    gateway.config.providers = [e for e in _entries() if e.name == "b"]
+    one._pin_settings()
+    assert one.stored.provider == "b"
+    gateway.config.providers = [_entries()[1], _entries()[0]]
+    gateway.config.default_provider = "a"
+    one._pin_settings()
+    assert one.stored.provider == "b"
+
+
+async def test_a_renamed_provider_keeps_its_sessions(gateway, tmp_path):
+    one, other = await _pair(gateway, tmp_path)
+    await m1.cmd(gateway, "/provider b", one.session_id)
+    one.stored.messages = [{"role": "user", "content": "hi"}]
+    gateway.store.save(one.stored)
+    gateway.store.rename_provider("b", "c")
+    assert gateway.store.get(one.session_id).provider == "c"
+
+
+async def test_side_calls_of_two_sessions_at_once_are_booked_on_their_own_provider(gateway, tmp_path):
+    one, other = await _pair(gateway, tmp_path)
+    await m1.cmd(gateway, "/provider b", one.session_id)
+
+    class Slow(m1.TextProvider):
+        def __init__(self, name: str) -> None:
+            super().__init__()
+            self.name = name
+
+        async def stream(self, *args, **kwargs):
+            await asyncio.sleep(0.05)
+            async for event in super().stream(*args, **kwargs):
+                yield event
+
+    gateway._router_for(None, one.session_id)  # builds the real providers once
+    gateway._ensure_router()
+    providers = [Slow("a"), Slow("b")]
+    gateway.providers = providers
+    gateway._router_cache, gateway.router = {}, None
+    ask = [Message(role="user", content="x")]
+    await asyncio.gather(
+        *(
+            gateway.model_caller.complete(TaskKind.TITLE, ask, session_id=live.session_id, max_tokens=5)
+            for live in (one, other)
+        )
+    )
+    booked = {r["session"]: r["provider"] for r in gateway.usage.rows() if r["kind"] == "call"}
+    assert booked == {one.session_id: "b", other.session_id: "a"}

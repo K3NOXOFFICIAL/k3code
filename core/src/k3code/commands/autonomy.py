@@ -499,7 +499,7 @@ class AdvisorCommand(CommandDef):
         )
         router = None
         if key and key != advisor.STRONG and hasattr(ctx, "_router_for"):
-            router = ctx._router_for(key)
+            router = ctx._router_for(key, live.session_id)
         text = await advisor.advise(ctx.model_caller, context, question, session_id=live.session_id, router=router)
         live.pending_advisor = text
         live.emit("advisor.show", {"session_id": live.session_id, "text": text, "question": question})

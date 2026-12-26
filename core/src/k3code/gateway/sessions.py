@@ -449,6 +449,19 @@ class SessionStore:
                 (sess.model, sess.provider, json.dumps(sess.meta, ensure_ascii=False), sess.session_id),
             )
 
+    def pin_defaults(self, model: str, provider: str, defaults: dict[str, Any]) -> None:
+        """Give every row that has no model, provider or ``defaults`` of its own (saved by an older version) the ones in
+        effect now, before a new default can move it. ``updated_at`` stays."""
+        with self._db:
+            self._db.execute("UPDATE sessions SET model=? WHERE COALESCE(model, '')=''", (model,))
+            self._db.execute("UPDATE sessions SET provider=? WHERE COALESCE(provider, '')=''", (provider,))
+            self._db.execute(
+                "UPDATE sessions SET meta=json_set(CASE WHEN COALESCE(meta, '')='' THEN '{}' ELSE meta END,"
+                " '$.defaults', json(?)) WHERE CASE WHEN COALESCE(meta, '')='' THEN 1"
+                " WHEN json_valid(meta) THEN json_extract(meta, '$.defaults') IS NULL ELSE 0 END",
+                (json.dumps(defaults),),
+            )
+
     def rename_provider(self, old: str, new: str) -> None:
         """A provider block was renamed: the sessions pinned to it follow."""
         with self._db:

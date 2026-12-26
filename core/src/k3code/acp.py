@@ -660,9 +660,11 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         loop.take_steer = lambda: server.take_steer(session)
 
         def follow_settings() -> None:
+            nonlocal tiers
             REASONING_EFFORT.set(running.effort)  # this turn's task only; read by the providers
             if running.follow(settings):
                 switched = make_router(running.config)
+                tiers = TierRouters(providers_of(running.config), running.config, cooldowns=cooldowns)
                 reliability.register_providers(switched.chain)
                 loop.use_router(switched, router_window(running.config, switched, running.model))
 

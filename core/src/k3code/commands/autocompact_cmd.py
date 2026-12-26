@@ -8,7 +8,7 @@ from typing import Any
 
 from k3code import confio
 from k3code.commands import CommandDef
-from k3code.commands._util import pop_flag, reply, split_args
+from k3code.commands._util import not_active, pop_flag, reply, split_args
 from k3code.commands.menu import NO_UI_FLAG, Action, Choice, Menu, MenuState, NothingToChoose, Step
 from k3code.config import default_project_dir
 from k3code.context_budget import (
@@ -225,6 +225,8 @@ class AutoCompactCommand(CommandDef):
         if len(args) > 1 or any(a.startswith("--") for a in args):
             return reply(USAGE)
         live = ctx.sessions.get(session_id) if session_id else None
+        if args and (stale := not_active(ctx, session_id)):
+            return stale
         if args and live is None and not everywhere:
             return reply("No active session: --global sets the default for new sessions.")
         if not args:

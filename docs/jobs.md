@@ -67,7 +67,7 @@ Esc closes the menu.
 | `/artifacts` (no shell command) | List, By kind, Open, Publish |
 | `/memory` (the shell has `k3code memory list` and `edit`) | List, Add, Edit, Search mem0 |
 | `/scope` (no shell command) | trivial, small, medium, large, huge, auto, Show |
-| `/autocompact` (no shell command) | Set, Set for this session, Reset this session, Show |
+| `/autocompact` (no shell command) | Set, Set as default, Reset, Show |
 
 - Actions on something that exists show a list to pick from; you can type an id or name instead, except for a
   suggestion or a proposal.
