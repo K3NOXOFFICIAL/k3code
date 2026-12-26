@@ -631,7 +631,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         tiers = TierRouters(providers, cfg, cooldowns=cooldowns)
         loop.classify_call = (
             call_judge(
-                ModelCaller(lambda: tiers, cfg, None),
+                ModelCaller(lambda _sid: tiers, cfg, None),
                 classifier,
                 session_id=sid,
                 cache=session.classifier_cache,

@@ -18,6 +18,14 @@ def split_args(arg: str) -> list[str]:
         return arg.split()
 
 
+def not_active(ctx: Any, session_id: str | None) -> dict[str, Any] | None:
+    """The reply to a settings change sent for a session that is not live, else None: with no session to change, the
+    command would change the default for every new session instead."""
+    if session_id and ctx.sessions.get(session_id) is None:
+        return reply("This session is not active; nothing was changed. Reopen it and try again.")
+    return None
+
+
 def pop_flag(args: list[str], flag: str) -> bool:
     if flag in args:
         args.remove(flag)

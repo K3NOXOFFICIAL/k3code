@@ -144,6 +144,16 @@ def autocompact_policy(config: Any, override: Mapping[str, Any] | None = None) -
     )
 
 
+def session_defaults(config: Any) -> dict[str, Any]:
+    """The context settings a session starts with and keeps (``meta["defaults"]``), whatever the config becomes later.
+    What is chosen in the session itself (``meta["context_windows"]``, ``meta["autocompact"]``) goes before them."""
+    now = autocompact_policy(config)
+    return {
+        "context_windows": dict(getattr(config, "context_windows", None) or {}),
+        "autocompact": {"enabled": now.enabled, "tokens": now.tokens, "ratio": now.ratio},
+    }
+
+
 def compact_threshold(config: Any, model_id: str, policy: AutoCompact | None = None) -> int:
     """Estimated tokens at which a session is compacted: the policy's absolute limit (``context.compact_at_tokens``)
     when set, else its ratio (``context.compact_at_ratio``, default COMPACT_AT_RATIO) of the model's window."""

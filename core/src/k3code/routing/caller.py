@@ -11,6 +11,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,10 @@ logger = logging.getLogger(__name__)
 #: "escalated" flood of a note the user has already seen. First identical note goes out; near-duplicates inside this
 #: window stay in the log (usage rows unaffected, the outage bookkeeping keeps every one).
 ESCALATION_EMIT_WINDOW = 300.0
+
+#: Where the router's owner notes the (provider, model) of a call's latest attempt. A list, not a tuple: a call with a
+#: timeout may run in a task of its own, which shares the list but not a value set there.
+ATTEMPT: ContextVar[list[str] | None] = ContextVar("k3code_call_attempt", default=None)
 
 
 @dataclass
@@ -41,14 +46,14 @@ class ModelCaller:
 
     def __init__(
         self,
-        routers: Callable[[], TierRouters],
+        routers: Callable[[str], TierRouters],
         config: Any,
         usage: Any,
         emit: Callable[[str, dict[str, Any]], None] | None = None,
         last_attempt: Callable[[], tuple[str, str]] | None = None,
         turn_of: Callable[[str], str] | None = None,
     ) -> None:
-        self._routers = routers
+        self._routers = routers  #: session id -> the routers of that session
         self.config = config
         self.usage = usage
         self.emit = emit
@@ -74,7 +79,7 @@ class ModelCaller:
     ) -> CallResult:
         """``router``: send to this router instead of the tier's (a model named in config); no escalation then."""
         kind = TaskKind(kind)
-        routers = self._routers()
+        routers = self._routers(session_id)
         tier = tier or tier_for(kind, getattr(self.config, "task_tiers", None))
         if router is not None:
             return await self._once(routers, kind, tier, messages, session_id, tools or [], max_tokens, timeout, router)
@@ -148,12 +153,17 @@ class ModelCaller:
         router: Any = None,
     ) -> CallResult:
         router = router if router is not None else routers.get(tier)
-        coro = router.complete(messages, tools, max_tokens=max_tokens)
+        attempt: list[str] = []
+        token = ATTEMPT.set(attempt)
         started = time.monotonic()
-        final = await (asyncio.wait_for(coro, timeout) if timeout else coro)
+        try:
+            coro = router.complete(messages, tools, max_tokens=max_tokens)
+            final = await (asyncio.wait_for(coro, timeout) if timeout else coro)
+        finally:
+            ATTEMPT.reset(token)
         seconds = time.monotonic() - started
         usage = final.usage
-        provider, model = self._last_attempt() if self._last_attempt else ("", "")
+        provider, model = attempt or (self._last_attempt() if self._last_attempt else ("", ""))
         pt, ct = (usage.prompt_tokens, usage.completion_tokens) if usage else (0, 0)
         if self.usage is not None:
             self.usage.record(

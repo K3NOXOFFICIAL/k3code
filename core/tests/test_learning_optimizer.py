@@ -239,7 +239,7 @@ class _Routers:
 
 async def test_chain_exhausted_escalates_as_an_outage_row(tmp_path):
     db = UsageDB(tmp_path / "usage.db")
-    caller = ModelCaller(lambda: _Routers(), Settings(), db)
+    caller = ModelCaller(lambda _sid: _Routers(), Settings(), db)
     res = await caller.complete(TaskKind.CLASSIFICATION, [Message(role="user", content="x")], session_id="s1")
     assert res.tier.value == "main"
     assert sorted(r["kind"] for r in db.rows(0)) == ["call", "outage"]
@@ -252,7 +252,9 @@ async def test_k3nox_repeats_of_the_same_outage_emit_the_note_once(tmp_path):
     is damped inside ESCALATION_EMIT_WINDOW, while the usage outage rows still land for the optimizer."""
     db = UsageDB(tmp_path / "usage.db")
     events = []
-    caller = ModelCaller(lambda: _Routers(), Settings(), db, emit=lambda when, payload: events.append((when, payload)))
+    caller = ModelCaller(
+        lambda _sid: _Routers(), Settings(), db, emit=lambda when, payload: events.append((when, payload))
+    )
     msg = [Message(role="user", content="x")]
     for _ in range(3):
         assert (await caller.complete(TaskKind.CLASSIFICATION, msg, session_id="s1")).tier.value == "main"
@@ -272,7 +274,7 @@ def test_escalation_notes_older_than_the_window_are_forgotten(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(caller_mod.time, "monotonic", lambda: clock[0])
     events = []
-    caller = ModelCaller(lambda: _Routers(), Settings(), None, emit=lambda when, payload: events.append(when))
+    caller = ModelCaller(lambda _sid: _Routers(), Settings(), None, emit=lambda when, payload: events.append(when))
     caller.note_escalation(TaskKind.TITLE, Tier.CHEAP, Tier.MAIN, "reason 1")
     clock[0] += caller_mod.ESCALATION_EMIT_WINDOW + 1
     caller.note_escalation(TaskKind.TITLE, Tier.CHEAP, Tier.MAIN, "reason 2")

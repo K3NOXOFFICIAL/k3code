@@ -20,16 +20,19 @@ from k3code.context_budget import (
     autocompact_policy,
     compact_threshold,
     context_window,
+    session_defaults,
 )
 from k3code.paths import project_config_path, user_config_path
 
 USAGE = (
-    "Usage: /autocompact [auto | off | on | <tokens>[k|m] | <percent>% | reset] [--session]\n"
+    "Usage: /autocompact [auto | off | on | <tokens>[k|m] | <percent>% | reset] [--global]\n"
     "  auto         compact at 70% of the model's context window (the default)\n"
     "  120k, 60%    compact once the request reaches that many tokens, or that share of the window\n"
     "  off          never compact on its own: run /compact yourself (a request the model rejects as too long\n"
     "               then fails with a prompt to do so)\n"
-    "  --session    this session only, not saved; /autocompact reset --session drops it again"
+    "  reset        back to the default this gateway has now\n"
+    "A change is for this session only. --global also saves it as the default for new sessions; sessions that exist\n"
+    "already keep their own setting."
 )
 
 _LIMIT = re.compile(r"^(\d+(?:\.\d+)?)\s*(k|m|%)?$", re.IGNORECASE)
@@ -154,10 +157,12 @@ def _past_window(state: MenuState, word: str) -> int:
         return 0
     if not changes:
         return 0
-    model = AutoCompactCommand._model(state.ctx, _live_of(state))
-    window = context_window(state.ctx.config, model)
+    live = _live_of(state)
+    model = AutoCompactCommand._model(state.ctx, live)
+    config = AutoCompactCommand._config(state.ctx, live)
+    window = context_window(config, model)
     policy = autocompact_policy(SimpleNamespace(context=apply_changes({}, changes)))
-    return window if compact_threshold(state.ctx.config, model, policy) >= window else 0
+    return window if compact_threshold(config, model, policy) >= window else 0
 
 
 def _live_of(state: MenuState) -> Any:
@@ -194,9 +199,9 @@ _WHEN = ((Step("Limit", "Compact at which size? (or type 120k, 60%)", _limits, t
 MENU = Menu(
     "When should the conversation be compacted on its own?",
     (
-        Action("Set", (), "save it in your config", _WHEN, confirm=_warn_past_window),
-        Action("Set for this session", ("--session",), "not saved", _WHEN, confirm=_warn_past_window),
-        Action("Reset this session", ("reset", "--session"), "back to the config's setting"),
+        Action("Set", (), "for this session only", _WHEN, confirm=_warn_past_window),
+        Action("Set as default", ("--global",), "this session and new ones", _WHEN, confirm=_warn_past_window),
+        Action("Reset", ("reset",), "back to the default"),
         Action("Show", (NO_UI_FLAG,), "the current setting"),
     ),
 )
@@ -214,50 +219,48 @@ class AutoCompactCommand(CommandDef):
 
     async def handle(self, ctx: Any, session_id: str | None, arg: str) -> dict[str, Any]:
         args = split_args(arg)
-        session_only = pop_flag(args, "--session")
+        everywhere = pop_flag(args, "--global")
+        if pop_flag(args, "--session") and everywhere:
+            return reply("--global and --session cannot be combined")
         if len(args) > 1 or any(a.startswith("--") for a in args):
             return reply(USAGE)
         live = ctx.sessions.get(session_id) if session_id else None
-        if session_only and live is None:
-            return reply("No active session: --session needs one.")
+        if args and live is None and not everywhere:
+            return reply("No active session: --global sets the default for new sessions.")
         if not args:
             return reply(self._status(ctx, live), autocompact=self._payload(ctx, live))
         try:
             changes = parse_changes(args[0])
         except AutoCompactError as e:
             return reply(f"{e}\n{USAGE}")
-        if session_only:
-            if changes is None:
-                live.stored.meta.pop("autocompact", None)
-                lead = "Auto-compact is back to the config's setting for this session."
-            else:
-                now = autocompact_policy(ctx.config, live.stored.meta.get("autocompact"))
-                section = {"autocompact": now.enabled, "compact_at_tokens": now.tokens, "compact_at_ratio": now.ratio}
-                new = autocompact_policy(SimpleNamespace(context=apply_changes(section, changes)))
-                live.stored.meta["autocompact"] = {"enabled": new.enabled, "tokens": new.tokens, "ratio": new.ratio}
-                lead = "For this session only:"
-            ctx.store.save(live.stored)
-        else:
-            if changes is None:
-                return reply("reset only applies to a session's own setting: /autocompact reset --session")
+        if everywhere and changes is None:
+            return reply("reset is for one session: /autocompact reset")
+        lead = ""
+        if everywhere:  # saved first: a config that cannot be written changes nothing
             try:
                 path, backup = write_user_config(changes)
             except confio.ConfigError as e:
                 return reply(f"Invalid config: {e}")
             ctx.apply_file_config(live.perms.cwd if live is not None else None)
             lead = f"Saved in {path}" + (f" (backup: {backup.name})." if backup else ".")
-            if live is not None and live.stored.meta.get("autocompact"):
-                lead += (
-                    " This session keeps its own setting (shown below); the saved one applies to your other sessions."
-                )
+            lead += " It applies to this session and to new ones; your other sessions keep their own setting."
             wanted = autocompact_policy(SimpleNamespace(context=_context_of(path)))
             if autocompact_policy(ctx.config) != wanted:
                 # the config is shared by every session: the only project overlay in it is the gateway's own project
                 overlay = project_config_path(default_project_dir())
-                lead += (
-                    f" A `context:` section in the gateway project's config ({overlay}) replaces it: "
-                    "edit that, or use --session."
-                )
+                lead += f" A `context:` section in the gateway project's config ({overlay}) replaces it: edit that."
+        if live is not None:
+            if changes is None:
+                live.stored.meta.pop("autocompact", None)
+                live.stored.meta["defaults"]["autocompact"] = session_defaults(ctx.config)["autocompact"]
+                lead = "Auto-compact is back to the default for this session."
+            else:
+                now = ctx.autocompact_policy(live)
+                section = {"autocompact": now.enabled, "compact_at_tokens": now.tokens, "compact_at_ratio": now.ratio}
+                new = autocompact_policy(SimpleNamespace(context=apply_changes(section, changes)))
+                live.stored.meta["autocompact"] = {"enabled": new.enabled, "tokens": new.tokens, "ratio": new.ratio}
+                lead = lead or "For this session only:"
+            ctx.store.save(live.stored)
         return reply(f"{lead}\n{self._status(ctx, live)}", autocompact=self._payload(ctx, live))
 
     @staticmethod
@@ -265,27 +268,36 @@ class AutoCompactCommand(CommandDef):
         """The model whose window the session is compacted by: the one its next turn runs on."""
         return ctx._active_model(live) if live is not None else ctx.config.default_model
 
+    @staticmethod
+    def _config(ctx: Any, live: Any) -> Any:
+        return ctx.config_for(live) if live is not None else ctx.config
+
+    @staticmethod
+    def _own(live: Any) -> bool:
+        """The session's setting was chosen in it, not taken over from the default it started with."""
+        return live is not None and bool(live.stored.meta.get("autocompact"))
+
     def _status(self, ctx: Any, live: Any) -> str:
-        policy = autocompact_policy(ctx.config, live.stored.meta.get("autocompact") if live is not None else None)
+        policy = ctx.autocompact_policy(live) if live is not None else autocompact_policy(ctx.config)
         used = ctx._request_tokens(live) if live is not None else None
-        text = describe(policy, ctx.config, self._model(ctx, live), used)
+        text = describe(policy, self._config(ctx, live), self._model(ctx, live), used)
         fixed = int(getattr(live, "overhead_tokens", 0) or 0)
         if policy.enabled and policy.tokens and fixed and policy.tokens <= fixed:
             text += (
                 f"\nThat is not above the ~{fixed:,} tokens every request carries before any conversation (the system "
                 "prompt and the tool list): the session would be compacted on every turn, with nothing left to fold."
             )
-        if live is not None and live.stored.meta.get("autocompact"):
-            text += "\nSet for this session only (/autocompact reset --session undoes that)."
+        if self._own(live):
+            text += "\nSet for this session (/autocompact reset undoes that)."
         return text
 
     def _payload(self, ctx: Any, live: Any) -> dict[str, Any]:
-        policy = autocompact_policy(ctx.config, live.stored.meta.get("autocompact") if live is not None else None)
+        policy = ctx.autocompact_policy(live) if live is not None else autocompact_policy(ctx.config)
         model = self._model(ctx, live)
         return {
             "enabled": policy.enabled,
             "mode": policy.mode,
-            "threshold": compact_threshold(ctx.config, model, policy),
-            "window": context_window(ctx.config, model),
-            "session_only": bool(live is not None and live.stored.meta.get("autocompact")),
+            "threshold": compact_threshold(self._config(ctx, live), model, policy),
+            "window": context_window(self._config(ctx, live), model),
+            "session_only": self._own(live),
         }

@@ -29,28 +29,42 @@ async def test_the_override_decides_when_a_session_is_compacted(tmp_path, monkey
     model = server._active_model(live)
     server.config.models = {model: {"context_window": 1_000_000}}  # ~8k tokens of history: far below 70%
     assert await server._maybe_compact(live) == 0
-    server.config.context_windows = {model: 10_000}  # 70% = 7000 tokens: over it
+    server.config.context_windows = {model: 10_000}  # a new default leaves a session that exists alone
+    assert await server._maybe_compact(live) == 0
+    live.stored.meta["context_windows"] = {model: 10_000}  # 70% = 7000 tokens: over it
     assert await server._maybe_compact(live) > 0
     await server.close()
 
 
-async def test_tune_set_context_window_persists_shows_and_resets(server, tmp_path):  # noqa: F811
+async def test_tune_set_context_window_shows_and_resets_for_the_session(server, tmp_path):  # noqa: F811
     path = _write_config()
+    before = path.read_text()
     sid = await m1.new_session(server, tmp_path)
     snap = (await m1.rpc(server, "tune.get", {"session_id": sid}))["result"]
     assert _row(snap, "cheap")["context_window"] == {"value": 128_000, "custom": False}
-    res = (
-        await m1.rpc(
-            server, "tune.set", {"session_id": sid, "context_window": {"model_id": "gpt-4o-mini", "tokens": 64_000}}
-        )
-    )["result"]
+    window = {"model_id": "gpt-4o-mini", "tokens": 64_000}
+    res = (await m1.rpc(server, "tune.set", {"session_id": sid, "context_window": window}))["result"]
     assert res["ok"] and "context_window" in res["changed"]
     assert _row(res, "cheap")["context_window"] == {"value": 64_000, "custom": True}
-    assert yaml.safe_load(path.read_text())["context_windows"] == {"gpt-4o-mini": 64_000}
-    assert list(path.parent.glob(path.name + ".bak*"))  # backed up before the write
-    assert compact_threshold(server.config, "gpt-4o-mini") == 44_800
+    live = server._session_for(sid)
+    assert compact_threshold(server.config_for(live), "gpt-4o-mini") == 44_800
+    assert path.read_text() == before and not server.config.context_windows  # the shared config is left alone
     reset = {"model_id": "gpt-4o-mini", "tokens": 0}
     res = (await m1.rpc(server, "tune.set", {"session_id": sid, "context_window": reset}))["result"]
+    assert _row(res, "cheap")["context_window"] == {"value": 128_000, "custom": False}
+
+
+async def test_tune_set_context_window_as_the_default_is_saved_in_the_config(server, tmp_path):  # noqa: F811
+    path = _write_config()
+    sid = await m1.new_session(server, tmp_path)
+    window = {"model_id": "gpt-4o-mini", "tokens": 64_000}
+    params = {"session_id": sid, "scope": "default", "context_window": window}
+    res = (await m1.rpc(server, "tune.set", params))["result"]
+    assert res["ok"] and _row(res, "cheap")["context_window"] == {"value": 64_000, "custom": True}
+    assert yaml.safe_load(path.read_text())["context_windows"] == {"gpt-4o-mini": 64_000}
+    assert list(path.parent.glob(path.name + ".bak*"))  # backed up before the write
+    params["context_window"] = {**window, "tokens": 0}
+    res = (await m1.rpc(server, "tune.set", params))["result"]
     assert _row(res, "cheap")["context_window"] == {"value": 128_000, "custom": False}
     assert "context_windows" not in yaml.safe_load(path.read_text())
 

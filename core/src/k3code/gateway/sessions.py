@@ -101,6 +101,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 _WORKED_IN = "messages NOT IN ('', '[]') AND COALESCE(json_extract(meta, '$.origin'), '') != 'automation'"
 
 
+#: a row's meta without the defaults every session is given at its start
+_OWN_META = "CASE WHEN meta IN ('', '{}') THEN meta ELSE json_remove(meta, '$.defaults') END"
+
+
 class SessionStore:
     """Tiny sqlite session store. One connection, used from the event loop thread."""
 
@@ -435,6 +439,21 @@ class SessionStore:
                 (json.dumps(meta, ensure_ascii=False), now, session_id),
             )
 
+    def save_settings(self, sess: StoredSession) -> None:
+        """Write the session's model, provider and meta, and nothing else: not its transcript, and not ``updated_at``,
+        because opening an old session must not move it to the top of the list. A missing row stays missing."""
+        self._saves[sess.session_id] = self._saves.get(sess.session_id, 0) + 1
+        with self._db:
+            self._db.execute(
+                "UPDATE sessions SET model=?, provider=?, meta=? WHERE session_id=?",
+                (sess.model, sess.provider, json.dumps(sess.meta, ensure_ascii=False), sess.session_id),
+            )
+
+    def rename_provider(self, old: str, new: str) -> None:
+        """A provider block was renamed: the sessions pinned to it follow."""
+        with self._db:
+            self._db.execute("UPDATE sessions SET provider=? WHERE provider=?", (new, old))
+
     def checkpoint(self, session_id: str, messages: list[dict[str, Any]], model: str = "") -> None:
         """Write only the transcript (and the model, when the row has none): a mid-turn checkpoint must not carry the
         title or meta it was snapshotted with over a newer value saved in between. A missing row stays missing."""
@@ -490,7 +509,8 @@ class SessionStore:
         """Delete stored sessions nobody can come back to; returns how many went.
 
         Only rows that are all of: no message, no title, no meta key at all (mode, add_dirs, reasoning effort, goal,
-        origin, background, branches... each is something the user or an automation set), last saved more than
+        origin, background, branches... each is something the user or an automation set; ``defaults``, what every
+        session starts with, does not count), last saved more than
         ``max_age`` seconds before ``now``, and not ``keep(session_id)`` (the caller's live sessions and those an
         loop or automation points at). ``model`` is no signal: every new session gets the default model.
         A workspace move leaves no marker either; the age limit covers it (moving saves the row).
@@ -541,7 +561,8 @@ class SessionStore:
     ) -> int:
         marks = ",".join("?" * len(ids))
         rows = self._db.execute(
-            f"SELECT session_id, title, meta FROM sessions WHERE session_id IN ({marks}) AND messages IN ('', '[]')",  # noqa: S608
+            f"SELECT session_id, title, {_OWN_META} FROM sessions"  # noqa: S608
+            f" WHERE session_id IN ({marks}) AND messages IN ('', '[]')",
             ids,
         ).fetchall()
         doomed = [sid for sid, title, meta in rows if not title and meta in ("", "{}") and not keep(sid)]
@@ -557,7 +578,7 @@ class SessionStore:
                     continue
                 cur = self._db.execute(
                     "DELETE FROM sessions WHERE session_id = ? AND messages IN ('', '[]') AND updated_at < ?"
-                    " AND (title IS NULL OR title = '') AND meta IN ('', '{}')",
+                    f" AND (title IS NULL OR title = '') AND {_OWN_META} IN ('', '{{}}')",  # noqa: S608
                     (sid, now - max_age),
                 )
                 if cur.rowcount != 1:

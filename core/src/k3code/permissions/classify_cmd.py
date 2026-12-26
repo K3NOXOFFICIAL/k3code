@@ -67,7 +67,7 @@ async def judge(config: Any, request: dict[str, Any], timeout_s: float | None = 
     if not providers:
         return {"verdict": "none", "reason": "no usable provider"}
 
-    def routers() -> TierRouters:
+    def routers(_session_id: str) -> TierRouters:
         cooldowns = CooldownStore(path=_cooldown_path())
         tiers = TierRouters(providers, config, cooldowns=cooldowns)
         if cheap_tier_configured(config):

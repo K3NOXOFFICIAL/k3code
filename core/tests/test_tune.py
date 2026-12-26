@@ -242,7 +242,7 @@ async def test_apply_is_all_or_nothing(server, tmp_path):
     assert server.config.default_model == "default"
     with pytest.raises(tune.TuneError, match="Unknown provider: z"):
         tune.apply_tune(server, live, tune.TuneRequest(model="cheap", provider="z"))
-    assert live.stored.model == "default" and live.stored.provider == ""
+    assert live.stored.model == "default" and live.stored.provider == "a"  # the block it started on
 
 
 # ── --provider (#90) ────────────────────────────────────────────────────────────────────────────────────────────
