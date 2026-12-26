@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from k3code.context_budget import context_window
@@ -78,13 +78,26 @@ class SessionSettings:
     def turn_config(self) -> Any:
         """The launch config with this session's model and windows: what the next turn runs with."""
         windows = {**self.config.context_windows, **self.windows}
-        return self.config.model_copy(update={"default_model": self.model, "context_windows": windows})
+        return self._config_for(self.model).model_copy(update={"context_windows": windows})
+
+    def _open_block(self, key: str) -> Any:
+        """The ``open_models`` block that ``key`` (``<block>/<model id>``) names, or None."""
+        blocks = (p for p in self.config.providers if p.open_models)
+        return next((p for p in blocks if key.startswith(f"{p.name}/") and len(key) > len(p.name) + 1), None)
+
+    def _config_for(self, key: str) -> Any:
+        """The launch config with ``key`` as the model; a key of an ``open_models`` block leaves only that block."""
+        if (block := self._open_block(key)) is None:
+            return self.config.model_copy(update={"default_model": key})
+        models = {**block.models, key: key[len(block.name) + 1 :]}
+        only = block.model_copy(update={"models": models})
+        return self.config.model_copy(update={"default_model": key, "providers": [only]})
 
     def _model_ids(self, key: str) -> list[str]:
         """The model ids ``key`` stands for, in the router's order."""
         from k3code.cli import _resolve_model_specs
 
-        specs = _resolve_model_specs(self.config.model_copy(update={"default_model": key}))
+        specs = _resolve_model_specs(self._config_for(key))
         return [m for spec in specs for m in ([spec] if isinstance(spec, str) else spec) if m]
 
     def _model_id(self) -> str:
@@ -147,7 +160,8 @@ class SessionSettings:
         if option is None:
             raise ValueError(f"unknown config option: {config_id}")
         allowed = [o["value"] for o in option["options"]]
-        if value not in allowed:
+        is_open = config_id == "model" and isinstance(value, str) and self._open_block(value) is not None
+        if value not in allowed and not is_open:
             raise ValueError(f"{config_id} takes one of {', '.join(allowed)}, not {value!r}")
         if config_id == "mode":
             self.mode = PermissionMode(value)
@@ -180,6 +194,17 @@ class RunningTurn:
         if config_id != "model":
             return False
         in_use, key = self.config.default_model, settings.model
-        fits = key == in_use or self.fits(SessionSettings(self.config, settings.mode, key).window())
+        fits = key == in_use or self.fits(self._settings_for(settings, key).window())
         self.model = key if fits else in_use  # a switch that waits also withdraws one not used yet
         return fits
+
+    def _settings_for(self, settings: SessionSettings, key: str) -> SessionSettings:
+        """``settings`` with the model ``key`` and the windows this turn started with."""
+        return replace(settings, model=key, windows=dict(self.config.context_windows))
+
+    def follow(self, settings: SessionSettings) -> bool:
+        """Before a request: make ``config`` the one of the chosen model; False when it is in use already."""
+        if self.model == self.config.default_model:
+            return False
+        self.config = self._settings_for(settings, self.model).turn_config()
+        return True

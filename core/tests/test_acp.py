@@ -799,6 +799,68 @@ async def test_other_changes_and_changes_between_turns_apply_from_the_next_turn(
     assert _applies(await _set(c, sid, "mode", "default")) == "next_turn"
 
 
+OPEN_BLOCKS = """providers:
+  - {name: one, kind: openai, base_url: "https://one.test/v1", api_key_env: "", models: {default: gpt-5-big}}
+  - {name: two, kind: openai, base_url: "https://two.test/v1", api_key_env: "", models: {default: qwen-two}}
+  - {name: shut, kind: openai, base_url: "https://shut.test/v1", api_key_env: "", models: {default: other}}
+""".replace("}}", "}, open_models: true}", 2)
+
+
+async def test_an_open_model_moves_only_its_own_session_to_another_provider(tmp_path: Path, monkeypatch):
+    import k3code.providers
+    from k3code.config import load_config
+
+    home = Path(os.environ["K3CODE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(OPEN_BLOCKS)
+    made: dict[str, _LiveProvider] = {}
+
+    def make(entries: Any) -> list[Any]:
+        for e in entries:
+            if e.name not in made:
+                made[e.name] = _LiveProvider()
+                made[e.name].name = e.name
+                made[e.name].go.set()
+        return [made[e.name] for e in entries]
+
+    monkeypatch.setattr(k3code.providers, "make_providers", make)
+    c = _settings_client(load_config(project_dir=tmp_path), "yolo")
+    (a, _), (b, before) = [await _new(c, tmp_path) for _ in range(2)]
+    assert _values(await _set(c, a, "model", "two/vendor/any-model"))["model"] == "two/vendor/any-model"
+    await _start(c, a, "a")
+    await _start(c, b, "b")
+    assert made["two"].requests == {"a": [("vendor/any-model", None)] * 2}
+    assert made["one"].requests == {"b": [("gpt-5-big", None)] * 2}  # the other session stays where it was
+    assert _values(await _set(c, b, "reasoning_effort", "low"))["model"] == before["model"]["currentValue"]
+
+    # during a turn: the next request goes to the other block
+    made["two"].go.clear()
+    made["two"].called.clear()
+    turn = _start(c, a, "again")
+    await asyncio.wait_for(made["two"].called.wait(), 10)
+    assert _applies(await _set(c, a, "model", "one/new-model")) == "next_step"
+    made["two"].go.set()
+    await turn
+    await _start(c, a, "last")
+    assert made["one"].requests["a"][-1] == ("new-model", None)
+    for bad in ("shut/x", "two/", "nope/x"):
+        assert "error" in await _set(c, a, "model", bad)
+
+
+async def test_an_open_model_never_fails_over_to_another_provider(tmp_path: Path):
+    from k3code.acp_settings import SessionSettings
+    from k3code.config import load_config
+
+    home = Path(os.environ["K3CODE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(OPEN_BLOCKS)
+    config = load_config(project_dir=tmp_path)
+    settings = SessionSettings.launch(config, "default", None)
+    settings.set("model", "two/m")
+    assert [p.name for p in settings.turn_config().providers] == ["two"]
+    assert [p.name for p in config.providers] == ["one", "two", "shut"] and "two/m" not in config.providers[1].models
+
+
 # -- formats the client renders ----------------------------------------------------------------------------------------
 
 
