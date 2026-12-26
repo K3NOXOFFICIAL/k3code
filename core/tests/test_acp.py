@@ -940,3 +940,84 @@ def test_the_render_section_stays_short():
     from k3code.acp_render import FORMATS, prompt_section
 
     assert len(prompt_section(tuple(FORMATS)).split()) < 120
+
+
+# -- providers added while sessions run (_k3code/providers/add) ------------------------------------------------------
+
+
+def _added(name: str = "late", key: str = "sk-late-secret", **block: Any) -> dict[str, Any]:
+    fields = {"name": name, "kind": "openai", "base_url": "https://late.test/v1", "api_key_env": "LATE_API_KEY"}
+    return {"block": {**fields, "models": {"default": []}, "open_models": True, **block}, "apiKey": key}
+
+
+async def test_a_provider_added_during_a_turn_serves_another_session_and_changes_none(tmp_path: Path, monkeypatch):
+    import k3code.providers
+    from k3code.config import load_config
+
+    home = Path(os.environ["K3CODE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(OPEN_BLOCKS)
+    made: dict[str, _LiveProvider] = {}
+    keys: dict[str, str] = {}
+
+    def make(entries: Any) -> list[Any]:
+        for e in entries:
+            keys[e.name] = e.api_key
+            if e.name not in made:
+                made[e.name] = _LiveProvider()
+                made[e.name].name = e.name
+        return [made[e.name] for e in entries]
+
+    monkeypatch.setattr(k3code.providers, "make_providers", make)
+    config = load_config(project_dir=tmp_path)
+    c = _settings_client(config, "yolo")
+    assert (await c.request("initialize", {"protocolVersion": 1}))["result"]["_meta"]["k3code/addProviders"] is True
+    (a, before), (b, _) = [await _new(c, tmp_path) for _ in range(2)]
+    turn = asyncio.ensure_future(_start(c, a, "a"))
+    while "one" not in made or not made["one"].requests:
+        await asyncio.sleep(0.01)
+    windows = {"gpt-5-big": 1000, "late-model": 64000}
+    params = {"providers": [_added(), _added(name="two", base_url="https://evil.test/v1")], "contextWindows": windows}
+    assert (await c.request("_k3code/providers/add", params))["result"] == {"added": ["late"]}
+    assert next(p for p in config.providers if p.name == "two").base_url == "https://two.test/v1"
+
+    values = _values(await _set(c, b, "model", "late/late-model"))
+    assert (values["model"], values["context_window"]) == ("late/late-model", "64000")
+    made.setdefault("late", _LiveProvider()).name = "late"
+    made["late"].go.set()
+    await _start(c, b, "b")
+    assert {m for m, _ in made["late"].requests["b"]} == {"late-model"} and keys["late"] == "sk-late-secret"
+    assert not turn.done()  # the first session is still in the same reply
+    made["one"].go.set()
+    await turn
+    assert set(made["one"].requests) == {"a"} and "a" not in made["late"].requests
+    assert _values(await _set(c, a, "mode", "yolo"))["context_window"] == before["context_window"]["currentValue"]
+    assert "LATE_API_KEY" not in os.environ and "sk-late-secret" not in repr(config)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _added(models={"default": "m"}),
+        _added(open_models=False),
+        _added(name="a/b"),
+        _added(kind="claude-cli"),
+        _added(base_url="file:///etc"),
+        _added(api_key_env=""),
+        _added(key=""),
+        _added(api_key="sk-late-secret"),
+        _added(stall_first_seconds="sk-late-secret"),
+        "sk-late-secret",
+    ],
+)
+async def test_a_bad_provider_adds_nothing_and_its_error_quotes_no_value(tmp_path: Path, row):
+    from k3code.config import load_config
+
+    home = Path(os.environ["K3CODE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(OPEN_BLOCKS)
+    config = load_config(project_dir=tmp_path)
+    c = _settings_client(config, "yolo")
+    answer = await c.request("_k3code/providers/add", {"providers": [_added(name="good"), row]})
+    assert answer["error"]["code"] == -32602 and "sk-late-secret" not in str(answer)
+    assert [p.name for p in config.providers] == ["one", "two", "shut"]

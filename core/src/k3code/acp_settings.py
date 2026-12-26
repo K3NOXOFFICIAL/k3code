@@ -21,7 +21,7 @@ blocks are never stored, and each provider builds its own wire format from the m
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -64,7 +64,7 @@ def _select(
 
 @dataclass
 class SessionSettings:
-    config: Any  # the launch config: shared by all sessions, never changed here
+    config: Any  # the launch config: shared by all sessions; only add_providers changes it, and it only adds
     mode: PermissionMode
     model: str  # a model key, see cli._use_model_key
     effort: str | None = None
@@ -101,6 +101,10 @@ class SessionSettings:
 
         specs = _resolve_model_specs(self._config_for(key))
         return [m for spec in specs for m in ([spec] if isinstance(spec, str) else spec) if m]
+
+    def model_ids(self) -> list[str]:
+        """The model ids this session can send to now."""
+        return self._model_ids(self.model)
 
     def _model_id(self) -> str:
         """The id the router tries first, which the window is for (context_budget.router_window)."""
@@ -171,6 +175,51 @@ class SessionSettings:
             self.model = value
         else:
             self.effort = None if value == DEFAULT_EFFORT else value
+
+
+def add_providers(config: Any, params: dict[str, Any], in_use: Iterable[str] = ()) -> list[str]:
+    """Add the ``open_models`` blocks of a ``_k3code/providers/add`` request to the launch config; the new names.
+
+    It only adds, so no session changes: a block whose name exists is left as it is, a new one must not have a default
+    model (it would join the failover of the others), and a window is taken only for a model id that is not in
+    ``in_use`` and has none. The key stays in this process: no file and no environment variable gets it. The
+    ValueError for a bad request never quotes a value."""
+    from pydantic import ValidationError
+
+    from k3code.config import ProviderEntry
+
+    rows, windows = params.get("providers"), params.get("contextWindows") or {}
+    if not isinstance(rows, list) or not rows or not isinstance(windows, dict):
+        raise ValueError("providers takes a list of {block, apiKey}, contextWindows an object")
+    if not all(isinstance(m, str) and type(w) is int and w > 0 for m, w in windows.items()):
+        raise ValueError("contextWindows takes a positive number of tokens by model id")
+    entries = []
+    for i, row in enumerate(rows):
+        block, key = (row.get("block"), row.get("apiKey") or "") if isinstance(row, dict) else (None, "")
+        if not isinstance(block, dict) or "api_key" in block or not isinstance(key, str):
+            raise ValueError(f"providers[{i}] takes a block and an apiKey")
+        try:
+            entry = ProviderEntry(**block, api_key=key)
+        except (ValidationError, TypeError):
+            raise ValueError(f"providers[{i}].block is not a valid provider block") from None
+        if not entry.name or "/" in entry.name or entry.kind not in ("openai", "anthropic"):
+            raise ValueError(f"providers[{i}].block needs a name without / and the kind openai or anthropic")
+        if not entry.base_url.startswith(("http://", "https://")) or bool(key) != bool(entry.api_key_env):
+            raise ValueError(f"providers[{i}] needs an http(s) base_url, and a key exactly when api_key_env is set")
+        if not entry.open_models or any(entry.models.values()):
+            raise ValueError(f"providers[{i}].block needs open_models and no models of its own")
+        entries.append(entry)
+    names = {p.name for p in config.providers}
+    added = []
+    for entry in entries:
+        if entry.name not in names:
+            names.add(entry.name)
+            added.append(entry.name)
+            config.providers.append(entry)
+    for model, window in windows.items():
+        if model not in in_use:
+            config.context_windows.setdefault(model, window)
+    return added
 
 
 @dataclass
