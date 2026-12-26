@@ -861,6 +861,22 @@ async def test_an_open_model_never_fails_over_to_another_provider(tmp_path: Path
     assert [p.name for p in config.providers] == ["one", "two", "shut"] and "two/m" not in config.providers[1].models
 
 
+async def test_an_open_block_without_a_default_model_serves_only_the_sessions_that_choose_it(tmp_path: Path):
+    from k3code.acp_settings import SessionSettings
+    from k3code.cli import _resolve_model_specs
+    from k3code.config import load_config
+    from k3code.routing.tiers import tier_model_specs
+
+    home = Path(os.environ["K3CODE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(OPEN_BLOCKS.replace("default: qwen-two", "default: []"))
+    config = load_config(project_dir=tmp_path)
+    assert _resolve_model_specs(config)[1] == []  # no failover of another session goes there
+    settings = SessionSettings.launch(config, "default", None)
+    settings.set("model", "two/m")
+    assert [tier_model_specs(settings.turn_config(), t) for t in ("main", "cheap")] == [["m"], ["m"]]
+
+
 # -- formats the client renders ----------------------------------------------------------------------------------------
 
 

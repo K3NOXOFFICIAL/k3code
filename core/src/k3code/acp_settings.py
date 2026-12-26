@@ -89,7 +89,9 @@ class SessionSettings:
         """The launch config with ``key`` as the model; a key of an ``open_models`` block leaves only that block."""
         if (block := self._open_block(key)) is None:
             return self.config.model_copy(update={"default_model": key})
-        models = {**block.models, key: key[len(block.name) + 1 :]}
+        chosen = key[len(block.name) + 1 :]
+        # ``default: []`` keeps a block out of the other sessions' failover; in its own session it still needs one
+        models = {**block.models, "default": block.models.get("default") or chosen, key: chosen}
         only = block.model_copy(update={"models": models})
         return self.config.model_copy(update={"default_model": key, "providers": [only]})
 
