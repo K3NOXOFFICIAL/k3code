@@ -61,6 +61,7 @@ async def test_lower_case_model_title_comes_out_upper_case():
 
 async def test_auto_title_is_on_by_default(tmp_path, monkeypatch):
     server, provider = make_server(tmp_path, monkeypatch, replies=["done", "k3bot - fix: login"])
+    del server.config.autonomy["auto_title"]  # the helper turns it off; this is about the default
     sid = await new_session(server, tmp_path)
     await submit_and_wait(server, "fix the login")
     await asyncio.gather(*list(server._side_tasks))
