@@ -3542,7 +3542,12 @@ class GatewayServer:
 
     async def _auto_title(self, session: LiveSession, first_message: str) -> None:
         """Name a fresh session on the ``title`` task kind; best-effort, never surfaces errors."""
-        title = await make_title(self.model_caller, first_message, session_id=session.session_id)
+        title = await make_title(
+            self.model_caller,
+            first_message,
+            session_id=session.session_id,
+            project=Path(session.stored.cwd or "").name,
+        )
         if title and not session.stored.title:
             session.stored.title = title
             await self._save_stored(session.stored, session=session)

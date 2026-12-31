@@ -22,6 +22,7 @@ def _write_fake_config(home: Path, script: list[dict]) -> None:
     (home / "config.yaml").write_text(
         "providers:\n  - {name: fake, kind: openai, base_url: 'http://fake', api_key_env: FAKE_KEY,"
         " models: {default: m}}\nreliability: {flags: {netwatch: false}}\n"
+        "autonomy: {auto_title: false}\n"  # the title call would be counted beside the turn's
     )
 
 
