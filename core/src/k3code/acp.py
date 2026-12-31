@@ -442,6 +442,10 @@ class AcpServer(JsonRpcPeer):
             if asyncio.current_task() is not None and asyncio.current_task().cancelling():  # type: ignore[union-attr]
                 raise  # the connection is closing, not the turn
             stop = "cancelled"
+        except RpcError:
+            if not session.cancelled:
+                raise
+            stop = "cancelled"
         if session.cancelled:
             stop = "cancelled"
         return {"stopReason": stop}

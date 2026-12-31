@@ -1063,3 +1063,16 @@ async def test_a_provider_failure_is_an_error_answer_not_a_reply(tmp_path: Path,
     assert res["error"]["data"]["failureKind"] == kind
     assert res["error"]["data"].get("retryAfter", 0) == (3600 if status == 402 else 0)
     assert not [m for m in c.sent if "k3code: error" in json.dumps(m)]
+
+
+async def test_a_cancel_that_meets_a_failure_is_answered_with_cancelled(tmp_path: Path):
+    """The user stopped the turn: an error would make the client retry it or use another provider."""
+    from k3code.acp import RpcError
+
+    async def runner(server: AcpServer, session: Session, text: str) -> str:
+        session.cancelled = True  # session/cancel arrives while the turn fails
+        raise RpcError(-32603, "provider failed")
+
+    c = _settings_client(_config(tmp_path), runner=runner)
+    sid, _ = await _new(c, tmp_path)
+    assert (await _prompt(c, sid))["result"] == {"stopReason": "cancelled"}
