@@ -100,7 +100,7 @@ async def _judge(session: Session, mgr: GoalManager, prompt: str) -> Decision:
             retry_forever=gateway._retry_forever_on(),
         )
     finally:
-        await gateway.close()
+        await gateway.close(reap_jobs=False)
 
 
 def _turn_messages(messages: list[dict[str, Any]], prompt: str) -> list[dict[str, Any]]:

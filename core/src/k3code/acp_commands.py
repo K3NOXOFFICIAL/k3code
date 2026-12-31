@@ -267,7 +267,7 @@ async def run_command(server: AcpServer, session: Session, text: str) -> str | N
     first, *rest = text.split(None, 1)
     arg = rest[0] if rest else ""
     commands = build_commands()
-    cmd = commands.get(first[1:]) if first.startswith("/") and not first.startswith("//") else None
+    cmd = commands.get(first[1:].lower()) if first.startswith("/") and not first.startswith("//") else None
     if cmd is None or session.settings is None:
         return text
     if cmd.name == "goal":  # an attached file's text must not become the objective, or a --check that runs in a shell
@@ -289,7 +289,7 @@ async def run_command(server: AcpServer, session: Session, text: str) -> str | N
         result = {"type": "message", "message": f"/{cmd.name} failed: {e}"}
     finally:
         if gateway is not None:
-            await gateway.close()
+            await gateway.close(reap_jobs=False)
     if result.get("type") == "send":  # /skills run, /goal: a prompt for the agent
         if cmd.name == "goal":
             server.update(session.id, _chunk(f"{result['notice']}\n\n"))

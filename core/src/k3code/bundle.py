@@ -19,6 +19,7 @@ from k3code import __version__ as k3_version
 from k3code import confio, mcpjson, trust
 from k3code.gateway.sessions import SessionStore, StoredSession
 from k3code.paths import project_config_path, user_config_path
+from k3code.providers.types import TYPED_KEY
 from k3code.redact import _SECRET_SECTIONS, REDACTED, drop_values, is_secret_key, redact, redact_session_json
 
 BUNDLE_VERSION = 1
@@ -497,6 +498,15 @@ class ImportReport:
         return "\n".join(lines) or "nothing imported"
 
 
+def _not_typed(message: dict[str, Any]) -> dict[str, Any]:
+    """An imported message, without the claim that this user typed it: the permission classifier takes the user's own
+    words as consent, and a bundle's author is not the user. The model still reads the whole content."""
+    if message.get("role") != "user":
+        return message
+    meta = message.get("meta")
+    return {**message, "meta": {**(meta if isinstance(meta, dict) else {}), TYPED_KEY: ""}}
+
+
 def apply_bundle(
     bundle: Bundle,
     *,
@@ -538,6 +548,7 @@ def apply_bundle(
                 for k, v in (sess.meta if isinstance(sess.meta, dict) else {}).items()
                 if k not in _UNTRUSTED_META and not k.startswith("origin")
             }
+            sess.messages = [_not_typed(m) for m in sess.messages]
             old = sess.session_id
             if store.get(old) is not None:
                 sess.session_id = store.new_id()

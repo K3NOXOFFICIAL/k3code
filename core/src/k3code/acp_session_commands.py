@@ -57,7 +57,13 @@ OFFERS = {
         "Show the background jobs", "[list | status <job> | logs <job>]", "list", ("list", "status", "logs"), why=_JOBS
     ),
     "learn": Offer("Show the learned preferences", "[prefs]", "prefs", ("prefs",), why=_IN_TUI),
-    "learned": Offer("List, edit or forget what k3code learned", "[list | forget <id> | edit <id> -- <text>]", "list"),
+    "learned": Offer(
+        "List, edit or forget what k3code learned",
+        "[list | forget <id> | edit <id> -- <text>]",
+        "list",
+        ("list", "forget", "edit"),
+        why=_IN_TUI,
+    ),
     "loop": Offer("Show the loops", "[status | list]", "list", ("status", "list"), why=_JOBS),
     "memory": Offer("List the memory files or add a line", "[add [--user] -- <text> | mem0 -- <query>]"),
     "optimizer": Offer("Show the optimizer's experiments", "[status]", "status", ("status",), why=_CONFIG),
