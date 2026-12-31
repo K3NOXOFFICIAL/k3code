@@ -337,6 +337,8 @@ class AcpServer(JsonRpcPeer):
         self._runner = runner
         self._settings = settings
         self.sessions: dict[str, Session] = {}
+        #: ids whose load or resume still runs: no turn and no second load may start in between
+        self._reopening: set[str] = set()
         #: the client can show a form (``clientCapabilities.elicitation.form``)
         self.form_elicitation = False
         #: the formats the client renders, for new sessions (k3code.acp_render)
@@ -420,17 +422,31 @@ class AcpServer(JsonRpcPeer):
         return self._opened(await self._reopen(params))
 
     async def _reopen(self, params: dict[str, Any]) -> Session:
-        from k3code.acp_store import restore
-
         sid = str(params.get("sessionId", ""))
+        self._refuse_reopening(sid)
         open_now = self.sessions.get(sid)
         if open_now is not None and open_now.task is not None and not open_now.task.done():
             raise RpcError(-32000, "a turn is already running in this session")
+        self._reopening.add(sid)
+        try:
+            return await self._replace(sid, open_now, params)
+        finally:
+            self._reopening.discard(sid)
+
+    def _refuse_reopening(self, sid: str) -> None:
+        if sid in self._reopening:
+            raise RpcError(-32000, "this session is being opened")
+
+    async def _replace(self, sid: str, open_now: Session | None, params: dict[str, Any]) -> Session:
+        from k3code.acp_store import restore
+
         row = await self.store.load(sid) if self.store else None
         if row is None:
             raise RpcError(-32002, f"unknown session: {sid}")
         session = self._open_session(sid, {**params, "cwd": params.get("cwd") or row.cwd})
         restore(session, row)
+        if open_now is not None:  # an option can have changed since the row was read
+            session.settings = open_now.settings
         if open_now is not None and open_now.mcp is not None:
             await open_now.mcp.close()
         self.save(session)  # used now: the 30 days start again
@@ -481,13 +497,14 @@ class AcpServer(JsonRpcPeer):
         except ValueError as e:
             raise RpcError(-32602, str(e)) from None
         idle = session.task is None or session.task.done()
-        if session.history and idle:  # a running turn saves it with its next step
-            self.save(session)
         live = session.running is not None and session.running.take(config_id, session.settings)
-        return {
+        answer = {
             "configOptions": session.settings.options(),
             "_meta": {"k3code/appliesFrom": "next_step" if live else "next_turn"},
         }
+        if self.store and self.store.has(session):  # a kill after the answer must not bring the old value back
+            await self.store.saved(session, settings_only=not idle)
+        return answer
 
     def _session(self, params: dict[str, Any]) -> Session:
         session = self.sessions.get(str(params.get("sessionId", "")))
@@ -496,6 +513,7 @@ class AcpServer(JsonRpcPeer):
         return session
 
     async def on_session_prompt(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._refuse_reopening(str(params.get("sessionId", "")))
         session = self._session(params)
         if session.task is not None and not session.task.done():
             raise RpcError(-32000, "a turn is already running in this session")
@@ -538,8 +556,9 @@ class AcpServer(JsonRpcPeer):
     async def _turn(self, session: Session, text: str) -> str:
         """A slash command is answered here (k3code.acp_commands); any other prompt is a turn of the runner,
         and while a /goal is active its next turns follow in the same request (k3code.acp_goal)."""
-        from k3code.acp_goal import goal_manager, next_goal_turn, start_implicit_goal
+        from k3code.acp_goal import clear_stale_goal, goal_manager, next_goal_turn, start_implicit_goal
 
+        clear_stale_goal(session, text)
         try:
             if session.settings is not None:
                 from k3code.acp_commands import run_command

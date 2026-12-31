@@ -16,6 +16,12 @@ from k3code.acp import AcpServer, Session, make_runner, prompt_text, tool_kind, 
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
 
 
+@pytest.fixture(autouse=True)
+def _one_turn_per_prompt(monkeypatch):
+    """The scripted providers answer the requests of one turn; auto-continue has its own tests (test_acp_durable)."""
+    monkeypatch.setattr("k3code.acp_goal.auto_continue_on", lambda *_: False)
+
+
 class Client:
     """The client end: feeds lines to the server, collects what it sends, answers permission requests."""
 

@@ -22,7 +22,7 @@ from k3code.providers.types import Message
 from test_acp import Client, _say, _set, _values
 from test_acp_goal import CONTINUE, DONE, _ask, _goal, _open, _Provider
 
-KEY, MCP_SECRET = "sk-provider-never-stored", "mcp-secret-never-stored"
+KEY, MCP_SECRET, MCP_HEADER = "sk-provider-never-stored", "mcp-secret-never-stored", "mcp-header-never-stored"
 
 
 def _db() -> Path:
@@ -54,6 +54,9 @@ class _Model(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         srv: Any = self.server
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/mcp":
+            srv.mcp_auth.add(self.headers["Authorization"])
+            return self.send_error(404)
         msgs = body["messages"]
         delta: dict[str, Any]
         if JUDGE_SYSTEM_PROMPT[:60] in json.dumps(msgs[0]["content"], ensure_ascii=False):
@@ -125,7 +128,7 @@ class _Process:
 async def test_a_goal_goes_on_after_a_sigkill(tmp_path: Path):
     srv: Any = ThreadingHTTPServer(("127.0.0.1", 0), _Model)
     srv.daemon_threads, srv.seen, srv.judged = True, [], 0
-    srv.released, srv.hanging = False, threading.Event()
+    srv.released, srv.hanging, srv.mcp_auth = False, threading.Event(), set()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     _db().parent.mkdir(parents=True, exist_ok=True)
     (_db().parent / "config.yaml").write_text(
@@ -135,7 +138,11 @@ async def test_a_goal_goes_on_after_a_sigkill(tmp_path: Path):
     )
     (tmp_path / "note.txt").write_text("NOTE-TEXT\n")
     env = [{"name": "TOKEN", "value": MCP_SECRET}]
-    servers = [{"name": "off", "command": "/nonexistent-mcp", "args": [], "env": env}]
+    headers = [{"name": "Authorization", "value": f"Bearer {MCP_HEADER}"}]
+    servers = [
+        {"name": "off", "command": "/nonexistent-mcp", "args": [], "env": env},
+        {"name": "web", "type": "http", "url": f"http://127.0.0.1:{srv.server_port}/mcp", "headers": headers},
+    ]
     proc = _Process()
     try:
         caps = (await proc.start(tmp_path))["result"]["agentCapabilities"]
@@ -162,10 +169,12 @@ async def test_a_goal_goes_on_after_a_sigkill(tmp_path: Path):
         "reason": "checked",
         "resumable": False,
     }
+    assert srv.mcp_auth == {f"Bearer {MCP_HEADER}"}  # it was in use, in both processes
     sent = json.dumps(srv.seen[before])
     assert [t in sent for t in ("write ALPHA", "STEP-ONE", "NOTE-TEXT", "APP-CONTINUES")] == [True] * 4
     raw = b"".join(f.read_bytes() for f in _db().parent.glob("sessions.db*"))
-    assert b"STEP-ONE" in raw and KEY.encode() not in raw and MCP_SECRET.encode() not in raw
+    assert b"STEP-ONE" in raw
+    assert [s for s in (KEY, MCP_SECRET, MCP_HEADER) if s.encode() in raw] == []
 
 
 async def test_load_replays_and_resume_does_not(tmp_path: Path, monkeypatch):
@@ -337,3 +346,120 @@ async def test_the_app_continues_an_implicit_goal_and_starts_none(tmp_path: Path
 async def test_loops_are_run_by_the_client(tmp_path: Path, monkeypatch):
     c, sid, _ = await _open(tmp_path, monkeypatch, _Provider())
     assert "The client app runs loops" in await _say(c, sid, "/loop 5m go")
+
+
+def _on_disk(sid: str) -> StoredSession:
+    store = SessionStore(_db())
+    try:
+        row = store.get(sid)
+        assert row is not None
+        return row
+    finally:
+        store.close()
+
+
+async def test_an_option_change_is_on_disk_when_it_is_answered(tmp_path: Path, monkeypatch):
+    c, sid = await _stored_client(tmp_path, monkeypatch, _Provider("one", None))
+    await _say(c, sid, "/rename Mine")  # a row without a conversation
+    await _set(c, sid, "mode", "auto")
+    assert _on_disk(sid).meta["acp_settings"]["options"] == {"mode": "auto"}
+    await _say(c, sid, "first?")
+    running = asyncio.ensure_future(_ask(c, sid, "second?"))
+    while len(_on_disk(sid).messages) != 3:  # the step before the request that hangs
+        await asyncio.sleep(0.02)
+    await _set(c, sid, "mode", "plan")
+    row = _on_disk(sid)
+    assert row.meta["acp_settings"]["options"] == {"mode": "plan"}
+    assert [m["content"] for m in row.messages] == ["first?", "one", "second?"]
+    c.notify("session/cancel", {"sessionId": sid})
+    await running
+
+
+async def test_an_option_change_keeps_the_step_that_waits_for_the_disk(tmp_path: Path, monkeypatch):
+    c, sid = await _stored_client(tmp_path, monkeypatch, _Provider("one"))
+    await _say(c, sid, "first?")
+    store, session, disk = c.server.store, c.server.sessions[sid], threading.Event()
+    store._worker.submit(disk.wait)
+    try:
+        store.save(session, [*session.history, Message(role="user", content="a new step")])
+        session.settings.set("mode", "plan")
+        write = store.save_settings(session)
+    finally:
+        disk.set()
+    await asyncio.wrap_future(write)
+    row = _on_disk(sid)
+    assert row.messages[-1]["content"] == "a new step" and row.meta["acp_settings"]["options"] == {"mode": "plan"}
+
+
+@pytest.mark.parametrize("method", ["session/load", "session/resume"])
+async def test_nothing_starts_while_a_session_is_reopened(tmp_path: Path, monkeypatch, method: str):
+    c, sid = await _stored_client(tmp_path, monkeypatch, _Provider("one", "two"))
+    await _say(c, sid, "first?")
+    load, read, go_on = c.server.store.load, asyncio.Event(), asyncio.Event()
+
+    async def slow(session_id: str) -> Any:
+        row = await load(session_id)
+        read.set()
+        await go_on.wait()
+        return row
+
+    c.server.store.load = slow
+    again = {"sessionId": sid, "cwd": str(tmp_path), "mcpServers": []}
+    opening = asyncio.ensure_future(c.request(method, again, timeout=60))
+    await asyncio.wait_for(read.wait(), 60)
+    prompt = asyncio.ensure_future(_ask(c, sid, "too early?"))
+    second = asyncio.ensure_future(c.request("session/load", again, timeout=60))
+    await _set(c, sid, "mode", "plan")  # after the row was read
+    await asyncio.sleep(0.05)
+    go_on.set()
+    assert [(await r).get("error", {}).get("code") for r in (prompt, second)] == [-32000, -32000]
+    assert _values(await opening)["mode"] == "plan"
+    assert await _say(c, sid, "now?") == "two"
+    row = _on_disk(sid)
+    assert row.meta["acp_settings"]["options"] == {"mode": "plan"} and len(row.messages) == 4
+    unknown = {**again, "sessionId": "acp-000000000000"}
+    assert [(await c.request(method, unknown))["error"]["code"] for _ in range(2)] == [-32002, -32002]
+
+
+@pytest.mark.parametrize(
+    ("ask", "text", "turns"),
+    [(_ask, "/help", 0), (_ask, "/ultraplan a cache", 1), (_ask_app, "/ultraplan a cache", 1), (_ask, "why?", 1)],
+)
+async def test_a_leftover_implicit_goal_ends_with_the_next_prompt(
+    tmp_path: Path, monkeypatch, ask: Any, text: str, turns: int
+):
+    failure = ProviderError(message="nope", status_code=401, headers={}, body={})
+    c, sid, judged = await _open(tmp_path, monkeypatch, _Provider(failure), DONE)
+    await _set(c, sid, "mode", "auto")
+    assert (await _ask(c, sid, "fix it"))["error"]["data"]["goal"]["status"] == "active"
+    ran: list[str] = []
+
+    async def runner(server: Any, session: Any, text: str) -> str:
+        ran.append(text)
+        return "end_turn"
+
+    c.server._runner = runner
+    goal = (await ask(c, sid, text))["result"]["_meta"]["k3code/goal"]
+    assert (goal["status"], goal["objective"]) == ("cleared", "fix it")
+    assert (len(ran), judged) == (turns, []) and "goal" not in c.server.sessions[sid].meta
+
+
+async def test_a_cancel_answers_with_a_goal_the_client_may_not_resume(tmp_path: Path, monkeypatch):
+    provider = _Provider(None)
+    c, sid, _ = await _open(tmp_path, monkeypatch, provider)
+    running = asyncio.ensure_future(_ask(c, sid, "/goal write it"))
+    await asyncio.wait_for(provider.waiting.wait(), 60)
+    c.notify("session/cancel", {"sessionId": sid})
+    want = {"status": "paused", "objective": "write it", "reason": "interrupted", "resumable": False}
+    assert (await running)["result"] == {"stopReason": "cancelled", "_meta": {"k3code/goal": want}}
+
+
+async def test_folders_output_style_and_windows_come_back(tmp_path: Path, monkeypatch):
+    c, sid = await _stored_client(tmp_path, monkeypatch, _Provider())
+    (tmp_path / "extra").mkdir()
+    await _say(c, sid, "/add-dir extra")
+    await _say(c, sid, "/output-style concise")
+    await _set(c, sid, "context_window", "64000")
+    assert _values(await _reopen(c, sid, tmp_path, "session/load"))["context_window"] == "64000"
+    meta = c.server.sessions[sid].meta
+    assert (meta["add_dirs"], meta["output_style"]) == ([str(tmp_path / "extra")], "concise")

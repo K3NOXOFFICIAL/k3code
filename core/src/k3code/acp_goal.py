@@ -81,13 +81,24 @@ def _count_stop(session: Session, reason: str) -> None:
     session.meta["goal_stops"] = {"reason": reason, "count": count}
 
 
+def clear_stale_goal(session: Session, text: str) -> None:
+    """End an implicit goal that an earlier prompt left active, e.g. after a failed turn. Only the client's own prompt
+    (CONTINUES_META) goes on with it, and not when that is a command other than /goal: it is work of its own."""
+    first = text.split(None, 1)[0]
+    if session.continues and (first == "/goal" or not first.startswith("/")):
+        return
+    mgr = goal_manager(session)
+    if (state := mgr.state) is not None and state.implicit:
+        mgr.clear()
+
+
 def start_implicit_goal(session: Session, text: str) -> None:
     """``autonomy.auto_continue`` for a prompt the user typed, as ``GatewayServer._start_implicit_goal`` decides it. A
     slash command gets none, and a /goal, active or paused, is the user's own and wins."""
     assert session.settings is not None
     mgr = goal_manager(session)
     state = mgr.state
-    if state is not None and not state.implicit and state.status in ("active", "paused"):
+    if state is not None and state.status in ("active", "paused"):
         return
     typed, acfg = session.typed, autonomy_cfg(session.settings.config)
     command = text.lstrip().startswith("/")
@@ -95,8 +106,6 @@ def start_implicit_goal(session: Session, text: str) -> None:
     if wanted and auto_continue_on(acfg, session.settings.mode):
         session.meta.pop("goal_stops", None)
         mgr.set(typed, implicit=True, max_turns=auto_continue_turns(acfg))
-    elif state is not None and state.implicit:
-        mgr.clear()
 
 
 async def next_goal_turn(server: AcpServer, session: Session, prompt: str, stop: str) -> str | None:

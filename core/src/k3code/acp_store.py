@@ -41,11 +41,25 @@ class AcpStore:
         self._path = path
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="k3code-acp-store")
         self._db: SessionStore | None = None  # made and used by the worker only, as sqlite wants it
-        self._next: dict[str, tuple[StoredSession, list[Any]]] = {}
+        self._next: dict[str, tuple[StoredSession, list[Any] | None]] = {}  # no messages: only the settings
+        self._stored: set[str] = set()  # ids saved or loaded here; the event loop's, as ``_known`` is the worker's
         self._known: set[str] = set()  # rows that exist: one deleted since then is not made again
+
+    def has(self, session: Session) -> bool:
+        """Whether the session has a row, or gets one with a queued write."""
+        return session.id in self._stored
 
     def save(self, session: Session, messages: Iterable[Any] | None = None) -> Future[None]:
         """Queue the session's state; ``messages``: the conversation of a turn that still runs."""
+        return self._queue(session, list(session.history if messages is None else messages))
+
+    def save_settings(self, session: Session) -> Future[None]:
+        """Queue all but the conversation, for a change while a turn runs: ``session.history`` is older than the
+        steps of that turn, which are on disk already or in a write that still waits."""
+        waiting = self._next.get(session.id)
+        return self._queue(session, waiting[1] if waiting else None)
+
+    def _queue(self, session: Session, messages: list[Any] | None) -> Future[None]:
         settings = session.settings.saved() if session.settings else {}
         row = StoredSession(
             session_id=session.id,
@@ -54,16 +68,21 @@ class AcpStore:
             cwd=str(session.cwd),
             meta={**copy.deepcopy(session.meta), "origin": ORIGIN, "acp_settings": settings},
         )
-        self._next[session.id] = (row, list(session.history if messages is None else messages))
+        self._next[session.id] = (row, messages)
+        self._stored.add(session.id)
         return self._worker.submit(self._write, session.id)
 
-    async def saved(self, session: Session) -> None:
+    async def saved(self, session: Session, *, settings_only: bool = False) -> None:
         """Save and wait until it is on disk, but not for long."""
+        write = self.save_settings(session) if settings_only else self.save(session)
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(asyncio.wrap_future(self.save(session)), WRITE_WAIT_S)
+            await asyncio.wait_for(asyncio.wrap_future(write), WRITE_WAIT_S)
 
     async def load(self, session_id: str) -> StoredSession | None:
-        return await asyncio.wrap_future(self._worker.submit(self._read, session_id))
+        row = await asyncio.wrap_future(self._worker.submit(self._read, session_id))
+        if row is not None:
+            self._stored.add(session_id)
+        return row
 
     def close(self) -> None:
         """Finish the queued writes."""
@@ -84,6 +103,9 @@ class AcpStore:
             return  # an earlier job wrote this state already
         row, messages = newest
         try:
+            if messages is None:
+                self._open().save_settings(row)
+                return
             row.messages = [_stored(m) for m in messages if m.role != "system"]
             db = self._open()
             if session_id in self._known or db.existing([session_id]):
