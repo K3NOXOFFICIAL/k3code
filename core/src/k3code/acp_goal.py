@@ -113,6 +113,15 @@ async def next_goal_turn(server: AcpServer, session: Session, prompt: str, stop:
         return None
     session.meta.pop("goal_stops", None)
     was = mgr.state
+    assert session.settings is not None
+    if (
+        was is not None
+        and was.implicit
+        and not auto_continue_on(autonomy_cfg(session.settings.config), session.settings.mode)
+    ):
+        mgr.clear()  # the user left the mode that continues by itself while the turn ran
+        session.goal_end = _info("cleared", was.goal, "the mode changed", False)
+        return None
     try:
         decision = await _judge(session, mgr, prompt)
     except Exception as e:  # noqa: BLE001 - e.g. a locked home database: the turn itself was fine
