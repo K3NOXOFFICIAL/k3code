@@ -467,6 +467,7 @@ autonomy:
   plan_first: true
   advisor_on_plan: true             # strong-tier critique of an approved plan, for a large/huge or high-risk one only
   advisor_on_goal: true             # strong-tier review before a /goal is declared done
+  auto_title: true                  # default: name a new session "PROJECT - TYPE: WHAT CHANGED", in all caps
   proposals: true                   # one proposer pass after a finished task (none on the plan)
   advisor_compact_chars: 24000      # transcript size past which /advisor ask, goal review and planner get the old
                                     #   part summarized on the cheap tier instead of verbatim (the advisor tool gets

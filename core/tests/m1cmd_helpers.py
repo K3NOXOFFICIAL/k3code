@@ -42,6 +42,8 @@ def make_server(
     # the k3code home sits beside the project dir: a sandboxed project may not contain it
     monkeypatch.setenv("K3CODE_HOME", str(tmp.parent / f"{tmp.name}-k3home"))
     store = SessionStore(tmp / "sessions.db")
+    # the title call (on by default) would eat a scripted reply; test_session_ai.py covers it
+    settings["autonomy"] = {"auto_title": False, **(settings.get("autonomy") or {})}
     config = Settings(
         providers=[ProviderEntry(name="t", kind="openai", base_url="http://t", api_key_env="NOPE")], **settings
     )
