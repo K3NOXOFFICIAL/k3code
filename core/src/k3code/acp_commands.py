@@ -1,24 +1,36 @@
 """The slash commands of an ACP session (:mod:`k3code.acp`): what the client is told about, and how one runs.
 
 A prompt that starts with one of them is answered here; no model sees it. Any other text, an unknown ``/x`` included,
-goes to the model. The registry's commands work on a copy of the ACP session's conversation, in its directory.
+goes to the model. The registry's commands work on a copy of the ACP session's conversation, in its directory; which
+of them run, and what answers the others, is in :mod:`k3code.acp_session_commands`.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import asdict
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from k3code.acp_session_commands import (
+    OFFERS,
+    REFUSED,
+    ImportCommand,
+    McpCommand,
+    OfferedCommand,
+    PermissionsCommand,
+    RefusedCommand,
+    RenameCommand,
+)
 from k3code.commands import CommandDef, CommandRegistry
 from k3code.providers.types import Message, ToolCall
 
 if TYPE_CHECKING:
     from k3code.acp import AcpServer, Session
 
-#: The registry's commands offered over ACP, with the hint for their argument. A list of its own, not "every headless
-#: command": /k3jobs, /pause and /unpause act on background jobs, which a client must not do by accident.
+#: The registry's commands offered over ACP as they are, with the hint for their argument. A list of its own, not "every
+#: headless command": /k3jobs, /pause and /unpause act on background jobs, which a client must not do by accident.
 REGISTRY_COMMANDS = {
     "clip": "[query]",
     "export": "[path.md|folder] [--file] [--force]",
@@ -101,7 +113,30 @@ _HINTS = {
     "effort": "[low|medium|high|xhigh|max|default]",
     "mode": "[default|accept-edits|plan|auto|yolo]",
     "compact": "[what to keep in detail]",
+    "import": "<path>",
+    "permissions": "[mode <default|accept-edits|plan|auto|yolo>]",
+    "rename": "<title>",
+    **{name: offer.hint for name, offer in OFFERS.items()},
 }
+
+
+class _Store:
+    """The session store of the temporary server: the ACP session is in memory only, everything else is the real one."""
+
+    def __init__(self, store: Any, own: Any) -> None:
+        self._store, self._own = store, own
+
+    def get(self, session_id: str) -> Any:
+        return self._own if session_id == self._own.session_id else self._store.get(session_id)
+
+    def save(self, stored: Any, *args: Any, **kwargs: Any) -> Any:
+        return None if stored is self._own else self._store.save(stored, *args, **kwargs)
+
+    def save_meta(self, session_id: str, meta: dict[str, Any]) -> Any:
+        return None if session_id == self._own.session_id else self._store.save_meta(session_id, meta)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.__dict__["_store"], name)
 
 
 class _Context:
@@ -110,17 +145,43 @@ class _Context:
     #: a GatewayServer's learning hub reports to gateway clients, of which there are none
     learning = None
 
-    def __init__(self, session: Session, config: Any, commands: CommandRegistry, server: Any = None) -> None:
+    def __init__(
+        self,
+        session: Session,
+        config: Any,
+        commands: CommandRegistry,
+        server: Any = None,
+        notify: Callable[[dict[str, Any]], None] = lambda update: None,
+    ) -> None:
         from k3code.gateway.sessions import StoredSession
 
         self.acp = session
+        self.notify = notify
         self.config = config
         self.commands = commands
         self.stored = StoredSession(
             session_id=session.id, cwd=str(session.cwd), messages=[_stored(m) for m in session.history]
         )
-        self.sessions = {session.id: SimpleNamespace(session_id=session.id, stored=self.stored)}
-        self._server = server
+        self.stored.title = session.title or self.stored.title
+        self.stored.meta = session.meta  # shared: what a command sets here, the session's next turns run with
+        live: Any = SimpleNamespace(session_id=session.id, stored=self.stored)
+        if server is not None and session.settings is not None:
+            self.stored.model = session.settings.model
+            server.store = _Store(server.store, self.stored)
+            live = server.live_for(self.stored)
+            live.reasoning_effort = session.settings.effort
+            live.perms.mode = session.settings.mode
+        self.sessions = {session.id: live}
+        self.server = self._server = server
+
+    async def ensure_automation(self) -> Any:
+        """The engine to read jobs from, never started: a started one would run the user's jobs in this process."""
+        from k3code.automation.engine import AutomationEngine
+
+        return AutomationEngine(self._server)
+
+    def load_history(self, messages: list[dict[str, Any]]) -> None:
+        self.acp.history = [_message(m) for m in messages if m.get("role") != "system"]
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.__dict__["_server"], name)
@@ -138,26 +199,53 @@ def _message(entry: dict[str, Any]) -> Message:
 
 
 def build_commands() -> CommandRegistry:
-    """The commands of an ACP session; ``/help`` lists these and no others."""
+    """The commands an ACP session answers; ``/help`` lists the offered ones."""
     from k3code.commands.builtin import build_registry
 
     known, reg = build_registry(), CommandRegistry()
-    commands = [known.get(name) for name in REGISTRY_COMMANDS]
-    for cmd in (
-        *(c for c in commands if c is not None),
+    mode = _SettingCommand("mode", "mode", "Show or set the permission mode of this session")
+    own: list[CommandDef] = [
         _SettingCommand("model", "model", "Show or switch the model of this session"),
         _SettingCommand("effort", "reasoning_effort", "Show or set the reasoning effort of this session"),
-        _SettingCommand("mode", "mode", "Show or set the permission mode of this session"),
+        mode,
         _ClearCommand(),
         _CompactCommand(),
-    ):
+        RenameCommand(),
+        McpCommand(),
+        PermissionsCommand(_known(known, "permissions"), mode),
+        ImportCommand(_known(known, "import")),
+    ]
+    for cmd in own:
+        if (registered := known.get(cmd.name)) is not None:
+            cmd.aliases = list(registered.aliases)
         reg.register(cmd)
+    for name in REGISTRY_COMMANDS:
+        reg.register(_known(known, name))
+    for name, offer in OFFERS.items():
+        reg.register(OfferedCommand(_known(known, name), offer))
+    for name in REFUSED:
+        reg.register(RefusedCommand(_known(known, name)))
     return reg
+
+
+def _known(registry: CommandRegistry, name: str) -> CommandDef:
+    cmd = registry.get(name)
+    assert cmd is not None, name
+    return cmd
+
+
+def offered(commands: CommandRegistry) -> CommandRegistry:
+    """The commands the client is told about: without those that only say why they do not run here."""
+    out = CommandRegistry()
+    for name in commands.names():
+        if name not in REFUSED:
+            out.register(_known(commands, name))
+    return out
 
 
 def available_commands() -> list[dict[str, Any]]:
     """ACP's ``availableCommands``."""
-    reg, out = build_commands(), []
+    reg, out = offered(build_commands()), []
     for name in reg.names():
         cmd, hint = reg.get(name), _HINTS.get(name)
         assert cmd is not None
@@ -179,21 +267,28 @@ async def run_command(server: AcpServer, session: Session, text: str) -> str | N
         return text
     before = session.settings.options()
     config = session.settings.turn_config()
-    gateway = None
-    if cmd.needs_server:
-        from k3code.gateway.server import GatewayServer
-
-        gateway = GatewayServer(config=config)
-    ctx = _Context(session, config, commands, gateway)
+    gateway: Any = None
+    stored: list[Any] = []
     try:
+        if cmd.needs_server:
+            from k3code.gateway.server import GatewayServer
+
+            gateway = GatewayServer(config=config)
+        ctx = _Context(session, config, offered(commands), gateway, lambda update: server.update(session.id, update))
+        stored = [ctx.stored]
         result = await commands.dispatch(ctx, cmd.name, arg, session.id)
+    except Exception as e:  # noqa: BLE001 - e.g. a locked home database: an answer, not a failed turn
+        result = {"type": "message", "message": f"/{cmd.name} failed: {e}"}
     finally:
         if gateway is not None:
             await gateway.close()
-    if result.get("type") == "send":  # /skills run: a prompt for the agent
+    if result.get("type") == "send":  # /skills run, /goal: a prompt for the agent
+        if cmd.name == "goal":
+            note = "The goal gets one turn at a time here: /goal resume starts the next one, /goal clear ends it."
+            server.update(session.id, _chunk(f"{result['output']}\n{note}\n\n"))
         return str(result["message"])
     if (after := session.settings.options()) != before:
         server.update(session.id, {"sessionUpdate": "config_option_update", "configOptions": after})
-    redact = await asyncio.to_thread(session_redactor, config, session.cwd, [ctx.stored])
+    redact = await asyncio.to_thread(session_redactor, config, session.cwd, stored)
     server.update(session.id, _chunk(redact(str(result.get("output") or result.get("message") or ""))))
     return None

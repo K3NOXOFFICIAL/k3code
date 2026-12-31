@@ -195,6 +195,10 @@ class Session:
     id: str
     cwd: Path
     history: list[Any] = field(default_factory=list)
+    #: /rename
+    title: str = ""
+    #: what the slash commands keep for the session, as a stored session's meta: output style, added folders, goal
+    meta: dict[str, Any] = field(default_factory=dict, repr=False)
     task: asyncio.Task[Any] | None = None
     #: permission requests this session is waiting on (cancelled with the turn)
     pending: set[asyncio.Future[Any]] = field(default_factory=set)
@@ -658,12 +662,22 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         loop = AgentLoop(
             router,
             system_prompt=build_system_prompt(
-                base_prompt(prompt_profile(cfg)), cwd=session.cwd, config=cfg, session_id=sid, mcp=mcp.manager
+                base_prompt(prompt_profile(cfg)),
+                cwd=session.cwd,
+                config=cfg,
+                session_meta=session.meta,
+                session_id=sid,
+                mcp=mcp.manager,
             )
             + prompt_section(session.formats),
             max_turns=cfg.max_turns,
             nudge_stalled=cfg.nudge_stalled_turns,
-            permissions=PermissionState(mode=settings.mode, cwd=session.cwd, project_dir=session.cwd),
+            permissions=PermissionState(
+                mode=settings.mode,
+                cwd=session.cwd,
+                project_dir=session.cwd,
+                add_dirs=list(session.meta.get("add_dirs") or []),
+            ),
             headless=False,  # a person answers in the client: "ask" goes to approval_callback, not to a refusal
             approval_callback=approve,
             cwd=session.cwd,
