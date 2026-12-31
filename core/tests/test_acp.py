@@ -1029,3 +1029,50 @@ async def test_a_bad_provider_adds_nothing_and_its_error_quotes_no_value(tmp_pat
     answer = await c.request("_k3code/providers/add", {"providers": [_added(name="good"), row]})
     assert answer["error"]["code"] == -32602 and "sk-late-secret" not in str(answer)
     assert [p.name for p in config.providers] == ["one", "two", "shut"]
+
+
+class _FailingProvider:
+    name, base_url, api_key = "fake", "https://a.test/v1", "k"
+
+    def __init__(self, exc: Exception) -> None:
+        self.exc = exc
+
+    async def stream(self, *a: Any, **kw: Any) -> Any:
+        raise self.exc
+        yield  # an async generator
+
+    async def aclose(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [(401, "provider_authentication_failed"), (402, "provider_quota_exceeded"), (400, "provider_request_rejected")],
+)
+async def test_a_provider_failure_is_an_error_answer_not_a_reply(tmp_path: Path, monkeypatch, status: int, kind: str):
+    """The client must see that the turn failed: as "end_turn" it could neither resume nor use another provider."""
+    from k3code.providers.base import ProviderError
+
+    failing = _FailingProvider(ProviderError(message="nope", status_code=status, headers={}, body={}))
+    monkeypatch.setattr("k3code.providers.make_providers", lambda entries: [failing])
+    # a quota reset an hour away is not waited for when the wait may only take 60 seconds
+    c = _settings_client(_config(tmp_path, "reliability: {max_wait: 60}\n"))
+    sid, _ = await _new(c, tmp_path)
+    res = await _prompt(c, sid)
+    assert "result" not in res
+    assert res["error"]["data"]["failureKind"] == kind
+    assert res["error"]["data"].get("retryAfter", 0) == (3600 if status == 402 else 0)
+    assert not [m for m in c.sent if "k3code: error" in json.dumps(m)]
+
+
+async def test_a_cancel_that_meets_a_failure_is_answered_with_cancelled(tmp_path: Path):
+    """The user stopped the turn: an error would make the client retry it or use another provider."""
+    from k3code.acp import RpcError
+
+    async def runner(server: AcpServer, session: Session, text: str) -> str:
+        session.cancelled = True  # session/cancel arrives while the turn fails
+        raise RpcError(-32603, "provider failed")
+
+    c = _settings_client(_config(tmp_path), runner=runner)
+    sid, _ = await _new(c, tmp_path)
+    assert (await _prompt(c, sid))["result"] == {"stopReason": "cancelled"}

@@ -326,6 +326,7 @@ class PersistentRetry:
         network (or the providers) came back, and the network cooldowns are cleared so the very next
         attempt reaches the provider instead of being skipped for the rest of a fixed cooldown window.
         """
+        declared = delay is not None
         if delay is None:
             delay = min(
                 self.config.park_base * (self.config.backoff_factor ** min(self._park_step, 32)),
@@ -336,6 +337,11 @@ class PersistentRetry:
             delay = max(0.0, float(delay))
             self._park_step = 0
         next_retry_at = self._monotonic() + delay
+        if declared and not wake_on_recovery and deadline is not None and next_retry_at > deadline:
+            # The provider named a reset after the longest wait: waiting would only delay the same failure.
+            detail = f"the provider resets in {delay:.0f}s, after the longest wait"
+            self.events.emit(ev.GAVE_UP, detail=detail, waited=0.0)
+            raise _MaxWaitExceeded(detail)
         retry_at_wall = self._wall() + delay
         extra = {} if until is None else {"until": until}
         self.events.emit(ev.PARKED, detail=detail, next_retry_at=next_retry_at, delay=delay, **extra)

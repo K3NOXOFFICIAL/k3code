@@ -5,6 +5,9 @@ All notable changes are listed here. Until version 1.0, any release may change t
 ## Unreleased
 
 ### Changed
+- **A connection that times out counts as "no network", not as a slow provider.** k3code moves to the next provider after one attempt instead of three, and with no provider left it waits for the network and continues the turn. Before, the turn ended with `ChainExhausted: all provider entries failed (last reason: timeout): ConnectTimeout`.
+- **`k3code acp` answers a failed turn with an error, not with a reply.** The error has `data.failureKind`, `data.reason` and, when known, `data.retryAfter` in seconds. Before, the client got the error as reply text with `end_turn`, so it took the task for finished.
+- **A run with a wait limit (`reliability.max_wait`) no longer waits for a provider reset that comes after the limit.** It fails at once.
 - **New sessions are named automatically, as `PROJECT - TYPE: WHAT CHANGED` in all caps** (for example `K3BOT - FEAT: WORKSPACE`). `autonomy.auto_title` is now on by default and costs one cheap-tier call per new session; set it to `false` to turn it off. A title you type with `/rename` is kept as typed.
 - **`k3code acp` takes new providers while it runs.** A client sends them with `_k3code/providers/add`; one session can use a new provider while another one is replying. The key stays in the memory of the process.
 - **`/autocompact <limit>` and a context window set in `/model` now belong to the session.** Before, both were written to your config and applied to every session at once. `/autocompact <limit> --global` also saves the limit as the default for new sessions.

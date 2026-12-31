@@ -249,6 +249,28 @@ def test_classifier_network_midstream_is_not_a_connect_failure():
     assert classify_api_error(httpx.ReadError("reset"), provider="test", model="m1").reason == FailoverReason.network
 
 
+def test_classifier_connect_timeout_is_a_connect_failure():
+    # no connection was made, so waiting for the network helps and a retry of the same host does not
+    for exc in (httpx.ConnectTimeout(""), httpx.ConnectTimeout("timed out")):
+        result = classify_api_error(exc, provider="test", model="m1")
+        assert result.reason == FailoverReason.network and result.connect_failed, exc
+    assert classify_api_error(httpx.ReadTimeout("timed out"), provider="test", model="m1").reason == (
+        FailoverReason.timeout
+    )
+
+
+async def test_router_connect_timeout_is_unreachable_after_one_attempt(sample_messages, sample_tools, provider_factory):
+    """The turn must reach the layer that waits for the network, not end with "all provider entries failed"."""
+    events: list[RouterEvent] = []
+    provider, _ = provider_factory([httpx.ConnectTimeout("")] * 3)
+    router = Router(build_chain([provider], [["model-1"]]), max_retries=2, base_delay=0.0, on_event=events.append)
+
+    with pytest.raises(AllProvidersUnreachable):
+        await router.complete(sample_messages, sample_tools)
+
+    assert len([e for e in events if e.kind == "router.attempt"]) == 1
+
+
 async def test_router_connect_failure_fails_over_without_retrying(sample_messages, sample_tools, provider_factory):
     """A refused connection is not a blip: one attempt on that entry, then the next one, no backoff."""
     events: list[RouterEvent] = []
