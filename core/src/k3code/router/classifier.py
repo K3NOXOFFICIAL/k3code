@@ -35,7 +35,7 @@ class FailoverReason(enum.Enum):
     context_overflow = "context_overflow"  # prompt too large — raise ContextOverflow, compact
     network = "network"  # connect/DNS failure — retry, then fail over
     server = "server"  # 5xx / overloaded — retry, then fail over
-    timeout = "timeout"  # read/connect timeout — retry, then fail over
+    timeout = "timeout"  # read timeout — retry, then fail over (no connection at all is ``network``)
     bad_request = "bad_request"  # malformed request/model — fail over, no retry
     ssl_cert = "ssl_cert"  # certificate does not verify (missing CA, proxy) — fail over, never park
     unknown = "unknown"  # unclassifiable — retry with backoff, then fail over
@@ -442,7 +442,7 @@ _UPSTREAM_BLOCKED_PATTERNS = (
 UPSTREAM_BLOCKED_PATTERNS = _UPSTREAM_BLOCKED_PATTERNS
 
 # httpx / stdlib transport exception type names. A connect failure is ``network``;
-# a read/pool timeout is ``timeout``.
+# a read/pool timeout is ``timeout``. A connect timeout is a connect failure (see _by_connect_timeout).
 _NETWORK_ERROR_TYPES = frozenset(
     {
         "ConnectError",
@@ -466,7 +466,6 @@ _TIMEOUT_ERROR_TYPES = frozenset(
     {
         "ReadTimeout",
         "StreamStalled",
-        "ConnectTimeout",
         "PoolTimeout",
         "WriteTimeout",
         "TimeoutException",
@@ -722,6 +721,14 @@ def _by_tls_cert(c: _Ctx) -> FailoverReason | None:
     return None
 
 
+def _by_connect_timeout(c: _Ctx) -> FailoverReason | None:
+    """No connection within the limit: the host or the network is gone, as with a refused connection. Runs before the
+    message rules, whose "timed out" means a provider that answers too slowly."""
+    if c.status_code is None and any(type(e).__name__ in _CONNECT_TIMEOUT_TYPES for e in _cause_chain(c.error)):
+        return _R.network
+    return None
+
+
 def _by_transport(c: _Ctx) -> FailoverReason | None:
     """Transient SSL, disconnect and transport-type heuristics, in that order."""
     msg = c.msg
@@ -753,7 +760,10 @@ _CONNECT_FAILED_PATTERNS = (
     "nodename nor servname provided",
     "getaddrinfo failed",
 )
-_CONNECT_FAILED_TYPES = frozenset({"ConnectError", "ConnectionRefusedError", "NewConnectionError"})
+_CONNECT_TIMEOUT_TYPES = frozenset({"ConnectTimeout", "ConnectTimeoutError"})
+_CONNECT_FAILED_TYPES = frozenset({"ConnectError", "ConnectionRefusedError", "NewConnectionError"}) | (
+    _CONNECT_TIMEOUT_TYPES
+)
 
 
 def _connect_failed(c: _Ctx) -> bool:
@@ -775,7 +785,7 @@ def _cause_chain(error: BaseException, limit: int = 8) -> list[BaseException]:
     return out
 
 
-_STAGES = (_by_status, _by_error_code, _by_tls_cert, _by_message, _by_transport)
+_STAGES = (_by_status, _by_error_code, _by_tls_cert, _by_connect_timeout, _by_message, _by_transport)
 
 
 def _hint_for(reason: FailoverReason, c: _Ctx) -> str:

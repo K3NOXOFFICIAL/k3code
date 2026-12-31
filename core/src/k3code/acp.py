@@ -76,10 +76,39 @@ _CHOICE = {"allow_once": "once", "allow_session": "session", "reject_once": "den
 
 
 class RpcError(Exception):
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str, data: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.data = data
+
+
+#: ChainExhausted.last_reason -> ``data.failureKind`` of the error answer to a prompt
+_FAILURE_KINDS = {
+    "auth": "provider_authentication_failed",
+    "quota": "provider_quota_exceeded",
+    "rate_limit": "provider_rate_limited",
+    "bad_request": "provider_request_rejected",
+    "ssl_cert": "provider_tls_certificate_failure",
+    "timeout": "provider_request_timeout",
+    "network": "provider_service_unavailable",
+    "server": "provider_service_unavailable",
+}
+
+
+def turn_failure(exc: Exception) -> RpcError:
+    """The error answer of a turn that failed. As a reply with "end_turn" the client would take it for finished work
+    and could neither continue the task nor use another provider."""
+    from k3code.errors import AllProvidersUnreachable, ChainExhausted
+
+    reason = "network" if isinstance(exc, AllProvidersUnreachable) else None
+    if isinstance(exc, ChainExhausted):
+        reason = exc.last_reason
+    kind = _FAILURE_KINDS.get(reason or "")
+    data: dict[str, Any] | None = {"failureKind": kind, "reason": reason} if kind else None
+    if data and (retry_after := getattr(exc, "retry_after", None)):
+        data["retryAfter"] = round(retry_after)
+    return RpcError(-32603, f"k3code: {type(exc).__name__}: {exc}", data)
 
 
 def tool_kind(name: str) -> str:
@@ -266,7 +295,8 @@ class JsonRpcPeer:
                 self.send({"id": rid, "result": result if result is not None else {}})
         except RpcError as e:
             if rid is not None:
-                self.send({"id": rid, "error": {"code": e.code, "message": e.message}})
+                data = {"data": e.data} if e.data else {}
+                self.send({"id": rid, "error": {"code": e.code, "message": e.message, **data}})
         except Exception as e:  # noqa: BLE001 - one bad request must not end the connection
             logger.exception("ACP %s failed", method)
             if rid is not None:
@@ -725,10 +755,9 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
                             },
                         )
             return "max_turn_requests" if loop.escalation_reason == "max_turns" else "end_turn"
-        except Exception as e:  # noqa: BLE001 - a provider failure ends the turn with a message, not a dead agent
+        except Exception as e:  # noqa: BLE001 - a provider failure ends the turn with an error, not a dead agent
             logger.exception("ACP turn failed")
-            server.update(sid, _chunk(f"\n\nk3code: error: {type(e).__name__}: {e}"))
-            return "end_turn"
+            raise turn_failure(e) from e
         finally:
             kept = [m for m in (getattr(loop, "turn_messages", None) or []) if m.role != "system"]
             if kept:

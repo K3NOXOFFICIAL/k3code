@@ -144,7 +144,7 @@ async def test_anthropic_in_band_unmapped_type_has_no_forced_status():
     ("exc", "reason"),
     [
         (httpx.ReadTimeout(""), FailoverReason.timeout),
-        (httpx.ConnectTimeout(""), FailoverReason.timeout),
+        (httpx.ConnectTimeout(""), FailoverReason.network),
         (httpx.ConnectError(""), FailoverReason.network),
         (httpx.ReadError(""), FailoverReason.network),
     ],
