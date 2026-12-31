@@ -5,6 +5,8 @@ newline-delimited JSON-RPC 2.0 on its stdin/stdout:
 
     initialize                  client to agent: protocol version and capabilities
     session/new                 client to agent: opens a conversation in ``cwd``; answers with a sessionId
+    session/load, session/resume  client to agent: opens a conversation of an earlier process again (k3code.acp_store);
+                                load also replays it as session/update notifications
     session/set_config_option   client to agent: changes one setting of the session; a running turn uses a new model or
                                 reasoning effort from its next model request (the rule: k3code.acp_settings)
     session/prompt              client to agent: one turn; answers with a stopReason once the turn ends; an active /goal
@@ -43,6 +45,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from k3code.acp_mcp import SessionMcp
     from k3code.acp_settings import RunningTurn, SessionSettings
+    from k3code.acp_store import AcpStore
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +150,8 @@ def prompt_text(blocks: list[dict[str, Any]]) -> str:
 ATTACHMENT_MARK = "[attached file]"
 #: ``_meta`` key of a text block. False: the client wrote the block, not the user (a summary, its own instructions)
 TYPED_META = "k3code/typed"
+#: ``_meta`` key of a prompt. True: the client wrote it to go on with the work; none of it is the user's words
+CONTINUES_META = "k3code/continues"
 
 
 def typed_prompt(blocks: list[dict[str, Any]]) -> str:
@@ -219,6 +224,10 @@ class Session:
     turn_id: str | None = None
     #: what the user typed of the current prompt (typed_prompt); the turn's text can hold more: files, a skill's prompt
     typed: str = ""
+    #: the current prompt is the client's own (CONTINUES_META)
+    continues: bool = False
+    #: how an implicit goal ended in the current prompt (k3code.acp_goal), whose state is gone by then
+    goal_end: dict[str, Any] | None = None
     #: why the loop ended the latest turn before its work was done (``AgentLoop.escalation_reason``); "": it did not
     stopped: str = ""
     #: steering messages the running turn has not taken yet
@@ -320,8 +329,11 @@ class AcpServer(JsonRpcPeer):
         write: Callable[[bytes], None],
         runner: Callable[..., Any],
         settings: Callable[[], SessionSettings] | None = None,
+        store: AcpStore | None = None,
     ) -> None:
         super().__init__(write)
+        #: keeps the sessions on disk; None: they end with this process
+        self.store = store
         self._runner = runner
         self._settings = settings
         self.sessions: dict[str, Session] = {}
@@ -344,11 +356,14 @@ class AcpServer(JsonRpcPeer):
             with contextlib.suppress(Exception):
                 await asyncio.gather(*self._tasks, return_exceptions=True)
             await asyncio.gather(*(s.mcp.close() for s in self.sessions.values() if s.mcp), return_exceptions=True)
+            if self.store:
+                await asyncio.to_thread(self.store.close)
 
     # -- methods ----------------------------------------------------------------------------------------------------
 
     async def on_initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         from k3code._version import __version__
+        from k3code.acp_goal import GOAL_META
         from k3code.acp_mcp import CAPABILITIES
         from k3code.acp_render import client_formats
 
@@ -360,13 +375,19 @@ class AcpServer(JsonRpcPeer):
             "protocolVersion": PROTOCOL_VERSION,
             "agentInfo": {"name": "k3code", "title": "k3code", "version": __version__},
             "agentCapabilities": {
-                "loadSession": False,
+                "loadSession": self.store is not None,
+                **({"sessionCapabilities": {"resume": {}}} if self.store else {}),
                 "promptCapabilities": {"image": False, "audio": False, "embeddedContext": True},
                 "mcpCapabilities": CAPABILITIES,
             },
             "authMethods": [],
             # autoClassifier: mode "auto" asks a classifier or the client, never neither, and TYPED_META is understood
-            "_meta": {"steering": {"supported": True}, "k3code/autoClassifier": True, "k3code/addProviders": True},
+            "_meta": {
+                "steering": {"supported": True},
+                "k3code/autoClassifier": True,
+                "k3code/addProviders": True,
+                GOAL_META: True,  # a prompt's answer carries the goal's state, and CONTINUES_META is understood
+            },
         }
 
     async def on_authenticate(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -386,6 +407,41 @@ class AcpServer(JsonRpcPeer):
             raise RpcError(-32602, str(e)) from None
 
     async def on_session_new(self, params: dict[str, Any]) -> dict[str, Any]:
+        session = self._open_session(f"acp-{uuid.uuid4().hex[:12]}", params)
+        return {"sessionId": session.id, **self._opened(session)}
+
+    async def on_session_load(self, params: dict[str, Any]) -> dict[str, Any]:
+        session = await self._reopen(params)
+        for update in replay(session.history):
+            self.update(session.id, update)
+        return self._opened(session)
+
+    async def on_session_resume(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._opened(await self._reopen(params))
+
+    async def _reopen(self, params: dict[str, Any]) -> Session:
+        from k3code.acp_store import restore
+
+        sid = str(params.get("sessionId", ""))
+        open_now = self.sessions.get(sid)
+        if open_now is not None and open_now.task is not None and not open_now.task.done():
+            raise RpcError(-32000, "a turn is already running in this session")
+        row = await self.store.load(sid) if self.store else None
+        if row is None:
+            raise RpcError(-32002, f"unknown session: {sid}")
+        session = self._open_session(sid, {**params, "cwd": params.get("cwd") or row.cwd})
+        restore(session, row)
+        if open_now is not None and open_now.mcp is not None:
+            await open_now.mcp.close()
+        self.save(session)  # used now: the 30 days start again
+        return session
+
+    def save(self, session: Session, messages: list[Any] | None = None) -> None:
+        """Queue the session for the disk; never waits, never fails."""
+        if self.store:
+            self.store.save(session, messages)
+
+    def _open_session(self, sid: str, params: dict[str, Any]) -> Session:
         from k3code.acp_mcp import SessionMcp
 
         cwd = Path(params.get("cwd") or Path.cwd()).expanduser()
@@ -395,12 +451,17 @@ class AcpServer(JsonRpcPeer):
             mcp = SessionMcp(params.get("mcpServers"), cwd.resolve())
         except ValueError as e:
             raise RpcError(-32602, str(e)) from None
-        sid = f"acp-{uuid.uuid4().hex[:12]}"
         settings = self._settings() if self._settings else None
-        self.sessions[sid] = Session(id=sid, cwd=cwd.resolve(), settings=settings, mcp=mcp, formats=self.formats)
-        if settings:  # runs once this handler's answer is sent: a client knows the session only from then on
-            asyncio.get_running_loop().call_soon(self._advertise_commands, sid)
-        return {"sessionId": sid, **({"configOptions": settings.options()} if settings else {})}
+        session = Session(id=sid, cwd=cwd.resolve(), settings=settings, mcp=mcp, formats=self.formats)
+        self.sessions[sid] = session
+        return session
+
+    def _opened(self, session: Session) -> dict[str, Any]:
+        if session.settings is None:
+            return {}
+        # runs once this handler's answer is sent: a client knows the session only from then on
+        asyncio.get_running_loop().call_soon(self._advertise_commands, session.id)
+        return {"configOptions": session.settings.options()}
 
     def _advertise_commands(self, session_id: str) -> None:
         from k3code.acp_commands import available_commands
@@ -419,6 +480,9 @@ class AcpServer(JsonRpcPeer):
             session.settings.set(config_id, params.get("value"))
         except ValueError as e:
             raise RpcError(-32602, str(e)) from None
+        idle = session.task is None or session.task.done()
+        if session.history and idle:  # a running turn saves it with its next step
+            self.save(session)
         live = session.running is not None and session.running.take(config_id, session.settings)
         return {
             "configOptions": session.settings.options(),
@@ -439,11 +503,14 @@ class AcpServer(JsonRpcPeer):
         text = prompt_text(blocks)
         if not text.strip():
             raise RpcError(-32602, "empty prompt")
-        from k3code.acp_goal import pause_goal
+        from k3code.acp_goal import GOAL_META, goal_info, goal_manager, pause_goal
 
         session.cancelled = False
-        session.typed = typed_prompt(blocks)
-        session.turn_id = (params.get("_meta") or {}).get("hostTurnId")
+        meta = params.get("_meta") or {}
+        session.continues = meta.get(CONTINUES_META) is True
+        session.typed = "" if session.continues else typed_prompt(blocks)
+        session.goal_end, before = None, goal_manager(session).state
+        session.turn_id = meta.get("hostTurnId")
         session.task = asyncio.ensure_future(self._turn(session, text))
         try:
             stop = await session.task
@@ -451,21 +518,27 @@ class AcpServer(JsonRpcPeer):
             if asyncio.current_task() is not None and asyncio.current_task().cancelling():  # type: ignore[union-attr]
                 raise  # the connection is closing, not the turn
             stop = "cancelled"
-        except RpcError:
+        except RpcError as e:
             if not session.cancelled:
+                if goal := goal_info(session, before):
+                    e.data = {**(e.data or {}), "goal": goal}
                 raise
             stop = "cancelled"
         finally:
             if session.cancelled:
                 pause_goal(self, session, "interrupted")
+            self.save(session)
         if session.cancelled:
             stop = "cancelled"
-        return {"stopReason": stop}
+        if self.store:
+            await self.store.saved(session)
+        goal = goal_info(session, before, refused=stop == "refusal")
+        return {"stopReason": stop, **({"_meta": {GOAL_META: goal}} if goal else {})}
 
     async def _turn(self, session: Session, text: str) -> str:
         """A slash command is answered here (k3code.acp_commands); any other prompt is a turn of the runner,
         and while a /goal is active its next turns follow in the same request (k3code.acp_goal)."""
-        from k3code.acp_goal import next_goal_turn
+        from k3code.acp_goal import goal_manager, next_goal_turn, start_implicit_goal
 
         try:
             if session.settings is not None:
@@ -474,9 +547,16 @@ class AcpServer(JsonRpcPeer):
                 prompt = await run_command(self, session, text)
                 if prompt is None:
                     return "end_turn"
+                if session.continues:
+                    goal = goal_manager(session)
+                    session.typed = goal.state.goal if goal.state and goal.is_active() else ""
+                elif prompt == text:
+                    start_implicit_goal(session, text)
                 text = prompt
             while True:
                 session.stopped = ""
+                if self.store:
+                    await self.store.saved(session)
                 stop = await self._runner(self, session, text)
                 if (prompt := await next_goal_turn(self, session, text, stop)) is None:
                     return stop
@@ -660,17 +740,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
                 return
             sent.add(call.id)
             by_args[json.dumps([call.name, call.arguments], sort_keys=True, default=str)] = call.id
-            server.update(
-                sid,
-                {
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": call.id,
-                    "title": tool_title(call.name, call.arguments or {}),
-                    "kind": tool_kind(call.name),
-                    "status": "pending",
-                    "rawInput": call.arguments,
-                },
-            )
+            server.update(sid, _tool_call(call))
 
         async def approve(tool: str, args: dict[str, Any], decision: Any) -> ApprovalResult:
             call_id = (
@@ -738,6 +808,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
 
         def follow_settings() -> None:
             nonlocal tiers
+            server.save(session, loop.turn_messages)  # every step before this request is complete
             REASONING_EFFORT.set(running.effort)  # this turn's task only; read by the providers
             if running.follow(settings):
                 switched = make_router(running.config)
@@ -775,19 +846,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
                                 sid, {"sessionUpdate": "usage_update", "used": used, "size": settings.window()}
                             )
                     elif msg.role == "tool" and msg.tool_call_id:
-                        body = msg.content if isinstance(msg.content, str) else json.dumps(msg.content, default=str)
-                        failed = body.lstrip().startswith(("Error: ", "{'error'", '{"error"'))
-                        server.update(
-                            sid,
-                            {
-                                "sessionUpdate": "tool_call_update",
-                                "toolCallId": msg.tool_call_id,
-                                "status": "failed" if failed else "completed",
-                                "content": [
-                                    {"type": "content", "content": {"type": "text", "text": body[:RESULT_CHARS]}}
-                                ],
-                            },
-                        )
+                        server.update(sid, _tool_result(msg))
             session.stopped = loop.escalation_reason or ""
             return "max_turn_requests" if loop.escalation_reason == "max_turns" else "end_turn"
         except Exception as e:  # noqa: BLE001 - a provider failure ends the turn with an error, not a dead agent
@@ -808,6 +867,42 @@ def _chunk(text: str) -> dict[str, Any]:
     return {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
 
 
+def _tool_call(call: Any) -> dict[str, Any]:
+    return {
+        "sessionUpdate": "tool_call",
+        "toolCallId": call.id,
+        "title": tool_title(call.name, call.arguments or {}),
+        "kind": tool_kind(call.name),
+        "status": "pending",
+        "rawInput": call.arguments,
+    }
+
+
+def _tool_result(msg: Any) -> dict[str, Any]:
+    body = msg.content if isinstance(msg.content, str) else json.dumps(msg.content, default=str)
+    failed = body.lstrip().startswith(("Error: ", "{'error'", '{"error"'))
+    return {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": msg.tool_call_id,
+        "status": "failed" if failed else "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": body[:RESULT_CHARS]}}],
+    }
+
+
+def replay(history: list[Any]) -> list[dict[str, Any]]:
+    """A conversation as the updates a client got, or sent, while it ran."""
+    out: list[dict[str, Any]] = []
+    for msg in history:
+        if msg.role == "tool":
+            out.append(_tool_result(msg))
+            continue
+        text = msg.content if isinstance(msg.content, str) else json.dumps(msg.content, default=str)
+        if text:
+            out.append({**_chunk(text), **({"sessionUpdate": "user_message_chunk"} if msg.role == "user" else {})})
+        out.extend(_tool_call(call) for call in msg.tool_calls)
+    return out
+
+
 async def _amain(runner: Callable[..., Any], settings: Callable[[], SessionSettings]) -> None:
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=1 << 24)
@@ -818,7 +913,9 @@ async def _amain(runner: Callable[..., Any], settings: Callable[[], SessionSetti
         out.write(data)
         out.flush()
 
-    await AcpServer(write, runner, settings).serve(reader)
+    from k3code.acp_store import AcpStore
+
+    await AcpServer(write, runner, settings, AcpStore()).serve(reader)
 
 
 def run_stdio(config: Any, permission_mode: Any, model: str | None) -> None:

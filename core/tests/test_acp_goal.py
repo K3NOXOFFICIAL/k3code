@@ -93,7 +93,7 @@ async def test_cancel_pauses_the_goal_and_starts_no_turn(tmp_path: Path, monkeyp
     running = asyncio.ensure_future(_ask(c, sid, "/goal write it"))
     await asyncio.wait_for(provider.waiting.wait(), 60)
     c.notify("session/cancel", {"sessionId": sid})
-    assert (await running)["result"] == {"stopReason": "cancelled"}
+    assert (await running)["result"]["stopReason"] == "cancelled"
     assert len(provider.prompts) == 2 and len(judged) == 1
     assert (_goal(c, sid)["status"], _goal(c, sid)["paused_reason"]) == ("paused", "interrupted")
 
@@ -118,7 +118,7 @@ async def test_a_turn_the_loop_stopped_is_not_judged(tmp_path: Path, monkeypatch
 
     c, sid, judged = await _open(tmp_path, monkeypatch, _Provider())
     c.server._runner = runner
-    assert (await _ask(c, sid, "/goal write it"))["result"] == {"stopReason": "max_turn_requests"}
+    assert (await _ask(c, sid, "/goal write it"))["result"]["stopReason"] == "max_turn_requests"
     assert not judged and _goal(c, sid)["status"] == "paused"
 
 

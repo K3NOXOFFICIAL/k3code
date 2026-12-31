@@ -33,6 +33,10 @@ EMPTY_SESSION_MAX_AGE_S = 30 * 24 * 3600.0
 #: The sweep forgets its tombstone of a deleted row after this long (a later save no longer restores it).
 SWEPT_TOMBSTONE_MAX_AGE_S = 90 * 24 * 3600.0
 SWEEP_BATCH = 200
+#: ACP sessions (k3code.acp_store) belong to the client that made them: no listing of the user's sessions, no
+#: "continue the last one" and no goal of the daemon takes them, or two processes would write one conversation
+_NOT_ACP = "session_id NOT GLOB 'acp-*'"
+ACP_MAX_AGE_S = 30 * 24 * 3600.0
 
 
 @dataclass
@@ -227,7 +231,7 @@ class SessionStore:
             return []
         marks = ",".join("?" * len(statuses))
         ids = self._db.execute(
-            f"SELECT session_id FROM sessions WHERE json_extract(meta, '$.goal.status') IN ({marks})",  # noqa: S608
+            f"SELECT session_id FROM sessions WHERE {_NOT_ACP} AND json_extract(meta, '$.goal.status') IN ({marks})",  # noqa: S608
             statuses,
         ).fetchall()
         return [s for s in (self.get(row[0]) for row in ids) if s is not None]
@@ -243,7 +247,7 @@ class SessionStore:
 
     @staticmethod
     def _list_where(include_automation: bool, archived: bool | None) -> str:
-        terms = [] if include_automation else ["COALESCE(json_extract(meta, '$.origin'), '') != 'automation'"]
+        terms = [] if include_automation else [_NOT_ACP, "COALESCE(json_extract(meta, '$.origin'), '') != 'automation'"]
         if archived is not None:
             terms.append("archived_at IS NOT NULL" if archived else "archived_at IS NULL")
         return " WHERE " + " AND ".join(terms) if terms else ""
@@ -322,7 +326,7 @@ class SessionStore:
         """
         archived_term = "" if archived is None else f" AND archived_at IS {'NOT ' if archived else ''}NULL"
         return self._db.execute(
-            f"SELECT session_id, cwd FROM sessions WHERE {_WORKED_IN}{archived_term}"  # noqa: S608
+            f"SELECT session_id, cwd FROM sessions WHERE {_WORKED_IN} AND {_NOT_ACP}{archived_term}"  # noqa: S608
             " ORDER BY updated_at DESC LIMIT ?",
             (max(1, limit),),
         ).fetchall()
@@ -333,7 +337,7 @@ class SessionStore:
         the session is used again). Unlimited: the caller keeps one project's, and a cap on the oldest rows of every
         project would let sessions nobody opens crowd that project out for good."""
         return self._db.execute(
-            f"SELECT session_id, cwd FROM sessions WHERE {_WORKED_IN}"  # noqa: S608
+            f"SELECT session_id, cwd FROM sessions WHERE {_WORKED_IN} AND {_NOT_ACP}"  # noqa: S608
             " AND archived_at IS NULL AND updated_at < ?"
             " AND (archive_declined_at IS NULL OR archive_declined_at < updated_at)"
             " ORDER BY updated_at ASC",
@@ -604,6 +608,16 @@ class SessionStore:
                 if swept is not None:
                     swept.append(sid)
         return deleted
+
+    def sweep_acp(self, max_age: float = ACP_MAX_AGE_S) -> int:
+        """Delete the ACP sessions not saved for ``max_age`` seconds."""
+        with self._db:
+            cur = self._db.execute(
+                "DELETE FROM sessions WHERE session_id GLOB 'acp-*' AND json_extract(meta, '$.origin') = 'acp'"
+                " AND updated_at < ?",
+                (time.time() - max_age,),
+            )
+        return cur.rowcount
 
     def most_recent(self) -> StoredSession | None:
         """The session to continue: the newest one the user worked in (cron/loop/automation runs and sessions with no

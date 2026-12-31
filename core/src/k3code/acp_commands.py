@@ -273,6 +273,8 @@ async def run_command(server: AcpServer, session: Session, text: str) -> str | N
     if cmd.name == "goal":  # an attached file's text must not become the objective, or a --check that runs in a shell
         typed = session.typed.split(None, 1)
         arg = typed[1] if len(typed) == 2 and typed[0] == first else ""
+        if session.continues:  # the app's own prompt may resume the user's goal, never set or change one
+            arg = "resume" if text.split() == [first, "resume"] else ""
     before = session.settings.options()
     config = session.settings.turn_config()
     gateway: Any = None
@@ -293,7 +295,7 @@ async def run_command(server: AcpServer, session: Session, text: str) -> str | N
     if result.get("type") == "send":  # /skills run, /goal: a prompt for the agent
         if cmd.name == "goal":
             server.update(session.id, _chunk(f"{result['notice']}\n\n"))
-            if session.typed != text:  # the files go to the agent with the first turn
+            if session.typed != text and not session.continues:  # the files go to the agent with the first turn
                 return f"{result['message']}\n\nThe user's message:\n{text}"
         return str(result["message"])
     if (after := session.settings.options()) != before:

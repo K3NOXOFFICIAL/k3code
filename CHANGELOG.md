@@ -5,6 +5,7 @@ All notable changes are listed here. Until version 1.0, any release may change t
 ## Unreleased
 
 ### Changed
+- **An ACP session survives the end of `k3code acp`.** Each finished step is saved in `sessions.db`; `session/load` and `session/resume` open the session again with its conversation, goal and chosen settings. Every answer to a prompt tells the client the state of the goal in `_meta["k3code/goal"]`, and `autonomy.auto_continue` works over ACP too. No provider key and nothing of an MCP server is stored. Sessions not used for 30 days are deleted.
 - **An imported session no longer counts as the user's own words.** The permission classifier of `auto` mode takes what the user typed as consent; text from a `.k3bundle` was treated the same way. The model still reads the whole conversation.
 - **A connection that times out counts as "no network", not as a slow provider.** k3code moves to the next provider after one attempt instead of three, and with no provider left it waits for the network and continues the turn. Before, the turn ended with `ChainExhausted: all provider entries failed (last reason: timeout): ConnectTimeout`.
 - **`k3code acp` answers a failed turn with an error, not with a reply.** The error has `data.failureKind`, `data.reason` and, when known, `data.retryAfter` in seconds. Before, the client got the error as reply text with `end_turn`, so it took the task for finished.
