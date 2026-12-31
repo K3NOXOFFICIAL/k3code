@@ -7,7 +7,8 @@ newline-delimited JSON-RPC 2.0 on its stdin/stdout:
     session/new                 client to agent: opens a conversation in ``cwd``; answers with a sessionId
     session/set_config_option   client to agent: changes one setting of the session; a running turn uses a new model or
                                 reasoning effort from its next model request (the rule: k3code.acp_settings)
-    session/prompt              client to agent: one turn; answers with a stopReason once the turn ends
+    session/prompt              client to agent: one turn; answers with a stopReason once the turn ends; an active /goal
+                                runs its next turns in the same request (k3code.acp_goal)
     session/cancel              client to agent, notification: stops the running turn ("cancelled")
     _session/steering           client to agent, extension: adds a message to the running turn; answered once the turn
                                 has taken it, or with an error when it never did
@@ -195,6 +196,10 @@ class Session:
     id: str
     cwd: Path
     history: list[Any] = field(default_factory=list)
+    #: /rename
+    title: str = ""
+    #: what the slash commands keep for the session, as a stored session's meta: output style, added folders, goal
+    meta: dict[str, Any] = field(default_factory=dict, repr=False)
     task: asyncio.Task[Any] | None = None
     #: permission requests this session is waiting on (cancelled with the turn)
     pending: set[asyncio.Future[Any]] = field(default_factory=set)
@@ -214,6 +219,8 @@ class Session:
     turn_id: str | None = None
     #: what the user typed of the current prompt (typed_prompt); the turn's text can hold more: files, a skill's prompt
     typed: str = ""
+    #: why the loop ended the latest turn before its work was done (``AgentLoop.escalation_reason``); "": it did not
+    stopped: str = ""
     #: steering messages the running turn has not taken yet
     steer_queue: list[Steer] = field(default_factory=list)
     #: every steering message that waits or was taken, by request id: a repeated request adds nothing
@@ -432,6 +439,8 @@ class AcpServer(JsonRpcPeer):
         text = prompt_text(blocks)
         if not text.strip():
             raise RpcError(-32602, "empty prompt")
+        from k3code.acp_goal import pause_goal
+
         session.cancelled = False
         session.typed = typed_prompt(blocks)
         session.turn_id = (params.get("_meta") or {}).get("hostTurnId")
@@ -446,12 +455,18 @@ class AcpServer(JsonRpcPeer):
             if not session.cancelled:
                 raise
             stop = "cancelled"
+        finally:
+            if session.cancelled:
+                pause_goal(self, session, "interrupted")
         if session.cancelled:
             stop = "cancelled"
         return {"stopReason": stop}
 
     async def _turn(self, session: Session, text: str) -> str:
-        """A slash command is answered here (k3code.acp_commands); any other prompt is a turn of the runner."""
+        """A slash command is answered here (k3code.acp_commands); any other prompt is a turn of the runner,
+        and while a /goal is active its next turns follow in the same request (k3code.acp_goal)."""
+        from k3code.acp_goal import next_goal_turn
+
         try:
             if session.settings is not None:
                 from k3code.acp_commands import run_command
@@ -460,7 +475,12 @@ class AcpServer(JsonRpcPeer):
                 if prompt is None:
                     return "end_turn"
                 text = prompt
-            return await self._runner(self, session, text)
+            while True:
+                session.stopped = ""
+                stop = await self._runner(self, session, text)
+                if (prompt := await next_goal_turn(self, session, text, stop)) is None:
+                    return stop
+                text = prompt
         finally:
             session.running = None
             self._discard_steer(session, "the turn ended before it took this message; the message was discarded")
@@ -662,12 +682,22 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
         loop = AgentLoop(
             router,
             system_prompt=build_system_prompt(
-                base_prompt(prompt_profile(cfg)), cwd=session.cwd, config=cfg, session_id=sid, mcp=mcp.manager
+                base_prompt(prompt_profile(cfg)),
+                cwd=session.cwd,
+                config=cfg,
+                session_meta=session.meta,
+                session_id=sid,
+                mcp=mcp.manager,
             )
             + prompt_section(session.formats),
             max_turns=cfg.max_turns,
             nudge_stalled=cfg.nudge_stalled_turns,
-            permissions=PermissionState(mode=settings.mode, cwd=session.cwd, project_dir=session.cwd),
+            permissions=PermissionState(
+                mode=settings.mode,
+                cwd=session.cwd,
+                project_dir=session.cwd,
+                add_dirs=list(session.meta.get("add_dirs") or []),
+            ),
             headless=False,  # a person answers in the client: "ask" goes to approval_callback, not to a refusal
             approval_callback=approve,
             cwd=session.cwd,
@@ -758,6 +788,7 @@ def make_runner(config: Any, permission_mode: Any, model: str | None) -> Callabl
                                 ],
                             },
                         )
+            session.stopped = loop.escalation_reason or ""
             return "max_turn_requests" if loop.escalation_reason == "max_turns" else "end_turn"
         except Exception as e:  # noqa: BLE001 - a provider failure ends the turn with an error, not a dead agent
             logger.exception("ACP turn failed")

@@ -1725,7 +1725,9 @@ class GatewayServer:
         self._server_request_futures.clear()
         self._open_requests.clear()
 
-    async def close(self) -> None:
+    async def close(self, *, reap_jobs: bool = True) -> None:
+        """Shut down. ``reap_jobs=False``: a temporary server inside a process whose sessions keep running (ACP), so
+        the background jobs in the process-wide registry are not its own."""
         self.stopping = True
         if self.automation is not None:
             await self.automation.stop()
@@ -1751,8 +1753,9 @@ class GatewayServer:
             _done, late = await asyncio.wait(side, timeout=self.CLOSE_SIDE_WAIT_S)
             if late:
                 logger.warning("%d side task(s) ignored the cancellation; closing anyway", len(late))
-        with contextlib.suppress(Exception):
-            await tool_jobs.REGISTRY.reap_all()  # no background bash job outlives the daemon
+        if reap_jobs:
+            with contextlib.suppress(Exception):
+                await tool_jobs.REGISTRY.reap_all()  # no background bash job outlives the daemon
         for live in self.live.values():
             if live.reliability is not None:
                 try:

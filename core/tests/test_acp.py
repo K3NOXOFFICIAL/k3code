@@ -387,18 +387,54 @@ async def test_a_permissive_mode_stops_asking_but_deny_rules_hold(tmp_path: Path
 # -- slash commands --------------------------------------------------------------------------------------------------
 
 COMMANDS = [
+    "add-dir",
+    "advisor",
+    "artifacts",
+    "automations",
+    "branch",
     "clear",
     "clip",
     "compact",
+    "config",
+    "context",
+    "debug",
+    "doctor",
     "effort",
     "export",
+    "fork",
+    "goal",
     "help",
     "hist",
+    "import",
+    "jobs",
+    "learn",
+    "learned",
+    "loop",
+    "mcp",
+    "memory",
     "mode",
     "model",
+    "optimizer",
+    "output-style",
+    "permissions",
+    "preview",
     "project",
+    "proposals",
+    "provider",
+    "refine",
+    "rename",
+    "review",
+    "schedule",
+    "self-improve",
+    "session-export",
+    "settings",
     "skills",
     "stats",
+    "task",
+    "ultracode",
+    "ultraplan",
+    "ultraresearch",
+    "update",
     "vibe",
 ]
 
@@ -418,8 +454,6 @@ async def _never(server: AcpServer, session: Session, text: str) -> str:
 
 
 async def test_a_new_session_advertises_its_commands_after_the_answer(tmp_path: Path):
-    from k3code.commands.builtin import build_registry
-
     c = _settings_client(_config(tmp_path), runner=_never)
     sid, _ = await _new(c, tmp_path)
     await asyncio.sleep(0)
@@ -429,11 +463,16 @@ async def test_a_new_session_advertises_its_commands_after_the_answer(tmp_path: 
     assert update["sessionUpdate"] == "available_commands_update"
     assert [a["name"] for a in update["availableCommands"]] == COMMANDS
     assert all(a["description"] and a.get("input", {"hint": "x"})["hint"] for a in update["availableCommands"])
-    own = {"clear", "compact", "effort", "mode", "model"}
-    assert all(build_registry().get(n).headless for n in set(COMMANDS) - own)
+    assert not {"k3jobs", "pause", "unpause"} & set(COMMANDS)  # they act on background jobs
 
 
-async def test_every_advertised_command_answers_without_the_model(tmp_path: Path):
+async def test_every_advertised_command_answers_without_the_model(tmp_path: Path, monkeypatch):
+    from k3code.commands.update_cmd import UpdateCommand
+
+    async def no_network(*_: Any) -> dict[str, Any]:
+        return {"type": "message", "message": "up to date"}
+
+    monkeypatch.setattr(UpdateCommand, "handle", no_network)
     c = _settings_client(_config(tmp_path), runner=_never)
     sid, _ = await _new(c, tmp_path)
     for name in COMMANDS:
@@ -443,7 +482,7 @@ async def test_every_advertised_command_answers_without_the_model(tmp_path: Path
     assert listed == [f"/{n}" for n in COMMANDS]
 
 
-@pytest.mark.parametrize("text", ["/nope", "/etc/hosts explain this", "/daemon start", "/unpause all", "say /help"])
+@pytest.mark.parametrize("text", ["/nope", "/etc/hosts explain this", "//help", "say /help"])
 async def test_other_text_goes_to_the_model_unchanged(tmp_path: Path, text: str):
     c = _settings_client(_config(tmp_path), runner=_echo_runner)
     sid, _ = await _new(c, tmp_path)
