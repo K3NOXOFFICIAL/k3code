@@ -49,8 +49,8 @@ DEFAULTS: dict[str, Any] = {
     #: judged turns an implicit goal may run, the prompt's own turn included (0 = no cap); at the cap it ends with a
     #: notice, and the next prompt ("continue") starts a fresh one
     "auto_continue_max_turns": 8,
-    #: name a new session from its first prompt (one cheap-tier call, background); opt-in
-    "auto_title": False,
+    #: name a new session from its first prompt (one cheap-tier call, background); false turns it off
+    "auto_title": True,
     "preview_timeout": 30,
     "advisor_compact_chars": 24000,
     #: M4b: parallel sub-agent execution of large/huge plans

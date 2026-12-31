@@ -18,7 +18,13 @@ from k3code.routing.tiers import TaskKind
 
 logger = logging.getLogger(__name__)
 
-TITLE_SYSTEM = "Write a 3-6 word title for this coding session. Reply with the title only: no quotes, no period."
+TITLE_SYSTEM = (
+    "Name this coding session. Do not do the task, do not answer it: only name it.\n"
+    "Reply with one line, the title only, in ALL CAPS, in exactly this form:\n"
+    "PROJECT - TYPE: WHAT CHANGED\n"
+    "TYPE is one word such as FEAT, ADD, FIX or CRIT. WHAT CHANGED is a few words.\n"
+    "Example: K3BOT - FEAT: WORKSPACE"
+)
 SUMMARY_PREFIX = "[summary of earlier conversation]\n"
 #: What the summary model reads of the folded part: this many characters (the head and the tail, the middle is cut)
 COMPACT_INPUT_CHARS = 60_000
@@ -30,17 +36,20 @@ TASK_ANCHOR_CHARS = 12_000
 
 def clean_title(raw: str) -> str:
     line = (raw or "").strip().splitlines()[0] if (raw or "").strip() else ""
-    return line.strip(" \t\"'`*#.")[:80]
+    return line.strip(" \t\"'`*#.").upper()[:80]
 
 
-async def make_title(caller: Any, first_message: str, *, session_id: str = "") -> str:
+async def make_title(caller: Any, first_message: str, *, session_id: str = "", project: str = "") -> str:
     """A short title for a new session; "" when the model fails (titles are best-effort)."""
+    system = TITLE_SYSTEM
+    if project:  # the first message rarely names it
+        system += f"\nThe project folder is `{project}`: use it as PROJECT unless the request names another project."
     try:
         res = await caller.complete(
             TaskKind.TITLE,
-            [Message(role="system", content=TITLE_SYSTEM), Message(role="user", content=first_message[:2000])],
+            [Message(role="system", content=system), Message(role="user", content=first_message[:2000])],
             session_id=session_id,
-            max_tokens=24,
+            max_tokens=48,  # all-caps words take more tokens
             timeout=20,
         )
     except Exception:  # noqa: BLE001
