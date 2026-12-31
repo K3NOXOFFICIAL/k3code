@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
-from k3code.session_ai import clean_title, split_for_compaction
+from k3code.session_ai import TITLE_SYSTEM, clean_title, make_title, split_for_compaction
 from m1cmd_helpers import cmd, frames_of, make_server, new_session, rpc, submit_and_wait
 
 
@@ -13,7 +14,7 @@ def kinds(server):
 
 
 def test_clean_title_and_split():
-    assert clean_title('"Fix the login bug."\nextra') == "Fix the login bug"
+    assert clean_title('"Fix the login bug."\nextra') == "FIX THE LOGIN BUG"
     msgs = [
         {"role": "user"},
         {"role": "assistant"},
@@ -35,17 +36,44 @@ async def test_auto_title_uses_title_kind_when_enabled(tmp_path, monkeypatch):
     sid = await new_session(server, tmp_path)
     await submit_and_wait(server, "please refactor the parser")
     await asyncio.gather(*list(server._side_tasks))
-    assert server.store.get(sid).title == "Refactor the parser"
+    assert server.store.get(sid).title == "REFACTOR THE PARSER"
     assert ("title", "cheap") in kinds(server)
     assert any(f.get("params", {}).get("type") == "session.title" for f in frames_of(server))
     await server.close()
 
 
-async def test_no_auto_title_by_default(tmp_path, monkeypatch):
-    server, provider = make_server(tmp_path, monkeypatch, replies=["done"])
+def test_title_prompt_asks_for_the_project_type_format():
+    assert "PROJECT - TYPE: WHAT CHANGED" in TITLE_SYSTEM and "K3BOT - FEAT: WORKSPACE" in TITLE_SYSTEM
+    assert "ALL CAPS" in TITLE_SYSTEM and "Do not do the task" in TITLE_SYSTEM
+
+
+async def test_lower_case_model_title_comes_out_upper_case():
+    seen = []
+
+    class Caller:
+        async def complete(self, kind, messages, **kw):
+            seen.append(messages[0].content)
+            return SimpleNamespace(text="k3bot - feat: workspace\n")
+
+    assert await make_title(Caller(), "add a workspace", project="k3bot") == "K3BOT - FEAT: WORKSPACE"
+    assert "`k3bot`" in seen[0]
+
+
+async def test_auto_title_is_on_by_default(tmp_path, monkeypatch):
+    server, provider = make_server(tmp_path, monkeypatch, replies=["done", "k3bot - fix: login"])
+    del server.config.autonomy["auto_title"]  # the helper turns it off; this is about the default
     sid = await new_session(server, tmp_path)
-    await submit_and_wait(server, "hello")
-    assert provider.n == 1 and not server.store.get(sid).title
+    await submit_and_wait(server, "fix the login")
+    await asyncio.gather(*list(server._side_tasks))
+    assert server.store.get(sid).title == "K3BOT - FIX: LOGIN"
+    await server.close()
+
+
+async def test_typed_title_is_never_upper_cased(tmp_path, monkeypatch):
+    server, provider = make_server(tmp_path, monkeypatch)
+    sid = await new_session(server, tmp_path)
+    await rpc(server, "session.title", {"session_id": sid, "title": "my own Title"})
+    assert server.store.get(sid).title == "my own Title"
     await server.close()
 
 
