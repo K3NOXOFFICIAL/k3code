@@ -20,6 +20,7 @@ blocks are never stored, and each provider builds its own wire format from the m
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -28,6 +29,8 @@ from typing import Any
 from k3code.context_budget import context_window
 from k3code.permissions import MODE_CYCLE_NAMES, PermissionMode
 from k3code.providers.effort import LEVELS
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_EFFORT = "default"
 #: windows offered to the client; any other positive number of tokens is accepted too
@@ -70,10 +73,27 @@ class SessionSettings:
     effort: str | None = None
     #: chosen windows by model id, as ``context_windows`` in the config: each model keeps its own
     windows: dict[str, int] = field(default_factory=dict)
+    #: the options the client set; only these come back after a restart, all others follow the new launch
+    chosen: set[str] = field(default_factory=set)
 
     @classmethod
     def launch(cls, config: Any, mode: Any, model: str | None) -> SessionSettings:
         return cls(config=config, mode=PermissionMode(mode), model=model or config.default_model)
+
+    def saved(self) -> dict[str, Any]:
+        """What the client set, to store with the session. So a permission mode comes back only when the client chose
+        it for this session; the mode of an earlier launch never does. Model keys only: no provider block, no key."""
+        now = {"model": self.model, "reasoning_effort": self.effort or DEFAULT_EFFORT, "mode": self.mode.value}
+        return {"options": {k: v for k, v in now.items() if k in self.chosen}, "windows": dict(self.windows)}
+
+    def restore(self, saved: dict[str, Any]) -> None:
+        """Take over :meth:`saved`; an option this launch does not offer any more keeps the launch value."""
+        self.windows = dict(saved.get("windows") or {})
+        for config_id, value in (saved.get("options") or {}).items():
+            try:
+                self.set(config_id, value)
+            except ValueError as e:
+                logger.warning("a stored ACP session option was dropped: %s", e)
 
     def turn_config(self) -> Any:
         """The launch config with this session's model and windows: what the next turn runs with."""
@@ -169,6 +189,7 @@ class SessionSettings:
         is_open = config_id == "model" and isinstance(value, str) and self._open_block(value) is not None
         if value not in allowed and not is_open:
             raise ValueError(f"{config_id} takes one of {', '.join(allowed)}, not {value!r}")
+        self.chosen = {*self.chosen, config_id}
         if config_id == "mode":
             self.mode = PermissionMode(value)
         elif config_id == "model":

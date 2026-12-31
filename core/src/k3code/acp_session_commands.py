@@ -32,6 +32,7 @@ class Offer:
 _IN_TUI = "Use the k3code terminal app for that."
 _CONFIG = f"It would change the user config, which the client app may rewrite. {_IN_TUI}"
 _JOBS = f"Background jobs are changed only where they run. {_IN_TUI}"
+_LOOP = "The client app runs loops: use its own /loop <interval> <prompt>."
 
 OFFERS = {
     "add-dir": Offer("Show or add a folder this session may read and write", "[path]"),
@@ -64,7 +65,7 @@ OFFERS = {
         ("list", "forget", "edit"),
         why=_IN_TUI,
     ),
-    "loop": Offer("Show the loops", "[status | list]", "list", ("status", "list"), why=_JOBS),
+    "loop": Offer("Show the loops", "[status | list]", "list", ("status", "list"), why=_LOOP),
     "memory": Offer("List the memory files or add a line", "[add [--user] -- <text> | mem0 -- <query>]"),
     "optimizer": Offer("Show the optimizer's experiments", "[status]", "status", ("status",), why=_CONFIG),
     "output-style": Offer(

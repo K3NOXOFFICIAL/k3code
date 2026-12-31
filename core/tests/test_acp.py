@@ -16,6 +16,12 @@ from k3code.acp import AcpServer, Session, make_runner, prompt_text, tool_kind, 
 from k3code.providers.types import Message, StreamEvent, ToolCall, Usage
 
 
+@pytest.fixture(autouse=True)
+def _one_turn_per_prompt(monkeypatch):
+    """The scripted providers answer the requests of one turn; auto-continue has its own tests (test_acp_durable)."""
+    monkeypatch.setattr("k3code.acp_goal.auto_continue_on", lambda *_: False)
+
+
 class Client:
     """The client end: feeds lines to the server, collects what it sends, answers permission requests."""
 
@@ -444,7 +450,7 @@ async def _say(c: Client, sid: str, text: str) -> str:
     seen = len(c.updates())
     params = {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}
     res = await c.request("session/prompt", params, timeout=120)  # some create the home databases: slow on a busy disk
-    assert res["result"] == {"stopReason": "end_turn"}
+    assert res["result"]["stopReason"] == "end_turn"  # a goal adds its state in _meta
     new = c.updates()[seen:]
     return "".join(u["content"]["text"] for u in new if u["sessionUpdate"] == "agent_message_chunk")
 
