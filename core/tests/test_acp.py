@@ -431,6 +431,9 @@ COMMANDS = [
     "skills",
     "stats",
     "task",
+    "ultracode",
+    "ultraplan",
+    "ultraresearch",
     "update",
     "vibe",
 ]
@@ -463,7 +466,13 @@ async def test_a_new_session_advertises_its_commands_after_the_answer(tmp_path: 
     assert not {"k3jobs", "pause", "unpause"} & set(COMMANDS)  # they act on background jobs
 
 
-async def test_every_advertised_command_answers_without_the_model(tmp_path: Path):
+async def test_every_advertised_command_answers_without_the_model(tmp_path: Path, monkeypatch):
+    from k3code.commands.update_cmd import UpdateCommand
+
+    async def no_network(*_: Any) -> dict[str, Any]:
+        return {"type": "message", "message": "up to date"}
+
+    monkeypatch.setattr(UpdateCommand, "handle", no_network)
     c = _settings_client(_config(tmp_path), runner=_never)
     sid, _ = await _new(c, tmp_path)
     for name in COMMANDS:

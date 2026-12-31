@@ -16,12 +16,14 @@ from typing import TYPE_CHECKING, Any
 from k3code.acp_session_commands import (
     OFFERS,
     REFUSED,
+    SOLO,
     ImportCommand,
     McpCommand,
     OfferedCommand,
     PermissionsCommand,
     RefusedCommand,
     RenameCommand,
+    SoloCommand,
 )
 from k3code.commands import CommandDef, CommandRegistry
 from k3code.providers.types import Message, ToolCall
@@ -117,6 +119,7 @@ _HINTS = {
     "permissions": "[mode <default|accept-edits|plan|auto|yolo>]",
     "rename": "<title>",
     **{name: offer.hint for name, offer in OFFERS.items()},
+    **{name: hint for name, (_, hint) in SOLO.items()},
 }
 
 
@@ -223,6 +226,8 @@ def build_commands() -> CommandRegistry:
         reg.register(_known(known, name))
     for name, offer in OFFERS.items():
         reg.register(OfferedCommand(_known(known, name), offer))
+    for name in SOLO:
+        reg.register(SoloCommand(_known(known, name)))
     for name in REFUSED:
         reg.register(RefusedCommand(_known(known, name)))
     return reg
@@ -265,6 +270,9 @@ async def run_command(server: AcpServer, session: Session, text: str) -> str | N
     cmd = commands.get(first[1:]) if first.startswith("/") and not first.startswith("//") else None
     if cmd is None or session.settings is None:
         return text
+    if cmd.name == "goal":  # an attached file's text must not become the objective, or a --check that runs in a shell
+        typed = session.typed.split(None, 1)
+        arg = typed[1] if len(typed) == 2 and typed[0] == first else ""
     before = session.settings.options()
     config = session.settings.turn_config()
     gateway: Any = None
@@ -284,8 +292,9 @@ async def run_command(server: AcpServer, session: Session, text: str) -> str | N
             await gateway.close()
     if result.get("type") == "send":  # /skills run, /goal: a prompt for the agent
         if cmd.name == "goal":
-            note = "The goal gets one turn at a time here: /goal resume starts the next one, /goal clear ends it."
-            server.update(session.id, _chunk(f"{result['output']}\n{note}\n\n"))
+            server.update(session.id, _chunk(f"{result['notice']}\n\n"))
+            if session.typed != text:  # the files go to the agent with the first turn
+                return f"{result['message']}\n\nThe user's message:\n{text}"
         return str(result["message"])
     if (after := session.settings.options()) != before:
         server.update(session.id, {"sessionUpdate": "config_option_update", "configOptions": after})

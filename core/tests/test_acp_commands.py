@@ -82,15 +82,47 @@ async def test_context_counts_the_sessions_conversation(tmp_path: Path):
     assert int(row.split()[1].replace(",", "")) > 1000
 
 
-async def test_goal_set_status_resume_clear(tmp_path: Path):
-    c, sid, session = await _open(tmp_path, _echo_runner)
+async def test_goal_set_status_resume_clear(tmp_path: Path, monkeypatch):
+    from k3code.gateway.server import GatewayServer
+
+    async def oneshot(self, system, user, **kwargs):
+        return '{"verdict": "blocked", "reason": "which report?"}'
+
+    monkeypatch.setattr(GatewayServer, "oneshot", oneshot)
+
+    async def runner(server, session, text):
+        session.history = [Message(role="user", content=text), Message(role="assistant", content="which one?")]
+        return await _echo_runner(server, session, text)
+
+    c, sid, session = await _open(tmp_path, runner)
     out = await _say(c, sid, "/goal write the report")
-    assert out.startswith("Goal set: write the report\nThe goal gets one turn at a time here")
+    assert "Goal set (no turn limit)" in out and "Goal: paused - needs your input: which report?" in out
     assert "write the report" in await _say(c, sid, "/goal status")
     assert "write the report" in await _say(c, sid, "/goal resume")
     assert await _say(c, sid, "/goal clear") == "Goal cleared."
     assert "No active goal" in await _say(c, sid, "/goal") and "goal" not in session.meta
-    assert "not available here" in await _say(c, sid, '/goal x --check "true"')
+
+
+@pytest.mark.parametrize(
+    ("name", "arg", "expected"),
+    [
+        ("ultraplan", "add a cache", ("mvp-first", "risk-first", "architecture-first", "Change no files")),
+        ("ultraresearch", "--n 4 which is faster?", ("into 4 sub-questions", "URL", "web tools")),
+        ("ultracode", "add a cache", ("Plan", "small steps", "tests", "Review your own diff")),
+    ],
+)
+async def test_ultra_commands_send_one_agent_the_job(tmp_path: Path, name: str, arg: str, expected: tuple[str, ...]):
+    c, sid, _ = await _open(tmp_path, _echo_runner)
+    out = await _say(c, sid, f"/{name} {arg}")
+    assert all(s in out for s in expected) and out.endswith(arg.removeprefix("--n 4 "))
+    c, sid, _ = await _open(tmp_path)  # _never: usage and mode words reach no model
+    assert (await _say(c, sid, f"/{name}")).startswith(f"Usage: /{name} ")
+    assert "one agent here" in next(a["description"] for a in available_commands() if a["name"] == name)
+
+
+async def test_the_ultracode_mode_is_not_a_task(tmp_path: Path):
+    c, sid, _ = await _open(tmp_path)
+    assert "needs sub-agents" in await _say(c, sid, "/ultracode on")
 
 
 async def test_the_settings_a_command_keeps_reach_the_session(tmp_path: Path):
